@@ -1078,6 +1078,47 @@ let
         )).success;
     }
     {
+      name = "a relative system target is rejected, and a domain entry's ignored one is not";
+      expected = 2;
+      actual = builtins.length (
+        builtins.filter (lib.hasInfix ".target is `") (
+          failedAssertions (systemConfig {
+            managedJson."etc/app.json".settings.a = 1;
+            managedDirectory."srv/tree".source = "/source";
+            managedJson."/etc/ok.json".settings.a = 1;
+            managedPlist."com.example.app" = {
+              cfprefsdDomain = "com.example.app";
+              settings.a = 1;
+            };
+          })
+        )
+      );
+    }
+    {
+      name = "a relative system cfprefsdDomain path is rejected, and a bare id or absolute path is not";
+      expected = 1;
+      actual = builtins.length (
+        builtins.filter (lib.hasInfix ".cfprefsdDomain is `") (
+          failedAssertions (systemConfig {
+            managedPlist = {
+              "/Library/Preferences/relative.plist" = {
+                cfprefsdDomain = "Custom/com.example.relative";
+                settings.a = 1;
+              };
+              "/Library/Preferences/bare.plist" = {
+                cfprefsdDomain = "com.example.bare";
+                settings.a = 1;
+              };
+              "/Library/Preferences/absolute.plist" = {
+                cfprefsdDomain = "/Library/Preferences/Custom/com.example.absolute";
+                settings.a = 1;
+              };
+            };
+          })
+        )
+      );
+    }
+    {
       name = "cfprefsdDomain on a non-Darwin host is rejected";
       expected = 1;
       actual = builtins.length (assertionFailures {

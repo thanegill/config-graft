@@ -68,10 +68,10 @@ let
           reconciled as the system-wide (any-user) domain: `com.example.app` as
           {file}`/Library/Preferences/com.example.app`, and `NSGlobalDomain` as
           {file}`/Library/Preferences/.GlobalPreferences`. Anything holding a `/`
-          is used as a path, as given. A user's own value for a key still
-          overrides it for that user. Name an app that writes the domain in
-          {option}`whileRunning.restart` to quit and relaunch it around the
-          reconcile (as {option}`system.primaryUser`), or its process in
+          must be an absolute path, and is used as given. A user's own value for
+          a key still overrides it for that user. Name an app that writes the
+          domain in {option}`whileRunning.restart` to quit and relaunch it around
+          the reconcile (as {option}`system.primaryUser`), or its process in
           {option}`whileRunning.skip` to leave the domain alone while it runs.
           {option}`target` is ignored in this mode.
         '';
@@ -298,6 +298,21 @@ in
           snapshot = e.snapshotRel;
         }) (entries ++ directoryEntries);
       }
+      ++ map (e: {
+        assertion = lib.hasPrefix "/" e.entry.target;
+        message = ''
+          ${e.option}."${e.name}".target is `${e.entry.target}`, which is not an
+          absolute path. A system entry's target is used as given; start it with `/`.
+        '';
+      }) ((builtins.filter (e: (e.entry.cfprefsdDomain or null) == null) entries) ++ directoryEntries)
+      ++ map (e: {
+        assertion = !(lib.hasInfix "/" e.entry.cfprefsdDomain) || lib.hasPrefix "/" e.entry.cfprefsdDomain;
+        message = ''
+          ${e.option}."${e.name}".cfprefsdDomain is `${e.entry.cfprefsdDomain}`, a path
+          that is not absolute. A system domain holding a `/` is used as a path, as
+          given; start it with `/`, or give a bare id such as `com.example.app`.
+        '';
+      }) (builtins.filter (e: (e.entry.cfprefsdDomain or null) != null) entries)
       ++ (
         # config-graft reconciles a mutable file/tree in place; `environment.etc`
         # symlinks an immutable store path into /etc. Reject a target that is also an
