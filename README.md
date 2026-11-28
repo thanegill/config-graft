@@ -120,6 +120,14 @@ An entry that fails to reconcile fails the activation. Under home-manager the ac
 
 A skipped entry still advances BASE. When the activation warns and carries on, the generation still records the entry's settings as the ones last applied, so a key removed from `settings` in that generation is never pruned: it stays in the app's configuration until you remove it by hand. That happens for a `skip` match (or a failed `pgrep`), a blocked `restart`, and a failed or empty `defaults export`. A failed graft or `defaults import` fails the activation (above), which under home-manager and nix-darwin ends it before BASE moves, so the next activation retries against the old one; on nix-darwin that holds only until a reboot, since `darwin-rebuild` has already pointed the system profile at the failed generation and boot re-links `/run/current-system` to it. It cuts both ways: entries that did succeed in a failed run are next reconciled against the older BASE too. NixOS never ends early: it records a failed snippet and carries on, so there every skip and failure advances BASE. This is deliberate: BASE comes from the previous generation rather than from mutable state.
 
+**Removing an entry forgets it**: what it applied stays where it is. To take it out, remove it by hand, or keep the entry for one more activation with `settings = null` (`source = null` for `managedDirectory`). That entry is reconciled against an empty document, with the previous generation's snapshot as BASE, so every key or file still holding what the entry last applied is pruned and whatever the app or user wrote stays. It goes through the normal reconcile, so `whileRunning`, `followSymlinks` and the cfprefsd round trip apply as usual, and `manageRoot` is ignored. A target or domain that does not exist is left alone rather than created, and a YAML file left with no keys becomes `{}`. The generation records the empty document as the entry's snapshot, so the next one has nothing left to remove, and the entry can then be deleted. On the first generation that declares an entry there is no BASE, so `settings = null` there removes nothing. Likewise, if the entry is skipped or fails in the generation that sets `null` (a running `whileRunning` app, a failed `defaults export`, any failure on NixOS), that generation still records the empty snapshot, and the next one has nothing to remove: restore the previous `settings` and set `null` again. `settings = {}`, the default, is not the same: like removing the entry, it makes the entry inactive and forgets it.
+
+```nix
+# 1. declared:          home.managedJson.".config/app/config.json".settings = { theme = "dark"; };
+# 2. one switch with:   home.managedJson.".config/app/config.json".settings = null;
+# 3. then delete the entry; `theme` is gone from the file and the app's own keys stay.
+```
+
 A home-manager `flake.nix` sketch:
 
 ```nix

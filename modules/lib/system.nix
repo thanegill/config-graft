@@ -42,7 +42,9 @@ let
         writes to, but which should be partially managed declaratively. Each entry
         deep-merges its {option}`settings` into the absolute {option}`target` during
         system activation (via {command}`config-graft`), keeping keys the app wrote
-        that aren't managed here and pruning keys dropped from Nix.
+        that aren't managed here and pruning keys dropped from Nix. Removing an
+        entry forgets it and leaves its keys in place; set its {option}`settings` to
+        `null` for an activation first to remove them.
       '';
       type = configGraftLib.entryType {
         inherit
@@ -88,7 +90,8 @@ let
       tree into the absolute {option}`target` during system activation (via
       {command}`config-graft directory`): files the app created are kept,
       files dropped from {option}`source` are pruned, and per-file mode/owner/xattrs
-      are reconciled.
+      are reconciled. Removing an entry forgets it and leaves its files in place;
+      set its {option}`source` to `null` for an activation first to remove them.
     '';
     type = configGraftLib.directoryEntryType {
       inherit lib pkgs;
@@ -256,7 +259,13 @@ in
     # DESIRED is a symlink to its store tree, which config-graft follows as BASE).
     system.systemBuilderCommands =
       lib.concatMapStrings (e: linkSnapshot e.desired e.snapshotRel) entries
-      + lib.concatMapStrings (e: linkSnapshot e.entry.source e.snapshotRel) directoryEntries;
+      + lib.concatMapStrings (
+        e:
+        linkSnapshot (configGraftLib.directoryDesired {
+          inherit pkgs;
+          inherit (e) entry;
+        }) e.snapshotRel
+      ) directoryEntries;
 
     # Each wrapper places the activation script its own way (see `activationWiring`).
     system.activationScripts = activationWiring activationScript;
