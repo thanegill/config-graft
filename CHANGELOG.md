@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- **Nix modules: `settings = null` removes what an entry last applied** ([#31](https://github.com/thanegill/config-graft/issues/31)), and `source = null` does for `managedDirectory`. The entry stays declared and is reconciled against an empty document, with the previous generation's snapshot as BASE, so only what it applied is pruned; a missing target or domain is not created, and `manageRoot` is ignored. Removing an entry, or leaving `settings` empty, still forgets it and leaves its keys in place.
 - **Nix modules:** a per-entry `followSymlinks` option passes `--follow-symlinks`, so a target linked to a file kept elsewhere is written through the link.
 - **A scoped `--merge-key` whose PATH names no array is reported on stderr**, such as a key copied in the quoted form a warning prints (`x."[b]"`), which used to merge by value with nothing said.
 - **Man pages:** the Nix package installs config-graft(1) and one page per subcommand, generated from the `--help` text by `cargo xtask man`.

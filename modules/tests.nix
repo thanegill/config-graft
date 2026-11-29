@@ -19,6 +19,8 @@
   package,
 }:
 let
+  configGraftLib = import ./lib;
+
   # An entry as the submodule would produce it, so `mkEntryReconcileScript` and
   # `mkDesired` see the same shape they see in a real module.
   entry =
@@ -259,6 +261,7 @@ let
         ;;
       export:nothing) ;;
       export:missing) cp "$STUB_DIR/empty.plist" "$3" ;;
+      read:missing) exit 1 ;;
       export:existing) cp "$STUB_DIR/existing.plist" "$3" ;;
       export:corrupt) echo "not a plist" > "$3" ;;
       export:importfails) cp "$STUB_DIR/existing.plist" "$3" ;;
@@ -968,6 +971,220 @@ let
         echo "spaced entry name ok" > $out
       '';
 
+  # An entry with `settings = null` (or a directory entry with `source = null`),
+  # through the live reconcile script, against files the builder makes. BASE is
+  # `PREV`, the previous generation's snapshot; each case runs under both shells,
+  # then again with BASE set to the empty DESIRED this generation records, as the
+  # next generation would, which must change nothing.
+  formatsByName = builtins.listToAttrs (
+    map (format: lib.nameValuePair format.name format) configGraftLib.formats
+  );
+
+  removal =
+    name: formatName: overrides:
+    let
+      removingEntry = entry (
+        {
+          inherit package;
+          settings = null;
+        }
+        // overrides
+      );
+      format = formatsByName.${formatName};
+      desired = common.mkDesired {
+        inherit lib pkgs format;
+        name = "removal-${name}";
+        entry = removingEntry;
+      };
+    in
+    {
+      inherit desired;
+      script = pkgs.writeShellScript "removal-${name}" ''
+        if [[ $STRICT == 1 ]]; then set -euo pipefail; fi
+        run() { "$@"; }
+        _i() { :; }
+        _iWarn() { :; }
+        _prev=''${PREV-}
+        ${common.mkEntryReconcileScript {
+          inherit
+            lib
+            pkgs
+            format
+            desired
+            ;
+          entry = removingEntry;
+          target = "${name}.${format.fileExtension}";
+          commands.defaults = stubDefaults;
+        }}
+        echo "reached the next entry"
+      '';
+    };
+
+  directoryRemoval = {
+    desired = common.directoryDesired {
+      inherit pkgs;
+      entry.source = null;
+    };
+    script = pkgs.writeShellScript "removal-tree" ''
+      if [[ $STRICT == 1 ]]; then set -euo pipefail; fi
+      run() { "$@"; }
+      _i() { :; }
+      _prev=''${PREV-}
+      ${common.mkDirectoryReconcileScript {
+        inherit lib pkgs;
+        entry = {
+          inherit package;
+          source = null;
+          manageRoot = true;
+          noOwner = true;
+          xattrs = "none";
+          whileRunning = whileRunning { };
+        };
+        target = "tree";
+      }}
+      echo "reached the next entry"
+    '';
+  };
+
+  removals = {
+    json = removal "removed" "json" { };
+    missing = removal "missing" "json" { };
+    empty = removal "empty" "json" { };
+    yaml = removal "removed" "yaml" { };
+    toml = removal "removed" "toml" { };
+    plist = removal "removed" "plist" { };
+    binary = removal "binary" "plist" { binary = true; };
+    linked = removal "linked" "json" { };
+    followed = removal "followed" "json" { followSymlinks = true; };
+    domain = removal "domain" "plist" { cfprefsdDomain = "com.example.app"; };
+    tree = directoryRemoval;
+  };
+
+  removeRuns =
+    pkgs.runCommand "config-graft-module-settings-null"
+      {
+        nativeBuildInputs = [
+          pkgs.libplist
+          pkgs.jq
+        ];
+      }
+      ''
+        export STUB_DIR=$PWD STUB_LOG=$PWD/log
+        plist() { printf '<plist version="1.0"><dict>%s</dict></plist>' "$2" > "$1.xml"; plistutil -f bin -i "$1.xml" -o "$1"; }
+        plist empty.plist ""
+        plist existing.plist '<key>managed</key><integer>1</integer><key>appOwned</key><string>x</string>'
+        fail() { echo "$1 (strict=$STRICT)"; cat out; exit 1; }
+        json() { jq -cS . "$1"; }
+        # Run one case: its script, BASE, and the status it must exit with.
+        apply() {
+          status=0
+          PREV=$2 "$1" > out 2>&1 || status=$?
+          [ "$status" = "$3" ] || fail "$1 exited $status, expected $3"
+        }
+
+        for STRICT in 1 0; do
+          export STRICT
+          rm -rf work && mkdir work && cd work
+          mkdir -p prev dotfiles tree/sub
+          echo '{"managed":1,"edited":5}' > prev/removed.json
+          echo '{"managed":1,"edited":9,"app":2}' > removed.json
+          printf 'managed: 1\n' > prev/removed.yaml
+          printf 'managed: 1\n' > removed.yaml
+          printf 'managed = 1\n' > prev/removed.toml
+          printf 'managed = 1\n# app\napp = 2\n' > removed.toml
+          plist prev/removed.plist '<key>managed</key><integer>1</integer>'
+          plist removed.plist '<key>managed</key><integer>1</integer><key>app</key><integer>2</integer>'
+          printf '<plist version="1.0"><dict><key>managed</key><integer>1</integer><key>app</key><integer>2</integer></dict></plist>' > binary.plist
+          echo '{"managed":1}' > prev/linked.json
+          echo '{"managed":1,"app":6}' > dotfiles/linked.json
+          ln -s dotfiles/linked.json linked.json
+          echo '{"managed":1,"app":5}' > dotfiles/followed.json
+          ln -s dotfiles/followed.json followed.json
+          mkdir -p prev/tree/sub
+          echo v1 > prev/tree/managed.txt
+          echo v2 > prev/tree/sub/nested.txt
+          cp -r prev/tree/. tree/
+          echo app > tree/app.txt
+          chmod 700 tree
+
+          apply ${removals.json.script} "" 0
+          [ "$(json removed.json)" = '{"app":2,"edited":9,"managed":1}' ] \
+            || fail "a first generation with no BASE removed something"
+
+          apply ${removals.json.script} prev/removed.json 0
+          grep -q "reached the next entry" out || fail "the json removal stopped short"
+          [ "$(json removed.json)" = '{"app":2,"edited":9}' ] || fail "json: not reduced to the app's keys: $(cat removed.json)"
+          apply ${removals.missing.script} prev/removed.json 0
+          [ ! -e missing.json ] || fail "a missing target was created"
+          : > empty.json
+          apply ${removals.empty.script} prev/removed.json 0
+          [ ! -s empty.json ] || fail "an empty target was written"
+          apply ${removals.yaml.script} prev/removed.yaml 0
+          [ "$(cat removed.yaml)" = '{}' ] || fail "yaml: an all-managed file did not become {}"
+          apply ${removals.toml.script} prev/removed.toml 0
+          [ "$(cat removed.toml)" = "$(printf '# app\napp = 2')" ] || fail "toml: not pruned"
+          apply ${removals.plist.script} prev/removed.plist 0
+          apply ${removals.binary.script} prev/removed.plist 0
+          for f in removed binary; do
+            [ "$(head -c 7 $f.plist)" = bplist0 ] || fail "$f.plist did not stay binary"
+            plistutil -f xml -i $f.plist -o $f.xml
+            ! grep -q '<key>managed</key>' $f.xml && grep -q '<key>app</key>' $f.xml || fail "$f.plist was not pruned"
+          done
+
+          if [ "$STRICT" = 1 ]; then
+            apply ${removals.linked.script} prev/linked.json 1
+          else
+            apply ${removals.linked.script} prev/linked.json 0
+          fi
+          grep -q -- --follow-symlinks out || fail "a symlinked target was not refused"
+          [ -L linked.json ] && [ "$(json dotfiles/linked.json)" = '{"app":6,"managed":1}' ] \
+            || fail "a symlinked target was written without followSymlinks"
+          apply ${removals.followed.script} prev/linked.json 0
+          [ -L followed.json ] && [ "$(json dotfiles/followed.json)" = '{"app":5}' ] \
+            || fail "followSymlinks did not prune through the link"
+
+          for STUB_EXPORT in existing missing; do
+            export STUB_EXPORT
+            rm -f "$STUB_DIR/imported.plist" "$STUB_LOG"
+            apply ${removals.domain.script} prev/removed.plist 0
+            if [ "$STUB_EXPORT" = existing ]; then
+              plistutil -f xml -i "$STUB_DIR/imported.plist" -o imported.xml || fail "the domain was not imported"
+              ! grep -q '<key>managed</key>' imported.xml && grep -q '<key>appOwned</key>' imported.xml \
+                || fail "the domain was not reduced to its own keys"
+            else
+              grep -q "^read com.example.app" "$STUB_LOG" || fail "a missing domain was not asked about"
+              ! grep -q "^export\|^import" "$STUB_LOG" || fail "a domain that does not exist was exported or created"
+            fi
+          done
+
+          apply ${removals.tree.script} prev/tree 0
+          [ ! -e tree/managed.txt ] && [ ! -e tree/sub ] || fail "the tree's managed files were not pruned"
+          [ "$(cat tree/app.txt)" = app ] || fail "the tree's app file was not kept"
+          [ "$(stat -c %a tree 2>/dev/null || stat -f %Lp tree)" = 700 ] || fail "the tree root took the empty tree's mode"
+          rm -rf tree
+          apply ${removals.tree.script} prev/tree 0
+          [ ! -e tree ] || fail "a missing tree was created"
+          echo 'a file now' > tree
+          apply ${removals.tree.script} prev/tree 0
+          [ "$(cat tree)" = 'a file now' ] || fail "a file where the tree was is not left alone"
+          rm tree && mkdir tree && echo app > tree/app.txt
+
+          snapshot() { find . -path ./prev -prune -o \( -type f -o -type l \) ! -name out ! -name '*.sums' -print | sort | xargs sha256sum > "$1"; }
+          snapshot before.sums
+          apply ${removals.json.script} ${removals.json.desired} 0
+          apply ${removals.yaml.script} ${removals.yaml.desired} 0
+          apply ${removals.toml.script} ${removals.toml.desired} 0
+          apply ${removals.plist.script} ${removals.plist.desired} 0
+          apply ${removals.binary.script} ${removals.binary.desired} 0
+          apply ${removals.followed.script} ${removals.followed.desired} 0
+          apply ${removals.tree.script} ${removals.tree.desired} 0
+          snapshot after.sums
+          diff before.sums after.sums || fail "the next generation changed something"
+          cd ..
+        done
+        echo "settings = null ok" > $out
+      '';
+
   # A generator distinguishable from the default only by what it emits. Under the
   # old `builtins.toJSON` path the entry's `format` was bypassed, so this produced
   # a derivation identical to the default one -- which is exactly the regression
@@ -1028,6 +1245,40 @@ let
   };
 
   cases = [
+    {
+      name = "a null entry stays active and records its empty DESIRED as its snapshot";
+      expected = {
+        json = "{}";
+        tree = "empty-directory";
+        active = true;
+        system = true;
+        systemJson = true;
+      };
+      actual =
+        let
+          home = hmConfig {
+            managedJson."gone.json".settings = null;
+            managedDirectory.tree.source = null;
+          };
+          system = systemConfig {
+            managedDirectory."/srv/tree".source = null;
+            managedJson."/etc/gone.json".settings = null;
+          };
+          emptyJson = common.mkDesired {
+            inherit lib pkgs;
+            format = formatsByName.json;
+            name = "/etc/gone.json";
+            entry = entry { settings = null; };
+          };
+        in
+        {
+          json = home.home.file.".local/state/home-manager/managed-json/gone.json".source.text;
+          tree = home.home.file.".local/state/home-manager/managed-directory/tree".source.name;
+          active = home.home.activation ? managedJson;
+          system = lib.hasInfix (builtins.unsafeDiscardStringContext "${pkgs.emptyDirectory} \"$out\"/config-graft/managed-directory/") system.system.systemBuilderCommands;
+          systemJson = lib.hasInfix (builtins.unsafeDiscardStringContext "${emptyJson} \"$out\"/config-graft/managed-json/") system.system.systemBuilderCommands;
+        };
+    }
     {
       name = "home-manager gives a/b.json and a-b.json their own snapshots";
       expected = [
@@ -1477,4 +1728,5 @@ pkgs.runCommand "config-graft-module-tests" { } ''
   cat ${restartRuns} >> $out
   cat ${failingSystemRun} >> $out
   cat ${spacedNameRun} >> $out
+  cat ${removeRuns} >> $out
 ''

@@ -48,6 +48,12 @@ let
     lib.optional (format.name == "plist" && entry.binary) "--plist-format binary"
     ++ lib.optional entry.followSymlinks "--follow-symlinks";
 
+  # A directory entry's DESIRED: its `source` tree, or an empty one when `source`
+  # is null. It is also the entry's snapshot, so a later generation prunes nothing.
+  directoryDesired =
+    { pkgs, entry }:
+    if entry.source != null then entry.source else pkgs.emptyDirectory;
+
   # `whileRunning`, the same on every entry type.
   whileRunningOption =
     lib:
@@ -373,7 +379,7 @@ let
       '';
 in
 {
-  inherit snapshotName;
+  inherit snapshotName directoryDesired;
 
   # Build-time guard against two entries sharing a snapshot path, which happens
   # when their names are one path once simplified (`a` and `./a`, `a//b` and
@@ -391,8 +397,8 @@ in
       '';
     }) (builtins.groupBy (e: e.snapshot) entries);
 
-  # Whether a byte-format entry does anything: one with neither `settings` nor
-  # `source` is inert.
+  # Whether a byte-format entry does anything: one with `settings = {}` and no
+  # `source` is inert. `settings = null` is active: it removes what was applied.
   isActive = entry: entry.settings != { } || entry.source != null;
 
   # What the system modules hand `defaults` for a `cfprefsdDomain`. As root,
@@ -415,12 +421,13 @@ in
     else
       "/Library/Preferences/${domain}";
 
-  # DESIRED store path for one entry: a pre-built `source` when given, otherwise
-  # generated from `settings` by the entry's `pkgs.formats` generator. A plist entry
-  # with `binary = true` runs that same generator and converts its output to a binary
-  # plist with libplist's `plistutil`, so the entry's `format` override still decides
-  # how `settings` is serialized. `-s` sorts keys for byte-stable output; key order is
-  # irrelevant to reconcile.
+  # DESIRED store path for one entry: a pre-built `source` when given, the format's
+  # empty document when `settings` is null, otherwise generated from `settings` by
+  # the entry's `pkgs.formats` generator. A plist entry with `binary = true` runs
+  # that same generator and converts its output to a binary plist with libplist's
+  # `plistutil`, so the entry's `format` override still decides how `settings` is
+  # serialized. `-s` sorts keys for byte-stable output; key order is irrelevant to
+  # reconcile.
   #
   # The intermediate is XML holding raw bytes that XML 1.0 forbids (the ESC 0x1B
   # separators in `NSUserKeyEquivalents`), which `plistutil` accepts. It exists only
@@ -440,6 +447,8 @@ in
     in
     if entry.source != null then
       entry.source
+    else if entry.settings == null then
+      pkgs.writeText storeName format.emptyDocument
     else if format.name == "plist" && entry.binary then
       pkgs.runCommand storeName { nativeBuildInputs = [ pkgs.libplist ]; } ''
         ${lib.getExe pkgs.libplist} -f bin -s -i ${generated} -o $out
@@ -484,10 +493,27 @@ in
             };
 
             settings = mkOption {
-              type = config.format.type;
+              type = types.nullOr config.format.type;
               default = { };
               example = format.settingsExample;
-              description = "Freeform ${format.name} data reconciled into {option}`target`. Empty disables the entry.";
+              description = ''
+                Freeform ${format.name} data reconciled into {option}`target`.
+
+                `null` removes what this entry last applied: the entry stays
+                declared and is reconciled against an empty document, so every key
+                still holding the value the previous generation applied is pruned,
+                and the keys the app or user wrote stay. A target or domain that
+                does not exist is left alone rather than created. On the first
+                generation that declares the entry there is nothing to remove from,
+                so nothing is. If the entry is skipped or fails in that generation,
+                the next one has nothing left to remove from: restore the previous
+                value and set `null` again.
+
+                Empty (`{}`, the default) with no {option}`source` makes the entry
+                inactive, and so does removing it: the module forgets it, and every
+                key it last applied stays in {option}`target` until removed by hand
+                or by setting `null` first.
+              '';
             };
 
             source = mkOption {
@@ -499,7 +525,8 @@ in
                 as an alternative to {option}`settings`, for a DESIRED built some
                 other way (another generator, a rendered template, a checked-in file,
                 a derivation). Mutually exclusive with {option}`settings`; setting
-                either one makes the entry active.
+                either one makes the entry active. To remove what a `source` entry
+                applied, drop {option}`source` and set {option}`settings` to `null`.
               '';
             };
 
@@ -605,29 +632,63 @@ in
       restartUser ? null,
     }:
     let
+      defaults = commands.defaults or "/usr/bin/defaults";
       isDomain = format.name == "plist" && entry.cfprefsdDomain != null;
       label = if isDomain then entry.cfprefsdDomain else target;
+      removing = entry.source == null && entry.settings == null;
+      verb = if removing then "Removing what was last applied to" else "Reconciling";
 
+      roundTrip = domainRoundTrip {
+        inherit commands;
+        exe = lib.getExe entry.package;
+        onFailure = "false";
+      };
+
+      # `defaults export` writes an empty dictionary for a domain that does not
+      # exist, and importing it would create one, so a null entry asks first.
       domainScript = ''
         _domain=${lib.escapeShellArg entry.cfprefsdDomain}
-        _i "Reconciling managed plist domain %s" "$_domain"
+        _i "${verb} managed plist domain %s" "$_domain"
         _desired=${desired}
-        ${domainRoundTrip {
-          inherit commands;
-          exe = lib.getExe entry.package;
-          onFailure = "false";
-        }}
-      '';
+      ''
+      + (
+        if removing then
+          ''
+            if ! ${defaults} read "$_domain" >/dev/null 2>&1; then
+              _i "Nothing to remove from plist domain %s: it does not exist" "$_domain"
+            else
+            ${roundTrip}
+            fi
+          ''
+        else
+          roundTrip
+      );
 
-      fileScript = ''
-        _target=${lib.escapeShellArg target}
-        _i "Reconciling managed ${format.name} file %s" "$_target"
+      graft = ''
         run ${lib.getExe entry.package} ${format.name} "$_target" ${desired} "$_prev"${
           lib.concatMapStrings (flag: " ${flag}") (fileWriteFlags {
             inherit lib format entry;
           })
         }
       '';
+
+      # A missing or empty TARGET is a first apply, writing the empty document.
+      fileScript = ''
+        _target=${lib.escapeShellArg target}
+        _i "${verb} managed ${format.name} file %s" "$_target"
+      ''
+      + (
+        if removing then
+          ''
+            if [[ ! -s "$_target" ]]; then
+              _i "Nothing to remove from %s: it does not exist or is empty" "$_target"
+            else
+            ${graft}
+            fi
+          ''
+        else
+          graft
+      );
     in
     guardRunning {
       inherit lib pkgs commands;
@@ -679,9 +740,21 @@ in
             };
 
             source = mkOption {
-              type = types.path;
+              type = types.nullOr types.path;
               example = literalExpression "./dotfiles";
-              description = sourceDescription;
+              description = sourceDescription + ''
+
+                `null` removes what this entry last applied: the target is
+                reconciled against an empty tree, so every file still matching what
+                the previous generation applied is pruned and the app's own files
+                stay. {option}`manageRoot` is ignored then, so the target keeps its
+                own attributes, and a target that does not exist is not created. On
+                the first generation that declares the entry there is nothing to
+                remove from, so nothing is, and if the entry is skipped or fails in
+                that generation, the next one has nothing left to remove from either:
+                restore the previous {option}`source` and set `null` again. Removing
+                the entry instead makes the module forget it, and its files stay.
+              '';
             };
 
             manageRoot = mkOption {
@@ -727,7 +800,7 @@ in
   # The per-entry directory reconcile script, shared by every platform (the sibling
   # of `mkEntryReconcileScript` for the `directory` subcommand). The caller sets `_prev`
   # (the BASE snapshot directory) beforehand and passes the resolved `target`; the
-  # DESIRED is the entry's `source` tree.
+  # DESIRED is the entry's `source` tree, or `directoryDesired`'s empty one.
   mkDirectoryReconcileScript =
     {
       lib,
@@ -738,9 +811,18 @@ in
       restartUser ? null,
     }:
     let
+      removing = entry.source == null;
+      # The empty tree is a store directory, so managing the root would stamp its
+      # mode and ownership onto the target.
       flags = lib.concatStringsSep " " (
-        lib.optional entry.manageRoot "--manage-root" ++ directoryPolicyFlags { inherit lib entry; }
+        lib.optional (entry.manageRoot && !removing) "--manage-root"
+        ++ directoryPolicyFlags { inherit lib entry; }
       );
+      graft = ''
+        run ${lib.getExe entry.package} directory ${flags} "$_target" ${
+          directoryDesired { inherit pkgs entry; }
+        } "$_prev"
+      '';
     in
     guardRunning {
       inherit lib pkgs commands;
@@ -754,9 +836,22 @@ in
         user = restartUser;
         body = ''
           _target=${lib.escapeShellArg target}
-          _i "Reconciling managed directory tree %s" "$_target"
-          run ${lib.getExe entry.package} directory ${flags} "$_target" ${entry.source} "$_prev"
-        '';
+          _i "${
+            if removing then "Removing what was last applied to" else "Reconciling"
+          } managed directory tree %s" "$_target"
+        ''
+        + (
+          if removing then
+            ''
+              if [[ ! -d "$_target" ]]; then
+                _i "Nothing to remove from %s: it is not a directory" "$_target"
+              else
+              ${graft}
+              fi
+            ''
+          else
+            graft
+        );
       };
     };
 

@@ -40,7 +40,9 @@ let
         which home-manager should partially manage. Each entry deep-merges its
         {option}`settings` into {option}`target` during activation (via
         {command}`config-graft`), keeping keys the app wrote that aren't managed here
-        and pruning keys dropped from Nix. All activation is handled by this module.
+        and pruning keys dropped from Nix. Removing an entry forgets it and leaves its
+        keys in place; set its {option}`settings` to `null` for a switch first to
+        remove them. All activation is handled by this module.
       '';
       type = configGraftLib.entryType {
         inherit
@@ -82,7 +84,9 @@ let
       {option}`target` during activation (via {command}`config-graft
       directory`): files the app created are kept, files dropped from {option}`source`
       are pruned, and per-file mode/xattrs (and, unless {option}`noOwner`, owner) are
-      reconciled. All activation is handled by this module.
+      reconciled. Removing an entry forgets it and leaves its files in place; set its
+      {option}`source` to `null` for a switch first to remove them. All activation is
+      handled by this module.
     '';
     type = configGraftLib.directoryEntryType {
       inherit lib pkgs;
@@ -131,7 +135,7 @@ let
     in
     {
       inherit snapshotRel;
-      source = entry.source;
+      source = configGraftLib.directoryDesired { inherit pkgs entry; };
       script =
         prevSnapshot snapshotRel
         + configGraftLib.mkDirectoryReconcileScript {
