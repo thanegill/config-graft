@@ -4,7 +4,7 @@ use std::fs;
 use std::process::Command;
 
 mod common;
-use common::{applies_then_settles, run, stderr_of, BIN};
+use common::{applies_then_settles, run, stderr_of, Fixture, BIN};
 
 #[test]
 fn creates_missing_target_with_parents() {
@@ -22,10 +22,8 @@ fn creates_missing_target_with_parents() {
 
 #[test]
 fn reconciles_in_place_three_way() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
-    let base = dir.path().join("base.json");
+    let fx = Fixture::new("json");
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
     fs::write(&target, r#"{"a":1,"b":5,"app":true}"#).unwrap();
     fs::write(&desired, r#"{"c":3}"#).unwrap();
     fs::write(&base, r#"{"a":1,"b":2}"#).unwrap();
@@ -45,10 +43,8 @@ fn reconciles_in_place_three_way() {
 
 #[test]
 fn an_object_desired_declares_empty_survives_the_prune_and_rerun_is_clean() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
-    let base = dir.path().join("base.json");
+    let fx = Fixture::new("json");
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
     fs::write(&target, r#"{"a":{"b":1},"app":true}"#).unwrap();
     fs::write(&desired, r#"{"a":{}}"#).unwrap();
     fs::write(&base, r#"{"a":{"b":1}}"#).unwrap();
@@ -79,10 +75,8 @@ fn an_object_desired_declares_empty_survives_the_prune_and_rerun_is_clean() {
 
 #[test]
 fn a_nested_object_desired_declares_empty_survives_the_prune() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
-    let base = dir.path().join("base.json");
+    let fx = Fixture::new("json");
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
     fs::write(&target, r#"{"a":{"b":{"c":1},"d":{"e":2}},"app":true}"#).unwrap();
     fs::write(&desired, r#"{"a":{"b":{}}}"#).unwrap();
     fs::write(&base, r#"{"a":{"b":{"c":1},"d":{"e":2}}}"#).unwrap();
@@ -106,10 +100,8 @@ fn a_nested_object_desired_declares_empty_survives_the_prune() {
 
 #[test]
 fn an_object_the_app_already_emptied_survives_the_prune() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
-    let base = dir.path().join("base.json");
+    let fx = Fixture::new("json");
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
     fs::write(&target, r#"{"a":{},"p":{"c":{"x":1},"d":{}},"app":true}"#).unwrap();
     fs::write(&desired, "{}").unwrap();
     fs::write(&base, r#"{"a":{"b":1},"p":{"c":{"x":1},"d":{"y":1}}}"#).unwrap();
@@ -133,9 +125,8 @@ fn an_object_the_app_already_emptied_survives_the_prune() {
 
 #[test]
 fn check_reports_pending_change_and_writes_nothing() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, "{}\n").unwrap();
     fs::write(&desired, r#"{"a":1}"#).unwrap();
 
@@ -151,9 +142,8 @@ fn check_reports_pending_change_and_writes_nothing() {
 
 #[test]
 fn apply_is_idempotent() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, "{}").unwrap();
     fs::write(&desired, r#"{"a":1}"#).unwrap();
 
@@ -173,9 +163,8 @@ fn apply_is_idempotent() {
 
 #[test]
 fn stdout_does_not_modify_target() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, r#"{"keep":1}"#).unwrap();
     fs::write(&desired, r#"{"a":1}"#).unwrap();
 
@@ -194,9 +183,8 @@ fn stdout_does_not_modify_target() {
 
 #[test]
 fn invalid_desired_exits_one() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&desired, "not json {").unwrap();
 
     let out = run(&["json", target.to_str().unwrap(), desired.to_str().unwrap()]);
@@ -205,9 +193,8 @@ fn invalid_desired_exits_one() {
 
 #[test]
 fn non_object_desired_exits_one() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&desired, "[1,2,3]").unwrap();
 
     let out = run(&["json", target.to_str().unwrap(), desired.to_str().unwrap()]);
@@ -222,9 +209,8 @@ fn missing_args_is_usage_error() {
 
 #[test]
 fn array_strategy_set_merges_ignoring_order() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, r#"{"tags":["a","b"]}"#).unwrap();
     fs::write(&desired, r#"{"tags":["b","c"]}"#).unwrap();
 
@@ -242,10 +228,8 @@ fn array_strategy_set_merges_ignoring_order() {
 
 #[test]
 fn array_strategy_merge_is_three_way_against_base() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
-    let base = dir.path().join("base.json");
+    let fx = Fixture::new("json");
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
     // BASE managed [a,b]; DESIRED drops b and adds c; TARGET still has [a,b] plus
     // its own unmanaged z. Expect: a kept, b pruned (dropped from DESIRED), z
     // kept (unmanaged), c appended.
@@ -268,9 +252,8 @@ fn array_strategy_merge_is_three_way_against_base() {
 
 #[test]
 fn merge_conflict_warns_on_stderr_without_failing() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     // TARGET and DESIRED reorder the same elements oppositely -> a contradiction
     // the tie-break must resolve. `merge` is the default strategy.
     fs::write(&target, r#"{"l":["x","y"]}"#).unwrap();
@@ -290,9 +273,8 @@ fn merge_conflict_warns_on_stderr_without_failing() {
 
 #[test]
 fn duplicate_array_element_warns_on_stderr_without_failing() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     // The app wrote the same element twice; membership is a set, so one is lost.
     fs::write(&target, r#"{"l":["x","x","y"]}"#).unwrap();
     fs::write(&desired, r#"{"l":["y"]}"#).unwrap();
@@ -311,9 +293,8 @@ fn duplicate_array_element_warns_on_stderr_without_failing() {
 
 #[test]
 fn clean_merge_does_not_warn() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, r#"{"l":["a","b"]}"#).unwrap();
     fs::write(&desired, r#"{"l":["a","b","c"]}"#).unwrap();
 
@@ -324,10 +305,8 @@ fn clean_merge_does_not_warn() {
 
 #[test]
 fn merge_key_matches_objects_by_field() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
-    let base = dir.path().join("base.json");
+    let fx = Fixture::new("json");
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
     // DESIRED bumps web.replicas; the app added web.status and a whole `cache`
     // entry; BASE had web+db. Keyed by `name`: web's fields merge (no duplicate),
     // cache is preserved.
@@ -369,9 +348,8 @@ fn merge_key_matches_objects_by_field() {
 
 #[test]
 fn merge_key_nested_conflict_warns_with_element_selector() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     // The `web` record (keyed by name) has a `tags` array reordered oppositely on
     // each side -> a conflict inside the record; the warning locates down to it.
     fs::write(&target, r#"{"servers":[{"name":"web","tags":["x","y"]}]}"#).unwrap();
@@ -395,10 +373,8 @@ fn merge_key_nested_conflict_warns_with_element_selector() {
 
 #[test]
 fn merge_key_scoped_to_object_key() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
-    let base = dir.path().join("base.json");
+    let fx = Fixture::new("json");
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
     // `servers=name` scopes keying to the `servers` array.
     fs::write(&target, r#"{"servers":[{"name":"web","up":true}]}"#).unwrap();
     fs::write(&desired, r#"{"servers":[{"name":"web","port":80}]}"#).unwrap();
@@ -422,9 +398,8 @@ fn merge_key_scoped_to_object_key() {
 
 #[test]
 fn merge_key_scoped_to_a_dotted_path() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     // `items` appears at the root and under `a`. `a.items=id` keys only the nested
     // one (its record merges in place); the root `items` stays value-matched, so
     // the changed record becomes delete+insert (two entries).
@@ -459,9 +434,8 @@ fn merge_key_scoped_to_a_dotted_path() {
 
 #[test]
 fn array_strategy_concat_appends() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, r#"{"a":[1,2]}"#).unwrap();
     fs::write(&desired, r#"{"a":[2,3]}"#).unwrap();
 
@@ -479,9 +453,8 @@ fn array_strategy_concat_appends() {
 
 #[test]
 fn array_strategy_default_is_merge() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, r#"{"a":[1,2,3]}"#).unwrap();
     fs::write(&desired, r#"{"a":[9]}"#).unwrap();
 
@@ -495,9 +468,8 @@ fn array_strategy_default_is_merge() {
 
 #[test]
 fn invalid_array_strategy_is_usage_error() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&desired, "{}").unwrap();
 
     let out = run(&[
@@ -512,10 +484,8 @@ fn invalid_array_strategy_is_usage_error() {
 
 #[test]
 fn no_prune_keeps_dropped_keys() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
-    let base = dir.path().join("base.json");
+    let fx = Fixture::new("json");
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
     fs::write(&target, r#"{"a":1,"b":2}"#).unwrap();
     fs::write(&desired, r#"{"a":1}"#).unwrap();
     fs::write(&base, r#"{"a":1,"b":2}"#).unwrap();
@@ -597,10 +567,8 @@ fn empty_desired_creates_a_missing_target() {
 
 #[test]
 fn base_flag_form_enables_pruning() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
-    let base = dir.path().join("base.json");
+    let fx = Fixture::new("json");
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
     fs::write(&target, r#"{"a":1,"b":2}"#).unwrap();
     fs::write(&desired, r#"{"a":1}"#).unwrap();
     fs::write(&base, r#"{"a":1,"b":2}"#).unwrap();
@@ -621,9 +589,8 @@ fn base_flag_form_enables_pruning() {
 fn empty_base_positional_is_treated_as_no_base() {
     // An empty BASE argument must be accepted (not rejected by the parser) and
     // behave like omitting it: no pruning, so "b" survives.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, r#"{"a":1,"b":2}"#).unwrap();
     fs::write(&desired, r#"{"a":1}"#).unwrap();
 
@@ -640,9 +607,8 @@ fn empty_base_positional_is_treated_as_no_base() {
 
 #[test]
 fn empty_base_flag_is_treated_as_no_base() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, r#"{"a":1,"b":2}"#).unwrap();
     fs::write(&desired, r#"{"a":1}"#).unwrap();
 
@@ -660,11 +626,9 @@ fn empty_base_flag_is_treated_as_no_base() {
 
 #[test]
 fn base_given_both_ways_is_a_usage_error() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
-    let base = dir.path().join("base.json");
-    let other = dir.path().join("other.json");
+    let fx = Fixture::new("json");
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
+    let other = fx.dir().join("other.json");
     fs::write(&target, r#"{"a":1,"b":2}"#).unwrap();
     fs::write(&desired, r#"{"a":1}"#).unwrap();
     fs::write(&base, r#"{"a":1,"b":2}"#).unwrap();
@@ -700,10 +664,9 @@ fn base_given_both_ways_is_a_usage_error() {
 fn a_non_utf8_base_path_is_accepted_like_target() {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
-    let base = dir.path().join(OsStr::from_bytes(b"base-\xff.json"));
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
+    let base = fx.dir().join(OsStr::from_bytes(b"base-\xff.json"));
     fs::write(&desired, r#"{"a":1}"#).unwrap();
     // APFS refuses a name that is not UTF-8, so on macOS the BASE stays absent and
     // only its acceptance is checked; on Linux it must also be read.
@@ -747,9 +710,8 @@ fn a_non_utf8_base_path_is_accepted_like_target() {
 
 #[test]
 fn keeps_target_key_order_and_appends_new_keys() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, r#"{"c":1,"b":{"z":1,"y":2}}"#).unwrap();
     fs::write(&desired, r#"{"b":{"x":3,"w":4},"q":5,"a":2}"#).unwrap();
 
@@ -768,9 +730,8 @@ fn keeps_target_key_order_and_appends_new_keys() {
 
 #[test]
 fn indent_tab_is_honored() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, "{}").unwrap();
     fs::write(&desired, r#"{"a":1}"#).unwrap();
 
@@ -788,10 +749,8 @@ fn indent_tab_is_honored() {
 
 #[test]
 fn diff_reports_added_removed_changed() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
-    let base = dir.path().join("base.json");
+    let fx = Fixture::new("json");
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
     fs::write(&target, r#"{"a":1,"b":1}"#).unwrap();
     fs::write(&desired, r#"{"b":2,"c":3}"#).unwrap();
     fs::write(&base, r#"{"a":1}"#).unwrap();
@@ -815,9 +774,8 @@ fn diff_labels_empty_string_key_unambiguously() {
     // `{"": 1}` is a legitimate JSON object with an empty-named key. Its diff label
     // must be a quoted empty string (`""`), never a bare separator (`.`), which would
     // be indistinguishable from a directory tree's own-attributes line.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, "{}").unwrap();
     fs::write(&desired, r#"{"":1}"#).unwrap();
 
@@ -841,9 +799,8 @@ fn diff_orders_by_path_components_not_rendered_string() {
     // path *segments* so it's deterministic and independent of the rendered form.
     // Sorting the rendered strings would put `a.b` first; segment order
     // `["a","z"] < ["a.b"]` puts the nested leaf first.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, "{}").unwrap();
     fs::write(&desired, r#"{"a":{"z":1},"a.b":2}"#).unwrap();
 
@@ -863,9 +820,8 @@ fn diff_orders_by_path_components_not_rendered_string() {
 #[test]
 fn preserves_existing_file_mode() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, r#"{"a":1}"#).unwrap();
     fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
     fs::write(&desired, r#"{"b":2}"#).unwrap();
@@ -882,9 +838,8 @@ fn preserves_existing_file_mode() {
 #[test]
 fn a_privileged_rewrite_keeps_the_owner() {
     use std::os::unix::fs::{chown, MetadataExt, PermissionsExt};
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, r#"{"a":1}"#).unwrap();
     fs::write(&desired, r#"{"b":2}"#).unwrap();
     if fs::metadata(&target).unwrap().uid() != 0 {
@@ -914,9 +869,8 @@ fn a_privileged_rewrite_keeps_the_owner() {
 #[test]
 fn a_rewrite_keeps_what_an_in_place_write_would_and_says_what_it_drops() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     let mode_of = || fs::metadata(&target).unwrap().permissions().mode() & 0o7777;
     fs::write(&target, "{\n  \"b\": 2\n}\n").unwrap();
     fs::write(&desired, r#"{"b":2}"#).unwrap();
@@ -999,9 +953,8 @@ fn writes_to_bare_filename_in_cwd() {
 
 #[test]
 fn diff_is_empty_when_nothing_changes() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     // TARGET already equals the canonical output of DESIRED.
     fs::write(&target, "{\n  \"a\": 1\n}\n").unwrap();
     fs::write(&desired, r#"{"a":1}"#).unwrap();
@@ -1019,9 +972,8 @@ fn diff_is_empty_when_nothing_changes() {
 
 #[test]
 fn diff_omits_unchanged_keys() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, r#"{"keep":1,"a":1}"#).unwrap();
     fs::write(&desired, r#"{"a":2}"#).unwrap();
 
@@ -1039,9 +991,8 @@ fn diff_omits_unchanged_keys() {
 
 #[test]
 fn invalid_indent_is_usage_error() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&desired, "{}").unwrap();
 
     let out = run(&[
@@ -1126,9 +1077,8 @@ fn parse_failure_error_names_json() {
 fn plist_format_flag_is_a_usage_error_for_json() {
     // A plist-only flag isn't defined on the `json` subcommand, so clap rejects it
     // structurally at parse time (exit 2), rather than a runtime error message.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&desired, "{}").unwrap();
 
     let out = run(&[
@@ -1150,9 +1100,8 @@ fn plist_format_flag_is_a_usage_error_for_json() {
 
 #[test]
 fn high_precision_numbers_survive_a_reconcile() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     // Values the app owns, none of which fit an f64: a long decimal and an
     // integer past u64. config-graft only passes them through.
     fs::write(
@@ -1187,9 +1136,8 @@ fn high_precision_numbers_survive_a_reconcile() {
 
 #[test]
 fn an_out_of_range_exponent_does_not_destroy_the_target() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     // `1e400` overflows f64. It must not make the whole file unreadable -- that
     // would treat TARGET as empty and replace every app-owned key with DESIRED.
     fs::write(&target, r#"{"huge":1e400,"keep":"mine","a":1}"#).unwrap();
@@ -1219,10 +1167,8 @@ fn an_out_of_range_exponent_does_not_destroy_the_target() {
 
 #[test]
 fn a_number_spelled_differently_still_prunes() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
-    let base = dir.path().join("base.json");
+    let fx = Fixture::new("json");
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
     // We managed `x` as 0.1; the app rewrote the file and spelled it 0.10 -- the
     // same number, not a user edit. Dropping it from DESIRED must still prune it.
     fs::write(&target, r#"{"x":0.10,"app":true}"#).unwrap();
@@ -1247,9 +1193,8 @@ fn an_unparseable_target_is_refused_not_replaced() {
     // Reconciling a file that failed to parse as `{}` writes DESIRED over every key
     // the app owns. An absent TARGET is empty; a present one that cannot be read is
     // not.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, r#"{"token":"app-owned","hal"#).unwrap();
     fs::write(&desired, r#"{"a":1}"#).unwrap();
 
@@ -1264,9 +1209,8 @@ fn an_unparseable_target_is_refused_not_replaced() {
 fn a_target_that_parses_to_a_non_object_is_refused() {
     // Same hazard by another route: it parses, but not into something the engine
     // can merge into, so the old `filter(is_map)` sent it down the empty path.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, "[1,2,3]").unwrap();
     fs::write(&desired, r#"{"a":1}"#).unwrap();
 
@@ -1328,9 +1272,8 @@ fn the_serde_json_number_token_key_is_ordinary_data() {
 #[test]
 fn the_number_token_as_a_value_is_an_ordinary_string() {
     // Only a *key* triggers the routing; as a value it is ordinary data.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, r#"{"note":"$serde_json::private::Number","a":1}"#).unwrap();
     fs::write(&desired, r#"{"a":2}"#).unwrap();
 
@@ -1377,9 +1320,8 @@ fn an_absent_or_empty_target_is_still_a_first_apply() {
 fn a_number_spelled_differently_in_desired_does_not_rewrite_the_target() {
     // `2.5` and `2.50` are one number, so there is nothing for --diff to show --
     // and --check must agree rather than rewriting the file behind an empty diff.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, "{\n  \"f\": 2.5\n}\n").unwrap();
     fs::write(&desired, r#"{"f":2.50}"#).unwrap();
 
@@ -1398,9 +1340,8 @@ fn a_number_reaches_the_writer_spelled_as_the_file_spelled_it() {
     // serde_json rewrote an exponent while scanning (`1e1` -> `1e+1`), so the
     // engine never saw the source spelling and the run could only report it.
     // `json-syntax` keeps the literal, so there is nothing to report.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(
         &target,
         "{\n  \"x\": 1e1,\n  \"y\": 1E2,\n  \"z\": 2.50,\n  \"a\": 1\n}\n",
@@ -1437,9 +1378,8 @@ fn a_number_reaches_the_writer_spelled_as_the_file_spelled_it() {
 #[test]
 fn an_unparseable_desired_is_reported_as_desired() {
     // The unreadable-TARGET wording says nothing about a DESIRED that fails to parse.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, r#"{"a":1}"#).unwrap();
     fs::write(&desired, r#"{"a":"#).unwrap();
 
@@ -1455,9 +1395,8 @@ fn an_unparseable_desired_is_reported_as_desired() {
 fn a_duplicate_warning_needs_something_to_have_been_dropped() {
     // `set` starts from TARGET and keeps its duplicates, so a repeat can survive
     // intact. Warning then announces a loss and its own tail reports none.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, r#"{"l":["b","b"]}"#).unwrap();
     fs::write(&desired, r#"{"l":["b","b"]}"#).unwrap();
 
@@ -1481,9 +1420,8 @@ fn a_deeply_nested_target_is_refused_not_aborted() {
     // json-syntax parses iteratively but drops a `Value` recursively, so a depth
     // limit enforced after the tree is built still lets that drop run off the
     // stack and abort the process. Exit 1 with a diagnostic, never a signal.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     let deep = format!("{}1{}", r#"{"a":"#.repeat(50_000), "}".repeat(50_000));
     fs::write(&target, &deep).unwrap();
     fs::write(&desired, r#"{"a":1}"#).unwrap();
@@ -1509,10 +1447,8 @@ fn a_document_at_the_depth_cap_reconciles_end_to_end() {
     // deepest path a run has: three nested-array inputs through the array merge,
     // diffed and written. Arrays nest one level under a key, so 511 of them
     // is the cap; the codec's own unit tests pin the exact boundary.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
-    let base = dir.path().join("base.json");
+    let fx = Fixture::new("json");
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
     let nest = |leaf: &str| format!(r#"{{"a":{}{leaf}{}}}"#, "[".repeat(511), "]".repeat(511));
     fs::write(&target, nest("1")).unwrap();
     fs::write(&desired, nest("2")).unwrap();
@@ -1534,9 +1470,8 @@ fn a_document_at_the_depth_cap_reconciles_end_to_end() {
 
 #[test]
 fn a_deeply_nested_desired_is_refused_not_aborted() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, r#"{"a":1}"#).unwrap();
     fs::write(
         &desired,
@@ -1565,9 +1500,8 @@ fn empty_containers_stay_inline_and_others_expand() {
     // json-syntax inlines short containers by default; config-graft asks it not
     // to, so output shape depends only on `--indent`. An empty one must still be
     // written `{}`/`[]`, or every managed file holding one would be reformatted.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, r#"{"keep":{}}"#).unwrap();
     fs::write(&desired, r#"{"a":[],"b":{"c":[1]}}"#).unwrap();
 
@@ -1583,9 +1517,8 @@ fn empty_containers_stay_inline_and_others_expand() {
 fn warnings_are_printed_in_check_and_stdout_runs_too() {
     // SPEC section 5, Diagnostics: those runs report what a write would do, so
     // they say what it would warn about as well.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, r#"{"l":["a"]}"#).unwrap();
     fs::write(&desired, r#"{"l":["b","b"]}"#).unwrap();
     let warning = "config-graft: warning: array `l` in DESIRED holds \"b\" 2 times";
@@ -1608,9 +1541,8 @@ fn warnings_are_printed_in_check_and_stdout_runs_too() {
 
 /// Run a reconcile of `desired` over `target` with `flags` and return its stderr.
 fn warnings_of(target: &str, desired: &str, flags: &[&str]) -> String {
-    let dir = tempfile::tempdir().unwrap();
-    let target_path = dir.path().join("config.json");
-    let desired_path = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let (target_path, desired_path) = (fx.target(), fx.desired());
     fs::write(&target_path, target).unwrap();
     fs::write(&desired_path, desired).unwrap();
     let paths = [
@@ -1658,9 +1590,8 @@ fn a_merge_key_scope_names_a_bracketed_key_as_written() {
 fn indent_is_capped_at_the_widest_the_writer_takes() {
     // The JSON writer takes a `u8` width; a wider one is refused rather than
     // written in some other shape.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&desired, r#"{"a":1}"#).unwrap();
     let with_indent = |width: &str| {
         run(&[
@@ -1719,10 +1650,8 @@ fn zero_and_negative_zero_are_two_array_members() {
 
 #[test]
 fn a_managed_negative_zero_the_app_unsigned_is_not_pruned() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
-    let base = dir.path().join("base.json");
+    let fx = Fixture::new("json");
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
     fs::write(&target, r#"{"z":0.0}"#).unwrap();
     fs::write(&desired, "{}").unwrap();
     fs::write(&base, r#"{"z":-0.0}"#).unwrap();
@@ -1739,9 +1668,8 @@ fn a_managed_negative_zero_the_app_unsigned_is_not_pruned() {
 
 #[test]
 fn an_unmanaged_negative_zero_keeps_its_sign() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, r#"{"i":-0,"f":-0.0,"e":-0e5}"#).unwrap();
     fs::write(&desired, r#"{"x":1}"#).unwrap();
 
