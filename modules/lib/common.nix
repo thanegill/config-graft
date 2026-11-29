@@ -5,11 +5,27 @@
 # uniform, serialized by its `pkgs.formats.<name>` generator (`format.name` is the
 # format name, e.g. "json"; the entry's `format` option is that generator).
 let
-  # An entry's attribute name may be a path (e.g. ".config/app/config.json"). Turn it
-  # into a flat, filesystem-safe id for snapshot and DESIRED filenames: no "/" (so no
-  # nested dirs or a leading "//"), and no doubled extension since the name already
-  # ends in one.
-  safeName = builtins.replaceStrings [ "/" ] [ "-" ];
+  # An entry's attribute name may be a path (e.g. ".config/app/config.json"). Its
+  # snapshot is named by systemd's path escaping: `/` becomes `-`, and a literal
+  # `-`, a leading `.` and other punctuation become `\xNN`, which is reversible, so
+  # two names that are different paths never share a snapshot. The path is
+  # simplified first, so `a//b`, `./a`, `a/` and `/a` name the same snapshot as
+  # `a/b`, `a`, `a` and `a` (`mkSnapshotAssertions` refuses two such entries); a
+  # `..` it cannot resolve is refused here, naming the entry, rather than in the
+  # escape's own message.
+  snapshotName =
+    {
+      lib,
+      option,
+      name,
+    }:
+    let
+      escaped = builtins.tryEval ((import ./escape-systemd-path.nix lib).escapeSystemdPath name);
+    in
+    if escaped.success then
+      escaped.value
+    else
+      throw "${option}.\"${name}\": an entry's name must be a path without a `..` it cannot resolve, and not `.`, since it names the entry's snapshot.";
 
   # The attribute *policy* flags of a directory entry, separate from `--manage-root`:
   # the policy says which attributes are reconciled at all, `--manage-root` says
@@ -357,7 +373,23 @@ let
       '';
 in
 {
-  inherit safeName;
+  inherit snapshotName;
+
+  # Build-time guard against two entries sharing a snapshot path, which happens
+  # when their names are one path once simplified (`a` and `./a`, `a//b` and
+  # `a/b`). home-manager would keep one link and reconcile the other entry against
+  # its BASE, and the system toplevel fails to build on the second link. `entries`
+  # is a list of `{ option, name, snapshot }`, `option` the full option path.
+  mkSnapshotAssertions =
+    { lib, entries }:
+    lib.mapAttrsToList (snapshot: sharing: {
+      assertion = builtins.length sharing < 2;
+      message = ''
+        ${lib.concatMapStringsSep " and " (e: "${e.option}.\"${e.name}\"") sharing} share
+        the snapshot path `${snapshot}`: they name the same path once `.`, `//` and a
+        leading or trailing `/` are simplified. Rename one of them.
+      '';
+    }) (builtins.groupBy (e: e.snapshot) entries);
 
   # Whether a byte-format entry does anything: one with neither `settings` nor
   # `source` is inert.
@@ -403,12 +435,13 @@ in
       entry,
     }:
     let
-      generated = entry.format.generate "managed-${format.name}-${safeName name}" entry.settings;
+      storeName = lib.strings.sanitizeDerivationName "managed-${format.name}-${name}";
+      generated = entry.format.generate storeName entry.settings;
     in
     if entry.source != null then
       entry.source
     else if format.name == "plist" && entry.binary then
-      pkgs.runCommand "managed-plist-${safeName name}" { nativeBuildInputs = [ pkgs.libplist ]; } ''
+      pkgs.runCommand storeName { nativeBuildInputs = [ pkgs.libplist ]; } ''
         ${lib.getExe pkgs.libplist} -f bin -s -i ${generated} -o $out
       ''
     else

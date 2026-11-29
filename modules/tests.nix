@@ -366,7 +366,8 @@ let
   # The home-manager module's activation entries, evaluated without a home-manager
   # input: `lib.hm.dag.entryAfter` and the few options the module writes are
   # stubbed, which is enough to read each entry's ordering.
-  hmActivation =
+  hmConfig =
+    home:
     let
       hmLib = lib.extend (
         _: _: {
@@ -374,32 +375,41 @@ let
         }
       );
       stub = type: lib.mkOption { inherit type; };
-      evaluated = hmLib.evalModules {
-        modules = [
-          (import ./home-manager.nix {
-            self.packages.${pkgs.stdenv.hostPlatform.system}.default = package;
-          })
-          {
-            options.home = {
-              file = stub (lib.types.attrsOf lib.types.raw);
-              activation = stub (lib.types.attrsOf lib.types.raw);
-              homeDirectory = stub lib.types.str;
-            };
-            options.assertions = stub (lib.types.listOf lib.types.raw);
-            config = {
-              _module.args.pkgs = pkgs;
-              home.homeDirectory = "/home/probe";
-              home.managedJson.probe = {
-                settings.a = 1;
-                followSymlinks = true;
-              };
-              home.managedDirectory.tree.source = "/source";
-            };
-          }
-        ];
-      };
     in
-    evaluated.config.home.activation;
+    (hmLib.evalModules {
+      modules = [
+        (import ./home-manager.nix {
+          self.packages.${pkgs.stdenv.hostPlatform.system}.default = package;
+        })
+        {
+          options.home = {
+            file = stub (lib.types.attrsOf lib.types.raw);
+            activation = stub (lib.types.attrsOf lib.types.raw);
+            homeDirectory = stub lib.types.str;
+          };
+          options.assertions = stub (lib.types.listOf lib.types.raw);
+          config = {
+            _module.args.pkgs = pkgs;
+            home = {
+              homeDirectory = "/home/probe";
+            }
+            // home;
+          };
+        }
+      ];
+    }).config;
+
+  hmActivation =
+    (hmConfig {
+      managedJson.probe = {
+        settings.a = 1;
+        followSymlinks = true;
+      };
+      managedDirectory.tree.source = "/source";
+    }).home.activation;
+
+  # The messages of the assertions that fail for a configuration.
+  failedAssertions = config: map (a: a.message) (builtins.filter (a: !a.assertion) config.assertions);
 
   # An entry moved from `home.file` to `managedJson`: until home-manager's
   # `linkGeneration` removes it, the target is still the old generation's link into
@@ -806,7 +816,7 @@ let
   # the wiring around the shared reconcile bodies: the shims, the BASE probe and the
   # failure handling. The few platform options the module sets are declared here as
   # plain sinks.
-  systemActivation =
+  systemConfig =
     managed:
     (lib.evalModules {
       modules = [
@@ -840,7 +850,9 @@ let
         }
         { environment = managed; }
       ];
-    }).config.system.activationScripts.config-graft;
+    }).config;
+
+  systemActivation = managed: (systemConfig managed).system.activationScripts.config-graft;
 
   # A failing entry fails the system activation without stopping the entries after
   # it: NixOS reports the snippet and fails the switch, nix-darwin aborts at the
@@ -911,6 +923,51 @@ let
         echo "system failure handling ok" > $out
       '';
 
+  # An entry whose name holds characters a store path cannot (a space here): its
+  # DESIRED must still build, even from a `format` whose generator calls
+  # `builtins.toFile`, which refuses such a name where stdenv would sanitize it,
+  # and both platforms must quote its snapshot path as the activation reads it.
+  spacedSystem = systemConfig {
+    managedJson."/Library/Application Support/x.json".settings.a = 1;
+    managedJson."/etc/a/b.json".settings.a = 1;
+    managedJson."/etc/a-b.json".settings.a = 2;
+  };
+
+  spacedHome = hmConfig {
+    managedJson."Library/Application Support/x.json" = {
+      settings.a = 1;
+      format = {
+        inherit (pkgs.formats.json { }) type;
+        generate = name: value: builtins.toFile name (builtins.toJSON value);
+      };
+    };
+  };
+
+  spacedNameRun =
+    pkgs.runCommand "config-graft-module-spaced-name" { nativeBuildInputs = [ pkgs.jq ]; }
+      ''
+        (
+          out=$PWD/toplevel
+          mkdir -p "$out"
+          ${spacedSystem.system.systemBuilderCommands}
+        )
+        link='toplevel/config-graft/managed-json/Library-Application\x20Support-x.json'
+        [ "$(jq -c . "$link")" = '{"a":1}' ] || { echo "the system snapshot was not linked at $link"; ls -R toplevel; exit 1; }
+        [ "$(jq -c . toplevel/config-graft/managed-json/etc-a-b.json)" = '{"a":1}' ] \
+          && [ "$(jq -c . 'toplevel/config-graft/managed-json/etc-a\x2db.json')" = '{"a":2}' ] \
+          || { echo "a/b.json and a-b.json do not have their own snapshots"; ls -R toplevel; exit 1; }
+        grep -qF "_prev='/run/current-system/config-graft/managed-json/Library-Application\x20Support-x.json'" \
+          ${spacedSystem.system.activationScripts.config-graft} \
+          || { echo "the activation reads BASE from another path"; exit 1; }
+        [ "$(jq -c . ${
+          spacedHome.home.file.".local/state/home-manager/managed-json/Library-Application\\x20Support-x.json".source
+        })" = '{"a":1}' ] || { echo "the home-manager DESIRED is wrong"; exit 1; }
+        grep -qF "\"\$oldGenPath/home-files\"/'.local/state/home-manager/managed-json/Library-Application\x20Support-x.json'" \
+          ${pkgs.writeText "spaced-home-activation" spacedHome.home.activation.managedJson.data} \
+          || { echo "home-manager reads BASE from another path"; exit 1; }
+        echo "spaced entry name ok" > $out
+      '';
+
   # A generator distinguishable from the default only by what it emits. Under the
   # old `builtins.toJSON` path the entry's `format` was bypassed, so this produced
   # a derivation identical to the default one -- which is exactly the regression
@@ -971,6 +1028,96 @@ let
   };
 
   cases = [
+    {
+      name = "home-manager gives a/b.json and a-b.json their own snapshots";
+      expected = [
+        ".local/state/home-manager/managed-json/a-b.json"
+        ".local/state/home-manager/managed-json/a\\x2db.json"
+      ];
+      actual = builtins.filter (lib.hasPrefix ".local/state/home-manager/managed-json/") (
+        builtins.attrNames
+          (hmConfig {
+            managedJson."a/b.json".settings.a = 1;
+            managedJson."a-b.json".settings.a = 1;
+          }).home.file
+      );
+    }
+    {
+      name = "two entries that are one path once simplified are refused, on both platforms";
+      expected = [
+        1
+        1
+      ];
+      actual = [
+        (builtins.length (
+          builtins.filter (lib.hasInfix "share\nthe snapshot path") (
+            failedAssertions (hmConfig {
+              managedJson."a.json".settings.a = 1;
+              managedJson."./a.json".settings.a = 2;
+              managedJson."a-b.json".settings.a = 1;
+            })
+          )
+        ))
+        (builtins.length (
+          builtins.filter (lib.hasInfix "share\nthe snapshot path") (
+            failedAssertions (systemConfig {
+              managedDirectory."/srv/tree".source = "/source";
+              managedDirectory."/srv//tree".source = "/source";
+            })
+          )
+        ))
+      ];
+    }
+    {
+      # `tryEval` cannot read the message, only that evaluation stops.
+      name = "an entry name with a `..` that cannot be resolved is refused";
+      expected = false;
+      actual =
+        (builtins.tryEval (
+          builtins.attrNames (hmConfig { managedJson."a/../b.json".settings.a = 1; }).home.file
+        )).success;
+    }
+    {
+      name = "a relative system target is rejected, and a domain entry's ignored one is not";
+      expected = 2;
+      actual = builtins.length (
+        builtins.filter (lib.hasInfix ".target is `") (
+          failedAssertions (systemConfig {
+            managedJson."etc/app.json".settings.a = 1;
+            managedDirectory."srv/tree".source = "/source";
+            managedJson."/etc/ok.json".settings.a = 1;
+            managedPlist."com.example.app" = {
+              cfprefsdDomain = "com.example.app";
+              settings.a = 1;
+            };
+          })
+        )
+      );
+    }
+    {
+      name = "a relative system cfprefsdDomain path is rejected, and a bare id or absolute path is not";
+      expected = 1;
+      actual = builtins.length (
+        builtins.filter (lib.hasInfix ".cfprefsdDomain is `") (
+          failedAssertions (systemConfig {
+            managedPlist = {
+              "/Library/Preferences/relative.plist" = {
+                cfprefsdDomain = "Custom/com.example.relative";
+                settings.a = 1;
+              };
+              "/Library/Preferences/bare.plist" = {
+                cfprefsdDomain = "com.example.bare";
+                settings.a = 1;
+              };
+              "/Library/Preferences/absolute.plist" = {
+                cfprefsdDomain = "/Library/Preferences/Custom/com.example.absolute";
+                settings.a = 1;
+              };
+            };
+          })
+        )
+      );
+    }
     {
       name = "cfprefsdDomain on a non-Darwin host is rejected";
       expected = 1;
@@ -1329,4 +1476,5 @@ pkgs.runCommand "config-graft-module-tests" { } ''
   cat ${homeFileMigrationRun} >> $out
   cat ${restartRuns} >> $out
   cat ${failingSystemRun} >> $out
+  cat ${spacedNameRun} >> $out
 ''

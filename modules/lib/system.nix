@@ -68,10 +68,10 @@ let
           reconciled as the system-wide (any-user) domain: `com.example.app` as
           {file}`/Library/Preferences/com.example.app`, and `NSGlobalDomain` as
           {file}`/Library/Preferences/.GlobalPreferences`. Anything holding a `/`
-          is used as a path, as given. A user's own value for a key still
-          overrides it for that user. Name an app that writes the domain in
-          {option}`whileRunning.restart` to quit and relaunch it around the
-          reconcile (as {option}`system.primaryUser`), or its process in
+          must be an absolute path, and is used as given. A user's own value for
+          a key still overrides it for that user. Name an app that writes the
+          domain in {option}`whileRunning.restart` to quit and relaunch it around
+          the reconcile (as {option}`system.primaryUser`), or its process in
           {option}`whileRunning.skip` to leave the domain alone while it runs.
           {option}`target` is ignored in this mode.
         '';
@@ -110,8 +110,14 @@ let
   # Directory entries (all active — `source` is required), each with its snapshot
   # path and reconcile script. `entry.target` is absolute.
   directoryEntries = lib.mapAttrsToList (name: entry: {
-    inherit entry;
-    snapshotRel = "config-graft/managed-directory/${configGraftLib.safeName name}";
+    inherit entry name;
+    option = "environment.managedDirectory";
+    snapshotRel = "config-graft/managed-directory/${
+      configGraftLib.snapshotName {
+        inherit lib name;
+        option = "environment.managedDirectory";
+      }
+    }";
     script = configGraftLib.mkDirectoryReconcileScript {
       inherit
         lib
@@ -133,8 +139,14 @@ let
   entries = lib.concatMap (
     { format, active }:
     lib.mapAttrsToList (name: entry: {
-      inherit format entry;
-      snapshotRel = "config-graft/managed-${format.name}/${configGraftLib.safeName name}";
+      inherit format entry name;
+      option = "environment.${format.optionName}";
+      snapshotRel = "config-graft/managed-${format.name}/${
+        configGraftLib.snapshotName {
+          inherit lib name;
+          option = "environment.${format.optionName}";
+        }
+      }";
       desired = configGraftLib.mkDesired {
         inherit
           lib
@@ -147,6 +159,12 @@ let
     }) active
   ) activeByFormat;
 
+  # Links one DESIRED into the toplevel at its snapshot path.
+  linkSnapshot = desired: snapshotRel: ''
+    mkdir -p "$(dirname "$out"/${lib.escapeShellArg snapshotRel})"
+    ln -s ${desired} "$out"/${lib.escapeShellArg snapshotRel}
+  '';
+
   # The previous generation's toplevel during activation: the `/run/current-system`
   # link is swapped to the new one only as activation's last step.
   prevGenRoot = "/run/current-system";
@@ -154,7 +172,7 @@ let
   # Sets `_prev` to the previous generation's snapshot of an entry, the BASE, or
   # empty when it has none.
   prevSnapshot = snapshotRel: ''
-    _prev="${prevGenRoot}/${snapshotRel}"
+    _prev=${lib.escapeShellArg "${prevGenRoot}/${snapshotRel}"}
     [[ -e "$_prev" ]] || _prev=""
   '';
 
@@ -237,14 +255,8 @@ in
     # Embed each DESIRED into the toplevel closure at its snapshot path (a directory
     # DESIRED is a symlink to its store tree, which config-graft follows as BASE).
     system.systemBuilderCommands =
-      lib.concatMapStrings (e: ''
-        mkdir -p "$(dirname "$out/${e.snapshotRel}")"
-        ln -s ${e.desired} $out/${e.snapshotRel}
-      '') entries
-      + lib.concatMapStrings (e: ''
-        mkdir -p "$(dirname "$out/${e.snapshotRel}")"
-        ln -s ${e.entry.source} $out/${e.snapshotRel}
-      '') directoryEntries;
+      lib.concatMapStrings (e: linkSnapshot e.desired e.snapshotRel) entries
+      + lib.concatMapStrings (e: linkSnapshot e.entry.source e.snapshotRel) directoryEntries;
 
     # Each wrapper places the activation script its own way (see `activationWiring`).
     system.activationScripts = activationWiring activationScript;
@@ -279,6 +291,28 @@ in
         entries = config.environment.managedDirectory;
         needsUser = true;
       }
+      ++ configGraftLib.mkSnapshotAssertions {
+        inherit lib;
+        entries = map (e: {
+          inherit (e) option name;
+          snapshot = e.snapshotRel;
+        }) (entries ++ directoryEntries);
+      }
+      ++ map (e: {
+        assertion = lib.hasPrefix "/" e.entry.target;
+        message = ''
+          ${e.option}."${e.name}".target is `${e.entry.target}`, which is not an
+          absolute path. A system entry's target is used as given; start it with `/`.
+        '';
+      }) ((builtins.filter (e: (e.entry.cfprefsdDomain or null) == null) entries) ++ directoryEntries)
+      ++ map (e: {
+        assertion = !(lib.hasInfix "/" e.entry.cfprefsdDomain) || lib.hasPrefix "/" e.entry.cfprefsdDomain;
+        message = ''
+          ${e.option}."${e.name}".cfprefsdDomain is `${e.entry.cfprefsdDomain}`, a path
+          that is not absolute. A system domain holding a `/` is used as a path, as
+          given; start it with `/`, or give a bare id such as `com.example.app`.
+        '';
+      }) (builtins.filter (e: (e.entry.cfprefsdDomain or null) != null) entries)
       ++ (
         # config-graft reconciles a mutable file/tree in place; `environment.etc`
         # symlinks an immutable store path into /etc. Reject a target that is also an
