@@ -121,7 +121,12 @@ let
   directoryEntries = lib.mapAttrs (
     name: entry:
     let
-      snapshotRel = ".local/state/home-manager/managed-directory/${configGraftLib.safeName name}";
+      snapshotRel = ".local/state/home-manager/managed-directory/${
+        configGraftLib.snapshotName {
+          inherit lib name;
+          option = "home.managedDirectory";
+        }
+      }";
       target = "${config.home.homeDirectory}/${entry.target}";
     in
     {
@@ -173,7 +178,12 @@ let
       entries = lib.mapAttrs (
         name: entry:
         let
-          snapshotRel = ".local/state/home-manager/managed-${format.name}/${configGraftLib.safeName name}";
+          snapshotRel = ".local/state/home-manager/managed-${format.name}/${
+            configGraftLib.snapshotName {
+              inherit lib name;
+              option = "home.${format.optionName}";
+            }
+          }";
           desired = configGraftLib.mkDesired {
             inherit
               lib
@@ -296,6 +306,23 @@ in
         parent = "home";
         optionName = "managedDirectory";
         entries = config.home.managedDirectory;
+      }
+      ++ configGraftLib.mkSnapshotAssertions {
+        inherit lib;
+        entries =
+          lib.concatMap (
+            x:
+            lib.mapAttrsToList (name: e: {
+              option = "home.${x.format.optionName}";
+              inherit name;
+              snapshot = e.snapshotRel;
+            }) x.entries
+          ) byFormat
+          ++ lib.mapAttrsToList (name: e: {
+            option = "home.managedDirectory";
+            inherit name;
+            snapshot = e.snapshotRel;
+          }) directoryEntries;
       }
       # config-graft reconciles a mutable file/tree in place; `home.file` symlinks an
       # immutable store path. The same path can't be both, so reject the overlap

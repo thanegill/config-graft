@@ -929,6 +929,8 @@ let
   # and both platforms must quote its snapshot path as the activation reads it.
   spacedSystem = systemConfig {
     managedJson."/Library/Application Support/x.json".settings.a = 1;
+    managedJson."/etc/a/b.json".settings.a = 1;
+    managedJson."/etc/a-b.json".settings.a = 2;
   };
 
   spacedHome = hmConfig {
@@ -949,15 +951,18 @@ let
           mkdir -p "$out"
           ${spacedSystem.system.systemBuilderCommands}
         )
-        link="toplevel/config-graft/managed-json/-Library-Application Support-x.json"
+        link='toplevel/config-graft/managed-json/Library-Application\x20Support-x.json'
         [ "$(jq -c . "$link")" = '{"a":1}' ] || { echo "the system snapshot was not linked at $link"; ls -R toplevel; exit 1; }
-        grep -qF "_prev='/run/current-system/config-graft/managed-json/-Library-Application Support-x.json'" \
+        [ "$(jq -c . toplevel/config-graft/managed-json/etc-a-b.json)" = '{"a":1}' ] \
+          && [ "$(jq -c . 'toplevel/config-graft/managed-json/etc-a\x2db.json')" = '{"a":2}' ] \
+          || { echo "a/b.json and a-b.json do not have their own snapshots"; ls -R toplevel; exit 1; }
+        grep -qF "_prev='/run/current-system/config-graft/managed-json/Library-Application\x20Support-x.json'" \
           ${spacedSystem.system.activationScripts.config-graft} \
           || { echo "the activation reads BASE from another path"; exit 1; }
         [ "$(jq -c . ${
-          spacedHome.home.file.".local/state/home-manager/managed-json/Library-Application Support-x.json".source
+          spacedHome.home.file.".local/state/home-manager/managed-json/Library-Application\\x20Support-x.json".source
         })" = '{"a":1}' ] || { echo "the home-manager DESIRED is wrong"; exit 1; }
-        grep -qF "\"\$oldGenPath/home-files\"/'.local/state/home-manager/managed-json/Library-Application Support-x.json'" \
+        grep -qF "\"\$oldGenPath/home-files\"/'.local/state/home-manager/managed-json/Library-Application\x20Support-x.json'" \
           ${pkgs.writeText "spaced-home-activation" spacedHome.home.activation.managedJson.data} \
           || { echo "home-manager reads BASE from another path"; exit 1; }
         echo "spaced entry name ok" > $out
@@ -1023,6 +1028,55 @@ let
   };
 
   cases = [
+    {
+      name = "home-manager gives a/b.json and a-b.json their own snapshots";
+      expected = [
+        ".local/state/home-manager/managed-json/a-b.json"
+        ".local/state/home-manager/managed-json/a\\x2db.json"
+      ];
+      actual = builtins.filter (lib.hasPrefix ".local/state/home-manager/managed-json/") (
+        builtins.attrNames
+          (hmConfig {
+            managedJson."a/b.json".settings.a = 1;
+            managedJson."a-b.json".settings.a = 1;
+          }).home.file
+      );
+    }
+    {
+      name = "two entries that are one path once simplified are refused, on both platforms";
+      expected = [
+        1
+        1
+      ];
+      actual = [
+        (builtins.length (
+          builtins.filter (lib.hasInfix "share\nthe snapshot path") (
+            failedAssertions (hmConfig {
+              managedJson."a.json".settings.a = 1;
+              managedJson."./a.json".settings.a = 2;
+              managedJson."a-b.json".settings.a = 1;
+            })
+          )
+        ))
+        (builtins.length (
+          builtins.filter (lib.hasInfix "share\nthe snapshot path") (
+            failedAssertions (systemConfig {
+              managedDirectory."/srv/tree".source = "/source";
+              managedDirectory."/srv//tree".source = "/source";
+            })
+          )
+        ))
+      ];
+    }
+    {
+      # `tryEval` cannot read the message, only that evaluation stops.
+      name = "an entry name with a `..` that cannot be resolved is refused";
+      expected = false;
+      actual =
+        (builtins.tryEval (
+          builtins.attrNames (hmConfig { managedJson."a/../b.json".settings.a = 1; }).home.file
+        )).success;
+    }
     {
       name = "cfprefsdDomain on a non-Darwin host is rejected";
       expected = 1;
