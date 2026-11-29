@@ -366,7 +366,8 @@ let
   # The home-manager module's activation entries, evaluated without a home-manager
   # input: `lib.hm.dag.entryAfter` and the few options the module writes are
   # stubbed, which is enough to read each entry's ordering.
-  hmActivation =
+  hmConfig =
+    home:
     let
       hmLib = lib.extend (
         _: _: {
@@ -374,32 +375,41 @@ let
         }
       );
       stub = type: lib.mkOption { inherit type; };
-      evaluated = hmLib.evalModules {
-        modules = [
-          (import ./home-manager.nix {
-            self.packages.${pkgs.stdenv.hostPlatform.system}.default = package;
-          })
-          {
-            options.home = {
-              file = stub (lib.types.attrsOf lib.types.raw);
-              activation = stub (lib.types.attrsOf lib.types.raw);
-              homeDirectory = stub lib.types.str;
-            };
-            options.assertions = stub (lib.types.listOf lib.types.raw);
-            config = {
-              _module.args.pkgs = pkgs;
-              home.homeDirectory = "/home/probe";
-              home.managedJson.probe = {
-                settings.a = 1;
-                followSymlinks = true;
-              };
-              home.managedDirectory.tree.source = "/source";
-            };
-          }
-        ];
-      };
     in
-    evaluated.config.home.activation;
+    (hmLib.evalModules {
+      modules = [
+        (import ./home-manager.nix {
+          self.packages.${pkgs.stdenv.hostPlatform.system}.default = package;
+        })
+        {
+          options.home = {
+            file = stub (lib.types.attrsOf lib.types.raw);
+            activation = stub (lib.types.attrsOf lib.types.raw);
+            homeDirectory = stub lib.types.str;
+          };
+          options.assertions = stub (lib.types.listOf lib.types.raw);
+          config = {
+            _module.args.pkgs = pkgs;
+            home = {
+              homeDirectory = "/home/probe";
+            }
+            // home;
+          };
+        }
+      ];
+    }).config;
+
+  hmActivation =
+    (hmConfig {
+      managedJson.probe = {
+        settings.a = 1;
+        followSymlinks = true;
+      };
+      managedDirectory.tree.source = "/source";
+    }).home.activation;
+
+  # The messages of the assertions that fail for a configuration.
+  failedAssertions = config: map (a: a.message) (builtins.filter (a: !a.assertion) config.assertions);
 
   # An entry moved from `home.file` to `managedJson`: until home-manager's
   # `linkGeneration` removes it, the target is still the old generation's link into
@@ -806,7 +816,7 @@ let
   # the wiring around the shared reconcile bodies: the shims, the BASE probe and the
   # failure handling. The few platform options the module sets are declared here as
   # plain sinks.
-  systemActivation =
+  systemConfig =
     managed:
     (lib.evalModules {
       modules = [
@@ -840,7 +850,9 @@ let
         }
         { environment = managed; }
       ];
-    }).config.system.activationScripts.config-graft;
+    }).config;
+
+  systemActivation = managed: (systemConfig managed).system.activationScripts.config-graft;
 
   # A failing entry fails the system activation without stopping the entries after
   # it: NixOS reports the snippet and fails the switch, nix-darwin aborts at the
@@ -909,6 +921,46 @@ let
         STUB_FIRST=0 STUB_EXPORT=existing expect 0 "a skip while running"
         [ ! -e imported.plist ] || fail "a running app's domain was reconciled"
         echo "system failure handling ok" > $out
+      '';
+
+  # An entry whose name holds characters a store path cannot (a space here): its
+  # DESIRED must still build, even from a `format` whose generator calls
+  # `builtins.toFile`, which refuses such a name where stdenv would sanitize it,
+  # and both platforms must quote its snapshot path as the activation reads it.
+  spacedSystem = systemConfig {
+    managedJson."/Library/Application Support/x.json".settings.a = 1;
+  };
+
+  spacedHome = hmConfig {
+    managedJson."Library/Application Support/x.json" = {
+      settings.a = 1;
+      format = {
+        inherit (pkgs.formats.json { }) type;
+        generate = name: value: builtins.toFile name (builtins.toJSON value);
+      };
+    };
+  };
+
+  spacedNameRun =
+    pkgs.runCommand "config-graft-module-spaced-name" { nativeBuildInputs = [ pkgs.jq ]; }
+      ''
+        (
+          out=$PWD/toplevel
+          mkdir -p "$out"
+          ${spacedSystem.system.systemBuilderCommands}
+        )
+        link="toplevel/config-graft/managed-json/-Library-Application Support-x.json"
+        [ "$(jq -c . "$link")" = '{"a":1}' ] || { echo "the system snapshot was not linked at $link"; ls -R toplevel; exit 1; }
+        grep -qF "_prev='/run/current-system/config-graft/managed-json/-Library-Application Support-x.json'" \
+          ${spacedSystem.system.activationScripts.config-graft} \
+          || { echo "the activation reads BASE from another path"; exit 1; }
+        [ "$(jq -c . ${
+          spacedHome.home.file.".local/state/home-manager/managed-json/Library-Application Support-x.json".source
+        })" = '{"a":1}' ] || { echo "the home-manager DESIRED is wrong"; exit 1; }
+        grep -qF "\"\$oldGenPath/home-files\"/'.local/state/home-manager/managed-json/Library-Application Support-x.json'" \
+          ${pkgs.writeText "spaced-home-activation" spacedHome.home.activation.managedJson.data} \
+          || { echo "home-manager reads BASE from another path"; exit 1; }
+        echo "spaced entry name ok" > $out
       '';
 
   # A generator distinguishable from the default only by what it emits. Under the
@@ -1329,4 +1381,5 @@ pkgs.runCommand "config-graft-module-tests" { } ''
   cat ${homeFileMigrationRun} >> $out
   cat ${restartRuns} >> $out
   cat ${failingSystemRun} >> $out
+  cat ${spacedNameRun} >> $out
 ''

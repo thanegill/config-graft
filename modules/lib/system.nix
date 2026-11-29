@@ -147,6 +147,12 @@ let
     }) active
   ) activeByFormat;
 
+  # Links one DESIRED into the toplevel at its snapshot path.
+  linkSnapshot = desired: snapshotRel: ''
+    mkdir -p "$(dirname "$out"/${lib.escapeShellArg snapshotRel})"
+    ln -s ${desired} "$out"/${lib.escapeShellArg snapshotRel}
+  '';
+
   # The previous generation's toplevel during activation: the `/run/current-system`
   # link is swapped to the new one only as activation's last step.
   prevGenRoot = "/run/current-system";
@@ -154,7 +160,7 @@ let
   # Sets `_prev` to the previous generation's snapshot of an entry, the BASE, or
   # empty when it has none.
   prevSnapshot = snapshotRel: ''
-    _prev="${prevGenRoot}/${snapshotRel}"
+    _prev=${lib.escapeShellArg "${prevGenRoot}/${snapshotRel}"}
     [[ -e "$_prev" ]] || _prev=""
   '';
 
@@ -237,14 +243,8 @@ in
     # Embed each DESIRED into the toplevel closure at its snapshot path (a directory
     # DESIRED is a symlink to its store tree, which config-graft follows as BASE).
     system.systemBuilderCommands =
-      lib.concatMapStrings (e: ''
-        mkdir -p "$(dirname "$out/${e.snapshotRel}")"
-        ln -s ${e.desired} $out/${e.snapshotRel}
-      '') entries
-      + lib.concatMapStrings (e: ''
-        mkdir -p "$(dirname "$out/${e.snapshotRel}")"
-        ln -s ${e.entry.source} $out/${e.snapshotRel}
-      '') directoryEntries;
+      lib.concatMapStrings (e: linkSnapshot e.desired e.snapshotRel) entries
+      + lib.concatMapStrings (e: linkSnapshot e.entry.source e.snapshotRel) directoryEntries;
 
     # Each wrapper places the activation script its own way (see `activationWiring`).
     system.activationScripts = activationWiring activationScript;

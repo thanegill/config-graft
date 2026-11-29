@@ -403,12 +403,13 @@ in
       entry,
     }:
     let
-      generated = entry.format.generate "managed-${format.name}-${safeName name}" entry.settings;
+      storeName = lib.strings.sanitizeDerivationName "managed-${format.name}-${name}";
+      generated = entry.format.generate storeName entry.settings;
     in
     if entry.source != null then
       entry.source
     else if format.name == "plist" && entry.binary then
-      pkgs.runCommand "managed-plist-${safeName name}" { nativeBuildInputs = [ pkgs.libplist ]; } ''
+      pkgs.runCommand storeName { nativeBuildInputs = [ pkgs.libplist ]; } ''
         ${lib.getExe pkgs.libplist} -f bin -s -i ${generated} -o $out
       ''
     else

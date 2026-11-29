@@ -110,8 +110,8 @@ let
   # on the first switch (or for a newly added entry), so `_prev` stays empty.
   prevSnapshot = snapshotRel: ''
     _prev=""
-    if [[ -v oldGenPath && -e "${prevGenRoot}/${snapshotRel}" ]]; then
-      _prev="${prevGenRoot}/${snapshotRel}"
+    if [[ -v oldGenPath && -e "${prevGenRoot}"/${lib.escapeShellArg snapshotRel} ]]; then
+      _prev="${prevGenRoot}"/${lib.escapeShellArg snapshotRel}
       verboseEcho "Pruning against previous snapshot $_prev"
     fi
   '';
