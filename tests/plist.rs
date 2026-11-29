@@ -3,7 +3,7 @@
 use std::fs;
 
 mod common;
-use common::{applies_then_settles, run, stderr_of};
+use common::{applies_then_settles, run, stderr_of, Fixture};
 
 fn pint(i: i64) -> plist::Value {
     plist::Value::Integer(i.into())
@@ -35,9 +35,8 @@ fn key_orders(value: &plist::Value, key: &str) -> (Vec<String>, Vec<String>) {
 
 #[test]
 fn keeps_target_key_order_and_appends_new_keys() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.plist");
-    let desired = dir.path().join("desired.plist");
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
     pdict(vec![
         ("c", pint(1)),
         ("b", pdict(vec![("z", pint(1)), ("y", pint(2))])),
@@ -65,10 +64,8 @@ fn keeps_target_key_order_and_appends_new_keys() {
 
 #[test]
 fn reconciles_in_place_three_way_plist() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.plist");
-    let desired = dir.path().join("desired.plist");
-    let base = dir.path().join("base.plist");
+    let fx = Fixture::new("plist");
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
 
     // Same three-way scenario as the JSON test: a pruned, b kept (user-edited),
     // app kept, c added.
@@ -103,9 +100,8 @@ fn reconciles_in_place_three_way_plist() {
 
 #[test]
 fn apply_is_idempotent_on_plist() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.plist");
-    let desired = dir.path().join("desired.plist");
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
     pdict(vec![("a", pint(1))]).to_file_xml(&target).unwrap();
     pdict(vec![("a", pint(2))]).to_file_xml(&desired).unwrap();
 
@@ -130,9 +126,8 @@ fn a_binary_target_keeps_its_encoding() {
     // The app owns the file, and its encoding is part of what it owns: re-encoding
     // a whole binary plist as XML is the least minimal write there is, and it is
     // what floors the app's dates and puts its own bytes out of reach (issue #43).
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.plist");
-    let desired = dir.path().join("desired.plist");
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
 
     let f = fs::File::create(&target).unwrap();
     pdict(vec![("a", pint(1)), ("keep", plist::Value::Boolean(true))])
@@ -195,9 +190,8 @@ fn an_empty_xml_desired_prunes_a_binary_target_and_keeps_it_binary() {
 
 #[test]
 fn an_xml_target_keeps_its_encoding() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.plist");
-    let desired = dir.path().join("desired.plist");
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
 
     pdict(vec![("a", pint(1)), ("keep", plist::Value::Boolean(true))])
         .to_file_xml(&target)
@@ -218,9 +212,8 @@ fn an_xml_target_keeps_its_encoding() {
 #[test]
 fn an_absent_target_is_written_as_xml() {
     // Nothing to follow, so the run falls back to the canonical encoding.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.plist");
-    let desired = dir.path().join("desired.plist");
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
     pdict(vec![("a", pint(2))]).to_file_xml(&desired).unwrap();
 
     let out = run(&["plist", target.to_str().unwrap(), desired.to_str().unwrap()]);
@@ -233,9 +226,8 @@ fn an_absent_target_is_written_as_xml() {
 
 #[test]
 fn plist_format_xml_rewrites_a_binary_target() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.plist");
-    let desired = dir.path().join("desired.plist");
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
 
     let f = fs::File::create(&target).unwrap();
     pdict(vec![("a", pint(1)), ("keep", plist::Value::Boolean(true))])
@@ -263,9 +255,8 @@ fn plist_format_xml_rewrites_a_binary_target() {
 
 #[test]
 fn plist_format_binary_rewrites_an_xml_target() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.plist");
-    let desired = dir.path().join("desired.plist");
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
 
     pdict(vec![("a", pint(1))]).to_file_xml(&target).unwrap();
     pdict(vec![("a", pint(2))]).to_file_xml(&desired).unwrap();
@@ -286,9 +277,8 @@ fn plist_format_binary_rewrites_an_xml_target() {
 
 #[test]
 fn diff_renders_plist_date_and_data_tokens() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.plist");
-    let desired = dir.path().join("desired.plist");
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
     pdict(vec![("x", pint(1))]).to_file_xml(&target).unwrap();
     pdict(vec![("blob", plist::Value::Data(vec![1, 2, 3]))])
         .to_file_xml(&desired)
@@ -311,9 +301,8 @@ fn diff_renders_plist_date_and_data_tokens() {
 
 #[test]
 fn merge_conflict_path_uses_colon_separator() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.plist");
-    let desired = dir.path().join("desired.plist");
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
     // A nested dict holds an array reordered contradictorily -> a `merge` conflict.
     // plist paths use `:` (PlistBuddy), so the warning names `config:tags`, not `.`.
     let arr = |a: &str, b: &str| {
@@ -352,9 +341,8 @@ fn not_a_mapping_error_names_plist() {
 
 #[test]
 fn binary_output_is_binary_and_round_trips() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.plist");
-    let desired = dir.path().join("desired.plist");
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
     pdict(vec![("a", pint(1)), ("keep", plist::Value::Boolean(true))])
         .to_file_xml(&target)
         .unwrap();
@@ -386,9 +374,8 @@ fn binary_desired_with_control_char_key_round_trips() {
     // NSUserKeyEquivalents-style: menu-path keys joined by ESC (0x1B), which is
     // illegal in XML 1.0 and so can only live in a *binary* DESIRED. A binary write
     // keeps it byte-exact so the control character survives.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.plist");
-    let desired = dir.path().join("desired.plist");
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
 
     // Target starts empty (XML); the ESC-keyed entry can only come from binary.
     pdict(vec![]).to_file_xml(&target).unwrap();
@@ -434,9 +421,8 @@ fn binary_desired_with_control_char_key_round_trips() {
 
 #[test]
 fn binary_output_is_idempotent() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.plist");
-    let desired = dir.path().join("desired.plist");
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
     pdict(vec![("a", pint(1))]).to_file_xml(&target).unwrap();
     pdict(vec![("a", pint(2))]).to_file_xml(&desired).unwrap();
 
@@ -464,9 +450,8 @@ fn binary_output_is_idempotent() {
 
 #[test]
 fn stdout_with_binary_output_writes_binary() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.plist");
-    let desired = dir.path().join("desired.plist");
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
     pdict(vec![("a", pint(1))]).to_file_xml(&target).unwrap();
     pdict(vec![("a", pint(2))]).to_file_xml(&desired).unwrap();
 
@@ -489,9 +474,8 @@ fn stdout_with_binary_output_writes_binary() {
 
 #[test]
 fn indent_flag_is_a_usage_error_for_plist() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.plist");
-    let desired = dir.path().join("desired.plist");
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
     pdict(vec![("a", pint(1))]).to_file_xml(&target).unwrap();
     pdict(vec![("a", pint(2))]).to_file_xml(&desired).unwrap();
 
@@ -509,9 +493,8 @@ fn indent_flag_is_a_usage_error_for_plist() {
 
 #[test]
 fn merge_key_scoped_path_uses_the_plist_separator() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.plist");
-    let desired = dir.path().join("desired.plist");
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
     let item = |x: &str| pdict(vec![("id", pint(1)), ("x", plist::Value::String(x.into()))]);
     let doc = |x: &str| {
         pdict(vec![(
@@ -546,9 +529,8 @@ fn fractional_date() -> plist::Value {
 
 #[test]
 fn xml_write_emits_whole_second_dates_cfpropertylist_can_parse() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.plist");
-    let desired = dir.path().join("desired.plist");
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
 
     // The app owns the date; config-graft only passes it through. A *binary*
     // target is the only source of one -- CFPropertyList could never have produced
@@ -604,10 +586,8 @@ fn a_managed_date_key_is_prunable_after_an_xml_write() {
     // Flooring must not desync TARGET from BASE: pruning only fires when the live
     // value still equals BASE's, so a date floored on write but fractional in BASE
     // would strand the key in the user's file forever.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.plist");
-    let desired = dir.path().join("desired.plist");
-    let base = dir.path().join("base.plist");
+    let fx = Fixture::new("plist");
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
 
     write_fractional_binary(&desired, vec![("a", pint(1))]);
     write_fractional_binary(&base, vec![("a", pint(1))]);
@@ -645,9 +625,8 @@ fn diff_and_check_agree_on_a_fractional_desired_date() {
     // `--diff` reads the reconciled nodes and `--check` compares bytes; if only
     // the byte path floors, --diff reports a change forever that --check refuses
     // to make, and a "loop until clean" caller never terminates.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.plist");
-    let desired = dir.path().join("desired.plist");
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
 
     write_fractional_binary(&desired, vec![]);
     pdict(vec![]).to_file_xml(&target).unwrap();
@@ -685,9 +664,8 @@ fn diff_and_check_agree_on_a_fractional_desired_date() {
 
 #[test]
 fn binary_write_keeps_sub_second_dates() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.plist");
-    let desired = dir.path().join("desired.plist");
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
 
     pdict(vec![("SULastCheckTime", fractional_date()), ("a", pint(1))])
         .to_file_xml(&target)
@@ -716,9 +694,8 @@ fn diff_shows_the_floor_it_is_about_to_write() {
     // file on disk, so a fractional date it will floor counts as a pending change.
     // `--diff` must show that change rather than the empty diff it would print by
     // comparing two already-floored nodes.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.plist");
-    let desired = dir.path().join("desired.plist");
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
 
     // The managed key already matches, so the date is the only pending change.
     pdict(vec![("k", fractional_date()), ("a", pint(1))])
@@ -754,9 +731,8 @@ fn flooring_that_collapses_two_instants_warns_and_writes() {
     // instants that differed only below the second become one element. Say so --
     // the same normalization is what keeps TARGET comparable to BASE, so refusing
     // would strand the run instead.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.plist");
-    let desired = dir.path().join("desired.plist");
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
 
     let checks = plist::Value::Array(vec![instant(1_000_000, 0), instant(1_000_000, 500_000_000)]);
     pdict(vec![("checks", checks)])
@@ -795,9 +771,8 @@ fn flooring_that_collapses_two_instants_warns_and_writes() {
 fn a_value_xml_cannot_represent_is_refused_not_mangled() {
     // macOS's own parser tolerates a raw ESC in XML, so emitting one would produce
     // a file that works here and is invalid to every conforming parser. Refuse.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.plist");
-    let desired = dir.path().join("desired.plist");
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
 
     let esc_key = "\u{1b}Window\u{1b}New Window";
     pdict(vec![]).to_file_xml(&target).unwrap();
@@ -839,9 +814,8 @@ fn an_unmanaged_array_is_never_refused_for_a_floor_collapse() {
     // The array is absent from DESIRED, so the reconcile copies it through
     // untouched and both instants survive. Refusing here would fail every
     // activation over app data the user does not own and cannot edit out.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.plist");
-    let desired = dir.path().join("desired.plist");
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
 
     pdict(vec![
         (
@@ -875,9 +849,8 @@ fn a_collapse_across_target_and_desired_warns() {
     // Neither array repeats a value on its own, so the loss only appears once
     // membership unions them: TARGET's whole second and DESIRED's fractional one
     // floor together and the merge keeps a single element.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.plist");
-    let desired = dir.path().join("desired.plist");
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
 
     pdict(vec![(
         "checks",
@@ -994,9 +967,8 @@ fn a_diagnostic_about_a_nested_value_does_not_echo_a_control_byte() {
     // The key is escaped for its own message, but the path also has to be escaped
     // on the way down, or anything reported *under* a control-bearing key emits the
     // raw byte and the reader's terminal interprets it.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.plist");
-    let desired = dir.path().join("desired.plist");
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
     let esc = char::from(27u8);
 
     pdict(vec![(
@@ -1128,9 +1100,8 @@ fn a_key_that_renders_like_a_nested_path_does_not_license_a_byte() {
 /// Stderr of an XML run where TARGET's `key` holds two dates within one second,
 /// which flooring collapses, so the run warns of a collapse at `key` and succeeds.
 fn collapse_stderr(key: &str) -> Vec<u8> {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.plist");
-    let desired = dir.path().join("desired.plist");
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
     pdict(vec![(
         key,
         plist::Value::Array(vec![
@@ -1182,9 +1153,8 @@ fn a_quoted_key_still_escapes_a_delete_byte() {
 
 #[test]
 fn a_date_refusal_names_its_nested_path_with_a_quoted_key() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.plist");
-    let desired = dir.path().join("desired.plist");
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
     let far_past =
         std::time::SystemTime::UNIX_EPOCH - std::time::Duration::from_secs(100_000_000_000);
     pdict(vec![(
@@ -1217,9 +1187,8 @@ fn a_date_refusal_names_its_nested_path_with_a_quoted_key() {
 fn a_date_outside_the_years_xml_can_spell_is_refused_not_a_panic() {
     // `plist`'s RFC 3339 formatter panics outside years 0..=9999, and 1.10 clamps
     // only the future end on read, so a pre-year-0 date reaches it.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.plist");
-    let desired = dir.path().join("desired.plist");
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
     let far_past =
         std::time::SystemTime::UNIX_EPOCH - std::time::Duration::from_secs(100_000_000_000);
     pdict(vec![
@@ -1246,7 +1215,7 @@ fn a_date_outside_the_years_xml_can_spell_is_refused_not_a_panic() {
     // Binary can hold it, so the run must succeed -- and rendering it for `--diff`
     // must not abort either. DESIRED replaces the date itself, so the diff has to
     // print the old value: rendering is where the formatter panics.
-    let replaces = dir.path().join("replaces.plist");
+    let replaces = fx.dir().join("replaces.plist");
     pdict(vec![("when", plist::Value::String("replaced".into()))])
         .to_file_binary(&replaces)
         .unwrap();
@@ -1506,9 +1475,8 @@ fn a_binary_target_is_refused_rather_than_rewritten_as_xml_with_the_byte() {
     // Rewriting a binary plist as XML emits every byte anew, so nothing in it is
     // "already written" and the pass-through cannot license it. Only reachable by
     // forcing the encoding now that `follow` keeps the target binary.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.plist");
-    let desired = dir.path().join("desired.plist");
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
     let esc = char::from(27u8);
 
     pdict(vec![(
@@ -1549,9 +1517,8 @@ fn a_byte_the_app_wrote_survives_a_default_run_on_a_binary_target() {
     // Issue #43: Preferences are binary, and one holding an ESC in its own
     // `NSUserKeyEquivalents` failed every activation because the run re-encoded it
     // as XML. Following the target's encoding is what makes the byte reachable.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.plist");
-    let desired = dir.path().join("desired.plist");
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
     let esc = char::from(27u8);
     let key = format!("{esc}Window");
 
@@ -1586,9 +1553,8 @@ fn a_sub_second_date_the_app_owns_survives_a_default_run_on_a_binary_target() {
     // Issue #43's other half: a binary plist stores dates as `f64` seconds since
     // 2001, so a fraction is the norm, and an XML run floored one away on every
     // activation. Following the encoding leaves the app's value alone.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.plist");
-    let desired = dir.path().join("desired.plist");
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
     write_fractional_binary(&target, vec![("a", pint(1))]);
     pdict(vec![("a", pint(2))]).to_file_xml(&desired).unwrap();
 
@@ -1613,9 +1579,8 @@ fn an_xml_target_opening_with_a_comment_can_still_carry_a_byte_xml_cannot_hold()
     // An XML comment or a non-`xml` processing instruction ahead of the declaration
     // is well formed, and the `plist` crate reads such a file happily -- so what it
     // already holds is not this run's doing, however its prologue opens.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.plist");
-    let desired = dir.path().join("desired.plist");
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
     let esc = char::from(27u8);
 
     let xml = format!(
@@ -1695,9 +1660,8 @@ fn a_binary_target_is_named_as_the_reason_a_refused_value_could_not_carry() {
 fn a_byte_xml_cannot_carry_that_is_passed_through_is_reported() {
     // Passing a byte through writes XML a conforming parser rejects -- a deliberate
     // trade, since refusing broke every activation, but not a silent one.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.plist");
-    let desired = dir.path().join("desired.plist");
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
     let esc = char::from(27u8);
 
     let xml = format!(
@@ -1718,7 +1682,7 @@ fn a_byte_xml_cannot_carry_that_is_passed_through_is_reported() {
     assert!(err.contains("warning"), "got: {err}");
 
     // Moving the same value to another key is not introducing it either.
-    let moved = dir.path().join("moved.plist");
+    let moved = fx.dir().join("moved.plist");
     fs::write(&target, &xml).unwrap();
     pdict(vec![("c", plist::Value::String(format!("{esc}x")))])
         .to_file_binary(&moved)
@@ -1735,9 +1699,8 @@ fn a_byte_xml_cannot_carry_that_is_passed_through_is_reported() {
 fn a_value_already_on_disk_is_not_refused_when_the_run_introduces_nothing() {
     // macOS writes raw C0 controls into XML plists, and config-graft only passes
     // them through, so a run that introduces nothing must not fail on them.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.plist");
-    let desired = dir.path().join("desired.plist");
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
     let esc = char::from(27u8);
 
     let xml = format!(
@@ -1778,9 +1741,8 @@ fn a_value_already_on_disk_is_not_refused_when_the_run_introduces_nothing() {
 #[test]
 fn a_value_the_run_introduces_is_still_refused_and_names_the_key() {
     // Still refused when newly written, and the key is named with the byte escaped.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.plist");
-    let desired = dir.path().join("desired.plist");
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
     let esc = char::from(27u8);
 
     pdict(vec![]).to_file_xml(&target).unwrap();
@@ -1811,9 +1773,8 @@ fn a_carriage_return_survives_an_xml_run_as_a_character_reference() {
     // XML 1.0 section 2.11 has a conforming parser normalize a *literal* CR to LF,
     // so the writer emits `&#13;` instead -- a character reference is exempt from
     // that normalization and reads back unchanged.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.plist");
-    let desired = dir.path().join("desired.plist");
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
 
     pdict(vec![]).to_file_xml(&target).unwrap();
     pdict(vec![(
@@ -1855,7 +1816,7 @@ fn a_carriage_return_survives_an_xml_run_as_a_character_reference() {
     assert_eq!(std::fs::read(&target).unwrap(), bytes);
 
     // Binary carries it unchanged, as it always did.
-    let binary_target = dir.path().join("binary.plist");
+    let binary_target = fx.dir().join("binary.plist");
     pdict(vec![]).to_file_xml(&binary_target).unwrap();
     let out = run(&[
         "plist",
@@ -1908,9 +1869,8 @@ fn a_plist_that_ends_early_or_is_malformed_says_so() {
         "hello",
         "<plist><dict><!bogus><key>a</key><integer>1</integer></dict></plist>",
     ] {
-        let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("config.plist");
-        let desired = dir.path().join("desired.plist");
+        let fx = Fixture::new("plist");
+        let (target, desired) = (fx.target(), fx.desired());
         fs::write(&target, text).unwrap();
         pdict(vec![("a", pint(1))]).to_file_xml(&desired).unwrap();
         let out = run(&["plist", target.to_str().unwrap(), desired.to_str().unwrap()]);
@@ -1929,9 +1889,8 @@ fn a_deeply_nested_xml_target_is_refused_not_aborted() {
     // plist's event readers are iterative, but a `plist::Value` *drops*
     // recursively and the codec walks it recursively, so a deep document aborts
     // the process unless the depth is capped before the tree is built.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.plist");
-    let desired = dir.path().join("desired.plist");
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
     let deep = deep_xml(50_000);
     fs::write(&target, &deep).unwrap();
     pdict(vec![("a", pint(1))]).to_file_xml(&desired).unwrap();
@@ -1955,9 +1914,8 @@ fn a_deeply_nested_xml_target_is_refused_not_aborted() {
 fn a_deeply_nested_binary_target_is_refused_not_aborted() {
     // Binary carries its nesting in object references rather than in bytes a scan
     // could count, so the guard has to read it the way the parser does.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.plist");
-    let desired = dir.path().join("desired.plist");
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
     let binary = deep_binary(5_000);
     fs::write(&target, &binary).unwrap();
     pdict(vec![("a", pint(1))]).to_file_xml(&desired).unwrap();
@@ -2008,9 +1966,8 @@ fn a_document_at_the_depth_cap_reconciles_end_to_end() {
 
 #[test]
 fn a_deeply_nested_desired_is_refused_not_aborted() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.plist");
-    let desired = dir.path().join("desired.plist");
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
     pdict(vec![("a", pint(1))]).to_file_xml(&target).unwrap();
     let before = fs::read(&target).unwrap();
     fs::write(&desired, deep_xml(50_000)).unwrap();
@@ -2026,9 +1983,8 @@ fn a_deeply_nested_desired_is_refused_not_aborted() {
 
 #[test]
 fn a_refusal_quotes_a_key_holding_a_bracket() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.plist");
-    let desired = dir.path().join("desired.plist");
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
     let escape = char::from(0x1b_u8);
     pdict(vec![]).to_file_xml(&target).unwrap();
     pdict(vec![(
@@ -2180,9 +2136,8 @@ fn a_collapse_inside_an_array_of_dicts_warns() {
     // What `defaults export` produces most often (issue #37): the dates sit one
     // level inside the array, so the elements membership is a set over are the
     // dicts. Both floor to the same dict, and DESIRED's is the other survivor.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.plist");
-    let desired = dir.path().join("desired.plist");
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
     pdict(vec![(
         "k",
         plist::Value::Array(vec![
@@ -2235,9 +2190,8 @@ fn a_collapse_inside_an_array_of_dicts_warns() {
 fn a_refusal_inside_an_array_names_the_element() {
     // An array element has no key of its own, so naming the array alone would point
     // at a value that is not a string.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.plist");
-    let desired = dir.path().join("desired.plist");
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
     pdict(vec![]).to_file_xml(&target).unwrap();
     pdict(vec![(
         "keys",

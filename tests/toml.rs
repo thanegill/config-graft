@@ -3,7 +3,7 @@
 use std::fs;
 
 mod common;
-use common::{applies_then_settles, run, stderr_of};
+use common::{applies_then_settles, run, stderr_of, Fixture};
 
 /// Parse TOML text and read a top-level value back as a string for assertions.
 fn doc(text: &str) -> toml_edit::DocumentMut {
@@ -24,9 +24,8 @@ fn creates_missing_target_with_parents() {
 
 #[test]
 fn first_apply_emits_canonical_nested_tables() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.toml");
-    let desired = dir.path().join("desired.toml");
+    let fx = Fixture::new("toml");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, "").unwrap(); // empty target -> canonical emit
     fs::write(
         &desired,
@@ -49,10 +48,8 @@ fn first_apply_emits_canonical_nested_tables() {
 
 #[test]
 fn reconciles_in_place_three_way() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.toml");
-    let desired = dir.path().join("desired.toml");
-    let base = dir.path().join("base.toml");
+    let fx = Fixture::new("toml");
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
     fs::write(&target, "a = 1\nb = 5\napp = true\n").unwrap();
     fs::write(&desired, "c = 3\n").unwrap();
     fs::write(&base, "a = 1\nb = 2\n").unwrap();
@@ -77,9 +74,8 @@ fn reconciles_in_place_three_way() {
 fn preserves_comments_when_changing_a_value() {
     // The headline behavior: a changed scalar keeps its inline comment, and
     // unrelated comment lines survive untouched.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.toml");
-    let desired = dir.path().join("desired.toml");
+    let fx = Fixture::new("toml");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(
         &target,
         "# database\n[db]\nhost = \"localhost\"\nport = 5432  # default\n",
@@ -97,9 +93,8 @@ fn preserves_comments_when_changing_a_value() {
 
 #[test]
 fn check_reports_pending_change_and_writes_nothing() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.toml");
-    let desired = dir.path().join("desired.toml");
+    let fx = Fixture::new("toml");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, "a = 1\n").unwrap();
     fs::write(&desired, "a = 2\n").unwrap();
 
@@ -115,9 +110,8 @@ fn check_reports_pending_change_and_writes_nothing() {
 
 #[test]
 fn apply_is_idempotent() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.toml");
-    let desired = dir.path().join("desired.toml");
+    let fx = Fixture::new("toml");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, "# keep\na = 1  # inline\n").unwrap();
     fs::write(&desired, "a = 2\n").unwrap();
 
@@ -142,9 +136,8 @@ fn apply_is_idempotent() {
 
 #[test]
 fn stdout_does_not_modify_target() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.toml");
-    let desired = dir.path().join("desired.toml");
+    let fx = Fixture::new("toml");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, "keep = 1\n").unwrap();
     fs::write(&desired, "a = 1\n").unwrap();
 
@@ -163,9 +156,8 @@ fn stdout_does_not_modify_target() {
 
 #[test]
 fn datetime_round_trips_unchanged() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.toml");
-    let desired = dir.path().join("desired.toml");
+    let fx = Fixture::new("toml");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, "when = 1979-05-27T07:32:00Z\nn = 1\n").unwrap();
     fs::write(&desired, "when = 1979-05-27T07:32:00Z\nn = 2\n").unwrap();
 
@@ -178,9 +170,8 @@ fn datetime_round_trips_unchanged() {
 
 #[test]
 fn array_strategy_concat_appends() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.toml");
-    let desired = dir.path().join("desired.toml");
+    let fx = Fixture::new("toml");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, "ports = [80]\n").unwrap();
     fs::write(&desired, "ports = [443]\n").unwrap();
 
@@ -204,9 +195,8 @@ fn array_strategy_concat_appends() {
 
 #[test]
 fn array_strategy_set_merges_ignoring_order() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.toml");
-    let desired = dir.path().join("desired.toml");
+    let fx = Fixture::new("toml");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, "tags = [\"a\", \"b\"]\n").unwrap();
     fs::write(&desired, "tags = [\"b\", \"c\"]\n").unwrap();
 
@@ -230,10 +220,8 @@ fn array_strategy_set_merges_ignoring_order() {
 
 #[test]
 fn diff_reports_added_removed_changed() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.toml");
-    let desired = dir.path().join("desired.toml");
-    let base = dir.path().join("base.toml");
+    let fx = Fixture::new("toml");
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
     fs::write(&target, "a = 1\nb = 1\n").unwrap();
     fs::write(&desired, "b = 2\nc = 3\n").unwrap();
     fs::write(&base, "a = 1\n").unwrap();
@@ -254,9 +242,8 @@ fn diff_reports_added_removed_changed() {
 
 #[test]
 fn keeps_target_key_order_and_appends_new_keys() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.toml");
-    let desired = dir.path().join("desired.toml");
+    let fx = Fixture::new("toml");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, "c = 1\n\n[b]\nz = 1\ny = 2\n").unwrap();
     fs::write(&desired, "q = 5\na = 2\n\n[b]\nx = 3\nw = 4\n").unwrap();
 
@@ -275,9 +262,8 @@ fn keeps_target_key_order_and_appends_new_keys() {
 
 #[test]
 fn invalid_desired_exits_one_and_names_toml() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.toml");
-    let desired = dir.path().join("desired.toml");
+    let fx = Fixture::new("toml");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&desired, "= not valid\n").unwrap();
 
     let err = stderr_of(&["toml", target.to_str().unwrap(), desired.to_str().unwrap()]);
@@ -289,9 +275,8 @@ fn invalid_desired_exits_one_and_names_toml() {
 
 #[test]
 fn a_toml_syntax_error_reads_on_one_line() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.toml");
-    let desired = dir.path().join("desired.toml");
+    let fx = Fixture::new("toml");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&desired, "[a\n").unwrap();
     let err = stderr_of(&["toml", target.to_str().unwrap(), desired.to_str().unwrap()]);
     assert!(
@@ -315,9 +300,8 @@ fn a_toml_syntax_error_reads_on_one_line() {
 
 #[test]
 fn indent_flag_is_a_usage_error_for_toml() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.toml");
-    let desired = dir.path().join("desired.toml");
+    let fx = Fixture::new("toml");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&desired, "a = 1\n").unwrap();
 
     let out = run(&[
@@ -332,10 +316,8 @@ fn indent_flag_is_a_usage_error_for_toml() {
 
 #[test]
 fn no_prune_keeps_dropped_keys() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.toml");
-    let desired = dir.path().join("desired.toml");
-    let base = dir.path().join("base.toml");
+    let fx = Fixture::new("toml");
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
     fs::write(&target, "a = 1\nb = 2\n").unwrap();
     fs::write(&desired, "a = 1\n").unwrap();
     fs::write(&base, "a = 1\nb = 2\n").unwrap();
@@ -357,10 +339,8 @@ fn no_prune_keeps_dropped_keys() {
 fn an_empty_desired_prunes_managed_keys_rather_than_failing() {
     // TOML's empty document is a valid empty table, so an empty DESIRED is how a
     // caller unmanages everything.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.toml");
-    let desired = dir.path().join("desired.toml");
-    let base = dir.path().join("base.toml");
+    let fx = Fixture::new("toml");
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
 
     fs::write(&target, "managed = \"old\"\nuser = \"keep\"\n").unwrap();
     fs::write(&base, "managed = \"old\"\n").unwrap();
@@ -391,9 +371,8 @@ fn an_empty_desired_prunes_managed_keys_rather_than_failing() {
 fn a_deeply_nested_target_is_refused_not_aborted() {
     // TOML relies on toml_edit's own nesting limit, not the engine's `MAX_DEPTH`;
     // a parser upgrade that raised it would let the recursion abort the process.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.toml");
-    let desired = dir.path().join("desired.toml");
+    let fx = Fixture::new("toml");
+    let (target, desired) = (fx.target(), fx.desired());
     let deep = format!("a = {}{}\n", "[".repeat(50_000), "]".repeat(50_000));
     fs::write(&target, &deep).unwrap();
     fs::write(&desired, "b = 1\n").unwrap();
@@ -412,10 +391,8 @@ fn declared_empty_table_survives(
     base_text: &str,
     expected: &str,
 ) {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.toml");
-    let desired = dir.path().join("desired.toml");
-    let base = dir.path().join("base.toml");
+    let fx = Fixture::new("toml");
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
     fs::write(&target, target_text).unwrap();
     fs::write(&desired, desired_text).unwrap();
     fs::write(&base, base_text).unwrap();
@@ -482,10 +459,8 @@ fn a_table_the_app_already_emptied_survives_the_prune() {
             "app = true\n\n[a]\n\n[a.b]\n",
         ),
     ] {
-        let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("config.toml");
-        let desired = dir.path().join("desired.toml");
-        let base = dir.path().join("base.toml");
+        let fx = Fixture::new("toml");
+        let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
         fs::write(&target, target_text).unwrap();
         fs::write(&desired, "").unwrap();
         fs::write(&base, base_text).unwrap();

@@ -5,6 +5,7 @@
 //! expected per-binary rather than genuinely dead.
 #![allow(dead_code)]
 
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub const BIN: &str = env!("CARGO_BIN_EXE_config-graft");
@@ -20,7 +21,7 @@ pub fn run(args: &[&str]) -> std::process::Output {
 /// Give `path` the setuid `mode`, returning whether an unprivileged rewrite can be
 /// seen clearing it. A privileged run keeps setuid, and the Nix build sandbox
 /// refuses to set it or silently drops it, so a caller skips on `false`.
-pub fn set_setuid_mode(path: &std::path::Path, mode: u32) -> bool {
+pub fn set_setuid_mode(path: &Path, mode: u32) -> bool {
     use std::fs;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     if fs::metadata(path).unwrap().uid() == 0 {
@@ -88,4 +89,38 @@ pub fn applies_then_settles(
     let settled = run_with(&["--check"]);
     assert_eq!(settled.status.code(), Some(0), "a second run is a no-op");
     written
+}
+
+/// A scratch directory for one test's run, with TARGET, DESIRED and BASE named
+/// `config.<ext>`, `desired.<ext>` and `base.<ext>` inside it. None of them is
+/// created; the directory is removed when the fixture drops, so keep it bound for
+/// as long as the paths are used.
+pub struct Fixture {
+    dir: tempfile::TempDir,
+    ext: String,
+}
+
+impl Fixture {
+    pub fn new(ext: &str) -> Fixture {
+        Fixture {
+            dir: tempfile::tempdir().unwrap(),
+            ext: ext.to_string(),
+        }
+    }
+
+    pub fn dir(&self) -> &Path {
+        self.dir.path()
+    }
+
+    pub fn target(&self) -> PathBuf {
+        self.dir().join(format!("config.{}", self.ext))
+    }
+
+    pub fn desired(&self) -> PathBuf {
+        self.dir().join(format!("desired.{}", self.ext))
+    }
+
+    pub fn base(&self) -> PathBuf {
+        self.dir().join(format!("base.{}", self.ext))
+    }
 }

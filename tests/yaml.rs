@@ -3,7 +3,7 @@
 use std::fs;
 
 mod common;
-use common::{applies_then_settles, run, stderr_of};
+use common::{applies_then_settles, run, stderr_of, Fixture};
 
 fn assert_yaml_eq(actual: &str, expected: &str) {
     use saphyr::LoadableYamlNode;
@@ -17,10 +17,8 @@ fn assert_yaml_eq(actual: &str, expected: &str) {
 
 #[test]
 fn reconciles_in_place_three_way_yaml() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.yaml");
-    let desired = dir.path().join("desired.yaml");
-    let base = dir.path().join("base.yaml");
+    let fx = Fixture::new("yaml");
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
     fs::write(&target, "a: 1\nb: 5\napp: true\n").unwrap();
     fs::write(&desired, "c: 3\n").unwrap();
     fs::write(&base, "a: 1\nb: 2\n").unwrap();
@@ -41,9 +39,8 @@ fn reconciles_in_place_three_way_yaml() {
 
 #[test]
 fn array_strategy_set_yaml() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.yaml");
-    let desired = dir.path().join("desired.yaml");
+    let fx = Fixture::new("yaml");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, "tags:\n  - a\n  - b\n").unwrap();
     fs::write(&desired, "tags:\n  - b\n  - c\n").unwrap();
 
@@ -63,10 +60,8 @@ fn array_strategy_set_yaml() {
 
 #[test]
 fn no_prune_keeps_dropped_keys_yaml() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.yaml");
-    let desired = dir.path().join("desired.yaml");
-    let base = dir.path().join("base.yaml");
+    let fx = Fixture::new("yaml");
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
     fs::write(&target, "a: 1\nb: 2\n").unwrap();
     fs::write(&desired, "a: 1\n").unwrap();
     fs::write(&base, "a: 1\nb: 2\n").unwrap();
@@ -84,9 +79,8 @@ fn no_prune_keeps_dropped_keys_yaml() {
 
 #[test]
 fn yaml_null_is_a_value_not_a_delete() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.yaml");
-    let desired = dir.path().join("desired.yaml");
+    let fx = Fixture::new("yaml");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, "a: 1\n").unwrap();
     fs::write(&desired, "a: null\n").unwrap();
 
@@ -119,9 +113,8 @@ fn creates_missing_yaml_target_canonically() {
 
 #[test]
 fn yaml_check_is_idempotent() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.yaml");
-    let desired = dir.path().join("desired.yaml");
+    let fx = Fixture::new("yaml");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, "a: 1\n").unwrap();
     fs::write(&desired, "a: 2\n").unwrap();
 
@@ -144,9 +137,8 @@ fn yaml_check_is_idempotent() {
 /// Apply `desired` onto `target` (optional `base`) and assert the exact output
 /// bytes.
 fn yaml_golden(target_text: &str, desired_text: &str, base_text: Option<&str>, expected: &str) {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.yaml");
-    let desired = dir.path().join("desired.yaml");
+    let fx = Fixture::new("yaml");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, target_text).unwrap();
     fs::write(&desired, desired_text).unwrap();
     let mut args = vec![
@@ -155,7 +147,7 @@ fn yaml_golden(target_text: &str, desired_text: &str, base_text: Option<&str>, e
         desired.to_str().unwrap().to_string(),
     ];
     if let Some(b) = base_text {
-        let base = dir.path().join("base.yaml");
+        let base = fx.base();
         fs::write(&base, b).unwrap();
         args.push(base.to_str().unwrap().to_string());
     }
@@ -219,10 +211,8 @@ fn removal_keeps_a_mapping_the_app_already_emptied() {
 
 #[test]
 fn removal_keeps_a_parent_desired_declares_empty_and_reruns_clean() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.yaml");
-    let desired = dir.path().join("desired.yaml");
-    let base = dir.path().join("base.yaml");
+    let fx = Fixture::new("yaml");
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
     fs::write(&target, "a: 1  # keep\nsec:\n  only: 5\n").unwrap();
     fs::write(&desired, "sec: {}\n").unwrap();
     fs::write(&base, "sec:\n  only: 5\n").unwrap();
@@ -807,9 +797,8 @@ fn adjacent_prune_and_addition_both_apply() {
 
 #[test]
 fn stdout_does_not_modify_yaml_target() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.yaml");
-    let desired = dir.path().join("desired.yaml");
+    let fx = Fixture::new("yaml");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, "a: 1  # c\n").unwrap();
     fs::write(&desired, "a: 2\n").unwrap();
 
@@ -826,9 +815,8 @@ fn stdout_does_not_modify_yaml_target() {
 
 #[test]
 fn check_reports_pending_yaml_change_and_writes_nothing() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.yaml");
-    let desired = dir.path().join("desired.yaml");
+    let fx = Fixture::new("yaml");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, "a: 1  # c\n").unwrap();
     fs::write(&desired, "a: 2\n").unwrap();
 
@@ -856,9 +844,8 @@ fn yaml_refuses_with_base(
     desired_text: &str,
     base_text: Option<&str>,
 ) -> String {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.yaml");
-    let desired = dir.path().join("desired.yaml");
+    let fx = Fixture::new("yaml");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, target_text).unwrap();
     fs::write(&desired, desired_text).unwrap();
     let mut args = vec![
@@ -867,7 +854,7 @@ fn yaml_refuses_with_base(
         desired.to_str().unwrap().to_string(),
     ];
     if let Some(b) = base_text {
-        let base = dir.path().join("base.yaml");
+        let base = fx.base();
         fs::write(&base, b).unwrap();
         args.push(base.to_str().unwrap().to_string());
     }
@@ -1059,9 +1046,8 @@ fn a_nested_declared_empty_mapping_beside_a_pruned_sibling_is_kept() {
 
 #[test]
 fn invalid_desired_yaml_exits_one() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.yaml");
-    let desired = dir.path().join("desired.yaml");
+    let fx = Fixture::new("yaml");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, "a: 1\n").unwrap();
     fs::write(&desired, "1: a\n").unwrap(); // non-string key
     let out = run(&["yaml", target.to_str().unwrap(), desired.to_str().unwrap()]);
@@ -1073,9 +1059,8 @@ fn invalid_desired_yaml_exits_one() {
 
 #[test]
 fn canonical_first_apply_then_preserves_user_comments() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.yaml");
-    let desired = dir.path().join("desired.yaml");
+    let fx = Fixture::new("yaml");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&desired, "a: 1\n").unwrap();
 
     // First apply: target absent → canonical output.
@@ -1138,9 +1123,8 @@ fn null_root_target_is_still_not_a_mapping() {
 #[test]
 fn comment_only_target_reapply_is_a_no_op() {
     for text in ["# header\n", "---\n"] {
-        let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("config.yaml");
-        let desired = dir.path().join("desired.yaml");
+        let fx = Fixture::new("yaml");
+        let (target, desired) = (fx.target(), fx.desired());
         fs::write(&target, text).unwrap();
         fs::write(&desired, "a: 1\n").unwrap();
         let args = [target.to_str().unwrap(), desired.to_str().unwrap()];
@@ -1254,9 +1238,8 @@ fn a_prune_that_leaves_a_dangling_alias_is_still_refused() {
 #[test]
 fn preserves_existing_file_mode_yaml() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.yaml");
-    let desired = dir.path().join("desired.yaml");
+    let fx = Fixture::new("yaml");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, "a: 1\n").unwrap();
     fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
     fs::write(&desired, "a: 2\n").unwrap();
@@ -1346,9 +1329,8 @@ fn valid_yaml_the_codec_cannot_model_is_named_not_called_invalid() {
 #[test]
 fn indent_flag_is_a_usage_error_for_yaml() {
     // `--indent` is a JSON-only flag; clap structurally rejects it under `yaml`.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.yaml");
-    let desired = dir.path().join("desired.yaml");
+    let fx = Fixture::new("yaml");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&desired, "a: 1\n").unwrap();
     let out = run(&[
         "yaml",
@@ -1364,9 +1346,8 @@ fn indent_flag_is_a_usage_error_for_yaml() {
 fn a_deeply_nested_target_is_refused_not_aborted() {
     // saphyr's own flow-level limit refuses this before the `MAX_DEPTH` scan
     // does; either has to, or the recursion aborts the process.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.yaml");
-    let desired = dir.path().join("desired.yaml");
+    let fx = Fixture::new("yaml");
+    let (target, desired) = (fx.target(), fx.desired());
     let deep = format!("a: {}{}\n", "[".repeat(50_000), "]".repeat(50_000));
     fs::write(&target, &deep).unwrap();
     fs::write(&desired, "b: 1\n").unwrap();
@@ -1378,9 +1359,8 @@ fn a_deeply_nested_target_is_refused_not_aborted() {
 
 #[test]
 fn a_first_apply_keeps_every_float_a_float() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.yaml");
-    let desired = dir.path().join("desired.yaml");
+    let fx = Fixture::new("yaml");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(
         &desired,
         "a: 1.0\nb: .inf\nc: -.inf\nd: .nan\ne: -0.0\nf: 2.5\ng:\n  - 1.0\n  - 1e300\n",
@@ -1411,9 +1391,8 @@ fn an_in_place_edit_writes_a_float_as_a_float() {
 
 #[test]
 fn a_diff_shows_a_float_as_it_is_written() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.yaml");
-    let desired = dir.path().join("desired.yaml");
+    let fx = Fixture::new("yaml");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, "a: 1.5\nb: 2.5\n").unwrap();
     fs::write(&desired, "a: .inf\nb: 1e-7\n").unwrap();
 
@@ -1469,9 +1448,8 @@ fn alias_chain(count: usize) -> String {
 /// assert the run refuses as too deep (exit 1, not a stack-overflow abort) and
 /// leaves TARGET untouched.
 fn assert_refused_as_too_deep(text: &str, as_desired: bool) {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.yaml");
-    let desired = dir.path().join("desired.yaml");
+    let fx = Fixture::new("yaml");
+    let (target, desired) = (fx.target(), fx.desired());
     let (target_text, desired_text) = if as_desired {
         ("a: 1\n", text)
     } else {
@@ -1518,9 +1496,8 @@ fn nesting_one_past_the_cap_is_refused() {
 
 #[test]
 fn many_sibling_collections_are_not_nesting() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.yaml");
-    let desired = dir.path().join("desired.yaml");
+    let fx = Fixture::new("yaml");
+    let (target, desired) = (fx.target(), fx.desired());
     let wide = format!("items:\n{}", "  - a: 1\n".repeat(600));
     fs::write(&target, &wide).unwrap();
     fs::write(&desired, "b: 1\n").unwrap();
@@ -1549,10 +1526,8 @@ fn a_document_at_the_depth_cap_reconciles_end_to_end() {
         deep_keyed_mapping(512),
         alias_chain(511),
     ] {
-        let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("config.yaml");
-        let desired = dir.path().join("desired.yaml");
-        let base = dir.path().join("base.yaml");
+        let fx = Fixture::new("yaml");
+        let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
         fs::write(&target, &at_cap).unwrap();
         fs::write(&desired, "b: 1\n").unwrap();
         fs::write(&base, &at_cap).unwrap();
