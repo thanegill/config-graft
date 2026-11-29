@@ -9,9 +9,13 @@ What differs between the formats is how they write:
 
 In every format, keys keep TARGET's order and keys new to it are appended in DESIRED's order; in TOML, `[table]` sections always follow the plain keys, so a new plain key goes before them. `--indent` is JSON-only, and passing it to another subcommand is a usage error (exit 2). The sign of a zero counts in every format, so `-0.0` and `0.0` are different values.
 
-All four refuse (exit 1, file untouched) a TARGET that exists but does not parse or isn't a mapping, rather than treating it as empty and writing DESIRED over the app's keys. An empty or missing TARGET is a first apply. The exact rules are in [SPEC §5a](../SPEC.md#5a-formats) and [§7](../SPEC.md#7-file-handling--robustness).
+All four refuse (exit 1, file untouched) a TARGET that exists but does not parse or isn't a mapping, rather than treating it as empty and writing DESIRED over the app's keys. An empty or missing TARGET is a first apply (but see the retry case below). The exact rules are in [SPEC §5a](../SPEC.md#5a-formats) and [§7](../SPEC.md#7-file-handling--robustness).
 
 A TARGET that is a symlink is read through the link, but writing to it is refused (exit 1), since replacing the link would leave the file it points at unchanged. Pass `--follow-symlinks` to write the file the link resolves to instead. The refusal comes only when there is something to write: an unchanged result exits 0, `--check` refuses (exit 1, not 3) when a change is pending, and `--stdout` never refuses. With the flag, a dangling link whose directory doesn't exist exits 1 rather than creating it. See [SPEC §8](../SPEC.md#8-atomicity--formatting).
+
+If the app writes TARGET while a run is working, the run notices. Just before the rename, config-graft reads the file it is about to replace again, and if that differs from what it reconciled, it discards its result and starts over from the new contents, warning each time (and, under `--diff`, printing each pass's diff), for up to three passes. If the file changed on every pass, the run refuses (exit 1) and leaves the file as the app wrote it. A run that writes nothing (`--check`, `--stdout`, an unchanged result) never reads TARGET a second time. This narrows the race but can't close it: a write that lands between the last comparison and the rename is still lost ([SPEC §10](../SPEC.md#10-known-trade-offs)). Directory mode doesn't do this.
+
+On a retry, a later pass that finds TARGET missing or empty, after an earlier pass saw it hold something, is an app caught between truncating and refilling its file, so that pass writes nothing and counts as another change; in practice the run then refuses rather than waits. A first read that itself catches such a save empty is still a first apply, and can write DESIRED alone.
 
 ## JSON
 
@@ -40,7 +44,7 @@ CFPropertyList's XML parser rejects a fractional-second `<date>`, and a date rea
 
 ### XML-illegal characters
 
-XML 1.0 cannot carry a C0 control character other than tab, newline and carriage return, such as the ESC (`0x1B`) separators in `NSUserKeyEquivalents`. macOS's own parser tolerates them, so a file holding one loads on macOS but nowhere else. In an XML run:
+XML 1.0 cannot carry a C0 control character other than tab, newline and carriage return, such as the ESC (`0x1B`) separators in `NSUserKeyEquivalents`, or the non-characters U+FFFE and U+FFFF. macOS's own parser tolerates them, so a file holding one loads on macOS but nowhere else. In an XML run:
 
 - a value this run would *introduce* with such a character is refused (exit 1, target untouched);
 - a value the XML target already holds is passed through with a warning, so a run that changes nothing never fails on a file macOS wrote;
@@ -79,4 +83,4 @@ Parsed and edited with [toml_edit](https://github.com/toml-rs/toml).
 
 ## Warnings
 
-Whenever a run changes something beyond the managed edits, or a flag applies to nothing, config-graft prints a `config-graft: warning:` line on stderr, usually naming the path (`.`-separated, or `:` for plist), which can step into an array element or a keyed record, as in `servers[name="web"].tags`. Warnings never change the exit code, and `--check` and `--stdout` print them too, except the two that name the file instead of a key path (a dropped setuid, setgid or sticky bit, and a TARGET that changed before the write), which only a run that writes reports. See [SPEC §5 Diagnostics](../SPEC.md#diagnostics) for the full list.
+Whenever a run changes something beyond the managed edits, or a flag applies to nothing, config-graft prints a `config-graft: warning:` line on stderr, usually naming the path (`.`-separated, or `:` for plist), which can step into an array element or a keyed record, as in `servers[name="web"].tags`. Warnings never change the exit code, and `--check` and `--stdout` print them too, except the two that name the file instead of a key path (a dropped setuid, setgid or sticky bit, and a TARGET that changed, or was found emptied, before the write), which only a run that writes reports. See [SPEC §5 Diagnostics](../SPEC.md#diagnostics) for the full list.
