@@ -13,6 +13,8 @@ All four refuse (exit 1, file untouched) a TARGET that exists but does not parse
 
 A TARGET that is a symlink is read through the link, but writing to it is refused (exit 1), since replacing the link would leave the file it points at unchanged. Pass `--follow-symlinks` to write the file the link resolves to instead. The refusal comes only when there is something to write: an unchanged result exits 0, `--check` refuses (exit 1, not 3) when a change is pending, and `--stdout` never refuses. With the flag, a dangling link whose directory doesn't exist exits 1 rather than creating it. See [SPEC §8](../SPEC.md#8-atomicity--formatting).
 
+If the app writes TARGET while a run is working, the run notices. Just before the rename, config-graft reads the file it is about to replace again, and if that differs from what it reconciled, it discards its result and starts over from the new contents, warning each time (and, under `--diff`, printing each pass's diff), for up to three passes. If the file changed on every pass, the run refuses (exit 1) and leaves the file as the app wrote it. A run that writes nothing (`--check`, `--stdout`, an unchanged result) never reads TARGET a second time. This narrows the race but can't close it: a write that lands between the last comparison and the rename is still lost ([SPEC §10](../SPEC.md#10-known-trade-offs)). Directory mode doesn't do this.
+
 ## JSON
 
 - Numbers keep their spelling: `1e1`, `1E2`, `2.50` and `1e400` reach disk exactly as the file wrote them. A high-precision decimal, an integer larger than `u64`, or an exponent past `f64`'s range round-trips unchanged instead of being shortened, turned into `1.2345e29`, or making the file unreadable.
