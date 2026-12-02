@@ -1458,9 +1458,11 @@ mod tests {
     /// merge finishes there in seconds.
     const SCALE: i64 = 200_000;
 
-    /// Run `work` on its own thread and return what it returns, failing once it has
-    /// taken a minute rather than waiting out a quadratic step. The thread is left
-    /// running then; a panic in it is passed on.
+    /// Run `work` on its own thread and return what it returns, exiting the test
+    /// binary once it has taken a minute rather than waiting out a quadratic step:
+    /// a thread cannot be stopped, and left running it would take a core (and
+    /// whatever memory it goes on to allocate) from every test that runs after.
+    /// A panic in `work` is passed on.
     pub(super) fn within_a_minute<T: Send + 'static>(
         work: impl FnOnce() -> T + Send + 'static,
     ) -> T {
@@ -1469,7 +1471,14 @@ mod tests {
         match receiver.recv_timeout(std::time::Duration::from_secs(60)) {
             Ok(result) => result,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                panic!("still running after a minute")
+                use std::io::Write as _;
+                // Not `eprintln!`: libtest captures that, and the exit discards it.
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "{}: still running after a minute; exiting",
+                    std::thread::current().name().unwrap_or("a scaling test"),
+                );
+                std::process::exit(101)
             }
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => match worker.join() {
                 Err(panic) => std::panic::resume_unwind(panic),
