@@ -96,12 +96,19 @@ impl<'a, L: Leaf> Input<'a, L> {
     }
 }
 
-/// Why normalization rewrote something at or under a path: the reason the first
-/// record whose path starts with it gives, `None` when no record does. A trie over
-/// the records' paths: one pass builds it, and a lookup walks one path.
+/// Why normalization rewrote something under each array: for an array's path, the
+/// reason the first record whose path passes through it gives, `None` when none
+/// does. A trie over the records' paths, which one pass builds and a lookup walks.
+///
+/// A lookup only ever names an array, and a record names a rewritten leaf, so a
+/// record under an array steps into it by an index. The trie therefore keeps each
+/// path only down to the array its last index steps into, skips a path with no
+/// index, and skips a path identical to the last one it stored: a value deep in
+/// nested maps, or one of many under the same deep array, then costs one scan of
+/// its path rather than a hashed trie step per level.
 struct RewriteReasons<'a> {
     children: HashMap<(usize, &'a Step), usize>,
-    /// The reason at each node; node 0 is the root, present once there is a record.
+    /// The reason at each node; node 0 is the root, present once a path is stored.
     reasons: Vec<&'static str>,
 }
 
@@ -111,12 +118,24 @@ impl<'a> RewriteReasons<'a> {
             children: HashMap::new(),
             reasons: Vec::new(),
         };
+        let mut stored: &[Step] = &[];
         for record in rewritten {
+            let Some(deepest_array) = record
+                .path
+                .iter()
+                .rposition(|step| matches!(step, Step::Index(_)))
+                .map(|position| &record.path[..position])
+            else {
+                continue;
+            };
             if trie.reasons.is_empty() {
                 trie.reasons.push(record.because);
+            } else if deepest_array == stored {
+                continue;
             }
+            stored = deepest_array;
             let mut node = 0;
-            for step in record.path.iter() {
+            for step in deepest_array {
                 let next = trie.reasons.len();
                 node = *trie.children.entry((node, step)).or_insert_with(|| {
                     trie.reasons.push(record.because);
@@ -127,9 +146,11 @@ impl<'a> RewriteReasons<'a> {
         trie
     }
 
-    fn under(&self, path: &[Step]) -> Option<&'static str> {
+    /// Why normalization rewrote anything in the array at this path; records are
+    /// stored only down to their deepest array, so a map has no meaningful answer.
+    fn under(&self, array: &[Step]) -> Option<&'static str> {
         let mut node = 0;
-        for step in path {
+        for step in array {
             node = *self.children.get(&(node, step))?;
         }
         self.reasons.get(node).copied()
@@ -1113,6 +1134,32 @@ mod tests {
             seven[5..],
             ["2 further values in TARGET were read the same way because the sixth"]
         );
+    }
+
+    #[test]
+    fn rewrite_reasons_give_the_first_record_under_each_array() {
+        let key = |name: &str| Step::Key(name.to_string());
+        let record = |path: Vec<Step>, because| Normalized {
+            path: path.into_iter().collect(),
+            original: Node::Leaf(JsonLeaf::Int(1)),
+            value: Node::Leaf(JsonLeaf::Int(0)),
+            because,
+        };
+        let rewritten = [
+            record(vec![key("a"), Step::Index(0), key("d")], "first under a"),
+            record(vec![key("a"), Step::Index(1), key("d")], "second under a"),
+            record(
+                vec![key("a"), Step::Index(1), key("sub"), Step::Index(0)],
+                "first under a[1].sub",
+            ),
+        ];
+        let reasons = RewriteReasons::new(&rewritten);
+        assert_eq!(reasons.under(&[key("a")]), Some("first under a"));
+        assert_eq!(
+            reasons.under(&[key("a"), Step::Index(1), key("sub")]),
+            Some("first under a[1].sub")
+        );
+        assert_eq!(reasons.under(&[key("b")]), None);
     }
 
     mod race {
