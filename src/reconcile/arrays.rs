@@ -496,9 +496,10 @@ fn gts_order(
     };
     let mut cadj: Vec<Vec<usize>> = vec![Vec::new(); ncomp];
     let mut cindeg = vec![0usize; ncomp];
+    let mut cedge_set: HashSet<(usize, usize)> = HashSet::new();
     for &(a, b) in &edges {
         let (ca, cb) = (comp[a], comp[b]);
-        if ca != cb && !cadj[ca].contains(&cb) {
+        if ca != cb && cedge_set.insert((ca, cb)) {
             cadj[ca].push(cb);
             cindeg[cb] += 1;
         }
@@ -1025,6 +1026,31 @@ mod tests {
             }
         }
         assert_eq!(compared, 1324);
+    }
+
+    // One vertex is the closest common predecessor of half a million others, which
+    // all lose both incoming edges, so it gets an edge to each.
+    #[test]
+    fn ordering_a_vertex_with_many_successors_scales() {
+        let pairs = 500_000;
+        let target: Vec<usize> = (0..=2 * pairs).collect();
+        let desired: Vec<usize> = [0]
+            .into_iter()
+            .chain((1..=pairs).rev().flat_map(|i| [2 * i, 2 * i - 1]))
+            .collect();
+        let base: Vec<usize> = (1..=pairs)
+            .map(|i| 2 * i - 1)
+            .chain((1..=pairs).map(|i| 2 * i))
+            .collect();
+        let (order, conflict) = crate::reconcile::tests::within_a_minute(move || {
+            gts_order(target.len(), &target, &desired, &base)
+        });
+        let expected: Vec<usize> = [0]
+            .into_iter()
+            .chain((1..=pairs).flat_map(|i| [2 * i, 2 * i - 1]))
+            .collect();
+        assert_eq!(order, expected);
+        assert!(conflict.is_empty());
     }
 
     /// Run `gts_order` over space-separated element names and render its result

@@ -1527,6 +1527,25 @@ mod tests {
         assert_eq!(warnings, 0);
     }
 
+    // Every even element loses both incoming edges, so each needs its closest
+    // common predecessor, and all of them share one, which gets an edge to each.
+    #[test]
+    fn merging_a_reorder_with_many_sources_scales() {
+        let pairs = SCALE / 2;
+        let target = [0]
+            .into_iter()
+            .chain((1..=pairs).flat_map(|i| [2 * i - 1, 2 * i]));
+        let desired = [0]
+            .into_iter()
+            .chain((1..=pairs).rev().flat_map(|i| [2 * i, 2 * i - 1]));
+        let base = (1..=pairs)
+            .map(|i| 2 * i - 1)
+            .chain((1..=pairs).map(|i| 2 * i));
+        let warnings =
+            reconciles_in_time(numbers(target), numbers(desired), Some(numbers(base)), &[]);
+        assert_eq!(warnings, 0);
+    }
+
     // Two unrelated shuffles of BASE contradict each other almost everywhere, so
     // nearly every element lands in one cycle.
     #[test]
