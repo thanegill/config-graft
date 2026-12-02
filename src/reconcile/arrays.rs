@@ -12,7 +12,7 @@ use crate::render::render_selector;
 use crate::value::{Leaf, Node};
 use crate::warning::{DiagnosticPath, Source, Step, Warning, WarningKind};
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet};
 
 /// Combine a TARGET array with a DESIRED array per `opts.arrays`, returning the
 /// new element list and any [`Warning`]s (each with a path *relative to*
@@ -716,61 +716,59 @@ fn order_scc(
         return vec![members[0]];
     }
     let key = |v: usize| tie_break_key(target_pos, desired_pos, v);
-    let inset: HashSet<usize> = members.iter().copied().collect();
-    let mut marked: HashSet<usize> = HashSet::new();
+    // Both ordered by key, which ends in the vertex: the members not yet emitted,
+    // and those of them that are marked.
+    let mut remaining: BTreeSet<(usize, usize, usize)> = members.iter().map(|&v| key(v)).collect();
+    let mut marked: BTreeSet<(usize, usize, usize)> = BTreeSet::new();
     // Mark the vertex first in TARGET and the vertex first in DESIRED.
     if let Some(&v) = members
         .iter()
         .filter(|&&v| target_pos[v].is_some())
         .min_by_key(|&&v| target_pos[v].unwrap())
     {
-        marked.insert(v);
+        marked.insert(key(v));
     }
     if let Some(&v) = members
         .iter()
         .filter(|&&v| desired_pos[v].is_some())
         .min_by_key(|&&v| desired_pos[v].unwrap())
     {
-        marked.insert(v);
+        marked.insert(key(v));
     }
 
-    let mut remaining: HashSet<usize> = inset.clone();
-    let mut queue: Vec<usize> = Vec::new();
+    let mut successors: Vec<(usize, usize, usize)> = Vec::new();
     let mut out: Vec<usize> = Vec::with_capacity(members.len());
-    while !remaining.is_empty() {
-        // Prefer a marked successor of the last-emitted vertex; else any marked
-        // remaining vertex; else (defensive) the smallest-key remaining vertex.
-        let pick = queue
-            .iter()
-            .copied()
-            .filter(|v| remaining.contains(v) && marked.contains(v))
-            .min_by_key(|&v| key(v))
-            .or_else(|| {
-                remaining
-                    .iter()
-                    .copied()
-                    .filter(|v| marked.contains(v))
-                    .min_by_key(|&v| key(v))
-            })
-            .or_else(|| remaining.iter().copied().min_by_key(|&v| key(v)))
-            .expect("remaining is non-empty");
-        out.push(pick);
+    // Prefer a marked successor of the last-emitted vertex; else any marked
+    // remaining vertex; else (defensive) the smallest-key remaining vertex.
+    while let Some(pick) = successors
+        .iter()
+        .min()
+        .or_else(|| marked.first())
+        .or_else(|| remaining.first())
+        .copied()
+    {
+        let (_, _, v) = pick;
+        out.push(v);
         remaining.remove(&pick);
-        queue.clear();
-        for &s in &adj[pick] {
-            if inset.contains(&s) && remaining.contains(&s) {
-                marked.insert(s);
-                queue.push(s);
+        marked.remove(&pick);
+        successors.clear();
+        for &s in &adj[v] {
+            if remaining.contains(&key(s)) {
+                marked.insert(key(s));
+                successors.push(key(s));
             }
         }
-        queue.sort_by_key(|&v| key(v));
     }
     out
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{closest_common_predecessors, gts_order, strongly_connected_components};
+    use super::{
+        closest_common_predecessors, gts_order, order_scc, strongly_connected_components,
+        tie_break_key,
+    };
+    use std::collections::HashSet;
 
     /// The components by brute force, numbered the same way: a Warshall
     /// reachability closure, grouping vertices that reach each other.
@@ -923,6 +921,98 @@ mod tests {
             compared += predecessors.iter().chain(&successors).flatten().count();
         }
         assert_eq!(compared, 16_399);
+    }
+
+    /// `order_scc`'s marking rule by brute force: every pick rescans the vertices
+    /// not yet emitted.
+    fn order_scc_by_scan(
+        members: &[usize],
+        adj: &[Vec<usize>],
+        target_pos: &[Option<usize>],
+        desired_pos: &[Option<usize>],
+    ) -> Vec<usize> {
+        let key = |v: usize| tie_break_key(target_pos, desired_pos, v);
+        let mut marked: HashSet<usize> = HashSet::new();
+        let first_in = |pos: &[Option<usize>]| {
+            members
+                .iter()
+                .copied()
+                .filter(|&v| pos[v].is_some())
+                .min_by_key(|&v| pos[v])
+        };
+        marked.extend(first_in(target_pos));
+        marked.extend(first_in(desired_pos));
+        let mut remaining: HashSet<usize> = members.iter().copied().collect();
+        let mut queue: Vec<usize> = Vec::new();
+        let mut out = Vec::new();
+        while !remaining.is_empty() {
+            let pick = queue
+                .iter()
+                .copied()
+                .filter(|v| remaining.contains(v) && marked.contains(v))
+                .min_by_key(|&v| key(v))
+                .or_else(|| {
+                    remaining
+                        .iter()
+                        .copied()
+                        .filter(|v| marked.contains(v))
+                        .min_by_key(|&v| key(v))
+                })
+                .or_else(|| remaining.iter().copied().min_by_key(|&v| key(v)))
+                .unwrap();
+            out.push(pick);
+            remaining.remove(&pick);
+            queue.clear();
+            for &s in &adj[pick] {
+                if remaining.contains(&s) {
+                    marked.insert(s);
+                    queue.push(s);
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn scc_order_matches_a_scan() {
+        let mut rng = Lcg(7);
+        let mut compared = 0;
+        for _ in 0..2000 {
+            let n = rng.below(24);
+            let edge_count = if n == 0 { 0 } else { rng.below(3 * n + 1) };
+            let mut adj = vec![Vec::new(); n];
+            for _ in 0..edge_count {
+                let from = rng.below(n);
+                adj[from].push(rng.below(n));
+            }
+            for row in adj.iter_mut() {
+                row.sort_unstable();
+                row.dedup();
+            }
+            let positions = |seq: Vec<usize>| {
+                let mut pos = vec![None; n];
+                for (i, v) in seq.into_iter().enumerate() {
+                    pos[v] = Some(i);
+                }
+                pos
+            };
+            let target_pos = positions(random_sequence(&mut rng, n));
+            let desired_pos = positions(random_sequence(&mut rng, n));
+            let (comp, ncomp) = strongly_connected_components(&adj);
+            for c in 0..ncomp {
+                let members: Vec<usize> = (0..n).filter(|&v| comp[v] == c).collect();
+                if members.len() < 2 {
+                    continue;
+                }
+                assert_eq!(
+                    order_scc(&members, &adj, &target_pos, &desired_pos),
+                    order_scc_by_scan(&members, &adj, &target_pos, &desired_pos),
+                    "members: {members:?}, graph: {adj:?}"
+                );
+                compared += 1;
+            }
+        }
+        assert_eq!(compared, 1324);
     }
 
     /// Run `gts_order` over space-separated element names and render its result

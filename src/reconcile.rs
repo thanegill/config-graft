@@ -1505,6 +1505,18 @@ mod tests {
             .collect()
     }
 
+    /// A deterministic shuffle of `0..len`, so the test needs no dependency.
+    fn shuffled(len: i64, mut state: u64) -> Vec<Node<JsonLeaf>> {
+        let mut elements: Vec<i64> = (0..len).collect();
+        for i in (1..elements.len()).rev() {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            elements.swap(i, (state >> 33) as usize % (i + 1));
+        }
+        numbers(elements)
+    }
+
     // Every survivor is its own component, so the sort places one component per
     // element.
     #[test]
@@ -1513,6 +1525,19 @@ mod tests {
         let warnings =
             reconciles_in_time(numbers(0..SCALE), numbers(half..SCALE + half), None, &[]);
         assert_eq!(warnings, 0);
+    }
+
+    // Two unrelated shuffles of BASE contradict each other almost everywhere, so
+    // nearly every element lands in one cycle.
+    #[test]
+    fn merging_contradictory_shuffles_scales() {
+        let warnings = reconciles_in_time(
+            shuffled(SCALE, 1),
+            shuffled(SCALE, 2),
+            Some(numbers(0..SCALE)),
+            &[],
+        );
+        assert_eq!(warnings, 1);
     }
 
     // ----- helper-level unit tests -----
