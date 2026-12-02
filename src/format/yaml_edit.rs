@@ -10,6 +10,8 @@
 //! edited text and refuse to return it unless it parses back to exactly the
 //! reconciled `result`**. Any edit we can't make correctly aborts the write.
 
+use std::collections::HashMap;
+
 use indexmap::IndexMap;
 use saphyr::{LoadableYamlNode, MarkedYaml, Marker, Scalar, Yaml, YamlData};
 
@@ -50,20 +52,7 @@ pub fn apply(text: &str, result: &Node<YamlLeaf>) -> Result<String, Error> {
         }
     }
 
-    // Apply right-to-left so earlier byte offsets stay valid. Insertions at one
-    // offset apply last-pushed first, so a nested mapping's addition, pushed
-    // before its parent's, lands above it; `sort_by` is stable.
-    edits.reverse();
-    edits.sort_by(|a, b| b.start.cmp(&a.start).then(b.end.cmp(&a.end)));
-    if edits.iter().any(|e| e.start > e.end)
-        || edits.windows(2).any(|pair| pair[1].end > pair[0].start)
-    {
-        return Err(Error::YamlUnsafe);
-    }
-    let mut out = text.to_string();
-    for e in &edits {
-        out.replace_range(e.start..e.end, &e.text);
-    }
+    let mut out = splice(text, edits).ok_or(Error::YamlUnsafe)?;
     if result_map.is_empty() && !target_map.is_empty() && holds_no_node(&out) {
         // The line helpers split only on LF, so in a file broken by bare CRs a
         // removal can swallow comments; the round-trip cannot see them, and the
@@ -126,6 +115,28 @@ struct Edit {
     text: String,
 }
 
+/// `text` with every edit made, or `None` when an edit ends before it starts or
+/// two edits overlap. Insertions at one offset keep the order they were pushed
+/// in, so a nested mapping's addition, pushed before its parent's, lands above
+/// it; `sort_by_key` is stable.
+fn splice(text: &str, mut edits: Vec<Edit>) -> Option<String> {
+    edits.sort_by_key(|e| (e.start, e.end));
+    if edits.iter().any(|e| e.start > e.end)
+        || edits.windows(2).any(|pair| pair[0].end > pair[1].start)
+    {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut copied_to = 0;
+    for e in &edits {
+        out.push_str(&text[copied_to..e.start]);
+        out.push_str(&e.text);
+        copied_to = e.end;
+    }
+    out.push_str(&text[copied_to..]);
+    Some(out)
+}
+
 /// Parse YAML text into a `Node` by the same rules as reading a file.
 fn parse_node(text: &str) -> Option<Node<YamlLeaf>> {
     YamlCodec::parse(text.as_bytes()).ok()
@@ -174,7 +185,7 @@ fn fill_empty_root(
         .iter()
         .map(|(key, value)| emit_entry(key, value, 0))
         .collect();
-    let line_start = line_start(src, start);
+    let line_start = offsets.line_start(start);
     let marker = src[line_start..start].trim_end_matches([' ', '\t']);
     let (start, lead) = if marker.is_empty() {
         (line_start, "")
@@ -188,24 +199,48 @@ fn fill_empty_root(
     }))
 }
 
-/// The byte offset of every char in a text, plus the text's length.
+/// The byte offsets of a text's chars (plus its length) and of its line feeds.
 ///
 /// saphyr's `Marker::index` counts chars, though its doc says bytes, so every
-/// marker is translated here before it is used to slice the text.
-struct ByteOffsets(Vec<usize>);
+/// marker is translated here before it is used to slice the text. The line
+/// feeds find a line's bounds without scanning the line: every entry of a flow
+/// mapping written on one line asks for the bounds of that same line.
+struct ByteOffsets {
+    chars: Vec<usize>,
+    line_feeds: Vec<usize>,
+}
 
 impl ByteOffsets {
     fn new(text: &str) -> Self {
-        Self(
-            text.char_indices()
+        Self {
+            chars: text
+                .char_indices()
                 .map(|(byte, _)| byte)
                 .chain([text.len()])
                 .collect(),
-        )
+            line_feeds: text.match_indices('\n').map(|(byte, _)| byte).collect(),
+        }
     }
 
     fn of(&self, marker: Marker) -> Option<usize> {
-        self.0.get(marker.index()).copied()
+        self.chars.get(marker.index()).copied()
+    }
+
+    /// Byte index of the start of the line containing `idx`.
+    fn line_start(&self, idx: usize) -> usize {
+        let feeds_before = self.line_feeds.partition_point(|&feed| feed < idx);
+        feeds_before
+            .checked_sub(1)
+            .map_or(0, |last| self.line_feeds[last] + 1)
+    }
+
+    /// Byte index past the newline ending the line containing `idx` (or EOF).
+    fn line_end(&self, idx: usize) -> usize {
+        let feeds_before = self.line_feeds.partition_point(|&feed| feed < idx);
+        match self.line_feeds.get(feeds_before) {
+            Some(feed) => feed + 1,
+            None => self.chars[self.chars.len() - 1],
+        }
     }
 }
 
@@ -240,9 +275,9 @@ fn marked_entries<'a>(
             return None;
         };
         let key_start = offsets.of(k.span.start)?;
-        let end = line_after(src, entry_content_end(k, v, src, offsets)?);
+        let end = line_after(src, offsets, entry_content_end(k, v, src, offsets)?);
         let end_with_comments = if is_block_collection(v, src, offsets)? {
-            past_indented_comments(src, key_start, end)
+            past_indented_comments(src, offsets, key_start, end)
         } else {
             end
         };
@@ -300,7 +335,7 @@ fn content_end(node: &MarkedYaml, src: &str, offsets: &ByteOffsets) -> Option<us
             },
             YamlData::Sequence(items) => match items.last() {
                 Some(item) if is_empty_leaf(item) => {
-                    return Some(back_over_comments(src, offsets.of(item.span.end)?))
+                    return Some(back_over_comments(src, offsets, offsets.of(item.span.end)?))
                 }
                 Some(item) => item,
                 None => return Some(span_end),
@@ -328,7 +363,7 @@ fn empty_value_end(
     if rest.next() == Some(':') && rest.next().is_none_or(char::is_whitespace) {
         return Some(value_pos + 1);
     }
-    Some(key_end.max(back_over_comments(src, value_pos)))
+    Some(key_end.max(back_over_comments(src, offsets, value_pos)))
 }
 
 /// Whether `node` is a scalar, tag or anchor with no text of its own.
@@ -365,13 +400,13 @@ fn is_block_collection(node: &MarkedYaml, src: &str, offsets: &ByteOffsets) -> O
 /// spaces or a comment precede `pos` on its line, the start of the earliest of
 /// the blank or comment-only lines ending there; otherwise `pos`. The walk ends
 /// on an empty sequence item's own `-` line, which is never blank or a comment.
-fn back_over_comments(src: &str, pos: usize) -> usize {
-    let mut start = line_start(src, pos);
+fn back_over_comments(src: &str, offsets: &ByteOffsets, pos: usize) -> usize {
+    let mut start = offsets.line_start(pos);
     let before = src[start..pos].trim();
     if !(before.is_empty() || before.starts_with('#')) {
         return pos;
     }
-    while let Some(previous) = start.checked_sub(1).map(|i| line_start(src, i)) {
+    while let Some(previous) = start.checked_sub(1).map(|i| offsets.line_start(i)) {
         let body = src[previous..start].trim();
         if !(body.is_empty() || body.starts_with('#')) {
             break;
@@ -384,22 +419,22 @@ fn back_over_comments(src: &str, pos: usize) -> usize {
 /// Byte offset just past the line that `content_end` ends. A block scalar ends
 /// after the indentation of the line that follows it, so a `content_end` with
 /// only spaces before it on its line ends where that line starts.
-fn line_after(src: &str, content_end: usize) -> usize {
-    let start = line_start(src, content_end);
+fn line_after(src: &str, offsets: &ByteOffsets, content_end: usize) -> usize {
+    let start = offsets.line_start(content_end);
     if src[start..content_end].bytes().all(|b| b == b' ') {
         start
     } else {
-        line_end(src, content_end)
+        offsets.line_end(content_end)
     }
 }
 
 /// `end`, moved past the comment lines that directly follow it and are indented
 /// deeper than the entry whose key starts at `key_start`.
-fn past_indented_comments(src: &str, key_start: usize, end: usize) -> usize {
-    let indent = entry_indent(src, key_start);
+fn past_indented_comments(src: &str, offsets: &ByteOffsets, key_start: usize, end: usize) -> usize {
+    let indent = entry_indent(src, offsets, key_start);
     let mut end = end;
     loop {
-        let next = line_end(src, end);
+        let next = offsets.line_end(end);
         let line = &src[end..next];
         let body = line.trim_start_matches(' ');
         if !body.starts_with('#') || line.len() - body.len() <= indent {
@@ -422,14 +457,18 @@ fn diff_map(
     edits: &mut Vec<Edit>,
 ) -> Result<(), Error> {
     let entries = marked_entries(node, src, offsets).ok_or(Error::YamlUnsafe)?;
-    let find = |key: &str| entries.iter().find(|entry| entry.key == key);
+    let mut by_key: HashMap<&str, &MarkedEntry> = HashMap::with_capacity(entries.len());
+    for entry in &entries {
+        by_key.entry(&entry.key).or_insert(entry);
+    }
+    let find = |key: &str| by_key.get(key).copied();
 
     // Removed keys: delete the whole entry line range.
     for (k, _) in tmap {
         if !rmap.contains_key(k) {
             let entry = find(k).ok_or(Error::YamlUnsafe)?;
             edits.push(Edit {
-                start: line_start(src, entry.key_start),
+                start: offsets.line_start(entry.key_start),
                 end: entry.end_with_comments,
                 text: String::new(),
             });
@@ -459,10 +498,10 @@ fn diff_map(
             }
             _ => {
                 // A structural change (to/from a block): re-render the whole entry.
-                let ind = line_indent(src, entry.key_start);
+                let ind = line_indent(src, offsets, entry.key_start);
                 let frag = emit_entry(k, rv, ind);
                 edits.push(Edit {
-                    start: line_start(src, entry.key_start),
+                    start: offsets.line_start(entry.key_start),
                     end: entry.end,
                     text: format!("{frag}\n"),
                 });
@@ -475,7 +514,7 @@ fn diff_map(
     if !added.is_empty() {
         // Need an existing sibling to anchor indentation and insertion point.
         let last = entries.last().ok_or(Error::YamlUnsafe)?;
-        let ind = entry_indent(src, entries[0].key_start);
+        let ind = entry_indent(src, offsets, entries[0].key_start);
         let at = last.end_with_comments;
         let mut text = String::new();
         for k in added {
@@ -519,24 +558,14 @@ fn indent_lines(s: &str, ind: usize) -> String {
         .join("\n")
 }
 
-/// Byte index of the start of the line containing `idx`.
-fn line_start(src: &str, idx: usize) -> usize {
-    src[..idx].rfind('\n').map_or(0, |p| p + 1)
-}
-
-/// Byte index just past the newline that ends the line containing `idx` (or EOF).
-fn line_end(src: &str, idx: usize) -> usize {
-    src[idx..].find('\n').map_or(src.len(), |p| idx + p + 1)
-}
-
 /// Byte column where the entry whose key starts at `key_start` begins: the
 /// key's own column, moved left over an explicit `?` and any anchor or tag in
 /// front of the key. It stops at any other token, such as the `:` of an
 /// explicit key whose value mapping starts on that line (`: x: 1`). Tokens split
 /// only on spaces and tabs, YAML's separators: an anchor name may hold other
 /// whitespace, such as a no-break space.
-fn entry_indent(src: &str, key_start: usize) -> usize {
-    let prefix = &src[line_start(src, key_start)..key_start];
+fn entry_indent(src: &str, offsets: &ByteOffsets, key_start: usize) -> usize {
+    let prefix = &src[offsets.line_start(key_start)..key_start];
     let mut column = prefix.len();
     loop {
         let before = prefix[..column].trim_end_matches([' ', '\t']);
@@ -552,14 +581,15 @@ fn entry_indent(src: &str, key_start: usize) -> usize {
 /// Leading-space width of the line containing `idx`: an entry's block indent,
 /// which differs from its key's column for an explicit `? key` and for a tagged
 /// or anchored key. Tabs are not YAML indentation, so only spaces count.
-fn line_indent(src: &str, idx: usize) -> usize {
-    let line = &src[line_start(src, idx)..];
+fn line_indent(src: &str, offsets: &ByteOffsets, idx: usize) -> usize {
+    let line = &src[offsets.line_start(idx)..];
     line.len() - line.trim_start_matches(' ').len()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::within_a_minute;
 
     /// The reconciled result expressed directly as a YAML document.
     fn result(yaml: &str) -> Node<YamlLeaf> {
@@ -815,7 +845,95 @@ mod tests {
     }
 
     #[test]
+    fn splice_orders_edits_at_one_offset_and_refuses_overlaps() {
+        let edit = |start, end, text: &str| Edit {
+            start,
+            end,
+            text: text.to_string(),
+        };
+        let spliced = splice(
+            "abcdef",
+            vec![
+                edit(4, 6, "Z"),
+                edit(2, 4, "Y"),
+                edit(2, 2, "1"),
+                edit(2, 2, "2"),
+            ],
+        );
+        assert_eq!(spliced.as_deref(), Some("ab12YZ"));
+        assert_eq!(splice("abc", vec![edit(1, 3, "x"), edit(2, 2, "y")]), None);
+        assert_eq!(splice("abc", vec![edit(2, 1, "x")]), None);
+    }
+
+    #[test]
     fn refuses_non_mapping_root() {
         assert!(apply("- 1\n- 2\n", &result("a: 1\n")).is_err());
+    }
+
+    #[test]
+    fn line_bounds_match_a_scan_of_the_text_at_every_offset() {
+        for text in ["", "\n", "a", "a\n", "ab\n\ncd", "\nx\r\ny\n\n"] {
+            let offsets = ByteOffsets::new(text);
+            for idx in 0..=text.len() {
+                let start = text[..idx].rfind('\n').map_or(0, |p| p + 1);
+                let end = text[idx..].find('\n').map_or(text.len(), |p| idx + p + 1);
+                assert_eq!(
+                    (offsets.line_start(idx), offsets.line_end(idx)),
+                    (start, end),
+                    "{text:?} at {idx}"
+                );
+            }
+        }
+    }
+
+    // ----- scaling -----
+
+    /// Keys in the scaling tests' mapping, or edits spliced into one text:
+    /// large enough that a step quadratic in it outlasts [`within_a_minute`] in
+    /// a debug build, small enough that the work finishes there in seconds.
+    const SCALE: usize = 200_000;
+
+    #[test]
+    fn applying_an_unchanged_long_mapping_scales() {
+        let text: String = (0..SCALE).map(|i| format!("k{i}: v{i}\n")).collect();
+        let unchanged = result(&text);
+        let expected = text.clone();
+        let out = within_a_minute(move || apply(&text, &unchanged));
+        assert_eq!(out.unwrap(), expected);
+    }
+
+    // Every edit grows the text, so making each one in place would move all the
+    // text after it: tens of megabytes, once per edit.
+    #[test]
+    fn splicing_many_growing_edits_scales() {
+        let line = format!("k: v  # {}\n", "x".repeat(200));
+        let text = line.repeat(SCALE);
+        let edits = (0..SCALE)
+            .map(|i| Edit {
+                start: i * line.len() + 3,
+                end: i * line.len() + 4,
+                text: "longer".to_string(),
+            })
+            .collect();
+        let out = within_a_minute(move || splice(&text, edits));
+        assert_eq!(out.unwrap(), line.replace(": v", ": longer").repeat(SCALE));
+    }
+
+    // Every entry shares one line, so scanning for its bounds per entry would
+    // read the whole line once per entry.
+    #[test]
+    fn finding_the_entries_of_a_long_flow_mapping_on_one_line_scales() {
+        let body: String = (0..SCALE)
+            .map(|i| format!("k{i}: v{i},{}", " ".repeat(100)))
+            .collect();
+        let text = format!("{{{body}}}\n");
+        let line_end = text.len();
+        let entry_ends = within_a_minute(move || {
+            let marked = MarkedYaml::load_from_str(&text).unwrap();
+            let offsets = ByteOffsets::new(&text);
+            let entries = marked_entries(&marked[0], &text, &offsets).unwrap();
+            entries.iter().map(|entry| entry.end).collect::<Vec<_>>()
+        });
+        assert_eq!(entry_ends, vec![line_end; SCALE]);
     }
 }
