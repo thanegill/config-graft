@@ -11,6 +11,7 @@ use super::{reconcile, ArrayStrategy, ManagedPath, Options};
 use crate::render::render_selector;
 use crate::value::{Leaf, Node};
 use crate::warning::{DiagnosticPath, Source, Step, Warning, WarningKind};
+use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet};
 use std::hash::Hash;
@@ -130,9 +131,10 @@ fn value_merge<L: Leaf>(
 ) -> (Vec<Node<L>>, Vec<Warning<L>>) {
     let verts = membership_merge(target, desired, base);
     let vertex_of: HashMap<&Node<L>, usize> =
-        verts.iter().enumerate().map(|(i, v)| (v, i)).collect();
+        verts.iter().enumerate().map(|(i, &v)| (v, i)).collect();
     let id_of = |e: &Node<L>| vertex_of.get(e).copied();
-    let (out, mut warnings) = assemble(id_of, &verts, target, desired, base);
+    let survivors = verts.into_iter().map(Cow::Borrowed).collect();
+    let (out, mut warnings) = assemble(id_of, survivors, target, desired, base);
     warnings.extend(value_duplicates(target, &out, Source::Target));
     warnings.extend(value_duplicates(desired, &out, Source::Desired));
     (out, warnings)
@@ -196,7 +198,7 @@ fn keyed_merge<'a, L: Leaf>(
     // fields are reconciled recursively; any conflict from that merge is kept,
     // tagged with the record's `[field=value]` selector so it locates inside the
     // array.
-    let mut merged: Vec<Node<L>> = Vec::with_capacity(survivors.len());
+    let mut merged: Vec<Cow<'a, Node<L>>> = Vec::with_capacity(survivors.len());
     let mut nested: Vec<Warning<L>> = Vec::new();
     for k in &survivors {
         let value = match (in_target.get(k), in_desired.get(k)) {
@@ -211,17 +213,17 @@ fn keyed_merge<'a, L: Leaf>(
                     c.path.prepend(selector.clone());
                     nested.push(c);
                 }
-                m
+                Cow::Owned(m)
             }
-            (Some(t), None) => (*t).clone(),
-            (None, Some(d)) => (*d).clone(),
+            (Some(t), None) => Cow::Borrowed(*t),
+            (None, Some(d)) => Cow::Borrowed(*d),
             (None, None) => unreachable!("a survivor key comes from target or desired"),
         };
         merged.push(value);
     }
 
     let id_of = |e: &Node<L>| key_of(e, keys).and_then(|k| survivor_index.get(&k).copied());
-    let (out, mut conflicts) = assemble(id_of, &merged, target, desired, base);
+    let (out, mut conflicts) = assemble(id_of, merged, target, desired, base);
     conflicts.append(&mut nested);
     conflicts.extend(key_duplicates(target, keys, &out, Source::Target));
     conflicts.extend(key_duplicates(desired, keys, &out, Source::Desired));
@@ -322,16 +324,22 @@ fn tally<T: Hash + Eq>(items: impl IntoIterator<Item = T>) -> HashMap<T, usize> 
 /// (`id_of`) and the output value per survivor (`merged`), order the survivors
 /// move-aware and report any cross-over cycle as a single
 /// warning at this array (empty path -- callers prepend the array's own key).
+///
+/// Each survivor is moved into the result, or copied there if it is borrowed from
+/// an input, so the array is held once while it is assembled.
 fn assemble<L: Leaf>(
     id_of: impl Fn(&Node<L>) -> Option<usize>,
-    merged: &[Node<L>],
+    merged: Vec<Cow<'_, Node<L>>>,
     target: &[Node<L>],
     desired: &[Node<L>],
     base: &[Node<L>],
 ) -> (Vec<Node<L>>, Vec<Warning<L>>) {
     let n = merged.len();
     if n <= 1 {
-        return (merged.to_vec(), Vec::new());
+        return (
+            merged.into_iter().map(Cow::into_owned).collect(),
+            Vec::new(),
+        );
     }
     // Restrict each input to the survivors, in its own order (deduped), as an
     // index sequence.
@@ -349,17 +357,29 @@ fn assemble<L: Leaf>(
     };
     let (order, conflict_ids) =
         gts_order(n, &restrict(target), &restrict(desired), &restrict(base));
-    let out: Vec<Node<L>> = order.iter().map(|&i| merged[i].clone()).collect();
     let conflicts = if conflict_ids.is_empty() {
         Vec::new()
     } else {
         vec![Warning {
             path: DiagnosticPath::new(),
             kind: WarningKind::ContradictoryReorder {
-                elements: conflict_ids.iter().map(|&i| merged[i].clone()).collect(),
+                elements: conflict_ids
+                    .iter()
+                    .map(|&i| Node::clone(&merged[i]))
+                    .collect(),
             },
         }]
     };
+    let mut unplaced: Vec<Option<Cow<'_, Node<L>>>> = merged.into_iter().map(Some).collect();
+    let out = order
+        .iter()
+        .map(|&i| {
+            unplaced[i]
+                .take()
+                .expect("`order` places each survivor once")
+                .into_owned()
+        })
+        .collect();
     (out, conflicts)
 }
 
@@ -670,23 +690,23 @@ fn all_keyed<L: Leaf>(seq: &[Node<L>], keys: &[String]) -> bool {
 /// and an insertion on either side is kept. Survivors are emitted in TARGET order,
 /// then DESIRED-only insertions appended. Membership is by value equality, so
 /// duplicate values collapse (an ordered set, not a bag).
-fn membership_merge<L: Leaf>(
-    target: &[Node<L>],
-    desired: &[Node<L>],
+fn membership_merge<'a, L: Leaf>(
+    target: &'a [Node<L>],
+    desired: &'a [Node<L>],
     base: &[Node<L>],
-) -> Vec<Node<L>> {
+) -> Vec<&'a Node<L>> {
     let in_base: HashSet<&Node<L>> = base.iter().collect();
     let in_target: HashSet<&Node<L>> = target.iter().collect();
     let in_desired: HashSet<&Node<L>> = desired.iter().collect();
 
     let mut kept: HashSet<&Node<L>> = HashSet::new();
-    let mut out: Vec<Node<L>> = Vec::new();
+    let mut out: Vec<&Node<L>> = Vec::new();
     // TARGET order first: keep each element unless it is a BASE element that
     // DESIRED dropped (a managed deletion).
     for e in target {
         let dropped_from_desired = in_base.contains(e) && !in_desired.contains(e);
         if !dropped_from_desired && kept.insert(e) {
-            out.push(e.clone());
+            out.push(e);
         }
     }
     // Then DESIRED-only insertions, in DESIRED order -- but a BASE element the user
@@ -694,7 +714,7 @@ fn membership_merge<L: Leaf>(
     for e in desired {
         let removed_from_target = in_base.contains(e) && !in_target.contains(e);
         if !removed_from_target && kept.insert(e) {
-            out.push(e.clone());
+            out.push(e);
         }
     }
     out

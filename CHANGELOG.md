@@ -84,7 +84,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **A TARGET that exists but can't be read is refused (exit 1)** instead of being treated as empty and overwritten with DESIRED.
 - **plist:** an XML run floors dates to whole seconds, so `plutil` and `defaults import` accept the file; a binary write keeps full precision.
 - **JSON numbers keep their source spelling** and compare by value, so high-precision decimals, big integers and exponents like `1e400` round-trip; `1e400` used to replace the whole file.
-- **`--array-strategy merge` scales to long arrays** ([#51](https://github.com/thanegill/config-graft/issues/51)): ordering the result, warning about repeats and, in a plist run that floors dates, checking for collapses each had a step quadratic in the array's length. Two overlapping 100,000-element arrays took about a minute and now take a tenth of a second. Output, warnings and exit codes are unchanged.
+- **`--array-strategy merge` scales to long arrays** ([#51](https://github.com/thanegill/config-graft/issues/51)): ordering the result, warning about repeats and, in a plist run that floors dates, checking for collapses each had a step quadratic in the array's length. Two overlapping 100,000-element arrays took about a minute and now take a tenth of a second. A merge also holds less memory: it no longer holds the merged array twice while ordering it, so 500,000 keyed records with BASE peak at 1.9 GB rather than 2.1 GB. Output, warnings and exit codes are unchanged.
 
 ## [0.1.1] - 2026-07-07
 
