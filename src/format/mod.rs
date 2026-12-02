@@ -314,6 +314,19 @@ fn edit_in_place_or_emit(
     Ok(text.into_bytes())
 }
 
+/// The in-place editors' backstop: `edited` if it parses back to exactly `result`,
+/// and `unsafe_edit` otherwise, so an edit that went wrong is refused, not written.
+fn verified_round_trip<F: Format>(
+    edited: String,
+    result: &Node<F::Leaf>,
+    unsafe_edit: Error,
+) -> Result<String, Error> {
+    match F::parse(edited.as_bytes()) {
+        Ok(parsed) if parsed == *result => Ok(edited),
+        _ => Err(unsafe_edit),
+    }
+}
+
 /// Whether most of `text`'s lines end in CRLF: the line ending the in-place
 /// editors give the lines they write.
 fn mostly_crlf(text: &str) -> bool {

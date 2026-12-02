@@ -16,7 +16,7 @@ use indexmap::IndexMap;
 use toml_edit::{DocumentMut, Item, Table};
 
 use super::toml::{node_to_value, Toml, TomlLeaf};
-use super::{mostly_crlf, Format};
+use super::{mostly_crlf, verified_round_trip, Format};
 use crate::error::Error;
 use crate::value::Node;
 
@@ -40,11 +40,7 @@ pub fn apply(text: &str, result: &Node<TomlLeaf>) -> Result<String, Error> {
     } else {
         out
     };
-    // Backstop: the edited text must parse back to exactly the reconciled result.
-    match Toml::parse(out.as_bytes()) {
-        Ok(ref got) if got == result => Ok(out),
-        _ => Err(Error::TomlUnsafe),
-    }
+    verified_round_trip::<Toml>(out, result, Error::TomlUnsafe)
 }
 
 /// Reconcile one TOML table toward `desired`, mutating it in place. Recurses into

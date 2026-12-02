@@ -16,7 +16,7 @@ use indexmap::IndexMap;
 use saphyr::{LoadableYamlNode, MarkedYaml, Marker, Scalar, Yaml, YamlData};
 
 use super::yaml::{emit_without_marker, yaml_string, YamlLeaf};
-use super::{mostly_crlf, Format, Yaml as YamlCodec};
+use super::{mostly_crlf, verified_round_trip, Format, Yaml as YamlCodec};
 use crate::error::Error;
 use crate::value::Node;
 
@@ -72,11 +72,7 @@ pub fn apply(text: &str, result: &Node<YamlLeaf>) -> Result<String, Error> {
         out = with_empty_mapping(&out, newline);
     }
 
-    // Backstop: the edited text must parse back to exactly the reconciled result.
-    match parse_node(&out) {
-        Some(ref got) if got == result => Ok(out),
-        _ => Err(Error::YamlUnsafe),
-    }
+    verified_round_trip::<YamlCodec>(out, result, Error::YamlUnsafe)
 }
 
 /// Whether saphyr loads no node from `text`, or a single null one: what is left
