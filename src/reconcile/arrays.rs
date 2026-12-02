@@ -419,76 +419,60 @@ fn gts_order(
     // branch is dropped iff BASE ordered that pair transitively but the *other*
     // branch transitively reversed/deleted it:
     //   Em = (E1 \ (Eb+ \ E2+)) ∪ (E2 \ (Eb+ \ E1+))
-    // `edge_set` makes the "already have this edge?" test O(1) instead of an
-    // O(E) `edges.contains` scan; `edges` keeps insertion order (immaterial
-    // downstream -- adjacency is re-sorted and the condensation's edges are only
-    // counted -- but cheap to preserve).
-    let mut edges: Vec<(usize, usize)> = Vec::new();
-    let mut edge_set: HashSet<(usize, usize)> = HashSet::new();
+    // A row may repeat an edge until the rows are sorted and deduped below.
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
     for w in target_seq.windows(2) {
         let (a, b) = (w[0], w[1]);
         if prec(&base_pos, a, b) && !prec(&desired_pos, a, b) {
             continue;
         }
-        if edge_set.insert((a, b)) {
-            edges.push((a, b));
-        }
+        adj[a].push(b);
     }
     for w in desired_seq.windows(2) {
         let (a, b) = (w[0], w[1]);
         if prec(&base_pos, a, b) && !prec(&target_pos, a, b) {
             continue;
         }
-        if edge_set.insert((a, b)) {
-            edges.push((a, b));
-        }
+        adj[a].push(b);
     }
 
     // Steps 5-6: re-add non-contradictory transitive order that a cross-over move
     // dropped. For a vertex with no incoming edge, connect its closest common
     // predecessor (before it in *both* branches, nearest in TARGET); for no
     // outgoing edge, its closest common successor.
-    // Precompute has-incoming in one O(E) pass instead of rescanning all edges
-    // per vertex. Sound to snapshot before the loop: every edge this loop adds is
+    // Sound to snapshot has-incoming before the loop: every edge this loop adds is
     // `(ccp, v)` -- target the vertex being processed -- so it can only give an
-    // already-visited vertex an incoming edge, never change a later vertex's
-    // status.
-    let has_incoming: HashSet<usize> = edges.iter().map(|&(_, b)| b).collect();
+    // already-visited vertex an incoming edge, never change a later one's status.
+    let mut has_incoming = vec![false; n];
+    for &b in adj.iter().flatten() {
+        has_incoming[b] = true;
+    }
     let common_predecessors = closest_common_predecessors(n, target_seq, desired_seq);
     for (v, ccp) in common_predecessors.into_iter().enumerate() {
-        if has_incoming.contains(&v) {
+        if has_incoming[v] {
             continue;
         }
         if let Some(u) = ccp {
-            if edge_set.insert((u, v)) {
-                edges.push((u, v));
-            }
+            adj[u].push(v);
         }
     }
-    // Recompute has-outgoing after the incoming pass (whose `(ccp, v)` edges have
-    // arbitrary sources, so they matter here) but before this pass, whose added
-    // edges are all `(v, ccs)` -- source the vertex being processed -- and so
-    // never change a later vertex's status.
-    let has_outgoing: HashSet<usize> = edges.iter().map(|&(a, _)| a).collect();
+    // Has-outgoing is read after the incoming pass, whose `(ccp, v)` edges have
+    // arbitrary sources and so count here. Reading it as this pass goes is the
+    // same as a snapshot: the edges it adds are all `(v, ccs)` -- source the
+    // vertex being processed -- and so never change a later vertex's status.
     let reversed = |seq: &[usize]| seq.iter().rev().copied().collect::<Vec<usize>>();
     let common_successors =
         closest_common_predecessors(n, &reversed(target_seq), &reversed(desired_seq));
     for (v, ccs) in common_successors.into_iter().enumerate() {
-        if has_outgoing.contains(&v) {
+        if !adj[v].is_empty() {
             continue;
         }
         if let Some(u) = ccs {
-            if edge_set.insert((v, u)) {
-                edges.push((v, u));
-            }
+            adj[v].push(u);
         }
     }
 
-    // Adjacency (sorted/deduped for determinism).
-    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
-    for &(a, b) in &edges {
-        adj[a].push(b);
-    }
+    // Sort and dedup each row, for determinism.
     for row in adj.iter_mut() {
         row.sort_unstable();
         row.dedup();
@@ -497,16 +481,27 @@ fn gts_order(
     // Step 7: strongly connected components.
     let (comp, ncomp) = strongly_connected_components(&adj);
 
-    // Condensation: members, cross-component edges, in-degrees.
-    let mut members: Vec<Vec<usize>> = vec![Vec::new(); ncomp];
-    for (v, &c) in comp.iter().enumerate() {
-        members[c].push(v);
+    // Condensation: members, cross-component edges, in-degrees. The members of
+    // component `c` are `by_component[starts[c]..starts[c + 1]]`, in vertex order.
+    let mut starts = vec![0usize; ncomp + 1];
+    for &c in &comp {
+        starts[c + 1] += 1;
     }
+    for c in 0..ncomp {
+        starts[c + 1] += starts[c];
+    }
+    let mut by_component = vec![0usize; n];
+    let mut filled = starts.clone();
+    for (v, &c) in comp.iter().enumerate() {
+        by_component[filled[c]] = v;
+        filled[c] += 1;
+    }
+    let members = |c: usize| &by_component[starts[c]..starts[c + 1]];
     // A component with more than one vertex is a cycle: TARGET and DESIRED
     // reordered those elements contradictorily (a cross-over move).
     let conflict_ids: Vec<usize> = {
-        let mut ids: Vec<usize> = members
-            .iter()
+        let mut ids: Vec<usize> = (0..ncomp)
+            .map(members)
             .filter(|m| m.len() > 1)
             .flatten()
             .copied()
@@ -514,20 +509,23 @@ fn gts_order(
         ids.sort_unstable();
         ids
     };
+    // Two edges between the same pair of components are both counted and both
+    // released, so the condensation needs no deduplication.
     let mut cadj: Vec<Vec<usize>> = vec![Vec::new(); ncomp];
     let mut cindeg = vec![0usize; ncomp];
-    let mut cedge_set: HashSet<(usize, usize)> = HashSet::new();
-    for &(a, b) in &edges {
-        let (ca, cb) = (comp[a], comp[b]);
-        if ca != cb && cedge_set.insert((ca, cb)) {
-            cadj[ca].push(cb);
-            cindeg[cb] += 1;
+    for (a, successors) in adj.iter().enumerate() {
+        for &b in successors {
+            let (ca, cb) = (comp[a], comp[b]);
+            if ca != cb {
+                cadj[ca].push(cb);
+                cindeg[cb] += 1;
+            }
         }
     }
 
     let key = |v: usize| tie_break_key(&target_pos, &desired_pos, v);
     let ckey: Vec<(usize, usize, usize)> = (0..ncomp)
-        .map(|c| members[c].iter().map(|&v| key(v)).min().unwrap())
+        .map(|c| members(c).iter().map(|&v| key(v)).min().unwrap())
         .collect();
 
     // Step 8: topological sort of the condensation (Kahn), emitting a ready
@@ -539,7 +537,7 @@ fn gts_order(
         .collect();
     let mut out: Vec<usize> = Vec::with_capacity(n);
     while let Some(Reverse((_, c))) = ready.pop() {
-        out.extend(order_scc(&members[c], &adj, &target_pos, &desired_pos));
+        out.extend(order_scc(members(c), &adj, &target_pos, &desired_pos));
         for &d in &cadj[c] {
             cindeg[d] -= 1;
             if cindeg[d] == 0 {
