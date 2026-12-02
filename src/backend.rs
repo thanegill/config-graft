@@ -56,13 +56,13 @@ fn requested_write_opts(args: &RunArgs) -> WriteOpts {
 /// value, or `(Some(field), value)` for the merge-key field it carries.
 type Identity<'a, L> = (Option<&'a str>, &'a Node<L>);
 
-/// One input as the reconcile saw it, beside the same input as it was read and the
-/// records of what normalization rewrote in it. Normalization rewrites values in
-/// place, so `seen` and `read` have the same shape and pair off by position.
+/// One input as the reconcile saw it, beside the same input as it was read and why
+/// normalization rewrote anything in it ([`RewriteReasons`]). Normalization rewrites
+/// values in place, so `seen` and `read` share a shape and pair off by position.
 struct Input<'a, L: Leaf> {
     seen: &'a Node<L>,
     read: &'a Node<L>,
-    rewritten: &'a [Normalized<L>],
+    rewritten_under: &'a RewriteReasons<'a>,
 }
 
 impl<L: Leaf> Clone for Input<'_, L> {
@@ -79,7 +79,7 @@ impl<'a, L: Leaf> Input<'a, L> {
         Some(Input {
             seen: self.seen.as_map()?.get(key)?,
             read: self.read.as_map()?.get(key)?,
-            rewritten: self.rewritten,
+            rewritten_under: self.rewritten_under,
         })
     }
 
@@ -89,10 +89,50 @@ impl<'a, L: Leaf> Input<'a, L> {
             (Node::Array(seen), Node::Array(read)) => Some(Input {
                 seen: seen.get(index)?,
                 read: read.get(index)?,
-                rewritten: self.rewritten,
+                rewritten_under: self.rewritten_under,
             }),
             _ => None,
         }
+    }
+}
+
+/// Why normalization rewrote something at or under a path: the reason the first
+/// record whose path starts with it gives, `None` when no record does. A trie over
+/// the records' paths: one pass builds it, and a lookup walks one path.
+struct RewriteReasons<'a> {
+    children: HashMap<(usize, &'a Step), usize>,
+    /// The reason at each node; node 0 is the root, present once there is a record.
+    reasons: Vec<&'static str>,
+}
+
+impl<'a> RewriteReasons<'a> {
+    fn new<L: Leaf>(rewritten: &'a [Normalized<L>]) -> RewriteReasons<'a> {
+        let mut trie = RewriteReasons {
+            children: HashMap::new(),
+            reasons: Vec::new(),
+        };
+        for record in rewritten {
+            if trie.reasons.is_empty() {
+                trie.reasons.push(record.because);
+            }
+            let mut node = 0;
+            for step in record.path.iter() {
+                let next = trie.reasons.len();
+                node = *trie.children.entry((node, step)).or_insert_with(|| {
+                    trie.reasons.push(record.because);
+                    next
+                });
+            }
+        }
+        trie
+    }
+
+    fn under(&self, path: &[Step]) -> Option<&'static str> {
+        let mut node = 0;
+        for step in path {
+            node = *self.children.get(&(node, step))?;
+        }
+        self.reasons.get(node).copied()
     }
 }
 
@@ -218,13 +258,7 @@ fn collect_combined<'a, L: Leaf>(
             let because = [target, desired]
                 .iter()
                 .zip(positions.iter())
-                .find_map(|(input, position)| {
-                    input
-                        .rewritten
-                        .iter()
-                        .find(|record| record.path.starts_with(position))
-                })
-                .map(|record| record.because);
+                .find_map(|(input, position)| input.rewritten_under.under(position));
             found.push(CombinedArray {
                 path: path.clone(),
                 target: origins(target),
@@ -753,6 +787,10 @@ pub(crate) trait Backend {
             0..0,
             unused_scopes(&opts.merge_keys, inputs.into_iter().flatten()),
         );
+        let (target_rewritten_under, desired_rewritten_under) = (
+            RewriteReasons::new(&target_risks),
+            RewriteReasons::new(&desired_risks),
+        );
         // Only normalization can make two elements one that an input distinguished,
         // so a run it left alone has nothing to judge.
         let combined = if target_as_read.is_some() || desired_as_read.is_some() {
@@ -760,12 +798,12 @@ pub(crate) trait Backend {
                 Input {
                     seen: &target,
                     read: target_as_read.as_ref().unwrap_or(&target),
-                    rewritten: &target_risks,
+                    rewritten_under: &target_rewritten_under,
                 },
                 Input {
                     seen: &desired,
                     read: desired_as_read.as_ref().unwrap_or(&desired),
-                    rewritten: &desired_risks,
+                    rewritten_under: &desired_rewritten_under,
                 },
                 &result,
                 &opts,
