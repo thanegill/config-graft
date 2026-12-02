@@ -52,20 +52,7 @@ pub fn apply(text: &str, result: &Node<YamlLeaf>) -> Result<String, Error> {
         }
     }
 
-    // Apply right-to-left so earlier byte offsets stay valid. Insertions at one
-    // offset apply last-pushed first, so a nested mapping's addition, pushed
-    // before its parent's, lands above it; `sort_by` is stable.
-    edits.reverse();
-    edits.sort_by(|a, b| b.start.cmp(&a.start).then(b.end.cmp(&a.end)));
-    if edits.iter().any(|e| e.start > e.end)
-        || edits.windows(2).any(|pair| pair[1].end > pair[0].start)
-    {
-        return Err(Error::YamlUnsafe);
-    }
-    let mut out = text.to_string();
-    for e in &edits {
-        out.replace_range(e.start..e.end, &e.text);
-    }
+    let mut out = splice(text, edits).ok_or(Error::YamlUnsafe)?;
     if result_map.is_empty() && !target_map.is_empty() && holds_no_node(&out) {
         // The line helpers split only on LF, so in a file broken by bare CRs a
         // removal can swallow comments; the round-trip cannot see them, and the
@@ -126,6 +113,28 @@ struct Edit {
     start: usize,
     end: usize,
     text: String,
+}
+
+/// `text` with every edit made, or `None` when an edit ends before it starts or
+/// two edits overlap. Insertions at one offset keep the order they were pushed
+/// in, so a nested mapping's addition, pushed before its parent's, lands above
+/// it; `sort_by_key` is stable.
+fn splice(text: &str, mut edits: Vec<Edit>) -> Option<String> {
+    edits.sort_by_key(|e| (e.start, e.end));
+    if edits.iter().any(|e| e.start > e.end)
+        || edits.windows(2).any(|pair| pair[0].end > pair[1].start)
+    {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut copied_to = 0;
+    for e in &edits {
+        out.push_str(&text[copied_to..e.start]);
+        out.push_str(&e.text);
+        copied_to = e.end;
+    }
+    out.push_str(&text[copied_to..]);
+    Some(out)
 }
 
 /// Parse YAML text into a `Node` by the same rules as reading a file.
@@ -822,15 +831,36 @@ mod tests {
     }
 
     #[test]
+    fn splice_orders_edits_at_one_offset_and_refuses_overlaps() {
+        let edit = |start, end, text: &str| Edit {
+            start,
+            end,
+            text: text.to_string(),
+        };
+        let spliced = splice(
+            "abcdef",
+            vec![
+                edit(4, 6, "Z"),
+                edit(2, 4, "Y"),
+                edit(2, 2, "1"),
+                edit(2, 2, "2"),
+            ],
+        );
+        assert_eq!(spliced.as_deref(), Some("ab12YZ"));
+        assert_eq!(splice("abc", vec![edit(1, 3, "x"), edit(2, 2, "y")]), None);
+        assert_eq!(splice("abc", vec![edit(2, 1, "x")]), None);
+    }
+
+    #[test]
     fn refuses_non_mapping_root() {
         assert!(apply("- 1\n- 2\n", &result("a: 1\n")).is_err());
     }
 
     // ----- scaling -----
 
-    /// Keys in the scaling tests' mapping: large enough that a step quadratic in
-    /// it outlasts [`within_a_minute`] in a debug build, small enough that the
-    /// edit finishes there in seconds.
+    /// Keys in the scaling tests' mapping, or edits spliced into one text:
+    /// large enough that a step quadratic in it outlasts [`within_a_minute`] in
+    /// a debug build, small enough that the work finishes there in seconds.
     const SCALE: usize = 200_000;
 
     #[test]
@@ -840,5 +870,22 @@ mod tests {
         let expected = text.clone();
         let out = within_a_minute(move || apply(&text, &unchanged));
         assert_eq!(out.unwrap(), expected);
+    }
+
+    // Every edit grows the text, so making each one in place would move all the
+    // text after it: tens of megabytes, once per edit.
+    #[test]
+    fn splicing_many_growing_edits_scales() {
+        let line = format!("k: v  # {}\n", "x".repeat(200));
+        let text = line.repeat(SCALE);
+        let edits = (0..SCALE)
+            .map(|i| Edit {
+                start: i * line.len() + 3,
+                end: i * line.len() + 4,
+                text: "longer".to_string(),
+            })
+            .collect();
+        let out = within_a_minute(move || splice(&text, edits));
+        assert_eq!(out.unwrap(), line.replace(": v", ": longer").repeat(SCALE));
     }
 }
