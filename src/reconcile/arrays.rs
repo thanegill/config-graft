@@ -11,7 +11,8 @@ use super::{reconcile, ArrayStrategy, ManagedPath, Options};
 use crate::render::render_selector;
 use crate::value::{Leaf, Node};
 use crate::warning::{DiagnosticPath, Source, Step, Warning, WarningKind};
-use std::collections::{HashMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, HashSet};
 
 /// Combine a TARGET array with a DESIRED array per `opts.arrays`, returning the
 /// new element list and any [`Warning`]s (each with a path *relative to*
@@ -507,19 +508,18 @@ fn gts_order(
     // Step 8: topological sort of the condensation (Kahn), emitting a ready
     // component with the smallest key, each serialized internally by the marking
     // rule.
+    let mut ready: BinaryHeap<_> = (0..ncomp)
+        .filter(|&c| cindeg[c] == 0)
+        .map(|c| Reverse((ckey[c], c)))
+        .collect();
     let mut out: Vec<usize> = Vec::with_capacity(n);
-    let mut done = vec![false; ncomp];
-    for _ in 0..ncomp {
-        let c = (0..ncomp)
-            .filter(|&c| !done[c] && cindeg[c] == 0)
-            .min_by_key(|&c| ckey[c])
-            .expect("a DAG condensation always has a ready component");
-        for v in order_scc(&members[c], &adj, &target_pos, &desired_pos) {
-            out.push(v);
-        }
-        done[c] = true;
+    while let Some(Reverse((_, c))) = ready.pop() {
+        out.extend(order_scc(&members[c], &adj, &target_pos, &desired_pos));
         for &d in &cadj[c] {
             cindeg[d] -= 1;
+            if cindeg[d] == 0 {
+                ready.push(Reverse((ckey[d], d)));
+            }
         }
     }
     (out, conflict_ids)

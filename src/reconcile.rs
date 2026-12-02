@@ -1451,6 +1451,70 @@ mod tests {
         );
     }
 
+    // ----- scaling -----
+
+    /// Elements per array in the scaling tests: large enough that a step quadratic
+    /// in it outlasts [`within_a_minute`] in a debug build, small enough that the
+    /// merge finishes there in seconds.
+    const SCALE: i64 = 200_000;
+
+    /// Run `work` on its own thread and return what it returns, failing once it has
+    /// taken a minute rather than waiting out a quadratic step. The thread is left
+    /// running then; a panic in it is passed on.
+    pub(super) fn within_a_minute<T: Send + 'static>(
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> T {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || sender.send(work()));
+        match receiver.recv_timeout(std::time::Duration::from_secs(60)) {
+            Ok(result) => result,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                panic!("still running after a minute")
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => match worker.join() {
+                Err(panic) => std::panic::resume_unwind(panic),
+                Ok(_) => unreachable!("the worker sends before it returns"),
+            },
+        }
+    }
+
+    /// Reconcile `{"a": target}` toward `{"a": desired}` (against `{"a": base}`
+    /// when given) within [`within_a_minute`]'s limit. Returns the warning count.
+    fn reconciles_in_time(
+        target: Vec<Node<JsonLeaf>>,
+        desired: Vec<Node<JsonLeaf>>,
+        base: Option<Vec<Node<JsonLeaf>>>,
+        global_keys: &'static [&'static str],
+    ) -> usize {
+        within_a_minute(move || {
+            let doc = |elements| Node::Map([("a".to_string(), Node::Array(elements))].into());
+            let (_, warnings) = reconcile(
+                &doc(target),
+                &doc(desired),
+                base.map(doc).as_ref(),
+                &options(ArrayStrategy::Merge, global_keys),
+            );
+            warnings.len()
+        })
+    }
+
+    fn numbers(values: impl IntoIterator<Item = i64>) -> Vec<Node<JsonLeaf>> {
+        values
+            .into_iter()
+            .map(|i| Node::Leaf(JsonLeaf::Int(i)))
+            .collect()
+    }
+
+    // Every survivor is its own component, so the sort places one component per
+    // element.
+    #[test]
+    fn merging_overlapping_arrays_scales() {
+        let half = SCALE / 2;
+        let warnings =
+            reconciles_in_time(numbers(0..SCALE), numbers(half..SCALE + half), None, &[]);
+        assert_eq!(warnings, 0);
+    }
+
     // ----- helper-level unit tests -----
 
     #[test]
