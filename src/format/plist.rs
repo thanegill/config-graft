@@ -1002,4 +1002,27 @@ mod tests {
             PlistLeaf::Float(CanonicalF64(2.0))
         );
     }
+
+    #[test]
+    fn a_date_renders_in_rfc_3339_or_as_seconds_from_the_epoch() {
+        let at = |time| PlistLeaf::Date(plist::Date::from(time));
+        let after = SystemTime::UNIX_EPOCH + Duration::new(253_402_300_800, 5);
+        let before = SystemTime::UNIX_EPOCH - Duration::new(62_167_219_201, 5);
+        assert_eq!(
+            at(after).to_string(),
+            "<date 253402300800.000000005s after 1970>"
+        );
+        assert_eq!(
+            at(before).to_string(),
+            "<date 62167219201.000000005s before 1970>"
+        );
+        assert_eq!(
+            format!("{:?}", at(after)),
+            "Date(253402300800.000000005s after 1970)"
+        );
+        assert_eq!(
+            at(SystemTime::UNIX_EPOCH + Duration::new(1_000_000, 500_000_000)).to_string(),
+            "<date 1970-01-12T13:46:40.5Z>"
+        );
+    }
 }
