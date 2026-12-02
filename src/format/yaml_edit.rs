@@ -10,6 +10,8 @@
 //! edited text and refuse to return it unless it parses back to exactly the
 //! reconciled `result`**. Any edit we can't make correctly aborts the write.
 
+use std::collections::HashMap;
+
 use indexmap::IndexMap;
 use saphyr::{LoadableYamlNode, MarkedYaml, Marker, Scalar, Yaml, YamlData};
 
@@ -422,7 +424,11 @@ fn diff_map(
     edits: &mut Vec<Edit>,
 ) -> Result<(), Error> {
     let entries = marked_entries(node, src, offsets).ok_or(Error::YamlUnsafe)?;
-    let find = |key: &str| entries.iter().find(|entry| entry.key == key);
+    let mut by_key: HashMap<&str, &MarkedEntry> = HashMap::with_capacity(entries.len());
+    for entry in &entries {
+        by_key.entry(&entry.key).or_insert(entry);
+    }
+    let find = |key: &str| by_key.get(key).copied();
 
     // Removed keys: delete the whole entry line range.
     for (k, _) in tmap {
@@ -560,6 +566,7 @@ fn line_indent(src: &str, idx: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::within_a_minute;
 
     /// The reconciled result expressed directly as a YAML document.
     fn result(yaml: &str) -> Node<YamlLeaf> {
@@ -817,5 +824,21 @@ mod tests {
     #[test]
     fn refuses_non_mapping_root() {
         assert!(apply("- 1\n- 2\n", &result("a: 1\n")).is_err());
+    }
+
+    // ----- scaling -----
+
+    /// Keys in the scaling tests' mapping: large enough that a step quadratic in
+    /// it outlasts [`within_a_minute`] in a debug build, small enough that the
+    /// edit finishes there in seconds.
+    const SCALE: usize = 200_000;
+
+    #[test]
+    fn applying_an_unchanged_long_mapping_scales() {
+        let text: String = (0..SCALE).map(|i| format!("k{i}: v{i}\n")).collect();
+        let unchanged = result(&text);
+        let expected = text.clone();
+        let out = within_a_minute(move || apply(&text, &unchanged));
+        assert_eq!(out.unwrap(), expected);
     }
 }
