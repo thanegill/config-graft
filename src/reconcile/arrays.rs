@@ -11,7 +11,9 @@ use super::{reconcile, ArrayStrategy, ManagedPath, Options};
 use crate::render::render_selector;
 use crate::value::{Leaf, Node};
 use crate::warning::{DiagnosticPath, Source, Step, Warning, WarningKind};
-use std::collections::{HashMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet};
+use std::hash::Hash;
 
 /// Combine a TARGET array with a DESIRED array per `opts.arrays`, returning the
 /// new element list and any [`Warning`]s (each with a path *relative to*
@@ -231,20 +233,23 @@ fn keyed_merge<'a, L: Leaf>(
 /// and where the value was pruned as well none do.
 ///
 /// Borrows throughout: an array with no repeats -- almost all of them -- costs a
-/// pass and a `HashSet`, and nothing is cloned unless there is something to report.
-/// The path is empty, relative to this array, as callers expect.
+/// pass and a `HashSet`, `out` is counted only once there is a repeat, and nothing
+/// is cloned unless there is something to report. The path is empty, relative to
+/// this array, as callers expect.
 fn value_duplicates<L: Leaf>(seq: &[Node<L>], out: &[Node<L>], source: Source) -> Vec<Warning<L>> {
-    let mut held: HashMap<&Node<L>, usize> = HashMap::new();
-    for element in seq {
-        *held.entry(element).or_default() += 1;
-    }
+    let held = tally(seq);
+    let mut kept_counts = None;
     let mut reported: HashSet<&Node<L>> = HashSet::new();
     let mut warnings = Vec::new();
     for element in seq {
         if held[element] < 2 || !reported.insert(element) {
             continue;
         }
-        let kept = out.iter().filter(|kept| *kept == element).count();
+        let kept = kept_counts
+            .get_or_insert_with(|| tally(out))
+            .get(element)
+            .copied()
+            .unwrap_or(0);
         // `out` can keep every repeat (the `set` arm starts from TARGET, duplicates
         // and all), and a warning that announces a loss that did not happen is
         // worse than none.
@@ -276,10 +281,8 @@ fn key_duplicates<L: Leaf>(
     source: Source,
 ) -> Vec<Warning<L>> {
     let idents: Vec<Ident<'_, L>> = seq.iter().filter_map(|e| key_of(e, keys)).collect();
-    let mut held: HashMap<&Ident<'_, L>, usize> = HashMap::new();
-    for ident in &idents {
-        *held.entry(ident).or_default() += 1;
-    }
+    let held = tally(&idents);
+    let mut kept_counts = None;
     let mut reported: HashSet<&Ident<'_, L>> = HashSet::new();
     let mut warnings = Vec::new();
     for ident in &idents {
@@ -295,14 +298,24 @@ fn key_duplicates<L: Leaf>(
                 matched: (*value).clone(),
                 key: Some(field.to_string()),
                 held: held[ident],
-                kept: out
-                    .iter()
-                    .filter(|kept| key_of(kept, keys).as_ref() == Some(ident))
-                    .count(),
+                kept: kept_counts
+                    .get_or_insert_with(|| tally(out.iter().filter_map(|e| key_of(e, keys))))
+                    .get(ident)
+                    .copied()
+                    .unwrap_or(0),
             },
         });
     }
     warnings
+}
+
+/// How many times each item occurs.
+fn tally<T: Hash + Eq>(items: impl IntoIterator<Item = T>) -> HashMap<T, usize> {
+    let mut counts = HashMap::new();
+    for item in items {
+        *counts.entry(item).or_default() += 1;
+    }
+    counts
 }
 
 /// Shared GTS assembly: given a map from an input element to its survivor index
@@ -421,19 +434,11 @@ fn gts_order(
     // already-visited vertex an incoming edge, never change a later vertex's
     // status.
     let has_incoming: HashSet<usize> = edges.iter().map(|&(_, b)| b).collect();
-    for v in 0..n {
+    let common_predecessors = closest_common_predecessors(n, target_seq, desired_seq);
+    for (v, ccp) in common_predecessors.into_iter().enumerate() {
         if has_incoming.contains(&v) {
             continue;
         }
-        let ccp = (0..n)
-            .filter(|&u| u != v && prec(&target_pos, u, v) && prec(&desired_pos, u, v))
-            .max_by_key(|&u| {
-                (
-                    target_pos[u].unwrap(),
-                    desired_pos[u].unwrap(),
-                    usize::MAX - u,
-                )
-            });
         if let Some(u) = ccp {
             if edge_set.insert((u, v)) {
                 edges.push((u, v));
@@ -445,13 +450,13 @@ fn gts_order(
     // edges are all `(v, ccs)` -- source the vertex being processed -- and so
     // never change a later vertex's status.
     let has_outgoing: HashSet<usize> = edges.iter().map(|&(a, _)| a).collect();
-    for v in 0..n {
+    let reversed = |seq: &[usize]| seq.iter().rev().copied().collect::<Vec<usize>>();
+    let common_successors =
+        closest_common_predecessors(n, &reversed(target_seq), &reversed(desired_seq));
+    for (v, ccs) in common_successors.into_iter().enumerate() {
         if has_outgoing.contains(&v) {
             continue;
         }
-        let ccs = (0..n)
-            .filter(|&u| u != v && prec(&target_pos, v, u) && prec(&desired_pos, v, u))
-            .min_by_key(|&u| (target_pos[u].unwrap(), desired_pos[u].unwrap(), u));
         if let Some(u) = ccs {
             if edge_set.insert((v, u)) {
                 edges.push((v, u));
@@ -491,9 +496,10 @@ fn gts_order(
     };
     let mut cadj: Vec<Vec<usize>> = vec![Vec::new(); ncomp];
     let mut cindeg = vec![0usize; ncomp];
+    let mut cedge_set: HashSet<(usize, usize)> = HashSet::new();
     for &(a, b) in &edges {
         let (ca, cb) = (comp[a], comp[b]);
-        if ca != cb && !cadj[ca].contains(&cb) {
+        if ca != cb && cedge_set.insert((ca, cb)) {
             cadj[ca].push(cb);
             cindeg[cb] += 1;
         }
@@ -507,22 +513,57 @@ fn gts_order(
     // Step 8: topological sort of the condensation (Kahn), emitting a ready
     // component with the smallest key, each serialized internally by the marking
     // rule.
+    let mut ready: BinaryHeap<_> = (0..ncomp)
+        .filter(|&c| cindeg[c] == 0)
+        .map(|c| Reverse((ckey[c], c)))
+        .collect();
     let mut out: Vec<usize> = Vec::with_capacity(n);
-    let mut done = vec![false; ncomp];
-    for _ in 0..ncomp {
-        let c = (0..ncomp)
-            .filter(|&c| !done[c] && cindeg[c] == 0)
-            .min_by_key(|&c| ckey[c])
-            .expect("a DAG condensation always has a ready component");
-        for v in order_scc(&members[c], &adj, &target_pos, &desired_pos) {
-            out.push(v);
-        }
-        done[c] = true;
+    while let Some(Reverse((_, c))) = ready.pop() {
+        out.extend(order_scc(&members[c], &adj, &target_pos, &desired_pos));
         for &d in &cadj[c] {
             cindeg[d] -= 1;
+            if cindeg[d] == 0 {
+                ready.push(Reverse((ckey[d], d)));
+            }
         }
     }
     (out, conflict_ids)
+}
+
+/// Each vertex's closest common predecessor: of the vertices before it in both
+/// `first` and `second`, the one nearest it in `first`. `None` for a vertex missing
+/// from either sequence or with no such predecessor. Run on both sequences
+/// reversed, it gives each vertex's closest common successor instead.
+///
+/// One pass over `first`, with a Fenwick tree indexed by position in `second`
+/// holding the latest `first` position seen there, so a vertex's answer is a prefix
+/// maximum over the `second` positions before its own.
+fn closest_common_predecessors(n: usize, first: &[usize], second: &[usize]) -> Vec<Option<usize>> {
+    let mut second_pos = vec![None; n];
+    for (i, &v) in second.iter().enumerate() {
+        second_pos[v] = Some(i);
+    }
+    // One-based tree; a node holds one more than a `first` position, 0 for none.
+    let mut latest = vec![0usize; second.len() + 1];
+    let mut closest = vec![None; n];
+    for (first_index, &v) in first.iter().enumerate() {
+        let Some(second_index) = second_pos[v] else {
+            continue;
+        };
+        let mut best = 0;
+        let mut node = second_index;
+        while node > 0 {
+            best = best.max(latest[node]);
+            node &= node - 1;
+        }
+        closest[v] = best.checked_sub(1).map(|position| first[position]);
+        let mut node = second_index + 1;
+        while node < latest.len() {
+            latest[node] = first_index + 1;
+            node += node & node.wrapping_neg();
+        }
+    }
+    closest
 }
 
 /// Label every vertex of the graph `adj` with its strongly connected component,
@@ -688,61 +729,59 @@ fn order_scc(
         return vec![members[0]];
     }
     let key = |v: usize| tie_break_key(target_pos, desired_pos, v);
-    let inset: HashSet<usize> = members.iter().copied().collect();
-    let mut marked: HashSet<usize> = HashSet::new();
+    // Both ordered by key, which ends in the vertex: the members not yet emitted,
+    // and those of them that are marked.
+    let mut remaining: BTreeSet<(usize, usize, usize)> = members.iter().map(|&v| key(v)).collect();
+    let mut marked: BTreeSet<(usize, usize, usize)> = BTreeSet::new();
     // Mark the vertex first in TARGET and the vertex first in DESIRED.
     if let Some(&v) = members
         .iter()
         .filter(|&&v| target_pos[v].is_some())
         .min_by_key(|&&v| target_pos[v].unwrap())
     {
-        marked.insert(v);
+        marked.insert(key(v));
     }
     if let Some(&v) = members
         .iter()
         .filter(|&&v| desired_pos[v].is_some())
         .min_by_key(|&&v| desired_pos[v].unwrap())
     {
-        marked.insert(v);
+        marked.insert(key(v));
     }
 
-    let mut remaining: HashSet<usize> = inset.clone();
-    let mut queue: Vec<usize> = Vec::new();
+    let mut successors: Vec<(usize, usize, usize)> = Vec::new();
     let mut out: Vec<usize> = Vec::with_capacity(members.len());
-    while !remaining.is_empty() {
-        // Prefer a marked successor of the last-emitted vertex; else any marked
-        // remaining vertex; else (defensive) the smallest-key remaining vertex.
-        let pick = queue
-            .iter()
-            .copied()
-            .filter(|v| remaining.contains(v) && marked.contains(v))
-            .min_by_key(|&v| key(v))
-            .or_else(|| {
-                remaining
-                    .iter()
-                    .copied()
-                    .filter(|v| marked.contains(v))
-                    .min_by_key(|&v| key(v))
-            })
-            .or_else(|| remaining.iter().copied().min_by_key(|&v| key(v)))
-            .expect("remaining is non-empty");
-        out.push(pick);
+    // Prefer a marked successor of the last-emitted vertex; else any marked
+    // remaining vertex; else (defensive) the smallest-key remaining vertex.
+    while let Some(pick) = successors
+        .iter()
+        .min()
+        .or_else(|| marked.first())
+        .or_else(|| remaining.first())
+        .copied()
+    {
+        let (_, _, v) = pick;
+        out.push(v);
         remaining.remove(&pick);
-        queue.clear();
-        for &s in &adj[pick] {
-            if inset.contains(&s) && remaining.contains(&s) {
-                marked.insert(s);
-                queue.push(s);
+        marked.remove(&pick);
+        successors.clear();
+        for &s in &adj[v] {
+            if remaining.contains(&key(s)) {
+                marked.insert(key(s));
+                successors.push(key(s));
             }
         }
-        queue.sort_by_key(|&v| key(v));
     }
     out
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{gts_order, strongly_connected_components};
+    use super::{
+        closest_common_predecessors, gts_order, order_scc, strongly_connected_components,
+        tie_break_key,
+    };
+    use std::collections::HashSet;
 
     /// The components by brute force, numbered the same way: a Warshall
     /// reachability closure, grouping vertices that reach each other.
@@ -835,6 +874,183 @@ mod tests {
             .map(|v| if v + 1 < n { vec![v + 1] } else { Vec::new() })
             .collect();
         assert_eq!(strongly_connected_components(&chain), ((0..n).collect(), n));
+    }
+
+    /// A random sequence of distinct vertices below `n`, of random length.
+    fn random_sequence(rng: &mut Lcg, n: usize) -> Vec<usize> {
+        let mut vertices: Vec<usize> = (0..n).filter(|_| rng.below(4) != 0).collect();
+        for i in (1..vertices.len()).rev() {
+            vertices.swap(i, rng.below(i + 1));
+        }
+        vertices
+    }
+
+    /// The closest common predecessor and successor by brute force: every vertex
+    /// before (after) `v` in both sequences, nearest in `first`.
+    fn closest_common_by_scan(
+        n: usize,
+        first: &[usize],
+        second: &[usize],
+    ) -> (Vec<Option<usize>>, Vec<Option<usize>>) {
+        let pos = |seq: &[usize], v: usize| seq.iter().position(|&u| u == v);
+        let before = |seq: &[usize], u: usize, v: usize| matches!((pos(seq, u), pos(seq, v)), (Some(x), Some(y)) if x < y);
+        let predecessors = (0..n)
+            .map(|v| {
+                (0..n)
+                    .filter(|&u| before(first, u, v) && before(second, u, v))
+                    .max_by_key(|&u| pos(first, u))
+            })
+            .collect();
+        let successors = (0..n)
+            .map(|v| {
+                (0..n)
+                    .filter(|&u| before(first, v, u) && before(second, v, u))
+                    .min_by_key(|&u| pos(first, u))
+            })
+            .collect();
+        (predecessors, successors)
+    }
+
+    #[test]
+    fn closest_common_neighbours_match_a_scan() {
+        let mut rng = Lcg(51);
+        let mut compared = 0;
+        for _ in 0..2000 {
+            let n = rng.below(24);
+            let first = random_sequence(&mut rng, n);
+            let second = random_sequence(&mut rng, n);
+            let reversed = |seq: &[usize]| seq.iter().rev().copied().collect::<Vec<usize>>();
+            let (predecessors, successors) = closest_common_by_scan(n, &first, &second);
+            assert_eq!(
+                closest_common_predecessors(n, &first, &second),
+                predecessors,
+                "first: {first:?}, second: {second:?}"
+            );
+            assert_eq!(
+                closest_common_predecessors(n, &reversed(&first), &reversed(&second)),
+                successors,
+                "first: {first:?}, second: {second:?}"
+            );
+            compared += predecessors.iter().chain(&successors).flatten().count();
+        }
+        assert_eq!(compared, 16_399);
+    }
+
+    /// `order_scc`'s marking rule by brute force: every pick rescans the vertices
+    /// not yet emitted.
+    fn order_scc_by_scan(
+        members: &[usize],
+        adj: &[Vec<usize>],
+        target_pos: &[Option<usize>],
+        desired_pos: &[Option<usize>],
+    ) -> Vec<usize> {
+        let key = |v: usize| tie_break_key(target_pos, desired_pos, v);
+        let mut marked: HashSet<usize> = HashSet::new();
+        let first_in = |pos: &[Option<usize>]| {
+            members
+                .iter()
+                .copied()
+                .filter(|&v| pos[v].is_some())
+                .min_by_key(|&v| pos[v])
+        };
+        marked.extend(first_in(target_pos));
+        marked.extend(first_in(desired_pos));
+        let mut remaining: HashSet<usize> = members.iter().copied().collect();
+        let mut queue: Vec<usize> = Vec::new();
+        let mut out = Vec::new();
+        while !remaining.is_empty() {
+            let pick = queue
+                .iter()
+                .copied()
+                .filter(|v| remaining.contains(v) && marked.contains(v))
+                .min_by_key(|&v| key(v))
+                .or_else(|| {
+                    remaining
+                        .iter()
+                        .copied()
+                        .filter(|v| marked.contains(v))
+                        .min_by_key(|&v| key(v))
+                })
+                .or_else(|| remaining.iter().copied().min_by_key(|&v| key(v)))
+                .unwrap();
+            out.push(pick);
+            remaining.remove(&pick);
+            queue.clear();
+            for &s in &adj[pick] {
+                if remaining.contains(&s) {
+                    marked.insert(s);
+                    queue.push(s);
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn scc_order_matches_a_scan() {
+        let mut rng = Lcg(7);
+        let mut compared = 0;
+        for _ in 0..2000 {
+            let n = rng.below(24);
+            let edge_count = if n == 0 { 0 } else { rng.below(3 * n + 1) };
+            let mut adj = vec![Vec::new(); n];
+            for _ in 0..edge_count {
+                let from = rng.below(n);
+                adj[from].push(rng.below(n));
+            }
+            for row in adj.iter_mut() {
+                row.sort_unstable();
+                row.dedup();
+            }
+            let positions = |seq: Vec<usize>| {
+                let mut pos = vec![None; n];
+                for (i, v) in seq.into_iter().enumerate() {
+                    pos[v] = Some(i);
+                }
+                pos
+            };
+            let target_pos = positions(random_sequence(&mut rng, n));
+            let desired_pos = positions(random_sequence(&mut rng, n));
+            let (comp, ncomp) = strongly_connected_components(&adj);
+            for c in 0..ncomp {
+                let members: Vec<usize> = (0..n).filter(|&v| comp[v] == c).collect();
+                if members.len() < 2 {
+                    continue;
+                }
+                assert_eq!(
+                    order_scc(&members, &adj, &target_pos, &desired_pos),
+                    order_scc_by_scan(&members, &adj, &target_pos, &desired_pos),
+                    "members: {members:?}, graph: {adj:?}"
+                );
+                compared += 1;
+            }
+        }
+        assert_eq!(compared, 1324);
+    }
+
+    // One vertex is the closest common predecessor of half a million others, which
+    // all lose both incoming edges, so it gets an edge to each.
+    #[test]
+    fn ordering_a_vertex_with_many_successors_scales() {
+        let pairs = 500_000;
+        let target: Vec<usize> = (0..=2 * pairs).collect();
+        let desired: Vec<usize> = [0]
+            .into_iter()
+            .chain((1..=pairs).rev().flat_map(|i| [2 * i, 2 * i - 1]))
+            .collect();
+        let base: Vec<usize> = (1..=pairs)
+            .map(|i| 2 * i - 1)
+            .chain((1..=pairs).map(|i| 2 * i))
+            .collect();
+        let (order, conflict) = crate::reconcile::tests::within_a_minute(move || {
+            gts_order(target.len(), &target, &desired, &base)
+        });
+        let expected: Vec<usize> = [0]
+            .into_iter()
+            .chain((1..=pairs).flat_map(|i| [2 * i, 2 * i - 1]))
+            .collect();
+        assert_eq!(order, expected);
+        assert!(conflict.is_empty());
     }
 
     /// Run `gts_order` over space-separated element names and render its result

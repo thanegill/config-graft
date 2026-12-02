@@ -1451,6 +1451,153 @@ mod tests {
         );
     }
 
+    // ----- scaling -----
+
+    /// Elements per array in the scaling tests: large enough that a step quadratic
+    /// in it outlasts [`within_a_minute`] in a debug build, small enough that the
+    /// merge finishes there in seconds.
+    const SCALE: i64 = 200_000;
+
+    /// Run `work` on its own thread and return what it returns, failing once it has
+    /// taken a minute rather than waiting out a quadratic step. The thread is left
+    /// running then; a panic in it is passed on.
+    pub(super) fn within_a_minute<T: Send + 'static>(
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> T {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || sender.send(work()));
+        match receiver.recv_timeout(std::time::Duration::from_secs(60)) {
+            Ok(result) => result,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                panic!("still running after a minute")
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => match worker.join() {
+                Err(panic) => std::panic::resume_unwind(panic),
+                Ok(_) => unreachable!("the worker sends before it returns"),
+            },
+        }
+    }
+
+    /// Reconcile `{"a": target}` toward `{"a": desired}` (against `{"a": base}`
+    /// when given) within [`within_a_minute`]'s limit. Returns the warning count.
+    fn reconciles_in_time(
+        target: Vec<Node<JsonLeaf>>,
+        desired: Vec<Node<JsonLeaf>>,
+        base: Option<Vec<Node<JsonLeaf>>>,
+        global_keys: &'static [&'static str],
+    ) -> usize {
+        within_a_minute(move || {
+            let doc = |elements| Node::Map([("a".to_string(), Node::Array(elements))].into());
+            let (_, warnings) = reconcile(
+                &doc(target),
+                &doc(desired),
+                base.map(doc).as_ref(),
+                &options(ArrayStrategy::Merge, global_keys),
+            );
+            warnings.len()
+        })
+    }
+
+    fn numbers(values: impl IntoIterator<Item = i64>) -> Vec<Node<JsonLeaf>> {
+        values
+            .into_iter()
+            .map(|i| Node::Leaf(JsonLeaf::Int(i)))
+            .collect()
+    }
+
+    /// A deterministic shuffle of `0..len`, so the test needs no dependency.
+    fn shuffled(len: i64, mut state: u64) -> Vec<Node<JsonLeaf>> {
+        let mut elements: Vec<i64> = (0..len).collect();
+        for i in (1..elements.len()).rev() {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            elements.swap(i, (state >> 33) as usize % (i + 1));
+        }
+        numbers(elements)
+    }
+
+    // Every survivor is its own component, so the sort places one component per
+    // element.
+    #[test]
+    fn merging_overlapping_arrays_scales() {
+        let half = SCALE / 2;
+        let warnings =
+            reconciles_in_time(numbers(0..SCALE), numbers(half..SCALE + half), None, &[]);
+        assert_eq!(warnings, 0);
+    }
+
+    // Every even element loses both incoming edges, so each needs its closest
+    // common predecessor, and all of them share one, which gets an edge to each.
+    #[test]
+    fn merging_a_reorder_with_many_sources_scales() {
+        let pairs = SCALE / 2;
+        let target = [0]
+            .into_iter()
+            .chain((1..=pairs).flat_map(|i| [2 * i - 1, 2 * i]));
+        let desired = [0]
+            .into_iter()
+            .chain((1..=pairs).rev().flat_map(|i| [2 * i, 2 * i - 1]));
+        let base = (1..=pairs)
+            .map(|i| 2 * i - 1)
+            .chain((1..=pairs).map(|i| 2 * i));
+        let warnings =
+            reconciles_in_time(numbers(target), numbers(desired), Some(numbers(base)), &[]);
+        assert_eq!(warnings, 0);
+    }
+
+    // Two unrelated shuffles of BASE contradict each other almost everywhere, so
+    // nearly every element lands in one cycle.
+    #[test]
+    fn merging_contradictory_shuffles_scales() {
+        let warnings = reconciles_in_time(
+            shuffled(SCALE, 1),
+            shuffled(SCALE, 2),
+            Some(numbers(0..SCALE)),
+            &[],
+        );
+        assert_eq!(warnings, 1);
+    }
+
+    // Each value is held twice on each side, so every one of them is a repeat to
+    // report.
+    #[test]
+    fn merging_values_full_of_repeats_scales() {
+        let (half, quarter) = (SCALE / 2, SCALE / 4);
+        let twice = |range: std::ops::Range<i64>| numbers(range.flat_map(|i| [i, i]));
+        let warnings =
+            reconciles_in_time(twice(0..half), twice(quarter..half + quarter), None, &[]);
+        assert_eq!(warnings, 2 * half as usize);
+    }
+
+    // The same with each key held by two records on each side.
+    #[test]
+    fn merging_records_full_of_repeats_scales() {
+        let (half, quarter) = (SCALE / 2, SCALE / 4);
+        let records = |range: std::ops::Range<i64>| -> Vec<Node<JsonLeaf>> {
+            range
+                .flat_map(|i| {
+                    [0, 1].map(|v| {
+                        Node::Map(
+                            [
+                                ("id".to_string(), Node::Leaf(JsonLeaf::Int(i))),
+                                ("v".to_string(), Node::Leaf(JsonLeaf::Int(v))),
+                            ]
+                            .into(),
+                        )
+                    })
+                })
+                .collect()
+        };
+        let warnings = reconciles_in_time(
+            records(0..half),
+            records(quarter..half + quarter),
+            None,
+            &["id"],
+        );
+        assert_eq!(warnings, 2 * half as usize);
+    }
+
     // ----- helper-level unit tests -----
 
     #[test]

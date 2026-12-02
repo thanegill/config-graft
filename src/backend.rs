@@ -56,13 +56,13 @@ fn requested_write_opts(args: &RunArgs) -> WriteOpts {
 /// value, or `(Some(field), value)` for the merge-key field it carries.
 type Identity<'a, L> = (Option<&'a str>, &'a Node<L>);
 
-/// One input as the reconcile saw it, beside the same input as it was read and the
-/// records of what normalization rewrote in it. Normalization rewrites values in
-/// place, so `seen` and `read` have the same shape and pair off by position.
+/// One input as the reconcile saw it, beside the same input as it was read and why
+/// normalization rewrote anything in it ([`RewriteReasons`]). Normalization rewrites
+/// values in place, so `seen` and `read` share a shape and pair off by position.
 struct Input<'a, L: Leaf> {
     seen: &'a Node<L>,
     read: &'a Node<L>,
-    rewritten: &'a [Normalized<L>],
+    rewritten_under: &'a RewriteReasons<'a>,
 }
 
 impl<L: Leaf> Clone for Input<'_, L> {
@@ -79,7 +79,7 @@ impl<'a, L: Leaf> Input<'a, L> {
         Some(Input {
             seen: self.seen.as_map()?.get(key)?,
             read: self.read.as_map()?.get(key)?,
-            rewritten: self.rewritten,
+            rewritten_under: self.rewritten_under,
         })
     }
 
@@ -89,10 +89,50 @@ impl<'a, L: Leaf> Input<'a, L> {
             (Node::Array(seen), Node::Array(read)) => Some(Input {
                 seen: seen.get(index)?,
                 read: read.get(index)?,
-                rewritten: self.rewritten,
+                rewritten_under: self.rewritten_under,
             }),
             _ => None,
         }
+    }
+}
+
+/// Why normalization rewrote something at or under a path: the reason the first
+/// record whose path starts with it gives, `None` when no record does. A trie over
+/// the records' paths: one pass builds it, and a lookup walks one path.
+struct RewriteReasons<'a> {
+    children: HashMap<(usize, &'a Step), usize>,
+    /// The reason at each node; node 0 is the root, present once there is a record.
+    reasons: Vec<&'static str>,
+}
+
+impl<'a> RewriteReasons<'a> {
+    fn new<L: Leaf>(rewritten: &'a [Normalized<L>]) -> RewriteReasons<'a> {
+        let mut trie = RewriteReasons {
+            children: HashMap::new(),
+            reasons: Vec::new(),
+        };
+        for record in rewritten {
+            if trie.reasons.is_empty() {
+                trie.reasons.push(record.because);
+            }
+            let mut node = 0;
+            for step in record.path.iter() {
+                let next = trie.reasons.len();
+                node = *trie.children.entry((node, step)).or_insert_with(|| {
+                    trie.reasons.push(record.because);
+                    next
+                });
+            }
+        }
+        trie
+    }
+
+    fn under(&self, path: &[Step]) -> Option<&'static str> {
+        let mut node = 0;
+        for step in path {
+            node = *self.children.get(&(node, step))?;
+        }
+        self.reasons.get(node).copied()
     }
 }
 
@@ -218,13 +258,7 @@ fn collect_combined<'a, L: Leaf>(
             let because = [target, desired]
                 .iter()
                 .zip(positions.iter())
-                .find_map(|(input, position)| {
-                    input
-                        .rewritten
-                        .iter()
-                        .find(|record| record.path.starts_with(position))
-                })
-                .map(|record| record.because);
+                .find_map(|(input, position)| input.rewritten_under.under(position));
             found.push(CombinedArray {
                 path: path.clone(),
                 target: origins(target),
@@ -234,16 +268,25 @@ fn collect_combined<'a, L: Leaf>(
             });
 
             let Some(keys) = keys else { return };
+            let first_index_by_key = |seen: &'a [Node<L>]| {
+                let mut first: HashMap<(&'a str, &'a Node<L>), usize> = HashMap::new();
+                for (index, element) in seen.iter().enumerate() {
+                    if let Some(identity) = key_of(element, keys) {
+                        first.entry(identity).or_insert(index);
+                    }
+                }
+                first
+            };
+            let (target_first, desired_first) = (
+                first_index_by_key(target_seen),
+                first_index_by_key(desired_seen),
+            );
             for survivor in result_seen {
                 let Some(identity) = key_of(survivor, keys) else {
                     continue;
                 };
-                let first_with_key = |seen: &[Node<L>]| {
-                    seen.iter()
-                        .position(|element| key_of(element, keys) == Some(identity))
-                };
-                let (Some(target_index), Some(desired_index)) =
-                    (first_with_key(target_seen), first_with_key(desired_seen))
+                let (Some(&target_index), Some(&desired_index)) =
+                    (target_first.get(&identity), desired_first.get(&identity))
                 else {
                     continue;
                 };
@@ -337,14 +380,19 @@ fn lossy_collapses<L: Leaf>(arrays: &[CombinedArray<'_, L>]) -> Vec<Warning<L>> 
         .collect()
 }
 
-/// Recount each duplicate warning against what its input held before
-/// normalization, and drop the ones normalization manufactured: an element repeats
-/// only because normalizing made two originals one, which [`lossy_collapses`]
-/// reports instead.
+/// Recount each duplicate warning against what its input held before normalization,
+/// and drop the ones normalization manufactured: an element repeats only because
+/// normalizing made two originals one, which [`lossy_collapses`] reports instead. A
+/// warning about an array the walk did not find keeps the engine's own count.
 fn discount_manufactured_repeats<L: Leaf>(
     warnings: &mut Vec<Warning<L>>,
     combined: &[CombinedArray<'_, L>],
 ) {
+    let mut array_at: HashMap<&DiagnosticPath, &CombinedArray<'_, L>> = HashMap::new();
+    for array in combined {
+        array_at.entry(&array.path).or_insert(array);
+    }
+    let mut repeats_in = HashMap::new();
     warnings.retain_mut(|w| match &mut w.kind {
         WarningKind::DuplicateCollapsed {
             source,
@@ -354,9 +402,13 @@ fn discount_manufactured_repeats<L: Leaf>(
             kept,
             ..
         } => {
-            let identity = (key.as_deref(), &*matched);
-            if let Some(repeats) = genuine_repeats(combined, &w.path, *source, identity) {
-                *held = repeats;
+            if let Some(array) = array_at.get(&w.path) {
+                let repeats: &HashMap<_, _> = repeats_in
+                    .entry((&array.path, *source))
+                    .or_insert_with(|| genuine_repeats(array.origins(*source)));
+                if let Some(&times) = repeats.get(&(key.as_deref(), &*matched)) {
+                    *held = times;
+                }
             }
             // `value_duplicates` reports a loss, so there has to be one: the
             // repeat the file held must still outnumber what survived.
@@ -366,26 +418,24 @@ fn discount_manufactured_repeats<L: Leaf>(
     });
 }
 
-/// How many times one input's array at `path` genuinely held the identity a
-/// duplicate warning names: the most any one original repeats among the elements
-/// that now share it. The engine sees normalized inputs, so it counts every element
-/// normalization made equal as a repeat; the rest of them are a collapse, which
-/// [`lossy_collapses`] reports as one. `None` for an array the walk did not find,
-/// which leaves the engine's own count standing.
-fn genuine_repeats<L: Leaf>(
-    arrays: &[CombinedArray<'_, L>],
-    path: &DiagnosticPath,
-    source: Source,
-    identity: Identity<'_, L>,
-) -> Option<usize> {
-    let array = arrays.iter().find(|array| array.path == *path)?;
-    let mut times: HashMap<&Node<L>, usize> = HashMap::new();
-    for (element, original) in array.origins(source) {
-        if *element == identity {
-            *times.entry(*original).or_default() += 1;
-        }
+/// How many times one input's array genuinely held each identity in it: the most any
+/// one original repeats among the elements that now share it. The engine sees
+/// normalized inputs, so it counts every element normalization made equal as a
+/// repeat; the rest of them are a collapse, which [`lossy_collapses`] reports as
+/// one.
+fn genuine_repeats<'a, L: Leaf>(
+    origins: &[(Identity<'a, L>, &'a Node<L>)],
+) -> HashMap<Identity<'a, L>, usize> {
+    let mut times: HashMap<(Identity<'a, L>, &'a Node<L>), usize> = HashMap::new();
+    for &origin in origins {
+        *times.entry(origin).or_default() += 1;
     }
-    times.into_values().max()
+    let mut most: HashMap<Identity<'a, L>, usize> = HashMap::new();
+    for ((identity, _), count) in times {
+        let best = most.entry(identity).or_default();
+        *best = (*best).max(count);
+    }
+    most
 }
 
 /// A warning for each scoped `--merge-key` whose path names an array in none of
@@ -737,6 +787,10 @@ pub(crate) trait Backend {
             0..0,
             unused_scopes(&opts.merge_keys, inputs.into_iter().flatten()),
         );
+        let (target_rewritten_under, desired_rewritten_under) = (
+            RewriteReasons::new(&target_risks),
+            RewriteReasons::new(&desired_risks),
+        );
         // Only normalization can make two elements one that an input distinguished,
         // so a run it left alone has nothing to judge.
         let combined = if target_as_read.is_some() || desired_as_read.is_some() {
@@ -744,12 +798,12 @@ pub(crate) trait Backend {
                 Input {
                     seen: &target,
                     read: target_as_read.as_ref().unwrap_or(&target),
-                    rewritten: &target_risks,
+                    rewritten_under: &target_rewritten_under,
                 },
                 Input {
                     seen: &desired,
                     read: desired_as_read.as_ref().unwrap_or(&desired),
-                    rewritten: &desired_risks,
+                    rewritten_under: &desired_rewritten_under,
                 },
                 &result,
                 &opts,
