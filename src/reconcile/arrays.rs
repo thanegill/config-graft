@@ -11,6 +11,7 @@ use super::{reconcile, ArrayStrategy, ManagedPath, Options};
 use crate::render::render_selector;
 use crate::value::{Leaf, Node};
 use crate::warning::{DiagnosticPath, Source, Step, Warning, WarningKind};
+use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet};
 use std::hash::Hash;
@@ -130,9 +131,10 @@ fn value_merge<L: Leaf>(
 ) -> (Vec<Node<L>>, Vec<Warning<L>>) {
     let verts = membership_merge(target, desired, base);
     let vertex_of: HashMap<&Node<L>, usize> =
-        verts.iter().enumerate().map(|(i, v)| (v, i)).collect();
+        verts.iter().enumerate().map(|(i, &v)| (v, i)).collect();
     let id_of = |e: &Node<L>| vertex_of.get(e).copied();
-    let (out, mut warnings) = assemble(id_of, &verts, target, desired, base);
+    let survivors = verts.into_iter().map(Cow::Borrowed).collect();
+    let (out, mut warnings) = assemble(id_of, survivors, target, desired, base);
     warnings.extend(value_duplicates(target, &out, Source::Target));
     warnings.extend(value_duplicates(desired, &out, Source::Desired));
     (out, warnings)
@@ -196,7 +198,7 @@ fn keyed_merge<'a, L: Leaf>(
     // fields are reconciled recursively; any conflict from that merge is kept,
     // tagged with the record's `[field=value]` selector so it locates inside the
     // array.
-    let mut merged: Vec<Node<L>> = Vec::with_capacity(survivors.len());
+    let mut merged: Vec<Cow<'a, Node<L>>> = Vec::with_capacity(survivors.len());
     let mut nested: Vec<Warning<L>> = Vec::new();
     for k in &survivors {
         let value = match (in_target.get(k), in_desired.get(k)) {
@@ -211,17 +213,17 @@ fn keyed_merge<'a, L: Leaf>(
                     c.path.prepend(selector.clone());
                     nested.push(c);
                 }
-                m
+                Cow::Owned(m)
             }
-            (Some(t), None) => (*t).clone(),
-            (None, Some(d)) => (*d).clone(),
+            (Some(t), None) => Cow::Borrowed(*t),
+            (None, Some(d)) => Cow::Borrowed(*d),
             (None, None) => unreachable!("a survivor key comes from target or desired"),
         };
         merged.push(value);
     }
 
     let id_of = |e: &Node<L>| key_of(e, keys).and_then(|k| survivor_index.get(&k).copied());
-    let (out, mut conflicts) = assemble(id_of, &merged, target, desired, base);
+    let (out, mut conflicts) = assemble(id_of, merged, target, desired, base);
     conflicts.append(&mut nested);
     conflicts.extend(key_duplicates(target, keys, &out, Source::Target));
     conflicts.extend(key_duplicates(desired, keys, &out, Source::Desired));
@@ -322,16 +324,22 @@ fn tally<T: Hash + Eq>(items: impl IntoIterator<Item = T>) -> HashMap<T, usize> 
 /// (`id_of`) and the output value per survivor (`merged`), order the survivors
 /// move-aware and report any cross-over cycle as a single
 /// warning at this array (empty path -- callers prepend the array's own key).
+///
+/// Each survivor is moved into the result, or copied there if it is borrowed from
+/// an input, so the array is held once while it is assembled.
 fn assemble<L: Leaf>(
     id_of: impl Fn(&Node<L>) -> Option<usize>,
-    merged: &[Node<L>],
+    merged: Vec<Cow<'_, Node<L>>>,
     target: &[Node<L>],
     desired: &[Node<L>],
     base: &[Node<L>],
 ) -> (Vec<Node<L>>, Vec<Warning<L>>) {
     let n = merged.len();
     if n <= 1 {
-        return (merged.to_vec(), Vec::new());
+        return (
+            merged.into_iter().map(Cow::into_owned).collect(),
+            Vec::new(),
+        );
     }
     // Restrict each input to the survivors, in its own order (deduped), as an
     // index sequence.
@@ -349,17 +357,29 @@ fn assemble<L: Leaf>(
     };
     let (order, conflict_ids) =
         gts_order(n, &restrict(target), &restrict(desired), &restrict(base));
-    let out: Vec<Node<L>> = order.iter().map(|&i| merged[i].clone()).collect();
     let conflicts = if conflict_ids.is_empty() {
         Vec::new()
     } else {
         vec![Warning {
             path: DiagnosticPath::new(),
             kind: WarningKind::ContradictoryReorder {
-                elements: conflict_ids.iter().map(|&i| merged[i].clone()).collect(),
+                elements: conflict_ids
+                    .iter()
+                    .map(|&i| Node::clone(&merged[i]))
+                    .collect(),
             },
         }]
     };
+    let mut unplaced: Vec<Option<Cow<'_, Node<L>>>> = merged.into_iter().map(Some).collect();
+    let out = order
+        .iter()
+        .map(|&i| {
+            unplaced[i]
+                .take()
+                .expect("`order` places each survivor once")
+                .into_owned()
+        })
+        .collect();
     (out, conflicts)
 }
 
@@ -399,76 +419,60 @@ fn gts_order(
     // branch is dropped iff BASE ordered that pair transitively but the *other*
     // branch transitively reversed/deleted it:
     //   Em = (E1 \ (Eb+ \ E2+)) ∪ (E2 \ (Eb+ \ E1+))
-    // `edge_set` makes the "already have this edge?" test O(1) instead of an
-    // O(E) `edges.contains` scan; `edges` keeps insertion order (immaterial
-    // downstream -- adjacency is re-sorted and the condensation's edges are only
-    // counted -- but cheap to preserve).
-    let mut edges: Vec<(usize, usize)> = Vec::new();
-    let mut edge_set: HashSet<(usize, usize)> = HashSet::new();
+    // A row may repeat an edge until the rows are sorted and deduped below.
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
     for w in target_seq.windows(2) {
         let (a, b) = (w[0], w[1]);
         if prec(&base_pos, a, b) && !prec(&desired_pos, a, b) {
             continue;
         }
-        if edge_set.insert((a, b)) {
-            edges.push((a, b));
-        }
+        adj[a].push(b);
     }
     for w in desired_seq.windows(2) {
         let (a, b) = (w[0], w[1]);
         if prec(&base_pos, a, b) && !prec(&target_pos, a, b) {
             continue;
         }
-        if edge_set.insert((a, b)) {
-            edges.push((a, b));
-        }
+        adj[a].push(b);
     }
 
     // Steps 5-6: re-add non-contradictory transitive order that a cross-over move
     // dropped. For a vertex with no incoming edge, connect its closest common
     // predecessor (before it in *both* branches, nearest in TARGET); for no
     // outgoing edge, its closest common successor.
-    // Precompute has-incoming in one O(E) pass instead of rescanning all edges
-    // per vertex. Sound to snapshot before the loop: every edge this loop adds is
+    // Sound to snapshot has-incoming before the loop: every edge this loop adds is
     // `(ccp, v)` -- target the vertex being processed -- so it can only give an
-    // already-visited vertex an incoming edge, never change a later vertex's
-    // status.
-    let has_incoming: HashSet<usize> = edges.iter().map(|&(_, b)| b).collect();
+    // already-visited vertex an incoming edge, never change a later one's status.
+    let mut has_incoming = vec![false; n];
+    for &b in adj.iter().flatten() {
+        has_incoming[b] = true;
+    }
     let common_predecessors = closest_common_predecessors(n, target_seq, desired_seq);
     for (v, ccp) in common_predecessors.into_iter().enumerate() {
-        if has_incoming.contains(&v) {
+        if has_incoming[v] {
             continue;
         }
         if let Some(u) = ccp {
-            if edge_set.insert((u, v)) {
-                edges.push((u, v));
-            }
+            adj[u].push(v);
         }
     }
-    // Recompute has-outgoing after the incoming pass (whose `(ccp, v)` edges have
-    // arbitrary sources, so they matter here) but before this pass, whose added
-    // edges are all `(v, ccs)` -- source the vertex being processed -- and so
-    // never change a later vertex's status.
-    let has_outgoing: HashSet<usize> = edges.iter().map(|&(a, _)| a).collect();
+    // Has-outgoing is read after the incoming pass, whose `(ccp, v)` edges have
+    // arbitrary sources and so count here. Reading it as this pass goes is the
+    // same as a snapshot: the edges it adds are all `(v, ccs)` -- source the
+    // vertex being processed -- and so never change a later vertex's status.
     let reversed = |seq: &[usize]| seq.iter().rev().copied().collect::<Vec<usize>>();
     let common_successors =
         closest_common_predecessors(n, &reversed(target_seq), &reversed(desired_seq));
     for (v, ccs) in common_successors.into_iter().enumerate() {
-        if has_outgoing.contains(&v) {
+        if !adj[v].is_empty() {
             continue;
         }
         if let Some(u) = ccs {
-            if edge_set.insert((v, u)) {
-                edges.push((v, u));
-            }
+            adj[v].push(u);
         }
     }
 
-    // Adjacency (sorted/deduped for determinism).
-    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
-    for &(a, b) in &edges {
-        adj[a].push(b);
-    }
+    // Sort and dedup each row, for determinism.
     for row in adj.iter_mut() {
         row.sort_unstable();
         row.dedup();
@@ -477,16 +481,27 @@ fn gts_order(
     // Step 7: strongly connected components.
     let (comp, ncomp) = strongly_connected_components(&adj);
 
-    // Condensation: members, cross-component edges, in-degrees.
-    let mut members: Vec<Vec<usize>> = vec![Vec::new(); ncomp];
-    for (v, &c) in comp.iter().enumerate() {
-        members[c].push(v);
+    // Condensation: members, cross-component edges, in-degrees. The members of
+    // component `c` are `by_component[starts[c]..starts[c + 1]]`, in vertex order.
+    let mut starts = vec![0usize; ncomp + 1];
+    for &c in &comp {
+        starts[c + 1] += 1;
     }
+    for c in 0..ncomp {
+        starts[c + 1] += starts[c];
+    }
+    let mut by_component = vec![0usize; n];
+    let mut filled = starts.clone();
+    for (v, &c) in comp.iter().enumerate() {
+        by_component[filled[c]] = v;
+        filled[c] += 1;
+    }
+    let members = |c: usize| &by_component[starts[c]..starts[c + 1]];
     // A component with more than one vertex is a cycle: TARGET and DESIRED
     // reordered those elements contradictorily (a cross-over move).
     let conflict_ids: Vec<usize> = {
-        let mut ids: Vec<usize> = members
-            .iter()
+        let mut ids: Vec<usize> = (0..ncomp)
+            .map(members)
             .filter(|m| m.len() > 1)
             .flatten()
             .copied()
@@ -494,20 +509,23 @@ fn gts_order(
         ids.sort_unstable();
         ids
     };
+    // Two edges between the same pair of components are both counted and both
+    // released, so the condensation needs no deduplication.
     let mut cadj: Vec<Vec<usize>> = vec![Vec::new(); ncomp];
     let mut cindeg = vec![0usize; ncomp];
-    let mut cedge_set: HashSet<(usize, usize)> = HashSet::new();
-    for &(a, b) in &edges {
-        let (ca, cb) = (comp[a], comp[b]);
-        if ca != cb && cedge_set.insert((ca, cb)) {
-            cadj[ca].push(cb);
-            cindeg[cb] += 1;
+    for (a, successors) in adj.iter().enumerate() {
+        for &b in successors {
+            let (ca, cb) = (comp[a], comp[b]);
+            if ca != cb {
+                cadj[ca].push(cb);
+                cindeg[cb] += 1;
+            }
         }
     }
 
     let key = |v: usize| tie_break_key(&target_pos, &desired_pos, v);
     let ckey: Vec<(usize, usize, usize)> = (0..ncomp)
-        .map(|c| members[c].iter().map(|&v| key(v)).min().unwrap())
+        .map(|c| members(c).iter().map(|&v| key(v)).min().unwrap())
         .collect();
 
     // Step 8: topological sort of the condensation (Kahn), emitting a ready
@@ -519,7 +537,7 @@ fn gts_order(
         .collect();
     let mut out: Vec<usize> = Vec::with_capacity(n);
     while let Some(Reverse((_, c))) = ready.pop() {
-        out.extend(order_scc(&members[c], &adj, &target_pos, &desired_pos));
+        out.extend(order_scc(members(c), &adj, &target_pos, &desired_pos));
         for &d in &cadj[c] {
             cindeg[d] -= 1;
             if cindeg[d] == 0 {
@@ -670,23 +688,23 @@ fn all_keyed<L: Leaf>(seq: &[Node<L>], keys: &[String]) -> bool {
 /// and an insertion on either side is kept. Survivors are emitted in TARGET order,
 /// then DESIRED-only insertions appended. Membership is by value equality, so
 /// duplicate values collapse (an ordered set, not a bag).
-fn membership_merge<L: Leaf>(
-    target: &[Node<L>],
-    desired: &[Node<L>],
+fn membership_merge<'a, L: Leaf>(
+    target: &'a [Node<L>],
+    desired: &'a [Node<L>],
     base: &[Node<L>],
-) -> Vec<Node<L>> {
+) -> Vec<&'a Node<L>> {
     let in_base: HashSet<&Node<L>> = base.iter().collect();
     let in_target: HashSet<&Node<L>> = target.iter().collect();
     let in_desired: HashSet<&Node<L>> = desired.iter().collect();
 
     let mut kept: HashSet<&Node<L>> = HashSet::new();
-    let mut out: Vec<Node<L>> = Vec::new();
+    let mut out: Vec<&Node<L>> = Vec::new();
     // TARGET order first: keep each element unless it is a BASE element that
     // DESIRED dropped (a managed deletion).
     for e in target {
         let dropped_from_desired = in_base.contains(e) && !in_desired.contains(e);
         if !dropped_from_desired && kept.insert(e) {
-            out.push(e.clone());
+            out.push(e);
         }
     }
     // Then DESIRED-only insertions, in DESIRED order -- but a BASE element the user
@@ -694,7 +712,7 @@ fn membership_merge<L: Leaf>(
     for e in desired {
         let removed_from_target = in_base.contains(e) && !in_target.contains(e);
         if !removed_from_target && kept.insert(e) {
-            out.push(e.clone());
+            out.push(e);
         }
     }
     out

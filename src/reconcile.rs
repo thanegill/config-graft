@@ -169,7 +169,7 @@ impl Default for Options {
     }
 }
 
-/// Reconcile DESIRED into a clone of TARGET, using BASE as the merge ancestor.
+/// Reconcile DESIRED into a copy of TARGET, using BASE as the merge ancestor.
 /// Returns the reconciled value plus any [`Warning`]s the run produced -- where the
 /// `merge` strategy hit a contradictory cross-over reorder that the tie-break had
 /// to resolve arbitrarily, and where an array held one identity twice so only the
@@ -182,7 +182,7 @@ pub fn reconcile<L: Leaf>(
     opts: &Options,
 ) -> (Node<L>, Vec<Warning<L>>) {
     let mut result = match target {
-        Node::Map(..) => target.clone(),
+        Node::Map(..) => copy_for_merge(target, desired),
         _ => Node::empty_map(),
     };
 
@@ -206,7 +206,14 @@ pub fn reconcile<L: Leaf>(
     // alongside so the three-way `Merge` array strategy can see it. Array
     // warnings bubble up as `deep_merge`'s return, gaining a path segment at each
     // level, so a location is built only for the (rare) warnings.
-    let warnings = deep_merge(&mut result, desired, base, opts, &mut ManagedPath::new());
+    let warnings = deep_merge(
+        &mut result,
+        target,
+        desired,
+        base,
+        opts,
+        &mut ManagedPath::new(),
+    );
 
     // 5: collapse objects left empty by the prune (deepest first, cascading), and
     // only above a leaf it deleted, so an object the app had emptied is kept.
@@ -301,21 +308,25 @@ fn collect<L: Leaf>(
     }
 }
 
-/// Deep-merge `desired` into `target`, with `base` as the merge ancestor at the
+/// Deep-merge `desired` into `result`, with `base` as the merge ancestor at the
 /// same path (for the three-way `Merge` strategy; ignored by the others).
 /// Objects always merge recursively. Two arrays combine per `arrays` (replace /
 /// concat / set-union / three-way merge); every other case -- scalars, type
 /// changes, array-vs-non-array -- is replaced wholesale by `desired`.
 ///
-/// Returns any [`Warning`]s found, each with a path *relative to*
-/// `target`. Callers prepend their own key as the warnings bubble up, so a
-/// location is built only for the (rare) warnings, never for clean subtrees.
+/// `target` is the TARGET value at the same path; `result` starts as its
+/// [`copy_for_merge`], so two arrays are combined from `target`'s elements.
+///
+/// Returns any [`Warning`]s found, each with a path *relative to* `result`. Callers
+/// prepend their own key as the warnings bubble up, so a location is built only for
+/// the (rare) warnings, never for clean subtrees.
 ///
 /// `path` is this node's full object-key path from the reconcile root (the Map arm
 /// pushes each key as it descends, and pops after); the array engine uses it to
 /// resolve per-path merge keys.
 fn deep_merge<L: Leaf>(
-    target: &mut Node<L>,
+    result: &mut Node<L>,
+    target: &Node<L>,
     desired: &Node<L>,
     base: Option<&Node<L>>,
     opts: &Options,
@@ -323,13 +334,17 @@ fn deep_merge<L: Leaf>(
 ) -> Vec<Warning<L>> {
     match desired {
         Node::Map(d) => {
-            if let Node::Map(t) = target {
+            if let Node::Map(t) = result {
                 let mut warnings = Vec::new();
                 for (k, dv) in d {
                     let bv = base.and_then(|b| b.as_map()).and_then(|bm| bm.get(k));
-                    if let Some(tv) = t.get_mut(k) {
+                    if let Some(rv) = t.get_mut(k) {
+                        let tv = target
+                            .as_map()
+                            .and_then(|tm| tm.get(k))
+                            .expect("a pruned copy holds only keys TARGET holds");
                         path.push(k.clone());
-                        let sub = deep_merge(tv, dv, bv, opts, path);
+                        let sub = deep_merge(rv, tv, dv, bv, opts, path);
                         path.pop();
                         for mut c in sub {
                             c.path.prepend(Step::Key(k.clone()));
@@ -343,9 +358,9 @@ fn deep_merge<L: Leaf>(
             }
         }
         Node::Array(d) => {
-            if let Node::Array(t) = target {
+            if let (Node::Array(_), Node::Array(t)) = (&*result, target) {
                 let (combined, warnings) = arrays::combine(t, d, base, opts, path);
-                *t = combined;
+                *result = Node::Array(combined);
                 // Warnings arrive with paths relative to this array (empty for the
                 // array itself, a `[field=value]` selector + subpath for one nested
                 // in a keyed record); the Map arm above prepends this array's own
@@ -359,10 +374,32 @@ fn deep_merge<L: Leaf>(
     // still spelled differently -- a JSON `2.5` and `2.50` are one number -- and
     // replacing one with the other would rewrite the file for no change the diff
     // can show, so `--diff` and `--check` would disagree.
-    if target != desired {
-        *target = desired.clone();
+    if result != desired {
+        *result = desired.clone();
     }
     Vec::new()
+}
+
+/// TARGET as the merge starts from it: a copy, except that a TARGET array DESIRED
+/// also holds as an array at the same path is left empty. [`deep_merge`] combines
+/// that array from TARGET's own and replaces the empty one, so a copy of it would
+/// only hold a second TARGET array while the combined one is built.
+fn copy_for_merge<L: Leaf>(target: &Node<L>, desired: &Node<L>) -> Node<L> {
+    match (target, desired) {
+        (Node::Map(t), Node::Map(d)) => Node::Map(
+            t.iter()
+                .map(|(k, tv)| {
+                    let copy = match d.get(k) {
+                        Some(dv) => copy_for_merge(tv, dv),
+                        None => tv.clone(),
+                    };
+                    (k.clone(), copy)
+                })
+                .collect(),
+        ),
+        (Node::Array(_), Node::Array(_)) => Node::Array(Vec::new()),
+        _ => target.clone(),
+    }
 }
 
 #[cfg(test)]
@@ -859,6 +896,33 @@ mod tests {
         assert_eq!(
             reconciled(json!([1, 2, 3]), json!({"a":1}), None, true),
             json!({"a":1})
+        );
+    }
+
+    #[test]
+    fn copy_for_merge_leaves_out_only_arrays_both_sides_hold() {
+        let target = n(json!({
+            "both": [1],
+            "vs_map": [2],
+            "vs_scalar": [3],
+            "target_only": [4],
+            "m": {"both": [5], "kept": 6},
+        }));
+        let desired = n(json!({
+            "both": [9],
+            "vs_map": {"x": 1},
+            "vs_scalar": 1,
+            "m": {"both": [9]},
+        }));
+        assert_eq!(
+            j(&copy_for_merge(&target, &desired)),
+            json!({
+                "both": [],
+                "vs_map": [2],
+                "vs_scalar": [3],
+                "target_only": [4],
+                "m": {"both": [], "kept": 6},
+            })
         );
     }
 
