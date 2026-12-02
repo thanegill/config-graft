@@ -1539,6 +1539,37 @@ fn warnings_are_printed_in_check_and_stdout_runs_too() {
     assert_eq!(fs::read_to_string(&target).unwrap(), r#"{"l":["a"]}"#);
 }
 
+#[test]
+fn warnings_reach_stderr_before_the_diff_and_the_output() {
+    use std::io::Read;
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
+    fs::write(&target, r#"{"l":["a"]}"#).unwrap();
+    fs::write(&desired, r#"{"l":["b","b"]}"#).unwrap();
+
+    for mode in ["--stdout", "--diff"] {
+        // Both streams on one pipe, as under `2>&1`, so their order shows.
+        let (mut reader, writer) = std::io::pipe().unwrap();
+        let mut child = Command::new(BIN)
+            .args(["json", "--array-strategy", "set", mode])
+            .args([&target, &desired])
+            .stdout(writer.try_clone().unwrap())
+            .stderr(writer)
+            .spawn()
+            .unwrap();
+        let mut merged = String::new();
+        reader.read_to_string(&mut merged).unwrap();
+        assert!(child.wait().unwrap().success(), "{mode}: {merged}");
+        let (first, rest) = merged.split_once('\n').unwrap();
+        assert!(
+            first.starts_with("config-graft: warning: "),
+            "{mode}: {merged}"
+        );
+        assert!(!rest.is_empty(), "{mode}: {merged}");
+        assert!(!rest.contains("warning"), "{mode}: {merged}");
+    }
+}
+
 /// Run a reconcile of `desired` over `target` with `flags` and return its stderr.
 fn warnings_of(target: &str, desired: &str, flags: &[&str]) -> String {
     let fx = Fixture::new("json");

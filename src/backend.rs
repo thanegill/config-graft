@@ -528,10 +528,16 @@ fn normalization_warnings<L: Leaf>(rewritten: &[Normalized<L>], source: Source) 
 
 /// Print run diagnostics to stderr. The one place a warning becomes text, so
 /// every source of them looks the same to a reader.
+///
+/// Printed in one piece, since stderr is unbuffered, and before returning, so
+/// each warning still reaches stderr before anything the run writes after it.
 pub(crate) fn emit<L: Leaf>(warnings: &[Warning<L>], sep: &str) {
+    use std::fmt::Write as _;
+    let mut text = String::new();
     for w in warnings {
-        eprintln!("config-graft: warning: {}", w.render(sep));
+        writeln!(text, "config-graft: warning: {}", w.render(sep)).expect("writing to a String");
     }
+    eprint!("{text}");
 }
 
 /// A reconciled result prepared for the output phase: the backend's
