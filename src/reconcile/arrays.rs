@@ -154,43 +154,43 @@ fn keyed_merge<'a, L: Leaf>(
     keys: &[String],
 ) -> (Vec<Node<L>>, Vec<Warning<L>>) {
     let key = |e| key_of(e, keys);
-    // Each key's first record in an input, which is the one a match uses.
-    let first_by_key = |seq: &'a [Node<L>]| {
-        let mut first: HashMap<Ident<'a, L>, &'a Node<L>> = HashMap::new();
-        for e in seq {
-            if let Some(k) = key(e) {
-                first.entry(k).or_insert(e);
-            }
+    let mut by_key: HashMap<Ident<'a, L>, KeyedRecords<'a, L>> = HashMap::new();
+    for e in target {
+        let k = key(e).expect("gated: every target element is keyed");
+        by_key.entry(k).or_default().target.get_or_insert(e);
+    }
+    for e in desired {
+        let k = key(e).expect("gated: every desired element is keyed");
+        by_key.entry(k).or_default().desired.get_or_insert(e);
+    }
+    for e in base {
+        if let Some(records) = key(e).and_then(|k| by_key.get_mut(&k)) {
+            records.base.get_or_insert(e);
         }
-        first
-    };
-    let (in_target, in_desired, in_base) = (
-        first_by_key(target),
-        first_by_key(desired),
-        first_by_key(base),
-    );
+    }
 
     // Survivor keys, in membership order (the `membership_merge` rule, on keys).
     let mut survivors: Vec<Ident<'a, L>> = Vec::new();
-    let mut survivor_index: HashMap<Ident<'a, L>, usize> = HashMap::new();
-    let mut survive = |k: Ident<'a, L>| {
-        survivor_index.entry(k).or_insert_with(|| {
+    let mut survive = |k: Ident<'a, L>, records: &mut KeyedRecords<'a, L>| {
+        if records.survivor_index.is_none() {
+            records.survivor_index = Some(survivors.len());
             survivors.push(k);
-            survivors.len() - 1
-        });
+        }
     };
     for e in target {
         let k = key(e).expect("gated: every target element is keyed");
-        let dropped_from_desired = in_base.contains_key(&k) && !in_desired.contains_key(&k);
+        let records = by_key.get_mut(&k).expect("every target key was noted");
+        let dropped_from_desired = records.base.is_some() && records.desired.is_none();
         if !dropped_from_desired {
-            survive(k);
+            survive(k, records);
         }
     }
     for e in desired {
         let k = key(e).expect("gated: every desired element is keyed");
-        let removed_from_target = in_base.contains_key(&k) && !in_target.contains_key(&k);
+        let records = by_key.get_mut(&k).expect("every desired key was noted");
+        let removed_from_target = records.base.is_some() && records.target.is_none();
         if !removed_from_target {
-            survive(k);
+            survive(k, records);
         }
     }
 
@@ -201,9 +201,10 @@ fn keyed_merge<'a, L: Leaf>(
     let mut merged: Vec<Cow<'a, Node<L>>> = Vec::with_capacity(survivors.len());
     let mut nested: Vec<Warning<L>> = Vec::new();
     for k in &survivors {
-        let value = match (in_target.get(k), in_desired.get(k)) {
+        let records = &by_key[k];
+        let value = match (records.target, records.desired) {
             (Some(t), Some(d)) => {
-                let (m, conflicts) = reconcile(t, d, in_base.get(k).copied(), opts);
+                let (m, conflicts) = reconcile(t, d, records.base, opts);
                 let (field, key_value) = k;
                 let selector = Step::Selector {
                     field: field.to_string(),
@@ -215,19 +216,40 @@ fn keyed_merge<'a, L: Leaf>(
                 }
                 Cow::Owned(m)
             }
-            (Some(t), None) => Cow::Borrowed(*t),
-            (None, Some(d)) => Cow::Borrowed(*d),
+            (Some(t), None) => Cow::Borrowed(t),
+            (None, Some(d)) => Cow::Borrowed(d),
             (None, None) => unreachable!("a survivor key comes from target or desired"),
         };
         merged.push(value);
     }
 
-    let id_of = |e: &Node<L>| key_of(e, keys).and_then(|k| survivor_index.get(&k).copied());
+    let id_of = |e: &Node<L>| key_of(e, keys).and_then(|k| by_key.get(&k)?.survivor_index);
     let (out, mut conflicts) = assemble(id_of, merged, target, desired, base);
     conflicts.append(&mut nested);
     conflicts.extend(key_duplicates(target, keys, &out, Source::Target));
     conflicts.extend(key_duplicates(desired, keys, &out, Source::Desired));
     (out, conflicts)
+}
+
+/// Where one merge key turns up: its first record in each input, which is the one
+/// a match uses, and its index among the survivors if it survives. Only keys TARGET
+/// or DESIRED holds get an entry; survival and the merge consult BASE for no other.
+struct KeyedRecords<'a, L: Leaf> {
+    target: Option<&'a Node<L>>,
+    desired: Option<&'a Node<L>>,
+    base: Option<&'a Node<L>>,
+    survivor_index: Option<usize>,
+}
+
+impl<L: Leaf> Default for KeyedRecords<'_, L> {
+    fn default() -> Self {
+        Self {
+            target: None,
+            desired: None,
+            base: None,
+            survivor_index: None,
+        }
+    }
 }
 
 /// Warn for each element `seq` holds more than once under value identity, saying
