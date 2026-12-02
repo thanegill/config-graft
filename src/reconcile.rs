@@ -189,18 +189,19 @@ pub fn reconcile<L: Leaf>(
     // 1-3: prune leaves we managed before (present in BASE) but no longer do
     // (gone from DESIRED) -- but only where TARGET still holds the BASE value, so
     // a value the user/app changed by hand is left alone.
-    let mut pruned: Vec<ManagedPath> = Vec::new();
-    if opts.prune {
-        if let Some(base) = base {
+    let pruned: Vec<ManagedPath> = match base {
+        Some(base) if opts.prune => {
             let desired_leaves: HashSet<ManagedPath> = desired.leaf_paths().into_iter().collect();
-            for p in base.leaf_paths() {
-                if !desired_leaves.contains(&p) && result.get_path(&p) == base.get_path(&p) {
-                    result.del_path(&p);
-                    pruned.push(p);
-                }
-            }
+            // Decided before any deletion: no leaf path is a prefix of another, so
+            // deleting one cannot change what `get_path` finds for the next.
+            base.leaf_paths()
+                .into_iter()
+                .filter(|p| !desired_leaves.contains(p) && result.get_path(p) == base.get_path(p))
+                .collect()
         }
-    }
+        _ => Vec::new(),
+    };
+    result.del_paths(&pruned);
 
     // 4: deep-merge DESIRED (DESIRED wins leaf conflicts). BASE is threaded
     // alongside so the three-way `Merge` array strategy can see it. Array
@@ -215,8 +216,9 @@ pub fn reconcile<L: Leaf>(
         &mut ManagedPath::new(),
     );
 
-    // 5: collapse objects left empty by the prune (deepest first, cascading), and
-    // only above a leaf it deleted, so an object the app had emptied is kept.
+    // 5: collapse objects left empty by the prune, deepest first and a level at a
+    // time so the collapse cascades. Only an object above a leaf the prune deleted
+    // is collapsed, so an object the app had emptied is kept.
     if !pruned.is_empty() {
         let mut ancestors: Vec<ManagedPath> = Vec::new();
         for p in &pruned {
@@ -227,13 +229,13 @@ pub fn reconcile<L: Leaf>(
         ancestors.sort();
         ancestors.dedup();
         ancestors.sort_by_key(|p| std::cmp::Reverse(p.len()));
-        for anc in &ancestors {
-            if desired.get_path(anc).is_some_and(Node::is_map) {
-                continue;
-            }
-            if matches!(result.get_path(anc), Some(Node::Map(o)) if o.is_empty()) {
-                result.del_path(anc);
-            }
+        for level in ancestors.chunk_by(|a, b| a.len() == b.len()) {
+            let emptied: Vec<&ManagedPath> = level
+                .iter()
+                .filter(|anc| !desired.get_path(anc).is_some_and(Node::is_map))
+                .filter(|anc| matches!(result.get_path(anc), Some(Node::Map(o)) if o.is_empty()))
+                .collect();
+            result.del_paths(emptied);
         }
     }
 
@@ -268,19 +270,30 @@ impl<L: Leaf> Node<L> {
         Some(cur)
     }
 
-    /// Delete the value at an object path, preserving the order of the surviving
-    /// keys; a no-op if the path is empty or not present.
-    fn del_path(&mut self, path: &[String]) {
-        let Some((first, rest)) = path.split_first() else {
-            return;
-        };
-        let Some(obj) = self.as_map_mut() else {
-            return;
-        };
-        if rest.is_empty() {
-            obj.shift_remove(first); // preserve the order of the surviving keys
-        } else if let Some(child) = obj.get_mut(first) {
-            child.del_path(rest);
+    /// Mutable value at an object path, if present.
+    fn get_path_mut(&mut self, path: &[String]) -> Option<&mut Node<L>> {
+        let mut cur = self;
+        for key in path {
+            cur = cur.as_map_mut()?.get_mut(key)?;
+        }
+        Some(cur)
+    }
+
+    /// Delete the values at object paths, preserving the order of the surviving
+    /// keys; a path that is empty or not present is skipped. Each map drops all of
+    /// its deleted keys in one pass: removing them one at a time shifts every key
+    /// after each one, which is quadratic in a map that loses many.
+    fn del_paths<'a>(&mut self, paths: impl IntoIterator<Item = &'a ManagedPath>) {
+        let mut deleted_by_parent: HashMap<&[String], HashSet<&str>> = HashMap::new();
+        for path in paths {
+            if let Some((key, parent)) = path.split_last() {
+                deleted_by_parent.entry(parent).or_default().insert(key);
+            }
+        }
+        for (parent, deleted) in deleted_by_parent {
+            if let Some(map) = self.get_path_mut(parent).and_then(Node::as_map_mut) {
+                map.retain(|key, _| !deleted.contains(key.as_str()));
+            }
         }
     }
 }
@@ -1518,9 +1531,9 @@ mod tests {
 
     // ----- scaling -----
 
-    /// Elements per array in the scaling tests: large enough that a step quadratic
-    /// in it outlasts [`within_a_minute`] in a debug build, small enough that the
-    /// merge finishes there in seconds.
+    /// Elements per array, or keys per object, in the scaling tests: large enough
+    /// that a step quadratic in it outlasts [`within_a_minute`] in a debug build,
+    /// small enough that the work finishes there in seconds.
     const SCALE: i64 = 200_000;
 
     /// Reconcile `{"a": target}` toward `{"a": desired}` (against `{"a": base}`
@@ -1643,6 +1656,30 @@ mod tests {
         assert_eq!(warnings, 2 * half as usize);
     }
 
+    // Every odd key leaves DESIRED: two in three are leaves the prune deletes, the
+    // rest objects it empties and the collapse deletes. Deleting either kind one
+    // at a time would shift the keys after it, once per key.
+    #[test]
+    fn pruning_half_of_a_long_object_scales() {
+        let object = |step: usize| -> Node<JsonLeaf> {
+            let entries = (0..SCALE).step_by(step).map(|i| {
+                let leaf = Node::Leaf(JsonLeaf::Int(i));
+                let value = if i % 3 == 0 {
+                    Node::Map([("v".to_string(), leaf)].into())
+                } else {
+                    leaf
+                };
+                (format!("k{i}"), value)
+            });
+            Node::Map([("a".to_string(), Node::Map(entries.collect()))].into())
+        };
+        let (target, desired) = (object(1), object(2));
+        let result = within_a_minute(move || {
+            reconcile(&target, &desired, Some(&target), &Options::default()).0
+        });
+        assert_eq!(result, object(2));
+    }
+
     // ----- helper-level unit tests -----
 
     #[test]
@@ -1680,21 +1717,40 @@ mod tests {
     }
 
     #[test]
-    fn del_path_guards_empty_path_and_non_object() {
+    fn del_paths_guards_empty_path_and_non_object() {
         // Empty path: no-op.
         let mut v = n(json!({"a":1}));
-        v.del_path(&[]);
+        v.del_paths([&keys(&[])]);
         assert_eq!(v, n(json!({"a":1})));
 
         // Descending into a non-object value: no-op.
         let mut scalar = n(json!(5));
-        scalar.del_path(&keys(&["a"]));
+        scalar.del_paths([&keys(&["a"])]);
         assert_eq!(scalar, n(json!(5)));
+        let mut nested_scalar = n(json!({"a":5}));
+        nested_scalar.del_paths([&keys(&["a", "b"])]);
+        assert_eq!(nested_scalar, n(json!({"a":5})));
 
         // Happy path still deletes.
         let mut nested = n(json!({"a":{"b":1}}));
-        nested.del_path(&keys(&["a", "b"]));
+        nested.del_paths([&keys(&["a", "b"])]);
         assert_eq!(nested, n(json!({"a":{}})));
+    }
+
+    #[test]
+    fn del_paths_keeps_the_survivors_order_in_every_map() {
+        let mut v = n(json!({"z":1,"a":{"y":1,"b":2,"x":3,"c":4},"m":2,"b":3,"k":4}));
+        v.del_paths(&[
+            keys(&["a", "b"]),
+            keys(&["m"]),
+            keys(&["a", "c"]),
+            keys(&["missing"]),
+            keys(&["z"]),
+        ]);
+        let order =
+            |node: &Node<JsonLeaf>| node.as_map().unwrap().keys().cloned().collect::<Vec<_>>();
+        assert_eq!(order(&v), ["a", "b", "k"]);
+        assert_eq!(order(v.get_path(&keys(&["a"])).unwrap()), ["y", "x"]);
     }
 
     /// `MergeKeys::parse` as `(global, scoped)`, with owned strings built from
