@@ -1060,7 +1060,7 @@ mod tests {
             .map(|i| 2 * i - 1)
             .chain((1..=pairs).map(|i| 2 * i))
             .collect();
-        let (order, conflict) = crate::reconcile::tests::within_a_minute(move || {
+        let (order, conflict) = crate::test_support::within_a_minute(move || {
             gts_order(target.len(), &target, &desired, &base)
         });
         let expected: Vec<usize> = [0]

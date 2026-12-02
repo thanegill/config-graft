@@ -12,6 +12,8 @@ mod number;
 mod reconcile;
 mod render;
 mod symlink;
+#[cfg(test)]
+mod test_support;
 mod value;
 mod warning;
 mod write;
