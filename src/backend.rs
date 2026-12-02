@@ -234,16 +234,25 @@ fn collect_combined<'a, L: Leaf>(
             });
 
             let Some(keys) = keys else { return };
+            let first_index_by_key = |seen: &'a [Node<L>]| {
+                let mut first: HashMap<(&'a str, &'a Node<L>), usize> = HashMap::new();
+                for (index, element) in seen.iter().enumerate() {
+                    if let Some(identity) = key_of(element, keys) {
+                        first.entry(identity).or_insert(index);
+                    }
+                }
+                first
+            };
+            let (target_first, desired_first) = (
+                first_index_by_key(target_seen),
+                first_index_by_key(desired_seen),
+            );
             for survivor in result_seen {
                 let Some(identity) = key_of(survivor, keys) else {
                     continue;
                 };
-                let first_with_key = |seen: &[Node<L>]| {
-                    seen.iter()
-                        .position(|element| key_of(element, keys) == Some(identity))
-                };
-                let (Some(target_index), Some(desired_index)) =
-                    (first_with_key(target_seen), first_with_key(desired_seen))
+                let (Some(&target_index), Some(&desired_index)) =
+                    (target_first.get(&identity), desired_first.get(&identity))
                 else {
                     continue;
                 };
