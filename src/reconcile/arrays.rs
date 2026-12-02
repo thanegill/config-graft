@@ -13,6 +13,7 @@ use crate::value::{Leaf, Node};
 use crate::warning::{DiagnosticPath, Source, Step, Warning, WarningKind};
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet};
+use std::hash::Hash;
 
 /// Combine a TARGET array with a DESIRED array per `opts.arrays`, returning the
 /// new element list and any [`Warning`]s (each with a path *relative to*
@@ -232,20 +233,23 @@ fn keyed_merge<'a, L: Leaf>(
 /// and where the value was pruned as well none do.
 ///
 /// Borrows throughout: an array with no repeats -- almost all of them -- costs a
-/// pass and a `HashSet`, and nothing is cloned unless there is something to report.
-/// The path is empty, relative to this array, as callers expect.
+/// pass and a `HashSet`, `out` is counted only once there is a repeat, and nothing
+/// is cloned unless there is something to report. The path is empty, relative to
+/// this array, as callers expect.
 fn value_duplicates<L: Leaf>(seq: &[Node<L>], out: &[Node<L>], source: Source) -> Vec<Warning<L>> {
-    let mut held: HashMap<&Node<L>, usize> = HashMap::new();
-    for element in seq {
-        *held.entry(element).or_default() += 1;
-    }
+    let held = tally(seq);
+    let mut kept_counts = None;
     let mut reported: HashSet<&Node<L>> = HashSet::new();
     let mut warnings = Vec::new();
     for element in seq {
         if held[element] < 2 || !reported.insert(element) {
             continue;
         }
-        let kept = out.iter().filter(|kept| *kept == element).count();
+        let kept = kept_counts
+            .get_or_insert_with(|| tally(out))
+            .get(element)
+            .copied()
+            .unwrap_or(0);
         // `out` can keep every repeat (the `set` arm starts from TARGET, duplicates
         // and all), and a warning that announces a loss that did not happen is
         // worse than none.
@@ -277,10 +281,8 @@ fn key_duplicates<L: Leaf>(
     source: Source,
 ) -> Vec<Warning<L>> {
     let idents: Vec<Ident<'_, L>> = seq.iter().filter_map(|e| key_of(e, keys)).collect();
-    let mut held: HashMap<&Ident<'_, L>, usize> = HashMap::new();
-    for ident in &idents {
-        *held.entry(ident).or_default() += 1;
-    }
+    let held = tally(&idents);
+    let mut kept_counts = None;
     let mut reported: HashSet<&Ident<'_, L>> = HashSet::new();
     let mut warnings = Vec::new();
     for ident in &idents {
@@ -296,14 +298,24 @@ fn key_duplicates<L: Leaf>(
                 matched: (*value).clone(),
                 key: Some(field.to_string()),
                 held: held[ident],
-                kept: out
-                    .iter()
-                    .filter(|kept| key_of(kept, keys).as_ref() == Some(ident))
-                    .count(),
+                kept: kept_counts
+                    .get_or_insert_with(|| tally(out.iter().filter_map(|e| key_of(e, keys))))
+                    .get(ident)
+                    .copied()
+                    .unwrap_or(0),
             },
         });
     }
     warnings
+}
+
+/// How many times each item occurs.
+fn tally<T: Hash + Eq>(items: impl IntoIterator<Item = T>) -> HashMap<T, usize> {
+    let mut counts = HashMap::new();
+    for item in items {
+        *counts.entry(item).or_default() += 1;
+    }
+    counts
 }
 
 /// Shared GTS assembly: given a map from an input element to its survivor index

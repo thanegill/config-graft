@@ -1540,6 +1540,45 @@ mod tests {
         assert_eq!(warnings, 1);
     }
 
+    // Each value is held twice on each side, so every one of them is a repeat to
+    // report.
+    #[test]
+    fn merging_values_full_of_repeats_scales() {
+        let (half, quarter) = (SCALE / 2, SCALE / 4);
+        let twice = |range: std::ops::Range<i64>| numbers(range.flat_map(|i| [i, i]));
+        let warnings =
+            reconciles_in_time(twice(0..half), twice(quarter..half + quarter), None, &[]);
+        assert_eq!(warnings, 2 * half as usize);
+    }
+
+    // The same with each key held by two records on each side.
+    #[test]
+    fn merging_records_full_of_repeats_scales() {
+        let (half, quarter) = (SCALE / 2, SCALE / 4);
+        let records = |range: std::ops::Range<i64>| -> Vec<Node<JsonLeaf>> {
+            range
+                .flat_map(|i| {
+                    [0, 1].map(|v| {
+                        Node::Map(
+                            [
+                                ("id".to_string(), Node::Leaf(JsonLeaf::Int(i))),
+                                ("v".to_string(), Node::Leaf(JsonLeaf::Int(v))),
+                            ]
+                            .into(),
+                        )
+                    })
+                })
+                .collect()
+        };
+        let warnings = reconciles_in_time(
+            records(0..half),
+            records(quarter..half + quarter),
+            None,
+            &["id"],
+        );
+        assert_eq!(warnings, 2 * half as usize);
+    }
+
     // ----- helper-level unit tests -----
 
     #[test]
