@@ -422,19 +422,11 @@ fn gts_order(
     // already-visited vertex an incoming edge, never change a later vertex's
     // status.
     let has_incoming: HashSet<usize> = edges.iter().map(|&(_, b)| b).collect();
-    for v in 0..n {
+    let common_predecessors = closest_common_predecessors(n, target_seq, desired_seq);
+    for (v, ccp) in common_predecessors.into_iter().enumerate() {
         if has_incoming.contains(&v) {
             continue;
         }
-        let ccp = (0..n)
-            .filter(|&u| u != v && prec(&target_pos, u, v) && prec(&desired_pos, u, v))
-            .max_by_key(|&u| {
-                (
-                    target_pos[u].unwrap(),
-                    desired_pos[u].unwrap(),
-                    usize::MAX - u,
-                )
-            });
         if let Some(u) = ccp {
             if edge_set.insert((u, v)) {
                 edges.push((u, v));
@@ -446,13 +438,13 @@ fn gts_order(
     // edges are all `(v, ccs)` -- source the vertex being processed -- and so
     // never change a later vertex's status.
     let has_outgoing: HashSet<usize> = edges.iter().map(|&(a, _)| a).collect();
-    for v in 0..n {
+    let reversed = |seq: &[usize]| seq.iter().rev().copied().collect::<Vec<usize>>();
+    let common_successors =
+        closest_common_predecessors(n, &reversed(target_seq), &reversed(desired_seq));
+    for (v, ccs) in common_successors.into_iter().enumerate() {
         if has_outgoing.contains(&v) {
             continue;
         }
-        let ccs = (0..n)
-            .filter(|&u| u != v && prec(&target_pos, v, u) && prec(&desired_pos, v, u))
-            .min_by_key(|&u| (target_pos[u].unwrap(), desired_pos[u].unwrap(), u));
         if let Some(u) = ccs {
             if edge_set.insert((v, u)) {
                 edges.push((v, u));
@@ -523,6 +515,42 @@ fn gts_order(
         }
     }
     (out, conflict_ids)
+}
+
+/// Each vertex's closest common predecessor: of the vertices before it in both
+/// `first` and `second`, the one nearest it in `first`. `None` for a vertex missing
+/// from either sequence or with no such predecessor. Run on both sequences
+/// reversed, it gives each vertex's closest common successor instead.
+///
+/// One pass over `first`, with a Fenwick tree indexed by position in `second`
+/// holding the latest `first` position seen there, so a vertex's answer is a prefix
+/// maximum over the `second` positions before its own.
+fn closest_common_predecessors(n: usize, first: &[usize], second: &[usize]) -> Vec<Option<usize>> {
+    let mut second_pos = vec![None; n];
+    for (i, &v) in second.iter().enumerate() {
+        second_pos[v] = Some(i);
+    }
+    // One-based tree; a node holds one more than a `first` position, 0 for none.
+    let mut latest = vec![0usize; second.len() + 1];
+    let mut closest = vec![None; n];
+    for (first_index, &v) in first.iter().enumerate() {
+        let Some(second_index) = second_pos[v] else {
+            continue;
+        };
+        let mut best = 0;
+        let mut node = second_index;
+        while node > 0 {
+            best = best.max(latest[node]);
+            node &= node - 1;
+        }
+        closest[v] = best.checked_sub(1).map(|position| first[position]);
+        let mut node = second_index + 1;
+        while node < latest.len() {
+            latest[node] = first_index + 1;
+            node += node & node.wrapping_neg();
+        }
+    }
+    closest
 }
 
 /// Label every vertex of the graph `adj` with its strongly connected component,
@@ -742,7 +770,7 @@ fn order_scc(
 
 #[cfg(test)]
 mod tests {
-    use super::{gts_order, strongly_connected_components};
+    use super::{closest_common_predecessors, gts_order, strongly_connected_components};
 
     /// The components by brute force, numbered the same way: a Warshall
     /// reachability closure, grouping vertices that reach each other.
@@ -835,6 +863,66 @@ mod tests {
             .map(|v| if v + 1 < n { vec![v + 1] } else { Vec::new() })
             .collect();
         assert_eq!(strongly_connected_components(&chain), ((0..n).collect(), n));
+    }
+
+    /// A random sequence of distinct vertices below `n`, of random length.
+    fn random_sequence(rng: &mut Lcg, n: usize) -> Vec<usize> {
+        let mut vertices: Vec<usize> = (0..n).filter(|_| rng.below(4) != 0).collect();
+        for i in (1..vertices.len()).rev() {
+            vertices.swap(i, rng.below(i + 1));
+        }
+        vertices
+    }
+
+    /// The closest common predecessor and successor by brute force: every vertex
+    /// before (after) `v` in both sequences, nearest in `first`.
+    fn closest_common_by_scan(
+        n: usize,
+        first: &[usize],
+        second: &[usize],
+    ) -> (Vec<Option<usize>>, Vec<Option<usize>>) {
+        let pos = |seq: &[usize], v: usize| seq.iter().position(|&u| u == v);
+        let before = |seq: &[usize], u: usize, v: usize| matches!((pos(seq, u), pos(seq, v)), (Some(x), Some(y)) if x < y);
+        let predecessors = (0..n)
+            .map(|v| {
+                (0..n)
+                    .filter(|&u| before(first, u, v) && before(second, u, v))
+                    .max_by_key(|&u| pos(first, u))
+            })
+            .collect();
+        let successors = (0..n)
+            .map(|v| {
+                (0..n)
+                    .filter(|&u| before(first, v, u) && before(second, v, u))
+                    .min_by_key(|&u| pos(first, u))
+            })
+            .collect();
+        (predecessors, successors)
+    }
+
+    #[test]
+    fn closest_common_neighbours_match_a_scan() {
+        let mut rng = Lcg(51);
+        let mut compared = 0;
+        for _ in 0..2000 {
+            let n = rng.below(24);
+            let first = random_sequence(&mut rng, n);
+            let second = random_sequence(&mut rng, n);
+            let reversed = |seq: &[usize]| seq.iter().rev().copied().collect::<Vec<usize>>();
+            let (predecessors, successors) = closest_common_by_scan(n, &first, &second);
+            assert_eq!(
+                closest_common_predecessors(n, &first, &second),
+                predecessors,
+                "first: {first:?}, second: {second:?}"
+            );
+            assert_eq!(
+                closest_common_predecessors(n, &reversed(&first), &reversed(&second)),
+                successors,
+                "first: {first:?}, second: {second:?}"
+            );
+            compared += predecessors.iter().chain(&successors).flatten().count();
+        }
+        assert_eq!(compared, 16_399);
     }
 
     /// Run `gts_order` over space-separated element names and render its result
