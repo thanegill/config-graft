@@ -428,4 +428,17 @@ mod tests {
             "line 2, column 1: not UTF-8"
         );
     }
+
+    #[test]
+    fn an_edit_is_kept_only_when_it_parses_back_to_the_result() {
+        let result = Toml::parse(b"a = 1\n").unwrap();
+        let verify = |edited: &str| {
+            verified_round_trip::<Toml>(edited.to_string(), &result, Error::TomlUnsafe)
+        };
+        assert_eq!(verify("a = 1 # kept\n").unwrap(), "a = 1 # kept\n");
+        for edited in ["a = 2\n", "a =\n"] {
+            let out = verify(edited);
+            assert!(matches!(out, Err(Error::TomlUnsafe)), "{edited:?}: {out:?}");
+        }
+    }
 }
