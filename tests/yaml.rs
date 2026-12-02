@@ -314,6 +314,26 @@ fn a_tab_before_a_flow_entry_is_not_counted_as_indent() {
 }
 
 #[test]
+fn keys_added_to_minified_json_go_inside_its_flow_mappings() {
+    yaml_golden(
+        "{\"m0\":{\"a\":1},\"m1\":{\"a\":1}}  # keep\n",
+        "m0:\n  b: 2\nm1:\n  b: [x, {c: null}]\n",
+        None,
+        "{\"m0\":{\"a\":1,\"b\":2},\"m1\":{\"a\":1,\"b\":[\"x\",{\"c\":null}]}}  # keep\n",
+    );
+}
+
+#[test]
+fn a_key_added_to_a_flow_value_goes_inside_it() {
+    yaml_golden(
+        "# top\nx: {a: 1, }  # keep\ny: 2\n",
+        "x:\n  b: two words\n",
+        None,
+        "# top\nx: {a: 1, b: two words, }  # keep\ny: 2\n",
+    );
+}
+
+#[test]
 fn top_level_addition_keeps_existing_comment() {
     yaml_golden("a: 1  # c\n", "z: 9\n", None, "a: 1  # c\nz: 9\n");
 }
