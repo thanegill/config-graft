@@ -53,14 +53,7 @@ pub fn apply(text: &str, result: &Node<TomlLeaf>) -> Result<String, Error> {
 /// entries prints as nothing.
 fn merge_table(table: &mut Table, desired: &IndexMap<String, Node<TomlLeaf>>) {
     // Removed keys: drop the whole entry (toml_edit removes its decor with it).
-    let stale: Vec<String> = table
-        .iter()
-        .map(|(k, _)| k.to_string())
-        .filter(|k| !desired.contains_key(k))
-        .collect();
-    for k in stale {
-        table.remove(&k);
-    }
+    table.retain(|k, _| desired.contains_key(k));
 
     for (k, node) in desired {
         // Existing sub-table + desired map: recurse to preserve inner formatting.
@@ -102,6 +95,7 @@ fn set_or_insert(table: &mut Table, key: &str, node: &Node<TomlLeaf>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::within_a_minute;
 
     /// The reconciled result expressed directly as a TOML document.
     fn result(toml: &str) -> Node<TomlLeaf> {
@@ -203,7 +197,49 @@ mod tests {
     }
 
     #[test]
+    fn removed_keys_take_their_comments_with_them() {
+        let text = concat!(
+            "# header\n\n# above a\na = 1  # inline a\n# above b\nb = 2  # inline b\nc = 3\n",
+            "d.e = 4  # dotted\nd.f = 5\n\n# above sec\n[sec]  # sec header\nx = 1\n\n",
+            "[keep]\n# above y\ny = 2  # inline y\nz = 3\n\n# above aot\n[[aot]]\nn = 1\n\n",
+            "[[aot]]\nn = 2\n\n[last]\nq = 1\n",
+        );
+        let out = apply(
+            text,
+            &result("a = 1\nc = 3\nd.f = 5\n[keep]\nz = 3\n[last]\nq = 1\n"),
+        )
+        .unwrap();
+        assert_eq!(
+            out,
+            "# header\n\n# above a\na = 1  # inline a\nc = 3\nd.f = 5\n\n[keep]\nz = 3\n\n[last]\nq = 1\n"
+        );
+    }
+
+    #[test]
     fn refuses_non_table_root() {
         assert!(apply("a = 1\n", &Node::Leaf(TomlLeaf::Int(1))).is_err());
+    }
+
+    // ----- scaling -----
+
+    /// Keys in the scaling test's table: large enough that a step quadratic in
+    /// it outlasts [`within_a_minute`] in a debug build, small enough that the
+    /// work finishes there in seconds.
+    const SCALE: usize = 100_000;
+
+    // Half the keys leave the table, so removing them one at a time would shift
+    // the other half down once per key.
+    #[test]
+    fn removing_half_of_a_long_table_scales() {
+        let table = |step: usize| -> String {
+            (0..SCALE)
+                .step_by(step)
+                .map(|i| format!("k{i} = {i}  # c\n"))
+                .collect()
+        };
+        let text = table(1);
+        let half = result(&table(2));
+        let out = within_a_minute(move || apply(&text, &half));
+        assert_eq!(out.unwrap(), table(2));
     }
 }
