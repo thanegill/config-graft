@@ -45,7 +45,7 @@ impl std::fmt::Debug for PlistLeaf {
             PlistLeaf::Uint(u) => write!(f, "Uint({u:?})"),
             PlistLeaf::Float(x) => write!(f, "Float({x:?})"),
             PlistLeaf::String(s) => write!(f, "String({s:?})"),
-            PlistLeaf::Date(d) => write!(f, "Date({})", render_date(*d)),
+            PlistLeaf::Date(d) => write!(f, "Date({})", RenderedDate(*d)),
             PlistLeaf::Data(bytes) => write!(f, "Data({} bytes)", bytes.len()),
             PlistLeaf::Uid(u) => write!(f, "Uid({u:?})"),
         }
@@ -60,7 +60,7 @@ impl fmt::Display for PlistLeaf {
             PlistLeaf::Uint(u) => write!(f, "{u}"),
             PlistLeaf::Float(v) => f.write_str(&render_f64(v.0)),
             PlistLeaf::String(s) => f.write_str(&quote(s)),
-            PlistLeaf::Date(d) => write!(f, "<date {}>", render_date(*d)),
+            PlistLeaf::Date(d) => write!(f, "<date {}>", RenderedDate(*d)),
             PlistLeaf::Data(bytes) => write!(f, "<data {} bytes>", bytes.len()),
             PlistLeaf::Uid(u) => write!(f, "<uid {u}>"),
         }
@@ -530,21 +530,30 @@ fn check_xml_representable(
     Ok(())
 }
 
-/// A date as a diagnostic can print it. `to_xml_format` **panics** outside years
+/// A date as a diagnostic prints it. `to_xml_format` **panics** outside years
 /// 0..=9999, and rendering happens on every path -- including a binary write,
-/// which is allowed to carry such a date -- so the out-of-range rendering falls
-/// back to seconds from the epoch rather than aborting the run.
-fn render_date(date: plist::Date) -> String {
-    if date_valid_in_xml(date) {
-        return date.to_xml_format();
-    }
-    // The whole duration, not `as_secs`: two instants in the same second must not
-    // render alike, or `--diff` prints a change with byte-identical sides.
-    let render =
-        |d: Duration, side| format!("{}.{:09}s {side} 1970", d.as_secs(), d.subsec_nanos());
-    match SystemTime::from(date).duration_since(SystemTime::UNIX_EPOCH) {
-        Ok(since) => render(since, "after"),
-        Err(before) => render(before.duration(), "before"),
+/// which is allowed to carry such a date -- so an out-of-range date prints as
+/// seconds from the epoch rather than aborting the run.
+struct RenderedDate(plist::Date);
+
+impl fmt::Display for RenderedDate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let date = self.0;
+        if date_valid_in_xml(date) {
+            return f.write_str(&date.to_xml_format());
+        }
+        let (since, side) = match SystemTime::from(date).duration_since(SystemTime::UNIX_EPOCH) {
+            Ok(after) => (after, "after"),
+            Err(before) => (before.duration(), "before"),
+        };
+        // The whole duration, not `as_secs`: two instants in the same second must
+        // not render alike, or `--diff` prints a change with byte-identical sides.
+        write!(
+            f,
+            "{}.{:09}s {side} 1970",
+            since.as_secs(),
+            since.subsec_nanos()
+        )
     }
 }
 
