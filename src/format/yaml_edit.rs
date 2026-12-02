@@ -10,7 +10,7 @@
 //! edited text and refuse to return it unless it parses back to exactly the
 //! reconciled `result`**. Any edit we can't make correctly aborts the write.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use indexmap::IndexMap;
 use saphyr::{LoadableYamlNode, MarkedYaml, Marker, Scalar, Yaml, YamlData};
@@ -40,7 +40,16 @@ pub fn apply(text: &str, result: &Node<YamlLeaf>) -> Result<String, Error> {
         }
         [root] if !root.data.is_null() => {
             let offsets = ByteOffsets::new(text);
-            diff_map(target_map, result_map, root, text, &offsets, &mut edits)?
+            let mut line_edit_starts = HashSet::new();
+            diff_map(
+                target_map,
+                result_map,
+                root,
+                text,
+                &offsets,
+                &mut edits,
+                &mut line_edit_starts,
+            )?
         }
         [] | [_] => edits.extend(append_to_empty(text, result_map)),
         _ => return Err(Error::YamlUnsafe),
@@ -248,9 +257,12 @@ impl ByteOffsets {
 struct MarkedEntry<'a> {
     key: String,
     key_start: usize,
+    key_end: usize,
     value: &'a MarkedYaml<'a>,
     value_start: usize,
     value_end: usize,
+    /// Just past the entry's last content, as [`entry_content_end`] finds it.
+    content_end: usize,
     /// Where the entry's text ends: past its last line of content, including a
     /// block scalar's trailing blank lines.
     end: usize,
@@ -275,7 +287,8 @@ fn marked_entries<'a>(
             return None;
         };
         let key_start = offsets.of(k.span.start)?;
-        let end = line_after(src, offsets, entry_content_end(k, v, src, offsets)?);
+        let content_end = entry_content_end(k, v, src, offsets)?;
+        let end = line_after(src, offsets, content_end);
         let end_with_comments = if is_block_collection(v, src, offsets)? {
             past_indented_comments(src, offsets, key_start, end)
         } else {
@@ -284,9 +297,11 @@ fn marked_entries<'a>(
         out.push(MarkedEntry {
             key: s.to_string(),
             key_start,
+            key_end: offsets.of(k.span.end)?,
             value: v,
             value_start: offsets.of(v.span.start)?,
             value_end: offsets.of(v.span.end)?,
+            content_end,
             end,
             end_with_comments,
         });
@@ -444,10 +459,28 @@ fn past_indented_comments(src: &str, offsets: &ByteOffsets, key_start: usize, en
     }
 }
 
+/// Byte offset of the closing `}` of `node`, a mapping, when it is a flow
+/// mapping whose `}` follows its span on the same line, or `None`. saphyr ends a
+/// flow mapping's span at its `}`, or at a trailing comma, which spaces or tabs
+/// may then separate from the `}`.
+fn flow_mapping_close(node: &MarkedYaml, src: &str, offsets: &ByteOffsets) -> Option<usize> {
+    let rest = &src[offsets.of(node.span.end)?..];
+    let rest = rest.strip_prefix(',').map_or(rest, |after_comma| {
+        after_comma.trim_start_matches([' ', '\t'])
+    });
+    rest.starts_with('}').then(|| src.len() - rest.len())
+}
+
 /// Diff `tmap` → `rmap` for one mapping (whose marked node is `node`), pushing
 /// edits. Recurses into mappings non-empty on both sides. A mapping the result
 /// empties or fills is re-rendered whole: deleting its last entry would leave
 /// `key:`, which reads as null, and an empty `{}` has no entry to add after.
+///
+/// `line_edit_starts` holds where every removal or re-render made so far
+/// starts. Each runs from its line's start past its key, so two that start
+/// together overlap, which [`splice`] refuses; the second refuses at once: on
+/// a long line of flow mappings, the edits that would follow it each cost as
+/// much as the line.
 fn diff_map(
     tmap: &IndexMap<String, Node<YamlLeaf>>,
     rmap: &IndexMap<String, Node<YamlLeaf>>,
@@ -455,6 +488,7 @@ fn diff_map(
     src: &str,
     offsets: &ByteOffsets,
     edits: &mut Vec<Edit>,
+    line_edit_starts: &mut HashSet<usize>,
 ) -> Result<(), Error> {
     let entries = marked_entries(node, src, offsets).ok_or(Error::YamlUnsafe)?;
     let mut by_key: HashMap<&str, &MarkedEntry> = HashMap::with_capacity(entries.len());
@@ -462,16 +496,30 @@ fn diff_map(
         by_key.entry(&entry.key).or_insert(entry);
     }
     let find = |key: &str| by_key.get(key).copied();
+    let flow_close = flow_mapping_close(node, src, offsets);
+    let mut close_rewritten = false;
+    let mut push_line_edit = |edit: Edit, edits: &mut Vec<Edit>, starts: &mut HashSet<usize>| {
+        if !starts.insert(edit.start) {
+            return Err(Error::YamlUnsafe);
+        }
+        close_rewritten |= flow_close.is_some_and(|close| (edit.start..edit.end).contains(&close));
+        edits.push(edit);
+        Ok(())
+    };
 
     // Removed keys: delete the whole entry line range.
     for (k, _) in tmap {
         if !rmap.contains_key(k) {
             let entry = find(k).ok_or(Error::YamlUnsafe)?;
-            edits.push(Edit {
-                start: offsets.line_start(entry.key_start),
-                end: entry.end_with_comments,
-                text: String::new(),
-            });
+            push_line_edit(
+                Edit {
+                    start: offsets.line_start(entry.key_start),
+                    end: entry.end_with_comments,
+                    text: String::new(),
+                },
+                edits,
+                line_edit_starts,
+            )?;
         }
     }
 
@@ -485,7 +533,7 @@ fn diff_map(
                 if is_collection_alias(entry.value) {
                     return Err(Error::YamlUnsafe);
                 }
-                diff_map(tc, rc, entry.value, src, offsets, edits)?
+                diff_map(tc, rc, entry.value, src, offsets, edits, line_edit_starts)?
             }
             (Node::Leaf(_), Node::Leaf(_)) => {
                 // Scalar → scalar: replace just the value span (keeps any inline
@@ -500,35 +548,156 @@ fn diff_map(
                 // A structural change (to/from a block): re-render the whole entry.
                 let ind = line_indent(src, offsets, entry.key_start);
                 let frag = emit_entry(k, rv, ind);
-                edits.push(Edit {
-                    start: offsets.line_start(entry.key_start),
-                    end: entry.end,
-                    text: format!("{frag}\n"),
-                });
+                push_line_edit(
+                    Edit {
+                        start: offsets.line_start(entry.key_start),
+                        end: entry.end,
+                        text: format!("{frag}\n"),
+                    },
+                    edits,
+                    line_edit_starts,
+                )?;
             }
         }
     }
 
     // Added keys: one combined insertion after the mapping's last entry.
     let added: Vec<&String> = rmap.keys().filter(|k| !tmap.contains_key(*k)).collect();
-    if !added.is_empty() {
-        // Need an existing sibling to anchor indentation and insertion point.
-        let last = entries.last().ok_or(Error::YamlUnsafe)?;
-        let ind = entry_indent(src, offsets, entries[0].key_start);
-        let at = last.end_with_comments;
-        let mut text = String::new();
-        for k in added {
-            text.push_str(&emit_entry(k, &rmap[k], ind));
-            text.push('\n');
+    if added.is_empty() {
+        return Ok(());
+    }
+    // Need an existing sibling to anchor indentation and insertion point.
+    let last = entries.last().ok_or(Error::YamlUnsafe)?;
+    let at = last.end_with_comments;
+    // A flow mapping closed on a later line takes a block line, which reads
+    // back after a trailing comma. So does one whose bracket a removal or
+    // re-render above takes: no braces are left to add inside.
+    let edit = match flow_close {
+        Some(close) if close < at && !close_rewritten => {
+            flow_addition(&entries, close, &added, rmap, src)
         }
-        edits.push(Edit {
-            start: at,
-            end: at,
-            text,
-        });
+        _ => {
+            let ind = entry_indent(src, offsets, entries[0].key_start);
+            let mut text = String::new();
+            for k in added {
+                text.push_str(&emit_entry(k, &rmap[k], ind));
+                text.push('\n');
+            }
+            Edit {
+                start: at,
+                end: at,
+                text,
+            }
+        }
+    };
+    edits.push(edit);
+    Ok(())
+}
+
+/// The edit that adds the `added` keys of `rmap` to a flow mapping whose
+/// closing bracket, at `close`, shares a line with the end of its last entry.
+/// A block line added after that entry would land outside the mapping, so the
+/// new entries go in flow form after the entry's last token, before any
+/// trailing comma, written in the mapping's own style (see [`FlowStyle::of`]).
+/// Only spaces, tabs and that comma can stand between the token and the
+/// bracket: a comment would run on to the end of the line.
+fn flow_addition(
+    entries: &[MarkedEntry],
+    close: usize,
+    added: &[&String],
+    rmap: &IndexMap<String, Node<YamlLeaf>>,
+    src: &str,
+) -> Edit {
+    let before_close = src[..close].trim_end_matches([' ', '\t']);
+    let at = before_close
+        .strip_suffix(',')
+        .map_or(before_close, |before_comma| {
+            before_comma.trim_end_matches([' ', '\t'])
+        })
+        .len();
+    let style = FlowStyle::of(entries, src);
+    let mut text = String::new();
+    for key in added {
+        text.push_str(style.comma);
+        text.push_str(&style.entry(key, &rmap[*key]));
+    }
+    Edit {
+        start: at,
+        end: at,
+        text,
+    }
+}
+
+/// How a flow mapping's entries are written, for adding entries that match.
+struct FlowStyle<'a> {
+    /// What goes between two entries: a comma and the spaces around it.
+    comma: &'a str,
+    /// What goes between a key and its value: a colon and the spaces around it.
+    colon: &'a str,
+    /// Whether keys and strings are double-quoted and null is `null`, as in
+    /// JSON.
+    json: bool,
+}
+
+impl<'a> FlowStyle<'a> {
+    /// The style of the mapping whose `entries` these are, read off its last
+    /// entry and the separator before it. The colon is copied from the last
+    /// entry and the comma from the separator, each only when it is the bare
+    /// punctuation with spaces or tabs around it; otherwise they are `: ` and
+    /// `, `, or `,` beside a colon with nothing after it, as in minified JSON.
+    /// A double-quoted last key makes every new key and string double-quoted.
+    /// A colon with nothing after it is copied only then: after a plain key it
+    /// would join the key and value into one scalar (`b:1`).
+    fn of(entries: &[MarkedEntry], src: &'a str) -> Self {
+        let bare = |start: usize, end: usize, punctuation: &str| {
+            src.get(start..end)
+                .filter(|text| text.trim_matches([' ', '\t']) == punctuation)
+        };
+        let last = &entries[entries.len() - 1];
+        let json = src[last.key_start..].starts_with('"');
+        let colon = bare(last.key_end, last.value_start, ":")
+            .filter(|colon| json || !colon.ends_with(':'))
+            .unwrap_or(": ");
+        let comma = entries
+            .len()
+            .checked_sub(2)
+            .and_then(|previous| bare(entries[previous].content_end, last.key_start, ","))
+            .unwrap_or(if colon.ends_with(':') { "," } else { ", " });
+        Self { comma, colon, json }
     }
 
-    Ok(())
+    fn entry(&self, key: &str, value: &Node<YamlLeaf>) -> String {
+        format!("{}{}{}", self.string(key), self.colon, self.value(value))
+    }
+
+    /// `value` written in flow form, nested collections included.
+    fn value(&self, value: &Node<YamlLeaf>) -> String {
+        match value {
+            Node::Map(map) => {
+                let entries: Vec<String> = map.iter().map(|(k, v)| self.entry(k, v)).collect();
+                format!("{{{}}}", entries.join(self.comma))
+            }
+            Node::Array(items) => {
+                let items: Vec<String> = items.iter().map(|item| self.value(item)).collect();
+                format!("[{}]", items.join(self.comma))
+            }
+            Node::Leaf(YamlLeaf::String(s)) => self.string(s),
+            Node::Leaf(YamlLeaf::Null) if self.json => "null".to_string(),
+            Node::Leaf(leaf) => emit_fragment(&Yaml::from(leaf)),
+        }
+    }
+
+    /// `s` as a scalar, double-quoted in a JSON-style mapping. saphyr leaves a
+    /// string plain only when it holds no `"`, `\` or line break, so quoting
+    /// its plain form needs no escapes.
+    fn string(&self, s: &str) -> String {
+        let emitted = emit_fragment(&yaml_string(s.to_string()));
+        if self.json && !emitted.starts_with('"') {
+            format!("\"{emitted}\"")
+        } else {
+            emitted
+        }
+    }
 }
 
 /// Render a single `key: value` entry as YAML, indented by `ind` spaces.
@@ -839,6 +1008,84 @@ mod tests {
     }
 
     #[test]
+    fn adds_keys_inside_a_flow_mapping_closed_on_its_last_entrys_line() {
+        let out = apply("{a: 1}\n", &result("a: 1\nb: 2\nc: 3\n")).unwrap();
+        assert_eq!(out, "{a: 1, b: 2, c: 3}\n");
+        let out = apply(
+            "x: {a: 1}  # c\ny: 2\n",
+            &result("x:\n  a: 1\n  b: 2\ny: 2\nz: 3\n"),
+        )
+        .unwrap();
+        assert_eq!(out, "x: {a: 1, b: 2}  # c\ny: 2\nz: 3\n");
+        let out = apply(
+            "{\"m0\":{\"a\":1},\"m1\":{\"a\":1}}\n",
+            &result("m0: {a: 1, b: 2}\nm1: {a: 1, b: 2}\nm2: {a: 1}\n"),
+        )
+        .unwrap();
+        assert_eq!(
+            out,
+            "{\"m0\":{\"a\":1,\"b\":2},\"m1\":{\"a\":1,\"b\":2},\"m2\":{\"a\":1}}\n"
+        );
+        let out = apply("{a: 1}\r\n", &result("a: 1\nb: \"x\\ny\"\n")).unwrap();
+        assert_eq!(out, "{a: 1, b: \"x\\ny\"}\r\n");
+    }
+
+    #[test]
+    fn a_key_added_to_a_flow_mapping_goes_before_its_trailing_comma() {
+        let out = apply("{a: 1, }\n", &result("a: 1\nb: 2\n")).unwrap();
+        assert_eq!(out, "{a: 1, b: 2, }\n");
+        let out = apply("x: {a: 1 ,\t}\n", &result("x:\n  a: 1\n  b: 2\n")).unwrap();
+        assert_eq!(out, "x: {a: 1, b: 2 ,\t}\n");
+    }
+
+    #[test]
+    fn a_value_added_to_a_flow_mapping_is_written_in_flow_form() {
+        let added = "b:\n  c: [1, {d: ~}]\n  e: {}\n  f: []\n  g: two words\n  h: 'yes'\n";
+        let out = apply("{a: 1}\n", &result(&format!("a: 1\n{added}"))).unwrap();
+        assert_eq!(
+            out,
+            "{a: 1, b: {c: [1, {d: ~}], e: {}, f: [], g: two words, h: \"yes\"}}\n"
+        );
+        let out = apply("{\"a\":1}\n", &result(&format!("a: 1\n{added}"))).unwrap();
+        assert_eq!(
+            out,
+            "{\"a\":1,\"b\":{\"c\":[1,{\"d\":null}],\"e\":{},\"f\":[],\"g\":\"two words\",\"h\":\"yes\"}}\n"
+        );
+    }
+
+    #[test]
+    fn a_key_added_to_a_flow_mapping_copies_its_separators() {
+        let out = apply("{a: 1,b: 2}\n", &result("a: 1\nb: 2\nc: 3\n")).unwrap();
+        assert_eq!(out, "{a: 1,b: 2,c: 3}\n");
+        let out = apply("{a : 1}\n", &result("a: 1\nb: 2\n")).unwrap();
+        assert_eq!(out, "{a : 1, b : 2}\n");
+        let out = apply("{\"a\": 1}\n", &result("a: 1\nb: 2\n")).unwrap();
+        assert_eq!(out, "{\"a\": 1, \"b\": 2}\n");
+        let out = apply("{'a':1}\n", &result("a: 1\nb: 2\n")).unwrap();
+        assert_eq!(out, "{'a':1, b: 2}\n");
+        let out = apply("{a: 1,\n b: 2}\n", &result("a: 1\nb: 2\nc: 3\n")).unwrap();
+        assert_eq!(out, "{a: 1,\n b: 2, c: 3}\n");
+    }
+
+    #[test]
+    fn a_key_added_to_a_flow_mapping_closed_on_a_later_line_goes_on_its_own_line() {
+        let out = apply("x: {\n  a: 1,\n}\n", &result("x:\n  a: 1\n  b: 2\n")).unwrap();
+        assert_eq!(out, "x: {\n  a: 1,\n  b: 2\n}\n");
+        let out = apply("{\n  a: 1\n}\n", &result("a: 1\nb: 2\n"));
+        assert!(matches!(out, Err(Error::YamlUnsafe)), "got: {out:?}");
+    }
+
+    // The entry's removal takes the line, brackets and all, so the addition
+    // goes after it as a block line, as for a block mapping.
+    #[test]
+    fn replacing_the_only_key_of_a_one_line_flow_mapping_rewrites_its_line() {
+        let out = apply("{a: 1}\n", &result("b: 2\n")).unwrap();
+        assert_eq!(out, " b: 2\n");
+        let out = apply("x:\n  {a: 1}\n", &result("x:\n  b: 2\n")).unwrap();
+        assert_eq!(out, "x:\n   b: 2\n");
+    }
+
+    #[test]
     fn refuses_overlapping_edits() {
         let out = apply("{a: 1, b: 2}\n", &result("b: é€\n"));
         assert!(matches!(out, Err(Error::YamlUnsafe)), "got: {out:?}");
@@ -935,5 +1182,40 @@ mod tests {
             entries.iter().map(|entry| entry.end).collect::<Vec<_>>()
         });
         assert_eq!(entry_ends, vec![line_end; SCALE]);
+    }
+
+    /// Mappings in the one-line flow tests. The step each test guards against
+    /// is costly enough that this many, far below [`SCALE`], would take two to
+    /// three times [`within_a_minute`]'s limit in a debug build with the step
+    /// put back, while the passing run stays around a second.
+    const FLOW_SCALE: usize = 18_000;
+
+    /// Minified JSON holding [`FLOW_SCALE`] mappings with these `entries` each.
+    fn flow_mappings_on_one_line(entries: &str) -> String {
+        let maps: Vec<String> = (0..FLOW_SCALE)
+            .map(|i| format!("\"m{i}\":{{{entries}}}"))
+            .collect();
+        format!("{{{}}}\n", maps.join(","))
+    }
+
+    // Indenting each addition to its mapping's first key's column, as for a
+    // block mapping, would scan and write the line up to there per mapping.
+    #[test]
+    fn adding_a_key_to_many_flow_mappings_on_one_line_scales() {
+        let text = flow_mappings_on_one_line("\"a\":1");
+        let expected = flow_mappings_on_one_line("\"a\":1,\"b\":2");
+        let added = result(&expected);
+        let out = within_a_minute(move || apply(&text, &added));
+        assert_eq!(out.unwrap(), expected);
+    }
+
+    // Each removal takes the whole line, so without the early refusal each
+    // mapping would add its new key as a block line at the old key's column.
+    #[test]
+    fn renaming_a_key_in_many_flow_mappings_on_one_line_refuses_promptly() {
+        let text = flow_mappings_on_one_line("\"a\":1");
+        let renamed = result(&flow_mappings_on_one_line("\"b\":1"));
+        let out = within_a_minute(move || apply(&text, &renamed));
+        assert!(matches!(out, Err(Error::YamlUnsafe)), "got: {out:?}");
     }
 }

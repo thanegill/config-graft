@@ -64,6 +64,7 @@ A document nested deeper than 512 containers is refused, in either encoding.
 YAML 1.2, parsed with [saphyr](https://github.com/saphyr-rs/saphyr).
 
 - Edits in place: comments, blank lines, quoting and indentation are kept on every part of the file config-graft doesn't change. Only an empty or first-apply target is written from scratch. Lines it adds or re-renders end in CRLF when most of the file's lines do, LF otherwise.
+- A key added to a flow mapping that closes on the line its last entry ends on, such as `x: {a: 1}` or minified JSON, goes inside the braces in flow form (unless the run also removes or re-renders an entry on that line), spaced like the mapping's last entry and double-quoted if its key is: `x: {a: 1, b: 2}`, `{"a":1,"b":2}`.
 - Custom tags, multi-document streams, non-string keys and a non-mapping root are refused (exit 1, file untouched), and so is an edit that would change what an alias resolves to, or editing inside an alias to a non-empty mapping or sequence. An alias itself can be replaced or pruned whatever it refers to.
 - Anchors and aliases are otherwise kept as written, except in an entry config-graft re-renders (a changed sequence, a scalar turned into a collection), which is written expanded.
 - Every write is checked to read back as the intended result before it lands.
