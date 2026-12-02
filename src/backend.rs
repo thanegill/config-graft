@@ -346,14 +346,19 @@ fn lossy_collapses<L: Leaf>(arrays: &[CombinedArray<'_, L>]) -> Vec<Warning<L>> 
         .collect()
 }
 
-/// Recount each duplicate warning against what its input held before
-/// normalization, and drop the ones normalization manufactured: an element repeats
-/// only because normalizing made two originals one, which [`lossy_collapses`]
-/// reports instead.
+/// Recount each duplicate warning against what its input held before normalization,
+/// and drop the ones normalization manufactured: an element repeats only because
+/// normalizing made two originals one, which [`lossy_collapses`] reports instead. A
+/// warning about an array the walk did not find keeps the engine's own count.
 fn discount_manufactured_repeats<L: Leaf>(
     warnings: &mut Vec<Warning<L>>,
     combined: &[CombinedArray<'_, L>],
 ) {
+    let mut array_at: HashMap<&DiagnosticPath, &CombinedArray<'_, L>> = HashMap::new();
+    for array in combined {
+        array_at.entry(&array.path).or_insert(array);
+    }
+    let mut repeats_in = HashMap::new();
     warnings.retain_mut(|w| match &mut w.kind {
         WarningKind::DuplicateCollapsed {
             source,
@@ -363,9 +368,13 @@ fn discount_manufactured_repeats<L: Leaf>(
             kept,
             ..
         } => {
-            let identity = (key.as_deref(), &*matched);
-            if let Some(repeats) = genuine_repeats(combined, &w.path, *source, identity) {
-                *held = repeats;
+            if let Some(array) = array_at.get(&w.path) {
+                let repeats: &HashMap<_, _> = repeats_in
+                    .entry((&array.path, *source))
+                    .or_insert_with(|| genuine_repeats(array.origins(*source)));
+                if let Some(&times) = repeats.get(&(key.as_deref(), &*matched)) {
+                    *held = times;
+                }
             }
             // `value_duplicates` reports a loss, so there has to be one: the
             // repeat the file held must still outnumber what survived.
@@ -375,26 +384,24 @@ fn discount_manufactured_repeats<L: Leaf>(
     });
 }
 
-/// How many times one input's array at `path` genuinely held the identity a
-/// duplicate warning names: the most any one original repeats among the elements
-/// that now share it. The engine sees normalized inputs, so it counts every element
-/// normalization made equal as a repeat; the rest of them are a collapse, which
-/// [`lossy_collapses`] reports as one. `None` for an array the walk did not find,
-/// which leaves the engine's own count standing.
-fn genuine_repeats<L: Leaf>(
-    arrays: &[CombinedArray<'_, L>],
-    path: &DiagnosticPath,
-    source: Source,
-    identity: Identity<'_, L>,
-) -> Option<usize> {
-    let array = arrays.iter().find(|array| array.path == *path)?;
-    let mut times: HashMap<&Node<L>, usize> = HashMap::new();
-    for (element, original) in array.origins(source) {
-        if *element == identity {
-            *times.entry(*original).or_default() += 1;
-        }
+/// How many times one input's array genuinely held each identity in it: the most any
+/// one original repeats among the elements that now share it. The engine sees
+/// normalized inputs, so it counts every element normalization made equal as a
+/// repeat; the rest of them are a collapse, which [`lossy_collapses`] reports as
+/// one.
+fn genuine_repeats<'a, L: Leaf>(
+    origins: &[(Identity<'a, L>, &'a Node<L>)],
+) -> HashMap<Identity<'a, L>, usize> {
+    let mut times: HashMap<(Identity<'a, L>, &'a Node<L>), usize> = HashMap::new();
+    for &origin in origins {
+        *times.entry(origin).or_default() += 1;
     }
-    times.into_values().max()
+    let mut most: HashMap<Identity<'a, L>, usize> = HashMap::new();
+    for ((identity, _), count) in times {
+        let best = most.entry(identity).or_default();
+        *best = (*best).max(count);
+    }
+    most
 }
 
 /// A warning for each scoped `--merge-key` whose path names an array in none of

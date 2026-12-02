@@ -72,7 +72,7 @@ impl std::ops::Deref for DiagnosticPath {
 }
 
 /// Which of a run's inputs a warning is about.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Source {
     Target,
     Desired,
