@@ -386,7 +386,24 @@ let
         })
         {
           options.home = {
-            file = stub (lib.types.attrsOf lib.types.raw);
+            file = stub (
+              lib.types.attrsOf (
+                lib.types.submodule (
+                  { name, ... }:
+                  {
+                    freeformType = lib.types.attrsOf lib.types.raw;
+                    options.enable = lib.mkOption {
+                      type = lib.types.bool;
+                      default = true;
+                    };
+                    options.target = lib.mkOption {
+                      type = lib.types.nonEmptyStr;
+                      default = name;
+                    };
+                  }
+                )
+              )
+            );
             activation = stub (lib.types.attrsOf lib.types.raw);
             homeDirectory = stub lib.types.str;
           };
@@ -1304,7 +1321,13 @@ let
       expected = {
         home = [
           "app.json"
+          "moved.json"
           "tree"
+        ];
+        homeFiles = [
+          "`home.file.\"app.json\"`"
+          "`home.file.moved`"
+          "`home.file.tree`"
         ];
         system = [
           "/etc/app.json"
@@ -1313,16 +1336,15 @@ let
       };
       actual =
         let
+          overlapMessages = config: builtins.filter (lib.hasInfix "both manage") (failedAssertions config);
           overlaps =
             config:
             lib.sort lib.lessThan (
               map (
                 message: builtins.head (lib.splitString "`" (lib.last (lib.splitString "both manage `" message)))
-              ) (builtins.filter (lib.hasInfix "both manage") (failedAssertions config))
+              ) (overlapMessages config)
             );
-        in
-        {
-          home = overlaps (hmConfig {
+          home = hmConfig {
             file."app.json".text = "{}";
             file.tree.source = "/source";
             managedJson."app.json".settings.a = 1;
@@ -1330,7 +1352,28 @@ let
             managedJson."idle.json".settings = { };
             file."idle.json".text = "{}";
             managedDirectory.tree.source = "/source";
-          });
+            file.moved = {
+              target = "moved.json";
+              text = "{}";
+            };
+            managedJson."moved.json".settings.a = 1;
+            file."away.json" = {
+              target = "elsewhere.json";
+              text = "{}";
+            };
+            managedJson."away.json".settings.a = 1;
+            file."off.json" = {
+              enable = false;
+              text = "{}";
+            };
+            managedJson."off.json".settings.a = 1;
+          };
+        in
+        {
+          home = overlaps home;
+          homeFiles = lib.sort lib.lessThan (
+            map (message: builtins.head (lib.splitString " and a config-graft" message)) (overlapMessages home)
+          );
           system = overlaps (systemConfig {
             etc.app.target = "app.json";
             etc.tree.target = "tree";
