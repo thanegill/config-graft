@@ -8,9 +8,9 @@ use common::{applies_then_settles, run, stderr_of, Fixture, BIN};
 
 #[test]
 fn creates_missing_target_with_parents() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("nested/dir/config.json");
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let target = fx.dir().join("nested/dir/config.json");
+    let desired = fx.desired();
     fs::write(&desired, r#"{"a":1}"#).unwrap();
 
     let out = run(&["json", target.to_str().unwrap(), desired.to_str().unwrap()]);
@@ -508,10 +508,8 @@ fn empty_desired_with_base_prunes_managed_keys_and_keeps_the_rest() {
     // is reconciled against an empty DESIRED with the entry's last snapshot as
     // BASE. Every key still equal to BASE goes, and a key the app added, or edited
     // away from BASE, stays. A file left with no keys is emptied, not deleted.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("empty.json");
-    let base = dir.path().join("base.json");
+    let fx = Fixture::new("json");
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
     let base_text = r#"{"managed":1,"managedEdited":5,"t":{"x":1}}"#;
     fs::write(&base, base_text).unwrap();
     fs::write(
@@ -548,10 +546,10 @@ fn empty_desired_creates_a_missing_target() {
     // after deleting its file must not put the file back. If the engine ever stops
     // creating the file, update this test; the module's guard then becomes
     // redundant but harmless.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("gone/config.json");
-    let desired = dir.path().join("empty.json");
-    let base = dir.path().join("base.json");
+    let fx = Fixture::new("json");
+    let target = fx.dir().join("gone/config.json");
+    let desired = fx.desired();
+    let base = fx.base();
     fs::write(&desired, "{}").unwrap();
     fs::write(&base, r#"{"managed":1}"#).unwrap();
 
@@ -935,19 +933,19 @@ fn a_rewrite_keeps_what_an_in_place_write_would_and_says_what_it_drops() {
 #[test]
 fn writes_to_bare_filename_in_cwd() {
     // TARGET has no directory component -> write_atomic falls back to ".".
-    let dir = tempfile::tempdir().unwrap();
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let desired = fx.desired();
     fs::write(&desired, r#"{"a":1}"#).unwrap();
 
     let out = Command::new(BIN)
-        .current_dir(dir.path())
+        .current_dir(fx.dir())
         .args(["json", "config.json", desired.to_str().unwrap()])
         .output()
         .unwrap();
     assert!(out.status.success());
 
     let v: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(dir.path().join("config.json")).unwrap()).unwrap();
+        serde_json::from_str(&fs::read_to_string(fx.dir().join("config.json")).unwrap()).unwrap();
     assert_eq!(v, serde_json::json!({"a":1}));
 }
 
@@ -1008,10 +1006,10 @@ fn invalid_indent_is_usage_error() {
 #[test]
 fn errors_when_target_directory_is_unwritable() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
-    let ro = dir.path().join("ro");
+    let fx = Fixture::new("json");
+    let ro = fx.dir().join("ro");
     fs::create_dir(&ro).unwrap();
-    let desired = dir.path().join("desired.json");
+    let desired = fx.desired();
     fs::write(&desired, r#"{"a":1}"#).unwrap();
     fs::set_permissions(&ro, fs::Permissions::from_mode(0o500)).unwrap(); // no write
 
@@ -1025,9 +1023,8 @@ fn errors_when_target_directory_is_unwritable() {
 
 #[test]
 fn not_a_mapping_error_names_json() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("c.json");
-    let desired = dir.path().join("d.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&desired, "[1,2,3]").unwrap();
     let err = stderr_of(&["json", target.to_str().unwrap(), desired.to_str().unwrap()]);
     assert!(err.contains("must be a JSON object"), "got: {err}");
@@ -1035,9 +1032,8 @@ fn not_a_mapping_error_names_json() {
 
 #[test]
 fn a_control_character_in_a_parse_error_is_escaped() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("c.json");
-    let desired = dir.path().join("d.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&desired, "{\"a\": \u{1b}[31m}").unwrap();
     let err = stderr_of(&["json", target.to_str().unwrap(), desired.to_str().unwrap()]);
     assert!(
@@ -1049,9 +1045,8 @@ fn a_control_character_in_a_parse_error_is_escaped() {
 
 #[test]
 fn a_newline_inside_a_string_is_named_in_a_parse_error() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("c.json");
-    let desired = dir.path().join("d.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&desired, "{\"a\": \"x\n").unwrap();
     let err = stderr_of(&["json", target.to_str().unwrap(), desired.to_str().unwrap()]);
     assert!(
@@ -1062,9 +1057,8 @@ fn a_newline_inside_a_string_is_named_in_a_parse_error() {
 
 #[test]
 fn parse_failure_error_names_json() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("c.json");
-    let desired = dir.path().join("d.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&desired, "{\"a\": 1,\n  oops}").unwrap();
     let err = stderr_of(&["json", target.to_str().unwrap(), desired.to_str().unwrap()]);
     assert!(
@@ -1228,12 +1222,12 @@ fn the_serde_json_number_token_key_is_ordinary_data() {
     // decoded to a bare number at every depth, and the rewrite was invisible after
     // the parse. The JSON codec no longer goes through serde_json, so the name
     // carries no meaning and needs no guard.
-    let dir = tempfile::tempdir().unwrap();
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let desired = fx.desired();
     fs::write(&desired, r#"{"a":2}"#).unwrap();
 
     let kept = |name: &str, contents: &str| {
-        let target = dir.path().join(name);
+        let target = fx.dir().join(name);
         fs::write(&target, contents).unwrap();
         let out = run(&["json", target.to_str().unwrap(), desired.to_str().unwrap()]);
         assert!(
@@ -1290,12 +1284,12 @@ fn the_number_token_as_a_value_is_an_ordinary_string() {
 
 #[test]
 fn an_absent_or_empty_target_is_still_a_first_apply() {
-    let dir = tempfile::tempdir().unwrap();
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let desired = fx.desired();
     fs::write(&desired, r#"{"a":1}"#).unwrap();
 
     // Absent.
-    let absent = dir.path().join("absent.json");
+    let absent = fx.dir().join("absent.json");
     assert!(
         run(&["json", absent.to_str().unwrap(), desired.to_str().unwrap()])
             .status
@@ -1305,7 +1299,7 @@ fn an_absent_or_empty_target_is_still_a_first_apply() {
     assert_eq!(v, serde_json::json!({"a":1}));
 
     // Present but empty -- how a caller stages a file it wants filled in.
-    let empty = dir.path().join("empty.json");
+    let empty = fx.dir().join("empty.json");
     fs::write(&empty, "").unwrap();
     assert!(
         run(&["json", empty.to_str().unwrap(), desired.to_str().unwrap()])
@@ -1752,8 +1746,8 @@ fn diff_shows_an_empty_object_filled() {
 
 #[test]
 fn diff_shows_an_object_emptied_by_a_prune() {
-    let dir = tempfile::tempdir().unwrap();
-    let base = dir.path().join("base.json");
+    let fx = Fixture::new("json");
+    let base = fx.base();
     fs::write(&base, r#"{"a":{"x":1}}"#).unwrap();
     applies_then_settles(
         "json",
@@ -1780,9 +1774,8 @@ fn a_merge_key_identity_escapes_what_a_terminal_would_act_on() {
     // The duplicate warning names the record by its key, as a path names a keyed
     // record, so a bidi override or a C1 control in the key value is escaped there
     // too rather than reaching the terminal.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("t.json");
-    let desired = dir.path().join("d.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(
         &target,
         r#"{"s":[{"n":"a\u202eb\u0085","v":1},{"n":"a\u202eb\u0085","v":2}]}"#,
@@ -1813,10 +1806,8 @@ fn a_merge_key_identity_escapes_what_a_terminal_would_act_on() {
 /// Stderr of a JSON run over `target` and `desired` (and `base`, if any) with
 /// `flags`, which must succeed.
 fn json_stderr(target: &str, desired: &str, base: Option<&str>, flags: &[&str]) -> String {
-    let dir = tempfile::tempdir().unwrap();
-    let target_path = dir.path().join("t.json");
-    let desired_path = dir.path().join("d.json");
-    let base_path = dir.path().join("b.json");
+    let fx = Fixture::new("json");
+    let (target_path, desired_path, base_path) = (fx.target(), fx.desired(), fx.base());
     fs::write(&target_path, target).unwrap();
     fs::write(&desired_path, desired).unwrap();
     let mut args = vec!["json"];
@@ -1916,9 +1907,8 @@ fn a_merge_key_scope_that_names_an_array_somewhere_is_quiet() {
 fn a_warning_names_an_empty_key_as_diff_does() {
     // An empty key is a key like any other, so a warning about the array under it
     // names it `""` rather than leaving nothing between the separators.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("t.json");
-    let desired = dir.path().join("d.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, r#"{"l":{"":[1,1]}}"#).unwrap();
     fs::write(&desired, r#"{"l":{"":[2]}}"#).unwrap();
     let out = run(&["json", target.to_str().unwrap(), desired.to_str().unwrap()]);
