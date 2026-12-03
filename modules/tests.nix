@@ -1280,6 +1280,69 @@ let
         };
     }
     {
+      name = "an entry with empty settings and no source does nothing, on both platforms";
+      expected = {
+        activation = false;
+        homeFiles = { };
+        systemSnapshot = false;
+        systemScript = false;
+      };
+      actual =
+        let
+          home = hmConfig { managedJson."idle.json".settings = { }; };
+          system = systemConfig { managedJson."/etc/idle.json".settings = { }; };
+        in
+        {
+          activation = home.home.activation ? managedJson;
+          homeFiles = home.home.file;
+          systemSnapshot = system.system.systemBuilderCommands != "";
+          systemScript = system.system.activationScripts ? config-graft;
+        };
+    }
+    {
+      name = "a target that home.file or environment.etc also manages is refused";
+      expected = {
+        home = [
+          "app.json"
+          "tree"
+        ];
+        system = [
+          "/etc/app.json"
+          "/etc/tree"
+        ];
+      };
+      actual =
+        let
+          overlaps =
+            config:
+            lib.sort lib.lessThan (
+              map (
+                message: builtins.head (lib.splitString "`" (lib.last (lib.splitString "both manage `" message)))
+              ) (builtins.filter (lib.hasInfix "both manage") (failedAssertions config))
+            );
+        in
+        {
+          home = overlaps (hmConfig {
+            file."app.json".text = "{}";
+            file.tree.source = "/source";
+            managedJson."app.json".settings.a = 1;
+            managedJson."own.json".settings.a = 1;
+            managedJson."idle.json".settings = { };
+            file."idle.json".text = "{}";
+            managedDirectory.tree.source = "/source";
+          });
+          system = overlaps (systemConfig {
+            etc.app.target = "app.json";
+            etc.tree.target = "tree";
+            managedJson."/etc/app.json".settings.a = 1;
+            managedJson."/etc/own.json".settings.a = 1;
+            managedJson."/etc/idle.json".settings = { };
+            etc.idle.target = "idle.json";
+            managedDirectory."/etc/tree".source = "/source";
+          });
+        };
+    }
+    {
       name = "home-manager gives a/b.json and a-b.json their own snapshots";
       expected = [
         ".local/state/home-manager/managed-json/a-b.json"
