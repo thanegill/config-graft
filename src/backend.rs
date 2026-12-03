@@ -648,24 +648,26 @@ pub(crate) trait Backend {
     /// the bytes `target` was parsed from: serializing from a later read could apply
     /// the comment-preserving edit to a template the reconcile never saw. `target` is
     /// as read, before [`Backend::normalize_for_run`], since what decides a change is
-    /// the value a write would replace.
+    /// the value a write would replace. `base` is the reconcile ancestor; the tree
+    /// backend uses it here to refuse deleting app content before anything is
+    /// written. Refusals that depend on the trees live here because
+    /// [`Backend::preflight_write`] sees only `args`.
     fn prepare(
         args: &RunArgs<Self::Flags>,
         opts: Self::OutputOpts,
         snapshot: &Self::Snapshot,
         target: &Node<Self::Leaf>,
         result: &Node<Self::Leaf>,
+        base: Option<&Node<Self::Leaf>>,
     ) -> Result<Prepared<Self::Output>, Error>;
 
     /// Apply the reconciled `result` to the target, or report that TARGET no longer
-    /// matches `snapshot` and write nothing. `base` is the reconcile ancestor (used
-    /// by the tree backend to refuse deleting app content).
+    /// matches `snapshot` and write nothing.
     fn apply(
         args: &RunArgs<Self::Flags>,
         snapshot: &Self::Snapshot,
         target: &Node<Self::Leaf>,
         result: &Node<Self::Leaf>,
-        base: Option<&Node<Self::Leaf>>,
         output: &Self::Output,
     ) -> Result<WriteOutcome, Error>;
 
@@ -873,7 +875,7 @@ pub(crate) trait Backend {
         }
 
         let Prepared { output, changed } =
-            Self::prepare(args, write_opts, &snapshot, before, &result)?;
+            Self::prepare(args, write_opts, &snapshot, before, &result, base.as_ref())?;
 
         // `--stdout` writes nothing to TARGET, so a refusal of that write has
         // nothing to predict; under `--check` it still prints the result.
@@ -892,7 +894,7 @@ pub(crate) trait Backend {
             return Ok(Pass::Done(pending));
         }
         if changed {
-            let written = Self::apply(args, &snapshot, &target, &result, base.as_ref(), &output)?;
+            let written = Self::apply(args, &snapshot, &target, &result, &output)?;
             if written == WriteOutcome::TargetChanged {
                 return Ok(Pass::TargetChanged);
             }
@@ -980,6 +982,7 @@ impl<F: Format> Backend for ByteBackend<F> {
         snapshot: &Option<Vec<u8>>,
         target: &Node<F::Leaf>,
         result: &Node<F::Leaf>,
+        _base: Option<&Node<F::Leaf>>,
     ) -> Result<Prepared<Vec<u8>>, Error> {
         let current = snapshot.as_deref().unwrap_or_default();
         emit(
@@ -1003,7 +1006,6 @@ impl<F: Format> Backend for ByteBackend<F> {
         snapshot: &Option<Vec<u8>>,
         _target: &Node<F::Leaf>,
         _result: &Node<F::Leaf>,
-        _base: Option<&Node<F::Leaf>>,
         output: &Vec<u8>,
     ) -> Result<WriteOutcome, Error> {
         let resolved = symlink::write_path(&args.target, args.flags.symlinks)?;
@@ -1110,8 +1112,10 @@ impl Backend for Directory {
         _snapshot: &(),
         target: &Node<FsLeaf>,
         result: &Node<FsLeaf>,
+        base: Option<&Node<FsLeaf>>,
     ) -> Result<Prepared<()>, Error> {
         directory::refuse_aliased_names(&args.target, target, result)?;
+        directory::refuse_replacing_app_dirs(&args.target, target, result, base)?;
         // A tree has no byte form; change detection is a structural node compare.
         Ok(Prepared {
             output: (),
@@ -1124,10 +1128,9 @@ impl Backend for Directory {
         _snapshot: &(),
         target: &Node<FsLeaf>,
         result: &Node<FsLeaf>,
-        base: Option<&Node<FsLeaf>>,
         _output: &(),
     ) -> Result<WriteOutcome, Error> {
-        directory::apply_tree(&args.target, Some(target), result, base, args.flags.policy)
+        directory::apply_tree(&args.target, Some(target), result, args.flags.policy)
             .map(|_| WriteOutcome::Written(None))
     }
 }
@@ -1311,8 +1314,9 @@ mod tests {
                 snapshot: &Snapshot,
                 target: &Node<Leaf>,
                 result: &Node<Leaf>,
+                base: Option<&Node<Leaf>>,
             ) -> Result<Prepared<Vec<u8>>, Error> {
-                JsonBackend::prepare(args, opts, snapshot, target, result)
+                JsonBackend::prepare(args, opts, snapshot, target, result, base)
             }
 
             fn apply(
@@ -1320,7 +1324,6 @@ mod tests {
                 snapshot: &Snapshot,
                 target: &Node<Leaf>,
                 result: &Node<Leaf>,
-                base: Option<&Node<Leaf>>,
                 output: &Vec<u8>,
             ) -> Result<WriteOutcome, Error> {
                 let writes = WRITES.get() + 1;
@@ -1340,7 +1343,7 @@ mod tests {
                         Save::Truncate => fs::write(&saved, "").unwrap(),
                     }
                 }
-                JsonBackend::apply(args, snapshot, target, result, base, output)
+                JsonBackend::apply(args, snapshot, target, result, output)
             }
 
             fn write_stdout(args: &RunArgs<ByteFlags>, output: &Vec<u8>) -> Result<bool, Error> {

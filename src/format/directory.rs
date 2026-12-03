@@ -32,7 +32,6 @@ use sha2::{Digest as _, Sha256};
 
 use crate::error::Error;
 use crate::mode::{mode_of, SPECIAL_BITS};
-use crate::reconcile::ManagedPath;
 use crate::render::write_separated;
 use crate::value::{Leaf, Node};
 
@@ -440,6 +439,49 @@ pub fn refuse_aliased_names(
     Ok(())
 }
 
+/// Refuse a wanted file or symlink that would replace a TARGET directory holding
+/// entries never under management (absent from BASE): deleting the directory
+/// would destroy app-created content, which the preservation guarantee protects.
+/// Runs before anything is written, so the refusal leaves TARGET as it was and
+/// `--check` reports it.
+pub fn refuse_replacing_app_dirs(
+    dir: &Path,
+    on_disk: &Node<FsLeaf>,
+    result: &Node<FsLeaf>,
+    base: Option<&Node<FsLeaf>>,
+) -> Result<(), Error> {
+    let (Node::Map(wanted), Node::Map(existing)) = (result, on_disk) else {
+        return Ok(());
+    };
+    for (name, child) in wanted.iter().filter(|(name, _)| *name != DIR_ATTRS_KEY) {
+        let Some(child_on_disk) = existing.get(name) else {
+            continue;
+        };
+        let path = dir.join(name);
+        let base_child = base.and_then(Node::as_map).and_then(|m| m.get(name));
+        if child_on_disk.is_map() && !child.is_map() {
+            if holds_unmanaged(child_on_disk, base_child) {
+                return Err(Error::AppDirWouldBeDeleted(path));
+            }
+            continue;
+        }
+        refuse_replacing_app_dirs(&path, child_on_disk, child, base_child)?;
+    }
+    Ok(())
+}
+
+/// Whether `on_disk` holds a leaf that `base` has nothing at -- content never
+/// under management. A directory's own attributes are a leaf under the reserved
+/// key, so an app-created empty subdirectory counts too.
+fn holds_unmanaged(on_disk: &Node<FsLeaf>, base: Option<&Node<FsLeaf>>) -> bool {
+    match on_disk {
+        Node::Map(entries) => entries.iter().any(|(name, child)| {
+            holds_unmanaged(child, base.and_then(Node::as_map).and_then(|m| m.get(name)))
+        }),
+        _ => base.is_none(),
+    }
+}
+
 fn name_collision(dir: &Path, a: String, b: String) -> Error {
     Error::NameCollision {
         dir: dir.to_path_buf(),
@@ -705,58 +747,15 @@ pub fn apply_tree(
     root: &Path,
     cur: Option<&Node<FsLeaf>>,
     want: &Node<FsLeaf>,
-    base: Option<&Node<FsLeaf>>,
     policy: AttrPolicy,
 ) -> Result<bool, Error> {
     root.ensure_root()?;
     // Parse the sentinel representation into the type-guarded `FsTree` once, here at
     // the boundary; the apply walk below can no longer confuse a directory's
-    // attributes with an entry. `base` stays a `Node` -- it is only read (never used
-    // to build a write path), for the app-content refuse check.
+    // attributes with an entry.
     let want = parse(want)?;
     let cur = cur.map(parse).transpose()?;
-    apply_dir(
-        root,
-        cur.as_ref(),
-        &want,
-        base,
-        policy,
-        &mut Created::default(),
-    )
-}
-
-/// Whether `cur` (a directory subtree read from disk) holds any leaf that is not
-/// present in `base` -- i.e. content that was never under management. Used to refuse
-/// deleting an app-populated directory on a directory -> file type change. A
-/// directory's own attributes count as a leaf path too (`DIR_ATTRS_KEY`), so an
-/// app-created *empty* subdirectory also counts as unmanaged content -- mirroring
-/// the reserved-key leaf that `Node::leaf_paths` would have seen.
-fn fstree_has_unmanaged(cur: &FsTree, base: Option<&Node<FsLeaf>>) -> bool {
-    fn unmanaged_at(path: &ManagedPath, base: Option<&Node<FsLeaf>>) -> bool {
-        base.and_then(|b| b.get_path(path)).is_none()
-    }
-    fn walk(node: &FsTree, path: &mut ManagedPath, base: Option<&Node<FsLeaf>>) -> bool {
-        match node {
-            FsTree::File { .. } | FsTree::Symlink { .. } => unmanaged_at(path, base),
-            FsTree::Dir { attrs, entries } => {
-                if attrs.is_some() {
-                    path.push(DIR_ATTRS_KEY.to_string());
-                    let unmanaged = unmanaged_at(path, base);
-                    path.pop();
-                    if unmanaged {
-                        return true;
-                    }
-                }
-                entries.iter().any(|(name, child)| {
-                    path.push((*name).to_string());
-                    let r = walk(child, path, base);
-                    path.pop();
-                    r
-                })
-            }
-        }
-    }
-    walk(cur, &mut ManagedPath::new(), base)
+    apply_dir(root, cur.as_ref(), &want, policy, &mut Created::default())
 }
 
 /// Write access to one directory's entries for the length of its walk.
@@ -871,7 +870,6 @@ fn apply_dir(
     dir: &Path,
     cur: Option<&FsTree>,
     want: &FsTree,
-    base: Option<&Node<FsLeaf>>,
     policy: AttrPolicy,
     created: &mut Created,
 ) -> Result<bool, Error> {
@@ -894,12 +892,10 @@ fn apply_dir(
     // Create/update this directory's entries, then remove the ones DESIRED dropped.
     for (name, want_child) in want_entries {
         let cur_child = cur_dir.and_then(|(_, e)| e.get(name));
-        let base_child = base.and_then(Node::as_map).and_then(|m| m.get(*name));
         changed |= apply_node(
             &dir.join(name),
             cur_child,
             want_child,
-            base_child,
             policy,
             &mut access,
             created,
@@ -944,16 +940,15 @@ fn apply_node(
     path: &Path,
     cur: Option<&FsTree>,
     want: &FsTree,
-    base: Option<&Node<FsLeaf>>,
     policy: AttrPolicy,
     parent: &mut EntryAccess<'_>,
     created: &mut Created,
 ) -> Result<bool, Error> {
     if cur.is_some() {
-        return write_node(path, cur, want, base, policy, parent, created);
+        return write_node(path, cur, want, policy, parent, created);
     }
     created.refuse_alias(path)?;
-    let changed = write_node(path, cur, want, base, policy, parent, created)?;
+    let changed = write_node(path, cur, want, policy, parent, created)?;
     created.record(path)?;
     Ok(changed)
 }
@@ -962,7 +957,6 @@ fn write_node(
     path: &Path,
     cur: Option<&FsTree>,
     want: &FsTree,
-    base: Option<&Node<FsLeaf>>,
     policy: AttrPolicy,
     parent: &mut EntryAccess<'_>,
     created: &mut Created,
@@ -989,7 +983,7 @@ fn write_node(
                     None
                 }
             };
-            changed |= apply_dir(path, cur_dir, want, base, policy, created)?;
+            changed |= apply_dir(path, cur_dir, want, policy, created)?;
             Ok(changed)
         }
         FsTree::File {
@@ -1005,7 +999,7 @@ fn write_node(
                 ..
             }) if cl == len && cd == digest && ca == attrs => Ok(false),
             Some(cur @ FsTree::Dir { .. }) => {
-                clear_dir_for_leaf(path, cur, base, parent)?;
+                clear_dir_for_leaf(path, cur, parent)?;
                 write_file(path, source, attrs, policy)?;
                 Ok(true)
             }
@@ -1018,7 +1012,7 @@ fn write_node(
         FsTree::Symlink { target } => match cur {
             Some(FsTree::Symlink { target: ct }) if ct == target => Ok(false),
             Some(cur @ FsTree::Dir { .. }) => {
-                clear_dir_for_leaf(path, cur, base, parent)?;
+                clear_dir_for_leaf(path, cur, parent)?;
                 path.atomic_symlink(target)
                     .map_err(|e| Error::write(path, e))?;
                 Ok(true)
@@ -1033,19 +1027,14 @@ fn write_node(
     }
 }
 
-/// For a directory -> file/symlink type change: remove the subtree so the leaf
-/// can take its place, but refuse rather than delete a directory holding
-/// app-created content (entries never in BASE), which the preservation guarantee
-/// protects.
+/// For a directory -> file/symlink type change: remove the subtree so the leaf can
+/// take its place. [`refuse_replacing_app_dirs`] has already refused one holding
+/// app-created content.
 fn clear_dir_for_leaf(
     path: &Path,
     cur: &FsTree,
-    base: Option<&Node<FsLeaf>>,
     parent: &mut EntryAccess<'_>,
 ) -> Result<(), Error> {
-    if fstree_has_unmanaged(cur, base) {
-        return Err(Error::AppDirWouldBeDeleted(path.to_path_buf()));
-    }
     parent.lift()?;
     remove_node(path, cur)?;
     Ok(())
@@ -1478,7 +1467,7 @@ mod tests {
         let root = dst.path().join("out");
 
         let want = file_with_attrs(src.path(), attrs(&[("mode", "not-octal")]));
-        match apply_tree(&root, None, &want, None, POLICY) {
+        match apply_tree(&root, None, &want, POLICY) {
             Err(Error::InvalidAttribute { path, .. }) => assert_eq!(path, root.join("f")),
             other => panic!("expected InvalidAttribute, got {other:?}"),
         }
@@ -1489,7 +1478,7 @@ mod tests {
         }
         let owned_by_root = attrs(&[("mode", "644"), ("uid", "0"), ("gid", "0")]);
         let want = file_with_attrs(src.path(), owned_by_root);
-        match apply_tree(&root, None, &want, None, POLICY) {
+        match apply_tree(&root, None, &want, POLICY) {
             Err(Error::Write { path, .. }) => assert_eq!(path, root.join("f")),
             other => panic!("expected the chown to fail, got {other:?}"),
         }
@@ -1570,7 +1559,7 @@ mod tests {
             xattrs: XattrScope::All,
         };
 
-        match apply_tree(&root, None, &want, None, no_owner) {
+        match apply_tree(&root, None, &want, no_owner) {
             Err(Error::ModeNotKept { path, .. }) => assert_eq!(path, root.join("f")),
             other => panic!("expected ModeNotKept, got {other:?}"),
         }
@@ -1638,6 +1627,39 @@ mod tests {
     }
 
     #[test]
+    fn a_nested_directory_holding_app_content_is_not_replaced_by_a_file() {
+        let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let root = dst.path().join("out");
+        fs::create_dir_all(root.join("q/p/empty")).unwrap();
+        fs::write(root.join("q/p/app.txt"), "app").unwrap();
+        let on_disk = read_tree(&root, false, POLICY).unwrap().unwrap();
+        let result = tree(src.path(), &[("q/p", "now a file", 0o644)]);
+        let refuse =
+            |base: Option<&Node<FsLeaf>>| refuse_replacing_app_dirs(&root, &on_disk, &result, base);
+
+        for base in [None, Some(&result)] {
+            match refuse(base) {
+                Err(Error::AppDirWouldBeDeleted(path)) => assert_eq!(path, root.join("q/p")),
+                other => panic!("expected AppDirWouldBeDeleted, got {other:?}"),
+            }
+        }
+        // The app-created empty directory is content of its own: its attributes.
+        let mut without_empty = on_disk.clone();
+        let Node::Map(q) = &mut without_empty.as_map_mut().unwrap()["q"] else {
+            unreachable!()
+        };
+        let Node::Map(p) = &mut q["p"] else {
+            unreachable!()
+        };
+        p.shift_remove("empty");
+        assert!(matches!(
+            refuse(Some(&without_empty)),
+            Err(Error::AppDirWouldBeDeleted(_))
+        ));
+        assert!(refuse(Some(&on_disk)).is_ok());
+    }
+
+    #[test]
     fn refuse_aliased_names_finds_an_existing_entry_by_identity() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("foo"), "A").unwrap();
@@ -1695,7 +1717,7 @@ mod tests {
         ]);
         let want = map(vec![("sub", sub)]);
 
-        let result = apply_tree(&root, None, &want, None, POLICY);
+        let result = apply_tree(&root, None, &want, POLICY);
         let written = names_in(&root.join("sub"));
         if keeps_case_apart_here(dst.path()) {
             assert!(result.unwrap());
@@ -1723,7 +1745,7 @@ mod tests {
             ("sub", leaf_for(src.path(), "sub", "file")),
         ]);
 
-        let result = apply_tree(&root, None, &want, None, POLICY);
+        let result = apply_tree(&root, None, &want, POLICY);
         if keeps_case_apart_here(dst.path()) {
             assert!(result.unwrap());
             assert_eq!(names_in(&root), ["Sub", "sub"]);
@@ -1816,7 +1838,7 @@ mod tests {
             ]),
         );
 
-        apply_tree(&root, None, &want, None, POLICY).unwrap();
+        apply_tree(&root, None, &want, POLICY).unwrap();
 
         let written = fs::metadata(root.join("f")).unwrap();
         assert_eq!((written.uid(), written.gid()), (as_created.uid(), gid));
@@ -1862,13 +1884,13 @@ mod tests {
 
         let dst = tempfile::tempdir().unwrap();
         let root = dst.path().join("out");
-        apply_tree(&root, None, &want, None, POLICY).unwrap();
+        apply_tree(&root, None, &want, POLICY).unwrap();
         // An app adds an in-scope xattr the DESIRED tree doesn't have.
         xattr::set(root.join("d"), "user.b", b"2").unwrap();
         let cur = read_tree(&root, false, POLICY).unwrap().unwrap();
         assert_ne!(cur, want); // drift detected
 
-        apply_tree(&root, Some(&cur), &want, None, POLICY).unwrap();
+        apply_tree(&root, Some(&cur), &want, POLICY).unwrap();
         // The unmanaged xattr is removed, so the tree converges (re-apply no-op).
         assert!(xattr::get(root.join("d"), "user.b").unwrap().is_none());
         assert_eq!(read_tree(&root, false, POLICY).unwrap().unwrap(), want);
@@ -1904,7 +1926,7 @@ mod tests {
             }
 
             // The content differs, so `apply` rewrites the file through a fresh temp.
-            apply_tree(&root, None, &want, None, NONE).unwrap();
+            apply_tree(&root, None, &want, NONE).unwrap();
             assert_eq!(fs::read_to_string(root.join("f.txt")).unwrap(), "new");
             assert_eq!(dir_mode(&root.join("f.txt")), mode);
             // The out-of-scope xattr rode across the rewrite rather than being dropped.
@@ -1979,7 +2001,7 @@ mod tests {
 
         let dst = tempfile::tempdir().unwrap();
         let root = dst.path().join("out");
-        let changed = apply_tree(&root, None, &want, None, POLICY).unwrap();
+        let changed = apply_tree(&root, None, &want, POLICY).unwrap();
         assert!(changed);
 
         // Re-reading the applied tree yields the same Node (round-trip).
@@ -2005,13 +2027,13 @@ mod tests {
             src1.path(),
             &[("sub/only.txt", "v", 0o644), ("keep.txt", "k", 0o644)],
         );
-        apply_tree(&root, None, &before, None, POLICY).unwrap();
+        apply_tree(&root, None, &before, POLICY).unwrap();
         let cur = read_tree(&root, false, POLICY).unwrap().unwrap();
 
         // want drops sub/only.txt entirely; keep.txt stays.
         let src2 = tempfile::tempdir().unwrap();
         let after = tree(src2.path(), &[("keep.txt", "k", 0o644)]);
-        let changed = apply_tree(&root, Some(&cur), &after, None, POLICY).unwrap();
+        let changed = apply_tree(&root, Some(&cur), &after, POLICY).unwrap();
         assert!(changed);
 
         assert!(!root.join("sub").exists());
@@ -2031,7 +2053,7 @@ mod tests {
 
         let dst = ScratchDir::new();
         let root = dst.path().join("out");
-        apply_tree(&root, None, &want, None, POLICY).unwrap();
+        apply_tree(&root, None, &want, POLICY).unwrap();
         assert_eq!(fs::read_to_string(root.join("d/f.txt")).unwrap(), "x");
         assert_eq!(dir_mode(&root.join("d")), 0o555);
     }
@@ -2115,9 +2137,9 @@ mod tests {
         );
         let after = readonly_tree(src2.path(), &[("sub/f", "two", 0o444)]);
 
-        apply_tree(&root, None, &before, None, POLICY).unwrap();
+        apply_tree(&root, None, &before, POLICY).unwrap();
         let cur = read_tree(&root, false, POLICY).unwrap().unwrap();
-        assert!(apply_tree(&root, Some(&cur), &after, None, POLICY).unwrap());
+        assert!(apply_tree(&root, Some(&cur), &after, POLICY).unwrap());
 
         assert_eq!(fs::read_to_string(root.join("sub/f")).unwrap(), "two");
         assert_eq!(dir_mode(&root.join("sub")), 0o555);
@@ -2146,9 +2168,9 @@ mod tests {
             return;
         };
 
-        apply_tree(&root, None, &before, None, POLICY).unwrap();
+        apply_tree(&root, None, &before, POLICY).unwrap();
         let cur = read_tree(&root, false, POLICY).unwrap().unwrap();
-        assert!(apply_tree(&root, Some(&cur), &after, None, POLICY).unwrap());
+        assert!(apply_tree(&root, Some(&cur), &after, POLICY).unwrap());
 
         assert_eq!(read_tree(&root, false, POLICY).unwrap().unwrap(), after);
     }
@@ -2170,9 +2192,9 @@ mod tests {
         );
         let after = readonly_tree(src2.path(), &[("keep/k", "k", 0o444)]);
 
-        apply_tree(&root, None, &before, None, POLICY).unwrap();
+        apply_tree(&root, None, &before, POLICY).unwrap();
         let cur = read_tree(&root, false, POLICY).unwrap().unwrap();
-        assert!(apply_tree(&root, Some(&cur), &after, None, POLICY).unwrap());
+        assert!(apply_tree(&root, Some(&cur), &after, POLICY).unwrap());
 
         assert_eq!(read_tree(&root, false, POLICY).unwrap().unwrap(), after);
     }
@@ -2185,7 +2207,7 @@ mod tests {
         let (dst, src) = (ScratchDir::new(), ScratchDir::new());
         let root = dst.path().join("out");
         let before = readonly_tree(src.path(), &[("x/f", "managed", 0o444)]);
-        apply_tree(&root, None, &before, None, POLICY).unwrap();
+        apply_tree(&root, None, &before, POLICY).unwrap();
         fs::set_permissions(root.join("x"), fs::Permissions::from_mode(0o755)).unwrap();
         fs::write(root.join("x/app"), "app").unwrap();
         fs::set_permissions(root.join("x"), fs::Permissions::from_mode(0o555)).unwrap();
@@ -2200,7 +2222,7 @@ mod tests {
             }
         }
 
-        assert!(apply_tree(&root, Some(&cur), &want, Some(&before), POLICY).unwrap());
+        assert!(apply_tree(&root, Some(&cur), &want, POLICY).unwrap());
 
         assert!(!root.join("x/f").exists());
         assert_eq!(fs::read_to_string(root.join("x/app")).unwrap(), "app");
@@ -2221,9 +2243,9 @@ mod tests {
         symlink("elsewhere", src2.path().join("s")).unwrap();
         let after = tree(src2.path(), &[("p", "now a file", 0o644)]);
 
-        apply_tree(&root, None, &before, None, POLICY).unwrap();
+        apply_tree(&root, None, &before, POLICY).unwrap();
         let cur = read_tree(&root, false, POLICY).unwrap().unwrap();
-        assert!(apply_tree(&root, Some(&cur), &after, Some(&before), POLICY).unwrap());
+        assert!(apply_tree(&root, Some(&cur), &after, POLICY).unwrap());
 
         assert_eq!(fs::read_to_string(root.join("p")).unwrap(), "now a file");
         assert_eq!(
@@ -2244,9 +2266,9 @@ mod tests {
         fs::set_permissions(src2.path().join("d"), fs::Permissions::from_mode(0o500)).unwrap();
         let after = read_tree(src2.path(), false, POLICY).unwrap().unwrap();
 
-        apply_tree(&root, None, &before, None, POLICY).unwrap();
+        apply_tree(&root, None, &before, POLICY).unwrap();
         let cur = read_tree(&root, false, POLICY).unwrap().unwrap();
-        assert!(apply_tree(&root, Some(&cur), &after, None, POLICY).unwrap());
+        assert!(apply_tree(&root, Some(&cur), &after, POLICY).unwrap());
 
         assert_eq!(dir_mode(&root.join("d")), 0o500);
     }
@@ -2267,10 +2289,10 @@ mod tests {
             &[("still/f", "same", 0o444), ("moved/g", "two", 0o444)],
         );
 
-        apply_tree(&root, None, &before, None, POLICY).unwrap();
+        apply_tree(&root, None, &before, POLICY).unwrap();
         let cur = read_tree(&root, false, POLICY).unwrap().unwrap();
         let still_ctime = ctime(&root.join("still"));
-        assert!(apply_tree(&root, Some(&cur), &after, None, POLICY).unwrap());
+        assert!(apply_tree(&root, Some(&cur), &after, POLICY).unwrap());
 
         assert_eq!(ctime(&root.join("still")), still_ctime);
     }
@@ -2287,7 +2309,7 @@ mod tests {
         let want = tree(src.path(), &[("f", "x", 0o644)]);
         let cur = read_tree(&root, false, POLICY).unwrap().unwrap();
 
-        assert!(apply_tree(&root, Some(&cur), &want, None, POLICY).is_err());
+        assert!(apply_tree(&root, Some(&cur), &want, POLICY).is_err());
 
         assert_eq!(dir_mode(&root), 0o555);
         assert!(!root.join("f").exists());
@@ -2307,9 +2329,9 @@ mod tests {
         let unreadable = src2.path().join("sub/f");
         fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
 
-        apply_tree(&root, None, &before, None, POLICY).unwrap();
+        apply_tree(&root, None, &before, POLICY).unwrap();
         let cur = read_tree(&root, false, POLICY).unwrap().unwrap();
-        match apply_tree(&root, Some(&cur), &after, None, POLICY) {
+        match apply_tree(&root, Some(&cur), &after, POLICY) {
             Err(Error::Read { path, .. }) => assert_eq!(path, unreadable),
             other => panic!("expected the read of {unreadable:?} to fail, got {other:?}"),
         }
@@ -2327,7 +2349,7 @@ mod tests {
         let root = dst.path().join("out");
         let src1 = tempfile::tempdir().unwrap();
         let before = tree(src1.path(), &[("d/f.txt", "v", 0o644)]);
-        apply_tree(&root, None, &before, None, POLICY).unwrap();
+        apply_tree(&root, None, &before, POLICY).unwrap();
         let cur = read_tree(&root, false, POLICY).unwrap().unwrap();
 
         // A leftover temp inside `d` from an interrupted write.
@@ -2336,7 +2358,7 @@ mod tests {
         // Reconcile to an empty tree: `d` is pruned and must be removed cleanly.
         let src2 = tempfile::tempdir().unwrap();
         let after = tree(src2.path(), &[]);
-        apply_tree(&root, Some(&cur), &after, None, POLICY).unwrap();
+        apply_tree(&root, Some(&cur), &after, POLICY).unwrap();
         assert!(!root.join("d").exists());
     }
 
@@ -2346,11 +2368,11 @@ mod tests {
         let root = dst.path().join("out");
         let src = tempfile::tempdir().unwrap();
         let want = tree(src.path(), &[("a.txt", "hello", 0o644)]);
-        apply_tree(&root, None, &want, None, POLICY).unwrap();
+        apply_tree(&root, None, &want, POLICY).unwrap();
         let cur = read_tree(&root, false, POLICY).unwrap().unwrap();
         // Nothing changed on a second apply: `cur` (source under `root`) equals
         // `want` (source under `src`) by content+mode despite different paths.
-        assert!(!apply_tree(&root, Some(&cur), &want, None, POLICY).unwrap());
+        assert!(!apply_tree(&root, Some(&cur), &want, POLICY).unwrap());
     }
 
     #[test]
@@ -2359,12 +2381,12 @@ mod tests {
         let root = dst.path().join("out");
         let src1 = tempfile::tempdir().unwrap();
         let before = tree(src1.path(), &[("p", "iamfile", 0o644)]);
-        apply_tree(&root, None, &before, None, POLICY).unwrap();
+        apply_tree(&root, None, &before, POLICY).unwrap();
         let cur = read_tree(&root, false, POLICY).unwrap().unwrap();
 
         let src2 = tempfile::tempdir().unwrap();
         let after = tree(src2.path(), &[("p/inner.txt", "x", 0o644)]);
-        apply_tree(&root, Some(&cur), &after, None, POLICY).unwrap();
+        apply_tree(&root, Some(&cur), &after, POLICY).unwrap();
 
         assert!(root.join("p").is_dir());
         assert_eq!(fs::read_to_string(root.join("p/inner.txt")).unwrap(), "x");
@@ -2384,7 +2406,7 @@ mod tests {
 
         let dst = tempfile::tempdir().unwrap();
         let root = dst.path().join("out");
-        apply_tree(&root, None, &want, None, POLICY).unwrap();
+        apply_tree(&root, None, &want, POLICY).unwrap();
         assert_eq!(
             xattr::get(root.join("f.txt"), "user.cg_test")
                 .unwrap()
@@ -2393,7 +2415,7 @@ mod tests {
         );
         // Idempotent: the reapplied tree carries the same attribute, so no rewrite.
         let cur = read_tree(&root, false, POLICY).unwrap().unwrap();
-        assert!(!apply_tree(&root, Some(&cur), &want, None, POLICY).unwrap());
+        assert!(!apply_tree(&root, Some(&cur), &want, POLICY).unwrap());
     }
 
     fn dir_mode(path: &Path) -> u32 {
@@ -2410,14 +2432,14 @@ mod tests {
 
         let dst = tempfile::tempdir().unwrap();
         let root = dst.path().join("out");
-        apply_tree(&root, None, &want, None, POLICY).unwrap();
+        apply_tree(&root, None, &want, POLICY).unwrap();
         assert_eq!(dir_mode(&root.join("d")), 0o700);
 
         // Drift the applied directory's mode; reconcile must detect and fix it.
         fs::set_permissions(root.join("d"), fs::Permissions::from_mode(0o755)).unwrap();
         let cur = read_tree(&root, false, POLICY).unwrap().unwrap();
         assert_ne!(cur, want); // directory-mode drift is part of the identity
-        assert!(apply_tree(&root, Some(&cur), &want, None, POLICY).unwrap());
+        assert!(apply_tree(&root, Some(&cur), &want, POLICY).unwrap());
         assert_eq!(dir_mode(&root.join("d")), 0o700);
     }
 
@@ -2433,7 +2455,7 @@ mod tests {
         fs::create_dir(&root).unwrap();
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
         let cur = read_tree(&root, false, POLICY).unwrap();
-        apply_tree(&root, cur.as_ref(), &want, None, POLICY).unwrap();
+        apply_tree(&root, cur.as_ref(), &want, POLICY).unwrap();
         // The root keeps its own 0700 even though the source root was 0755.
         assert_eq!(dir_mode(&root), 0o700);
     }
@@ -2451,7 +2473,7 @@ mod tests {
         fs::create_dir(&root).unwrap();
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
         let cur = read_tree(&root, true, POLICY).unwrap();
-        assert!(apply_tree(&root, cur.as_ref(), &want, None, POLICY).unwrap());
+        assert!(apply_tree(&root, cur.as_ref(), &want, POLICY).unwrap());
         // The root is now reconciled to the source root's 0750.
         assert_eq!(dir_mode(&root), 0o750);
     }

@@ -352,8 +352,9 @@ impl fmt::Display for Error {
             ),
             Error::AppDirWouldBeDeleted(p) => write!(
                 f,
-                "refusing to replace directory {} with a file: it holds entries not \
-                 under management (they would be deleted); remove it by hand to proceed",
+                "refusing to replace directory {} with a file or symlink: it holds \
+                 entries not under management (they would be deleted); remove it by hand \
+                 to proceed",
                 p.display()
             ),
         }
