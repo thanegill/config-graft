@@ -380,7 +380,7 @@ mod tests {
     fn command_exposes_one_subcommand_per_format() {
         let cmd = command();
         cmd.clone().debug_assert();
-        let names: Vec<&str> = cmd.get_subcommands().map(|sub| sub.get_name()).collect();
+        let names: Vec<&str> = cmd.get_subcommands().map(clap::Command::get_name).collect();
         assert_eq!(names, ["json", "yaml", "toml", "plist", "directory"]);
     }
 

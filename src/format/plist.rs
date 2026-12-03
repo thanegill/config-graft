@@ -131,10 +131,10 @@ fn nests_within_limit(value: &plist::Value) -> bool {
         // sitting exactly on the cap is still within it.
         match value {
             plist::Value::Dictionary(d) if depth <= MAX_DEPTH => {
-                pending.extend(d.values().map(|v| (v, depth + 1)))
+                pending.extend(d.values().map(|v| (v, depth + 1)));
             }
             plist::Value::Array(a) if depth <= MAX_DEPTH => {
-                pending.extend(a.iter().map(|v| (v, depth + 1)))
+                pending.extend(a.iter().map(|v| (v, depth + 1)));
             }
             plist::Value::Dictionary(_) | plist::Value::Array(_) => return false,
             _ => {}
