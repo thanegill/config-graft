@@ -53,7 +53,7 @@ config-graft <FORMAT> [OPTIONS] --base <BASE> <TARGET> <DESIRED>
 ### Exit codes
 
 - `0` — success.
-- `1` — runtime error (DESIRED unreadable/invalid, TARGET unwritable or rewritten by another process during every pass (§8), I/O).
+- `1` — runtime error (DESIRED unreadable/invalid, TARGET unwritable or rewritten by another process during every pass (§8), I/O). That includes `--diff` or `--stdout` output that cannot be written, such as to a closed pipe; a failed `--diff` stops the run before anything is written. Warnings and error messages that cannot reach stderr are dropped and change nothing.
 - `2` — usage error (bad args; emitted by the arg parser).
 - `3` — with `--check`: a change is pending (TARGET differs from the reconciled result).
 
@@ -349,7 +349,7 @@ Implemented in **Rust** (this repo):
 - `src/error.rs` — a typed `Error` enum (format-specific DESIRED errors) and an `Outcome`, which converts into the process `ExitCode` that `main` returns (an `Error` exits 1).
 - `src/lib.rs` — CLI (clap, per-format subcommands) and its `main`; `src/bin/config-graft.rs` only calls that `main`. The library target exists so `xtask` can reach the clap command tree.
 - `xtask/` — `cargo xtask man <dir>`: renders the section 1 man pages from `config_graft::command()` with `clap_mangen`, which only this crate depends on. The Nix package runs it at build time.
-- `tests/{json,plist,yaml,toml,directory}.rs` (+ `tests/common`) — per-format integration tests; `tests/symlink.rs` covers a symlinked TARGET exercising exit codes and file behavior. `tests/stdout_failure.rs` holds the one test that needs a test binary to itself (a failed `--stdout` write).
+- `tests/{json,plist,yaml,toml,directory}.rs` (+ `tests/common`) — per-format integration tests; `tests/symlink.rs` covers a symlinked TARGET exercising exit codes and file behavior. `tests/stdout_failure.rs` holds the tests that need a test binary to themselves (output to a closed pipe).
 - Map nodes use `indexmap`, and the JSON codec reads objects as an ordered list of entries, so TARGET key order is kept and new keys are appended.
 
 A `jq` + shell implementation of the same core (minus `--check`/`--diff` and atomic rename) also exists as `sync-json` in the author's nixos-config; this Rust binary is the hardened generalization.

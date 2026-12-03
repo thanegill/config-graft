@@ -535,14 +535,25 @@ fn normalization_warnings<L: Leaf>(rewritten: &[Normalized<L>], source: Source) 
 /// every source of them looks the same to a reader.
 ///
 /// Printed in one piece, since stderr is unbuffered, and before returning, so
-/// each warning still reaches stderr before anything the run writes after it.
+/// each warning still reaches stderr before anything the run writes after it. A
+/// stderr nobody reads (a closed pipe) loses the warnings, never the run.
 pub(crate) fn emit<L: Leaf>(warnings: &[Warning<L>], sep: &str) {
     use std::fmt::Write as _;
     let mut text = String::new();
     for w in warnings {
         writeln!(text, "config-graft: warning: {}", w.render(sep)).expect("writing to a String");
     }
-    eprint!("{text}");
+    let _ = std::io::stderr().write_all(text.as_bytes());
+}
+
+/// Print `--diff`'s listing to stdout. A failed write is the run's error, as a
+/// failed `--stdout` is: a caller reading the listing would otherwise take a
+/// truncated one for the whole change.
+fn print_diff(listing: &str) -> Result<(), Error> {
+    let mut out = std::io::stdout().lock();
+    out.write_all(listing.as_bytes())
+        .and_then(|()| out.flush())
+        .map_err(Error::StdoutWrite)
 }
 
 /// A reconciled result prepared for the output phase: the backend's
@@ -838,7 +849,7 @@ pub(crate) trait Backend {
         // so it should still show what the run would do to a target the writer then
         // turns out to be unable to represent.
         if args.diff {
-            print!("{}", before.diff(&result, Self::PATH_SEP));
+            print_diff(&before.diff(&result, Self::PATH_SEP))?;
         }
 
         let Prepared { output, changed } =

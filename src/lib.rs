@@ -1,3 +1,4 @@
+use std::io::Write;
 use std::path::PathBuf;
 use std::process;
 
@@ -333,7 +334,8 @@ pub fn main() -> process::ExitCode {
     match result {
         Ok(outcome) => outcome.into(),
         Err(e) => {
-            eprintln!("config-graft: {e}");
+            // Not `eprintln!`, which panics (exit 101) on a closed stderr.
+            let _ = writeln!(std::io::stderr(), "config-graft: {e}");
             process::ExitCode::FAILURE
         }
     }

@@ -31,7 +31,7 @@ pub enum Error {
         path: PathBuf,
         source: std::io::Error,
     },
-    /// Writing the reconciled output to stdout (`--stdout`) failed.
+    /// Writing to stdout (`--stdout` or `--diff`) failed.
     StdoutWrite(std::io::Error),
     /// A file exists at `path` but does not parse as its format, or parses as
     /// something that is not this format's mapping type. Distinct from "absent":
