@@ -909,7 +909,7 @@ fn apply_dir(
     match want_attrs {
         Some(want_attrs) if cur_dir.and_then(|(a, _)| a) != Some(want_attrs) => {
             access.lift()?;
-            want_attrs.apply(dir, policy)?;
+            want_attrs.apply(dir, dir, policy)?;
             access.dismiss();
             changed = true;
         }
@@ -1061,7 +1061,7 @@ fn write_file(
         .map_err(|e| Error::write(dest, e))?;
     // Attributes go on the temp file, before the rename, so a failure to set any
     // of them leaves nothing on disk.
-    attrs.apply(tmp.path(), policy)?;
+    attrs.apply(tmp.path(), dest, policy)?;
     // Carry the existing target's *out-of-scope* xattrs onto the temp (SPEC 5b:
     // attributes outside the active scope are left exactly as they are). `attrs`
     // holds only in-scope xattrs and the fresh temp starts with none, so without
@@ -1096,8 +1096,9 @@ impl FsAttrs {
     /// and removing in-scope ones on disk that DESIRED omits, so they converge), then
     /// ownership, then mode last (chown(2) clears the setuid/setgid bits, so mode must
     /// follow it). Any failure is propagated so the caller refuses rather than landing
-    /// a half-attributed entry.
-    fn apply(&self, path: &Path, policy: AttrPolicy) -> Result<(), Error> {
+    /// a half-attributed entry. Errors name `entry`, the tree entry `path` stands for:
+    /// a file's attributes go on its temp file, whose random name means nothing.
+    fn apply(&self, path: &Path, entry: &Path, policy: AttrPolicy) -> Result<(), Error> {
         if policy.xattrs != XattrScope::None {
             let desired: HashSet<&str> = self
                 .keys()
@@ -1108,7 +1109,7 @@ impl FsAttrs {
             for name in xattr::list(path).unwrap_or_default() {
                 let Some(name) = name.to_str() else { continue };
                 if policy.xattrs.in_scope(name) && !desired.contains(name) {
-                    xattr::remove(path, name).map_err(|e| Error::write(path, e))?;
+                    xattr::remove(path, name).map_err(|e| Error::write(entry, e))?;
                 }
             }
             for (key, value) in self.iter() {
@@ -1116,7 +1117,7 @@ impl FsAttrs {
                     continue;
                 };
                 if policy.xattrs.in_scope(name) {
-                    xattr::set(path, name, value).map_err(|e| Error::write(path, e))?;
+                    xattr::set(path, name, value).map_err(|e| Error::write(entry, e))?;
                 }
             }
         }
@@ -1126,21 +1127,21 @@ impl FsAttrs {
         // a self-owned tree needs no chown (avoiding a gratuitous chown that can EPERM
         // on a non-member group).
         if policy.owner {
-            let uid = self.num(path, "uid", 10)?;
-            let gid = self.num(path, "gid", 10)?;
+            let uid = self.num(entry, "uid", 10)?;
+            let gid = self.num(entry, "gid", 10)?;
             let cur = fs::metadata(path).ok();
             let cur_uid = cur.as_ref().map(MetadataExt::uid);
             let cur_gid = cur.as_ref().map(MetadataExt::gid);
             let want_uid = uid.filter(|&u| Some(u) != cur_uid);
             let want_gid = gid.filter(|&g| Some(g) != cur_gid);
             if want_uid.is_some() || want_gid.is_some() {
-                chown(path, want_uid, want_gid).map_err(|e| Error::write(path, e))?;
+                chown(path, want_uid, want_gid).map_err(|e| Error::write(entry, e))?;
             }
         }
 
-        if let Some(mode) = self.num(path, "mode", 8)? {
+        if let Some(mode) = self.num(entry, "mode", 8)? {
             fs::set_permissions(path, fs::Permissions::from_mode(mode))
-                .map_err(|e| Error::write(path, e))?;
+                .map_err(|e| Error::write(entry, e))?;
         }
         Ok(())
     }
@@ -1419,6 +1420,44 @@ mod tests {
             }
             other => panic!("expected InvalidAttribute, got {other:?}"),
         }
+    }
+
+    /// A tree of one file `f`, materialized under `src`, with `attrs` in place of
+    /// the attributes it has on disk.
+    fn file_with_attrs(src: &Path, attrs: FsAttrs) -> Node<FsLeaf> {
+        let mut want = tree(src, &[("f", "x", 0o644)]);
+        let Node::Map(entries) = &mut want else {
+            unreachable!("a tree's root is a map")
+        };
+        let Some(Node::Leaf(FsLeaf::File { attrs: on_disk, .. })) = entries.get_mut("f") else {
+            unreachable!("`f` was written as a file")
+        };
+        *on_disk = attrs;
+        want
+    }
+
+    #[test]
+    fn attribute_errors_name_the_entry_not_its_temp_file() {
+        let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let root = dst.path().join("out");
+
+        let want = file_with_attrs(src.path(), attrs(&[("mode", "not-octal")]));
+        match apply_tree(&root, None, &want, None, POLICY) {
+            Err(Error::InvalidAttribute { path, .. }) => assert_eq!(path, root.join("f")),
+            other => panic!("expected InvalidAttribute, got {other:?}"),
+        }
+
+        if fs::metadata(src.path()).unwrap().uid() == 0 {
+            eprintln!("skipping the chown half: running as root, which may chown");
+            return;
+        }
+        let owned_by_root = attrs(&[("mode", "644"), ("uid", "0"), ("gid", "0")]);
+        let want = file_with_attrs(src.path(), owned_by_root);
+        match apply_tree(&root, None, &want, None, POLICY) {
+            Err(Error::Write { path, .. }) => assert_eq!(path, root.join("f")),
+            other => panic!("expected the chown to fail, got {other:?}"),
+        }
+        assert!(!root.join("f").exists());
     }
 
     #[test]
