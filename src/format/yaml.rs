@@ -198,13 +198,24 @@ fn nests_within_limit(text: &str) -> bool {
     true
 }
 
-/// Canonical YAML emission, used only when there is no original text to preserve.
-fn write_canonical(node: &Node<YamlLeaf>) -> String {
+/// Canonical YAML emission, used only when there is no original text to
+/// preserve. Like the in-place editor's, the text is refused unless it reads
+/// back as `node`: a value that came back as another type would land with
+/// exit 0 and then fail every later run.
+fn write_canonical(node: &Node<YamlLeaf>) -> Result<String, Error> {
     let mut out = emit_without_marker(&Yaml::encode(node));
     if !out.ends_with('\n') {
         out.push('\n');
     }
-    out
+    reads_back_as(out, node)
+}
+
+/// `text`, if it parses back to exactly `node`.
+fn reads_back_as(text: String, node: &Node<YamlLeaf>) -> Result<String, Error> {
+    match Yaml::parse(text.as_bytes()) {
+        Ok(ref written) if written == node => Ok(text),
+        _ => Err(Error::YamlUnsafe),
+    }
 }
 
 /// `yaml` as saphyr emits it, minus the leading `---\n` document marker it always
@@ -263,9 +274,105 @@ fn yaml_float(f: f64) -> Cow<'static, str> {
     }
 }
 
-/// A YAML string scalar node from an owned `String`. Shared with [`super::yaml_edit`].
+/// A YAML string scalar node from an owned `String`, double-quoted whenever
+/// [`must_quote`] says its plain form could read back as anything else. Shared
+/// with [`super::yaml_edit`].
 pub(super) fn yaml_string(s: String) -> saphyr::Yaml<'static> {
+    if must_quote(&s) {
+        return saphyr::Yaml::Representation(
+            Cow::Owned(double_quoted_body(&s)),
+            saphyr::ScalarStyle::DoubleQuoted,
+            None,
+        );
+    }
     saphyr::Yaml::Value(saphyr::Scalar::String(Cow::Owned(s)))
+}
+
+/// Whether `s` has to be double-quoted, though saphyr's emitter would write it
+/// plain: a YAML 1.2 reader (saphyr's own loader included) or a YAML 1.1 one
+/// (PyYAML, go-yaml v2, Psych) would read the plain form as a bool, null,
+/// number or date, or would fail on a character in it.
+///
+/// saphyr misses `0o17` and `+.inf`, which its own loader reads as numbers. It
+/// also misses the YAML 1.1 words in any case (`y`, `oFf`; Psych ignores case)
+/// and number shapes (`0b101`, `1_000`, `2001-01-01`), and the characters in
+/// [`must_escape`]. Everything saphyr does quote is left to it. Quoting a
+/// string needlessly costs nothing; leaving one plain that needed quotes
+/// changes its type.
+fn must_quote(s: &str) -> bool {
+    const RESERVED_WORDS: &[&str] = &[
+        "y", "n", "yes", "no", "true", "false", "on", "off", "null", "~",
+    ];
+    RESERVED_WORDS
+        .iter()
+        .any(|word| word.eq_ignore_ascii_case(s))
+        || looks_numeric(s)
+        || s.chars().any(must_escape)
+}
+
+/// Whether a YAML 1.1 or 1.2 reader could take plain `s` for a number or a
+/// date, or fail on it as a malformed one. Deliberately broader than any one
+/// schema. Readers differ in how many signs they take and in where they allow
+/// `_` (go-yaml v2 drops every one), so this looks past all leading signs and,
+/// for the prefix tests, past every `_`. It matches a `.` (`.inf`, `.5`) or a
+/// radix prefix (`0b`, `0o`, `0x`) there, and also anything made only of
+/// digits and `_ . : e E + -` that starts with a digit or `_`, which covers
+/// integers, floats, sexagesimals (`1:30`) and dates (`2001-01-01`).
+fn looks_numeric(s: &str) -> bool {
+    let unsigned = s.trim_start_matches(['+', '-']);
+    if unsigned.is_empty() {
+        return false;
+    }
+    let compact: String = unsigned.chars().filter(|&c| c != '_').collect();
+    let mut chars = compact.chars();
+    match (chars.next(), chars.next()) {
+        (Some('.'), _) | (Some('0'), Some('b' | 'B' | 'o' | 'O' | 'x' | 'X')) => true,
+        (None | Some('0'..='9'), _) => unsigned
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b"_.:eE+-".contains(&b)),
+        _ => false,
+    }
+}
+
+/// Whether `c` can only appear escaped. Outside YAML's printable set: C0
+/// controls other than tab, LF and CR; DEL; C1 controls other than U+0085;
+/// U+FFFE and U+FFFF. Line breaks to a YAML 1.1 reader: U+0085, U+2028 and
+/// U+2029. And U+FEFF, which every reader drops as a byte-order mark when it
+/// opens the file.
+fn must_escape(c: char) -> bool {
+    matches!(
+        c,
+        '\0'..='\x08'
+            | '\x0b'
+            | '\x0c'
+            | '\x0e'..='\x1f'
+            | '\x7f'..='\u{9f}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{feff}'
+            | '\u{fffe}'
+            | '\u{ffff}'
+    )
+}
+
+/// The inside of `s` as a double-quoted scalar. It uses only escapes JSON
+/// shares, so a string written into JSON-style flow YAML stays JSON.
+fn double_quoted_body(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\x08' => out.push_str("\\b"),
+            '\x0c' => out.push_str("\\f"),
+            c if must_escape(c) => out.push_str(&format!("\\u{:04x}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -312,8 +419,162 @@ mod tests {
             "s: hi\nb: false\ni: -7\nf: 1.5\nseq:\n  - 1\n  - x\nm:\n  deep:\n    k: v\n",
         )
         .unwrap();
-        let back = yaml_to_node(&write_canonical(&node)).unwrap();
+        let back = yaml_to_node(&write_canonical(&node).unwrap()).unwrap();
         assert_eq!(back, node);
+    }
+
+    fn string_map(entries: &[(&str, &str)]) -> Node<YamlLeaf> {
+        Node::Map(
+            entries
+                .iter()
+                .map(|(key, value)| {
+                    (
+                        key.to_string(),
+                        Node::Leaf(YamlLeaf::String(value.to_string())),
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn a_string_another_reader_would_retype_is_quoted() {
+        for s in [
+            "0o17",
+            "+.inf",
+            "+.Inf",
+            "+.iNf",
+            "+.nan",
+            "+.e+1",
+            "tRuE",
+            "nO",
+            "oFf",
+            "NuLl",
+            "yES",
+            "+_1",
+            "+_",
+            "_",
+            "0_x1f",
+            "0_o7",
+            "+0_x1",
+            "++1",
+            "+-1",
+            "y",
+            "Y",
+            "n",
+            "N",
+            "yes",
+            "No",
+            "off",
+            "ON",
+            "0b101",
+            "0B1",
+            "0X1f",
+            "0O7",
+            "1_000",
+            "2001-01-01",
+            "0777",
+            "+12",
+            "1.2.3",
+            "190:20:30",
+            "1e5",
+            "true",
+            "null",
+            "~",
+        ] {
+            let text = write_canonical(&string_map(&[("k", s), (s, "v")])).unwrap();
+            assert_eq!(text, format!("k: \"{s}\"\n\"{s}\": v\n"), "{s:?}");
+        }
+    }
+
+    #[test]
+    fn an_ordinary_string_stays_plain() {
+        for s in [
+            "hello",
+            "v1.2.3",
+            "x86_64",
+            "1h30m",
+            "e5",
+            "yes please",
+            "Off-by-one",
+            "0.5ms",
+            "infinity_war",
+            "-",
+            "a-1",
+        ] {
+            let quoted = write_canonical(&string_map(&[("k", s)]))
+                .unwrap()
+                .starts_with("k: \"");
+            assert_eq!(quoted, s == "-", "{s:?}");
+        }
+    }
+
+    #[test]
+    fn a_line_break_or_control_character_is_escaped() {
+        let text = write_canonical(&string_map(&[
+            ("nel", "a\u{85}b"),
+            ("ls", "a\u{2028}b"),
+            ("ps", "a\u{2029}b"),
+            ("controls", "\x07\x08\x0b\x0c\x1b\x7f\u{9f}\u{fffe}"),
+            ("mixed", "\"\\\n\r\t\u{2028}"),
+            ("\u{feff}bom", "\u{feff}"),
+        ]))
+        .unwrap();
+        assert_eq!(
+            text,
+            "nel: \"a\\u0085b\"\nls: \"a\\u2028b\"\nps: \"a\\u2029b\"\n\
+             controls: \"\\u0007\\b\\u000b\\f\\u001b\\u007f\\u009f\\ufffe\"\n\
+             mixed: \"\\\"\\\\\\n\\r\\t\\u2028\"\n\"\\ufeffbom\": \"\\ufeff\"\n"
+        );
+    }
+
+    /// Every char of the Basic Multilingual Plane, and a sample above it, alone
+    /// and inside a word, as a key and as a value. One outside YAML 1.2's
+    /// `c-printable`, or one a reader takes for a line break or a byte-order
+    /// mark, must never be written raw.
+    #[test]
+    fn every_character_reads_back_as_written() {
+        fn printable(c: char) -> bool {
+            matches!(
+                c,
+                '\t' | '\n'
+                    | '\r'
+                    | ' '..='~'
+                    | '\u{85}'
+                    | '\u{a0}'..='\u{d7ff}'
+                    | '\u{e000}'..='\u{fffd}'
+                    | '\u{10000}'..
+            )
+        }
+        let raw_breaks_a_reader = ['\u{85}', '\u{2028}', '\u{2029}', '\u{feff}'];
+        let mut checked = 0;
+        for c in (0..=0xffff_u32).chain((0x1_0000..=0x10_ffff).step_by(0x3f1)) {
+            let Some(c) = char::from_u32(c) else {
+                continue;
+            };
+            let (alone, inside) = (c.to_string(), format!("a{c}b"));
+            let node = string_map(&[(&alone, &alone), (&inside, &inside)]);
+            let text = write_canonical(&node)
+                .unwrap_or_else(|_| panic!("U+{:04X} did not read back", u32::from(c)));
+            let may_be_raw = printable(c) && !raw_breaks_a_reader.contains(&c);
+            assert!(
+                may_be_raw || !text.contains(c),
+                "U+{:04X} was written raw: {text:?}",
+                u32::from(c)
+            );
+            checked += 1;
+        }
+        assert!(checked > 63_000, "only {checked} characters checked");
+    }
+
+    #[test]
+    fn a_text_that_reads_back_as_something_else_is_refused() {
+        let node = string_map(&[("mode", "0o644")]);
+        assert!(reads_back_as("mode: \"0o644\"\n".to_string(), &node).is_ok());
+        assert!(matches!(
+            reads_back_as("mode: 0o644\n".to_string(), &node),
+            Err(Error::YamlUnsafe)
+        ));
     }
 
     #[test]
@@ -383,7 +644,7 @@ mod tests {
 
     /// What `value` reads back as once emitted canonically, with the text emitted.
     fn float_round_trip(value: f64) -> (String, Option<YamlLeaf>) {
-        let text = write_canonical(&float_document(value));
+        let text = write_canonical(&float_document(value)).unwrap();
         let back = yaml_to_node(&text).map(|node| leaf(&node, "a"));
         (text, back)
     }
@@ -445,7 +706,7 @@ mod tests {
             }),
         ));
         assert_eq!(
-            write_canonical(&node),
+            write_canonical(&node).unwrap(),
             "one: 1.0\nnegative_zero: -0.0\nbig: 1.0e+300\nsmall: 1.5e-7\ntiny: 1.0e-7\n\
              positive_infinity: .inf\nnegative_infinity: -.inf\nnot_a_number: .nan\n"
         );

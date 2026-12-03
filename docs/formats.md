@@ -67,8 +67,9 @@ YAML 1.2, parsed with [saphyr](https://github.com/saphyr-rs/saphyr).
 - A key added to a flow mapping that closes on the line its last entry ends on, such as `x: {a: 1}` or minified JSON, goes inside the braces in flow form (unless the run also removes or re-renders an entry on that line), spaced like the mapping's last entry and double-quoted if its key is: `x: {a: 1, b: 2}`, `{"a":1,"b":2}`.
 - Custom tags, multi-document streams, non-string keys and a non-mapping root are refused (exit 1, file untouched), and so is an edit that would change what an alias resolves to, or editing inside an alias to a non-empty mapping or sequence. An alias itself can be replaced or pruned whatever it refers to.
 - Anchors and aliases are otherwise kept as written, except in an entry config-graft re-renders (a changed sequence, a scalar turned into a collection), which is written expanded.
-- Every write is checked to read back as the intended result before it lands.
+- Every write, a first apply included, is checked to read back as the intended result before it lands.
 - A target holding only comments, or a bare `---`, counts as an empty mapping. Its text is kept and the managed keys are appended. A prune that removes the last key writes `{}` on a line of its own, after any comments or bare `---` the file keeps (but before a document-end `...`).
+- A string config-graft writes is double-quoted when a YAML 1.2 or 1.1 reader could take its plain form for something else: `"yes"`, `"oFf"`, `"y"`, `"0o644"`, `"+.inf"`, `"1_000"`, `"2001-01-01"`. Control characters and U+0085, U+2028, U+2029 and U+FEFF are written as `\uXXXX` escapes.
 - A float config-graft writes takes its shortest form (`1.0`, `1.0e+300`, `.inf`). DESIRED's spelling is not kept, and a sequence that changes is rewritten whole.
 - Comments are not moved when their key moves. A mapping the result empties or fills is re-rendered whole, which drops its comments, including the one on its key line.
 - A document nested deeper than 512 containers is refused, with an alias counted as deep as the node it names.

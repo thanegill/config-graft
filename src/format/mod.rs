@@ -302,12 +302,12 @@ fn printable(message: &str) -> String {
 /// canonically by `emit`, and so is one that is not UTF-8.
 fn edit_in_place_or_emit(
     current: &[u8],
-    emit: impl FnOnce() -> String,
+    emit: impl FnOnce() -> Result<String, Error>,
     edit: impl FnOnce(&str) -> Result<String, Error>,
 ) -> Result<Vec<u8>, Error> {
     let current = std::str::from_utf8(current).unwrap_or("");
     let text = if current.trim().is_empty() {
-        emit()
+        emit()?
     } else {
         edit(current)?
     };
