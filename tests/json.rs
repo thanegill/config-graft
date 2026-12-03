@@ -1183,7 +1183,7 @@ fn a_managed_negative_zero_the_app_unsigned_is_not_pruned() {
         base.to_str().unwrap(),
     ]);
     assert!(out.status.success(), "{out:?}");
-    assert_eq!(fs::read_to_string(&target).unwrap(), "{\n  \"z\": 0.0\n}\n");
+    assert_eq!(fs::read_to_string(&target).unwrap(), r#"{"z":0.0}"#);
 }
 
 #[test]
@@ -1412,5 +1412,33 @@ fn a_warning_names_an_empty_key_as_diff_does() {
         String::from_utf8(out.stderr).unwrap(),
         "config-graft: warning: array `l.\"\"` in TARGET holds 1 2 times; array \
          membership is a set, so one is in the result\n"
+    );
+}
+
+#[test]
+fn a_target_already_holding_the_result_is_left_in_its_own_layout() {
+    // Compact, with the app's own key order and spelling: nothing about it is the
+    // layout config-graft writes, but its value is already the result.
+    let compact = r#"{"b":2,"a":1.50}"#;
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
+    fs::write(&target, compact).unwrap();
+    fs::write(&desired, r#"{"a":1.5}"#).unwrap();
+    let paths = [target.to_str().unwrap(), desired.to_str().unwrap()];
+    let run_with = |flags: &[&str]| run(&[&["json"][..], flags, &paths].concat());
+
+    for flags in [&["--check", "--diff"][..], &["--indent", "4"], &[]] {
+        let out = run_with(flags);
+        assert_eq!(out.status.code(), Some(0), "{flags:?}: {out:?}");
+        assert!(out.stdout.is_empty(), "{flags:?}: {out:?}");
+        assert_eq!(fs::read_to_string(&target).unwrap(), compact, "{flags:?}");
+    }
+
+    // A change to the value rewrites it in config-graft's own layout.
+    fs::write(&desired, r#"{"a":3}"#).unwrap();
+    assert!(run_with(&[]).status.success());
+    assert_eq!(
+        fs::read_to_string(&target).unwrap(),
+        "{\n  \"b\": 2,\n  \"a\": 3\n}\n"
     );
 }

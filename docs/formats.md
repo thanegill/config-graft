@@ -4,7 +4,7 @@ config-graft reads and writes JSON, plist, YAML and TOML. The subcommand picks t
 
 What differs between the formats is how they write:
 
-- **JSON** and **plist** rewrite the whole file in a canonical layout. Comments and formatting are not kept.
+- **JSON** and **plist** rewrite the whole file in a canonical layout. Comments and formatting are not kept. A file whose value already matches the result is left alone in whatever layout it has (compact JSON, an Apple-written plist), so a run that changes nothing never reformats it; forcing the other plist encoding with `--plist-format` does rewrite it, and so does any change to an OpenStep plist, which is then written in the run's encoding (XML unless `--plist-format binary`).
 - **YAML** and **TOML** edit the existing text in place, so comments, blank lines and formatting survive on everything config-graft doesn't change. They refuse an edit they can't make safely.
 
 In every format, keys keep TARGET's order and keys new to it are appended in DESIRED's order; in TOML, `[table]` sections always follow the plain keys, so a new plain key goes before them. `--indent` is JSON-only, and passing it to another subcommand is a usage error (exit 2). The sign of a zero counts in every format, so `-0.0` and `0.0` are different values.
@@ -22,7 +22,7 @@ On a retry, a later pass that finds TARGET missing or empty, after an earlier pa
 - Numbers keep their spelling: `1e1`, `1E2`, `2.50` and `1e400` reach disk exactly as the file wrote them. A high-precision decimal, an integer larger than `u64`, or an exponent past `f64`'s range round-trips unchanged instead of being shortened, turned into `1.2345e29`, or making the file unreadable.
 - Numbers compare by value: `10`, `10.0` and `1e1` are the same number. A value the app rewrote in another spelling still prunes, and a DESIRED spelled differently from TARGET leaves the file alone.
 - The cost of comparing by value: a DESIRED of `8080` cannot rewrite a TARGET's `8080.0`. That matters when the consumer is strict about integers, such as a Go `json.Unmarshal` into an `int` or a `"type": "integer"` schema.
-- Output is pretty-printed with `--indent` (a number of spaces, or `tab`; default 2 spaces).
+- Output is pretty-printed with `--indent` (a number of spaces, or `tab`; default 2 spaces). A file whose value doesn't change is left in its own layout, so changing `--indent` alone reformats nothing.
 - JSONC and JSON5 are not supported.
 - A document nested deeper than 512 containers is refused.
 

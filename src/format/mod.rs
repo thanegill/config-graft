@@ -109,6 +109,14 @@ pub trait Format {
     fn resolve_write_opts(_current: &[u8], opts: WriteOpts) -> WriteOpts {
         opts
     }
+    /// Whether a write in `opts`' encoding over `current`, a TARGET that holds
+    /// something, would move it from one of the format's encodings to another: a
+    /// change even when the value is not. Only plist has two, and `follow` keeps the
+    /// one the file is in, so only `--plist-format` naming the other asks for this.
+    /// A file in neither (an OpenStep plist) has no encoding to change.
+    fn changes_encoding(_current: &[u8], _opts: WriteOpts) -> bool {
+        false
+    }
     /// Refuse a write whose output encoding cannot carry what the run *introduces*.
     /// A value `target` already holds is passed through, or refusing it would fail
     /// every run against a file the app itself wrote. `current` is needed too: a

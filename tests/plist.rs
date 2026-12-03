@@ -2479,3 +2479,135 @@ fn an_unused_merge_key_scope_is_named_with_the_plist_separator() {
          record a scope starts at the record\n"
     );
 }
+
+/// `{"a": 1}` as a binary plist laid out unlike the `plist` crate's writer, which
+/// config-graft writes with: the integer takes two bytes where one would do.
+fn binary_with_a_wide_integer() -> Vec<u8> {
+    let mut bytes = b"bplist00".to_vec();
+    bytes.extend([0xd1, 0x01, 0x02]); // object 0: a dictionary of one entry
+    bytes.extend([0x51, b'a']); // object 1: the key "a"
+    bytes.extend([0x11, 0x00, 0x01]); // object 2: the integer 1, in two bytes
+    bytes.extend([8, 11, 13]); // the offset table
+    bytes.extend([0; 6]);
+    bytes.extend([1, 1]); // one-byte offsets and references
+    bytes.extend(3u64.to_be_bytes()); // objects
+    bytes.extend(0u64.to_be_bytes()); // the root
+    bytes.extend(16u64.to_be_bytes()); // where the offset table starts
+    bytes
+}
+
+#[test]
+fn a_target_already_holding_the_result_is_left_in_its_own_layout() {
+    // Neither file is in the layout config-graft writes: the binary one spends two
+    // bytes on an integer, and the XML one has no trailing newline.
+    let binary_target = binary_with_a_wide_integer();
+    assert_eq!(
+        plist::Value::from_reader(std::io::Cursor::new(&binary_target)).unwrap(),
+        pdict(vec![("a", pint(1))])
+    );
+    for (target_bytes, encoding) in [
+        (binary_target, "binary"),
+        (xml(pdict(vec![("a", pint(1))])), "xml"),
+    ] {
+        let fx = Fixture::new("plist");
+        let (target, desired) = (fx.target(), fx.desired());
+        fs::write(&target, &target_bytes).unwrap();
+        pdict(vec![("a", pint(1))]).to_file_xml(&desired).unwrap();
+        let paths = [target.to_str().unwrap(), desired.to_str().unwrap()];
+        let run_with = |flags: &[&str]| run(&[&["plist"][..], flags, &paths].concat());
+
+        for flags in [&[][..], &["--plist-format", encoding]] {
+            let check = run_with(&[&["--check", "--diff"][..], flags].concat());
+            assert_eq!(
+                check.status.code(),
+                Some(0),
+                "{encoding} {flags:?}: {check:?}"
+            );
+            assert!(check.stdout.is_empty(), "{encoding} {flags:?}: {check:?}");
+            assert!(run_with(flags).status.success());
+            assert_eq!(
+                fs::read(&target).unwrap(),
+                target_bytes,
+                "{encoding} {flags:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_target_in_neither_encoding_is_rewritten_only_when_its_value_changes() {
+    // The `plist` reader parses OpenStep text, which is neither XML nor binary.
+    let openstep = "{ a = 1; }";
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
+    fs::write(&target, openstep).unwrap();
+    pdict(vec![("a", pint(1))]).to_file_xml(&desired).unwrap();
+    let paths = [target.to_str().unwrap(), desired.to_str().unwrap()];
+    let run_with = |flags: &[&str]| run(&[&["plist"][..], flags, &paths].concat());
+
+    for flags in [
+        &["--check"][..],
+        &["--plist-format", "xml", "--check"],
+        &["--plist-format", "binary", "--check"],
+        &[],
+    ] {
+        let out = run_with(flags);
+        assert_eq!(out.status.code(), Some(0), "{flags:?}: {out:?}");
+        assert_eq!(fs::read_to_string(&target).unwrap(), openstep, "{flags:?}");
+    }
+
+    pdict(vec![("a", pint(2))]).to_file_xml(&desired).unwrap();
+    assert!(run_with(&[]).status.success());
+    assert!(fs::read(&target).unwrap().starts_with(b"<?xml"));
+    assert_eq!(read_plist(&target), pdict(vec![("a", pint(2))]));
+}
+
+#[test]
+fn forcing_the_other_encoding_is_a_change_even_for_an_equal_value() {
+    for (target_bytes, forced, magic) in [
+        (binary_with_a_wide_integer(), "xml", &b"<?xml"[..]),
+        (xml(pdict(vec![("a", pint(1))])), "binary", &b"bplist00"[..]),
+    ] {
+        let fx = Fixture::new("plist");
+        let (target, desired) = (fx.target(), fx.desired());
+        fs::write(&target, &target_bytes).unwrap();
+        pdict(vec![("a", pint(1))]).to_file_xml(&desired).unwrap();
+        let paths = [target.to_str().unwrap(), desired.to_str().unwrap()];
+        let run_with = |flags: &[&str]| {
+            run(&[&["plist", "--plist-format", forced][..], flags, &paths].concat())
+        };
+
+        assert_eq!(run_with(&["--check"]).status.code(), Some(3), "{forced}");
+        assert!(run_with(&[]).status.success());
+        let written = fs::read(&target).unwrap();
+        assert!(written.starts_with(magic), "{forced}");
+        assert_eq!(read_plist(&target), pdict(vec![("a", pint(1))]));
+        assert_eq!(run_with(&["--check"]).status.code(), Some(0), "{forced}");
+    }
+}
+
+#[test]
+fn a_date_an_xml_run_floors_is_a_change_to_the_value() {
+    // The `plist` crate writes an XML date with its fraction, so this target holds
+    // a value an XML run cannot keep; flooring it changes the value on disk.
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
+    pdict(vec![("when", fractional_date()), ("a", pint(1))])
+        .to_file_xml(&target)
+        .unwrap();
+    pdict(vec![("a", pint(1))]).to_file_xml(&desired).unwrap();
+    let paths = [target.to_str().unwrap(), desired.to_str().unwrap()];
+    let run_with = |flags: &[&str]| run(&[&["plist"][..], flags, &paths].concat());
+
+    let check = run_with(&["--check", "--diff"]);
+    assert_eq!(check.status.code(), Some(3), "{check:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&check.stdout),
+        "~ when: <date 1970-01-12T13:46:40.5Z> => <date 1970-01-12T13:46:40Z>\n"
+    );
+    assert!(run_with(&[]).status.success());
+    assert!(fs::read_to_string(&target)
+        .unwrap()
+        .contains("<date>1970-01-12T13:46:40Z</date>"));
+    assert_eq!(run_with(&["--check"]).status.code(), Some(0));
+}

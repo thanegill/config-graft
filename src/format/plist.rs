@@ -192,6 +192,13 @@ impl Format for Plist {
         }
     }
 
+    fn changes_encoding(current: &[u8], opts: WriteOpts) -> bool {
+        matches!(
+            (CurrentBytes::classify(current), opts.plist_format),
+            (CurrentBytes::Binary, PlistFormat::Xml) | (CurrentBytes::Xml, PlistFormat::Binary)
+        )
+    }
+
     fn refuse_on_write(
         result: &Node<PlistLeaf>,
         target: &Node<PlistLeaf>,
