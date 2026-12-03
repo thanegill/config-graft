@@ -1,0 +1,783 @@
+//! Behaviour every byte format shares, run once per format. Each case is written
+//! as JSON and rendered into each format's own syntax, so a format that drifts
+//! from the rest fails here under its own name.
+
+use std::fmt::Write;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::process::Output;
+
+use serde_json::{json, Map, Value};
+
+mod common;
+use common::{run, Fixture};
+
+#[derive(Clone, Copy, Debug)]
+enum Format {
+    Json,
+    Yaml,
+    Toml,
+    Plist,
+}
+
+const FORMATS: [Format; 4] = [Format::Json, Format::Yaml, Format::Toml, Format::Plist];
+
+impl Format {
+    fn subcommand(self) -> &'static str {
+        match self {
+            Format::Json => "json",
+            Format::Yaml => "yaml",
+            Format::Toml => "toml",
+            Format::Plist => "plist",
+        }
+    }
+
+    /// The format's name as config-graft's diagnostics spell it.
+    fn name(self) -> &'static str {
+        match self {
+            Format::Json => "JSON",
+            Format::Yaml => "YAML",
+            Format::Toml => "TOML",
+            Format::Plist => "plist",
+        }
+    }
+
+    /// The separator between key-path segments in diagnostics.
+    fn sep(self) -> &'static str {
+        match self {
+            Format::Plist => ":",
+            _ => ".",
+        }
+    }
+
+    /// The mapping DESIRED's root must be, as the refusal names it.
+    fn root(self) -> &'static str {
+        match self {
+            Format::Json => "a JSON object",
+            Format::Yaml => "a YAML mapping",
+            Format::Toml => "a TOML table",
+            Format::Plist => "a plist dictionary",
+        }
+    }
+
+    /// `doc`, a JSON object of strings, integers, booleans, arrays and objects, in
+    /// this format's own syntax. Keys are written bare, as people write them (every
+    /// key here is an identifier), and strings in JSON's quoting, which YAML and
+    /// TOML read alike for ASCII text.
+    fn render(self, doc: &Value) -> Vec<u8> {
+        match self {
+            Format::Json => serde_json::to_vec_pretty(doc).unwrap(),
+            Format::Yaml => yaml_document(doc).into_bytes(),
+            Format::Toml => toml_document(doc).into_bytes(),
+            Format::Plist => {
+                let mut out = Vec::new();
+                to_plist(doc).to_writer_xml(&mut out).unwrap();
+                out
+            }
+        }
+    }
+
+    /// The document `bytes` hold, read back as JSON.
+    fn decode(self, bytes: &[u8]) -> Value {
+        let text = || std::str::from_utf8(bytes).unwrap();
+        match self {
+            Format::Json => serde_json::from_slice(bytes).unwrap(),
+            Format::Yaml => {
+                use saphyr::LoadableYamlNode;
+                let docs = saphyr::Yaml::load_from_str(text()).unwrap();
+                docs.first().map_or_else(|| json!({}), from_yaml)
+            }
+            Format::Toml => {
+                let doc: toml_edit::DocumentMut = text().parse().unwrap();
+                from_toml_table(doc.as_table())
+            }
+            Format::Plist => {
+                from_plist(&plist::Value::from_reader(std::io::Cursor::new(bytes)).unwrap())
+            }
+        }
+    }
+
+    /// A document this format cannot parse.
+    fn invalid(self) -> &'static [u8] {
+        match self {
+            Format::Json => b"{\"a\":",
+            Format::Yaml => b"a: [\n",
+            Format::Toml => b"a =\n",
+            Format::Plist => b"<plist><dict><key>a</key>",
+        }
+    }
+
+    /// A document whose root is an array, or `None` for TOML, whose root is always
+    /// a table.
+    fn array_root(self) -> Option<Vec<u8>> {
+        match self {
+            Format::Toml => None,
+            Format::Plist => {
+                let mut out = Vec::new();
+                plist::Value::Array(vec![plist::Value::Integer(1.into())])
+                    .to_writer_xml(&mut out)
+                    .unwrap();
+                Some(out)
+            }
+            Format::Json => Some(b"[1]\n".to_vec()),
+            Format::Yaml => Some(b"- 1\n".to_vec()),
+        }
+    }
+}
+
+fn yaml_document(doc: &Value) -> String {
+    let mut out = String::new();
+    match doc {
+        Value::Object(map) if map.is_empty() => out.push_str("{}\n"),
+        _ => yaml_block(doc, 0, &mut out),
+    }
+    out
+}
+
+/// A non-empty object or array in YAML block style, at `indent`. A mapping in a
+/// sequence starts on its item's dash line.
+fn yaml_block(doc: &Value, indent: usize, out: &mut String) {
+    let pad = " ".repeat(indent);
+    match doc {
+        Value::Object(map) => {
+            for (key, value) in map {
+                write!(out, "{pad}{key}:").unwrap();
+                yaml_entry(value, indent, out);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                if item.as_object().is_some_and(|map| !map.is_empty()) {
+                    let mut entries = String::new();
+                    yaml_block(item, indent + 2, &mut entries);
+                    write!(out, "{pad}- {}", &entries[indent + 2..]).unwrap();
+                } else {
+                    write!(out, "{pad}-").unwrap();
+                    yaml_entry(item, indent, out);
+                }
+            }
+        }
+        scalar => unreachable!("not a collection: {scalar}"),
+    }
+}
+
+/// What follows a key's colon or an item's dash: a nested block, or an inline
+/// scalar or empty collection.
+fn yaml_entry(value: &Value, indent: usize, out: &mut String) {
+    let nested = match value {
+        Value::Object(map) => !map.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        _ => false,
+    };
+    if nested {
+        out.push('\n');
+        yaml_block(value, indent + 2, out);
+    } else {
+        writeln!(out, " {value}").unwrap();
+    }
+}
+
+/// `doc` as TOML: each table's plain keys, then its non-empty sub-tables as
+/// `[section]`s.
+fn toml_document(doc: &Value) -> String {
+    let mut out = String::new();
+    toml_table(
+        doc.as_object().expect("a TOML root is a table"),
+        &[],
+        &mut out,
+    );
+    out
+}
+
+fn toml_table(map: &Map<String, Value>, path: &[&str], out: &mut String) {
+    fn section(value: &Value) -> Option<&Map<String, Value>> {
+        value.as_object().filter(|table| !table.is_empty())
+    }
+    for (key, value) in map.iter().filter(|(_, value)| section(value).is_none()) {
+        writeln!(out, "{key} = {}", toml_inline(value)).unwrap();
+    }
+    for (key, table) in map
+        .iter()
+        .filter_map(|(key, value)| Some((key, section(value)?)))
+    {
+        let path = [path, &[key.as_str()]].concat();
+        writeln!(out, "\n[{}]", path.join(".")).unwrap();
+        toml_table(table, &path, out);
+    }
+}
+
+fn toml_inline(value: &Value) -> String {
+    match value {
+        Value::Object(map) => {
+            let entries: Vec<String> = map
+                .iter()
+                .map(|(key, value)| format!("{key} = {}", toml_inline(value)))
+                .collect();
+            format!("{{{}}}", entries.join(", "))
+        }
+        Value::Array(items) => {
+            let items: Vec<String> = items.iter().map(toml_inline).collect();
+            format!("[{}]", items.join(", "))
+        }
+        scalar => scalar.to_string(),
+    }
+}
+
+fn to_plist(value: &Value) -> plist::Value {
+    match value {
+        Value::Object(map) => plist::Value::Dictionary(
+            map.iter()
+                .map(|(key, value)| (key.clone(), to_plist(value)))
+                .collect(),
+        ),
+        Value::Array(items) => plist::Value::Array(items.iter().map(to_plist).collect()),
+        Value::Bool(b) => plist::Value::Boolean(*b),
+        Value::Number(n) => plist::Value::Integer(n.as_i64().unwrap().into()),
+        Value::String(s) => plist::Value::String(s.clone()),
+        Value::Null => unreachable!("plist has no null"),
+    }
+}
+
+fn from_plist(value: &plist::Value) -> Value {
+    match value {
+        plist::Value::Dictionary(map) => Value::Object(
+            map.iter()
+                .map(|(key, value)| (key.clone(), from_plist(value)))
+                .collect(),
+        ),
+        plist::Value::Array(items) => Value::Array(items.iter().map(from_plist).collect()),
+        plist::Value::Boolean(b) => json!(b),
+        plist::Value::Integer(i) => json!(i.as_signed().unwrap()),
+        plist::Value::String(s) => json!(s),
+        other => unreachable!("not used by the matrix: {other:?}"),
+    }
+}
+
+fn from_yaml(value: &saphyr::Yaml<'_>) -> Value {
+    use saphyr::{Scalar, Yaml};
+    match value {
+        Yaml::Mapping(map) => Value::Object(
+            map.iter()
+                .map(|(key, value)| (key.as_str().unwrap().to_string(), from_yaml(value)))
+                .collect(),
+        ),
+        Yaml::Sequence(items) => Value::Array(items.iter().map(from_yaml).collect()),
+        Yaml::Value(Scalar::Boolean(b)) => json!(b),
+        Yaml::Value(Scalar::Integer(i)) => json!(i),
+        Yaml::Value(Scalar::String(s)) => json!(s),
+        other => unreachable!("not used by the matrix: {other:?}"),
+    }
+}
+
+fn from_toml_table(table: &toml_edit::Table) -> Value {
+    Value::Object(
+        table
+            .iter()
+            .map(|(key, item)| (key.to_string(), from_toml_item(item)))
+            .collect(),
+    )
+}
+
+fn from_toml_item(item: &toml_edit::Item) -> Value {
+    match item {
+        toml_edit::Item::Table(table) => from_toml_table(table),
+        toml_edit::Item::Value(value) => from_toml_value(value),
+        toml_edit::Item::ArrayOfTables(tables) => {
+            Value::Array(tables.iter().map(from_toml_table).collect())
+        }
+        toml_edit::Item::None => unreachable!("an empty item"),
+    }
+}
+
+fn from_toml_value(value: &toml_edit::Value) -> Value {
+    use toml_edit::Value as V;
+    match value {
+        V::Boolean(b) => json!(b.value()),
+        V::Integer(i) => json!(i.value()),
+        V::String(s) => json!(s.value()),
+        V::Array(items) => Value::Array(items.iter().map(from_toml_value).collect()),
+        V::InlineTable(table) => Value::Object(
+            table
+                .iter()
+                .map(|(key, value)| (key.to_string(), from_toml_value(value)))
+                .collect(),
+        ),
+        other => unreachable!("not used by the matrix: {other}"),
+    }
+}
+
+/// One run's scratch directory: TARGET, DESIRED and, when given, BASE, each
+/// rendered in `format`.
+struct Case {
+    format: Format,
+    fx: Fixture,
+}
+
+impl Case {
+    fn new(format: Format, target: Option<&Value>, desired: &Value, base: Option<&Value>) -> Case {
+        let fx = Fixture::new(format.subcommand());
+        if let Some(target) = target {
+            fs::write(fx.target(), format.render(target)).unwrap();
+        }
+        fs::write(fx.desired(), format.render(desired)).unwrap();
+        if let Some(base) = base {
+            fs::write(fx.base(), format.render(base)).unwrap();
+        }
+        Case { format, fx }
+    }
+
+    /// Run with `flags` ahead of TARGET, DESIRED and BASE (when there is one).
+    fn run(&self, flags: &[&str]) -> Output {
+        let (target, desired, base) = (self.fx.target(), self.fx.desired(), self.fx.base());
+        let mut args = vec![self.format.subcommand()];
+        args.extend(flags);
+        args.push(target.to_str().unwrap());
+        args.push(desired.to_str().unwrap());
+        if base.exists() {
+            args.push(base.to_str().unwrap());
+        }
+        run(&args)
+    }
+
+    /// Run with `flags`, which must succeed without a word on stderr.
+    fn applies(&self, flags: &[&str]) -> Output {
+        let out = self.run(flags);
+        assert!(out.status.success(), "{:?}: {out:?}", self.format);
+        assert!(out.stderr.is_empty(), "{:?}: {out:?}", self.format);
+        out
+    }
+
+    fn target_bytes(&self) -> Vec<u8> {
+        fs::read(self.fx.target()).unwrap()
+    }
+
+    fn written(&self) -> Value {
+        self.format.decode(&self.target_bytes())
+    }
+}
+
+/// Reconcile `desired` over `target` (and `base`) with `flags` in every format,
+/// and check each writes `expected`.
+fn writes(target: &Value, desired: &Value, base: Option<&Value>, flags: &[&str], expected: &Value) {
+    for format in FORMATS {
+        let case = Case::new(format, Some(target), desired, base);
+        case.applies(flags);
+        assert_eq!(&case.written(), expected, "{format:?} {flags:?}");
+    }
+}
+
+#[test]
+fn a_three_way_reconcile_prunes_only_what_base_still_holds() {
+    // `a` is pruned (TARGET still holds BASE's value), `b` is kept (the user edited
+    // it), `app` is kept (never managed), and `c` is added.
+    writes(
+        &json!({"a": 1, "b": 5, "app": true}),
+        &json!({"c": 3}),
+        Some(&json!({"a": 1, "b": 2})),
+        &[],
+        &json!({"b": 5, "app": true, "c": 3}),
+    );
+}
+
+#[test]
+fn no_prune_keeps_a_key_dropped_from_desired() {
+    writes(
+        &json!({"a": 1, "b": 2}),
+        &json!({"a": 1}),
+        Some(&json!({"a": 1, "b": 2})),
+        &["--no-prune"],
+        &json!({"a": 1, "b": 2}),
+    );
+}
+
+#[test]
+fn without_a_base_nothing_is_pruned() {
+    writes(
+        &json!({"a": 1, "b": 2}),
+        &json!({"a": 1}),
+        None,
+        &[],
+        &json!({"a": 1, "b": 2}),
+    );
+}
+
+#[test]
+fn an_empty_base_is_no_base_and_the_flag_form_is_a_base() {
+    for format in FORMATS {
+        let case = Case::new(
+            format,
+            Some(&json!({"a": 1, "b": 2})),
+            &json!({"a": 1}),
+            None,
+        );
+        let base = case.fx.base();
+        fs::write(&base, format.render(&json!({"a": 1, "b": 2}))).unwrap();
+        let (target, desired) = (case.fx.target(), case.fx.desired());
+        let paths = [target.to_str().unwrap(), desired.to_str().unwrap()];
+        let base = base.to_str().unwrap();
+        let name = format.subcommand();
+
+        for args in [
+            [&[name][..], &paths, &[""]].concat(),
+            [&[name, "--base", ""][..], &paths].concat(),
+        ] {
+            let out = run(&args);
+            assert!(out.status.success(), "{format:?} {args:?}: {out:?}");
+            assert_eq!(
+                case.written(),
+                json!({"a": 1, "b": 2}),
+                "{format:?} {args:?}"
+            );
+        }
+        let out = run(&[&[name, "--base", base][..], &paths].concat());
+        assert!(out.status.success(), "{format:?}: {out:?}");
+        assert_eq!(case.written(), json!({"a": 1}), "{format:?}");
+    }
+}
+
+#[test]
+fn a_nested_mapping_merges_key_by_key() {
+    writes(
+        &json!({"s": {"x": 1, "app": 2, "gone": 1}, "top": 1}),
+        &json!({"s": {"x": 3, "y": 4}}),
+        Some(&json!({"s": {"x": 1, "gone": 1}})),
+        &[],
+        &json!({"s": {"x": 3, "app": 2, "y": 4}, "top": 1}),
+    );
+}
+
+#[test]
+fn each_array_strategy_combines_arrays_alike() {
+    // TARGET holds `4`, which the user added since BASE, so with BASE no two
+    // strategies agree; without it, merge is set's union by design.
+    let target = json!({"l": [1, 2, 4]});
+    let desired = json!({"l": [2, 3]});
+    let base = json!({"l": [1, 2]});
+    for (flags, with_base, without_base) in [
+        (&[][..], json!([2, 4, 3]), json!([1, 2, 4, 3])),
+        (
+            &["--array-strategy", "merge"],
+            json!([2, 4, 3]),
+            json!([1, 2, 4, 3]),
+        ),
+        (
+            &["--array-strategy", "replace"],
+            json!([2, 3]),
+            json!([2, 3]),
+        ),
+        (
+            &["--array-strategy", "concat"],
+            json!([1, 2, 4, 2, 3]),
+            json!([1, 2, 4, 2, 3]),
+        ),
+        (
+            &["--array-strategy", "set"],
+            json!([1, 2, 4, 3]),
+            json!([1, 2, 4, 3]),
+        ),
+    ] {
+        writes(
+            &target,
+            &desired,
+            Some(&base),
+            flags,
+            &json!({"l": with_base}),
+        );
+        writes(&target, &desired, None, flags, &json!({"l": without_base}));
+    }
+}
+
+#[test]
+fn a_merge_key_matches_records_by_field() {
+    writes(
+        &json!({"s": [{"n": "a", "v": 1}, {"n": "b", "v": 2}, {"n": "app", "v": 9}]}),
+        &json!({"s": [{"n": "a", "v": 3}]}),
+        Some(&json!({"s": [{"n": "a", "v": 1}, {"n": "b", "v": 2}]})),
+        &["--merge-key", "n"],
+        &json!({"s": [{"n": "a", "v": 3}, {"n": "app", "v": 9}]}),
+    );
+}
+
+#[test]
+fn target_keys_keep_their_order_and_new_keys_follow_in_desired_order() {
+    for format in FORMATS {
+        let case = Case::new(
+            format,
+            Some(&json!({"c": 1, "b": 2})),
+            &json!({"a": 3, "b": 4, "d": 5}),
+            None,
+        );
+        case.applies(&[]);
+        let written = case.written();
+        let keys: Vec<&str> = written
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(keys, ["c", "b", "a", "d"], "{format:?}");
+        assert_eq!(
+            written,
+            json!({"c": 1, "b": 4, "a": 3, "d": 5}),
+            "{format:?}"
+        );
+    }
+}
+
+#[test]
+fn an_absent_target_is_created_with_its_parent_directories() {
+    for format in FORMATS {
+        let case = Case::new(format, None, &json!({"a": 1, "s": {"b": true}}), None);
+        let target = case
+            .fx
+            .dir()
+            .join("nested/dir")
+            .join(case.fx.target().file_name().unwrap());
+        let desired = case.fx.desired();
+        let out = run(&[
+            format.subcommand(),
+            target.to_str().unwrap(),
+            desired.to_str().unwrap(),
+        ]);
+        assert!(out.status.success(), "{format:?}: {out:?}");
+        assert!(out.stderr.is_empty(), "{format:?}: {out:?}");
+        let written = format.decode(&fs::read(&target).unwrap());
+        assert_eq!(written, json!({"a": 1, "s": {"b": true}}), "{format:?}");
+    }
+}
+
+#[test]
+fn an_empty_target_file_is_a_first_apply() {
+    for format in FORMATS {
+        let case = Case::new(format, None, &json!({"a": 1}), None);
+        fs::write(case.fx.target(), "").unwrap();
+        case.applies(&[]);
+        assert_eq!(case.written(), json!({"a": 1}), "{format:?}");
+    }
+}
+
+#[test]
+fn an_empty_desired_prunes_the_managed_keys_and_keeps_the_rest() {
+    writes(
+        &json!({"managed": 1, "edited": 9, "app": 2}),
+        &json!({}),
+        Some(&json!({"managed": 1, "edited": 5})),
+        &[],
+        &json!({"edited": 9, "app": 2}),
+    );
+}
+
+#[test]
+fn check_reports_a_pending_change_writes_nothing_and_settles_after_an_apply() {
+    for format in FORMATS {
+        let case = Case::new(
+            format,
+            Some(&json!({"a": 1, "app": true})),
+            &json!({"a": 2}),
+            None,
+        );
+        let before = case.target_bytes();
+        let pending = case.run(&["--check"]);
+        assert_eq!(pending.status.code(), Some(3), "{format:?}: {pending:?}");
+        assert!(pending.stdout.is_empty(), "{format:?}: {pending:?}");
+        assert!(pending.stderr.is_empty(), "{format:?}: {pending:?}");
+        assert_eq!(case.target_bytes(), before, "{format:?}: --check wrote");
+
+        case.applies(&[]);
+        let written = case.target_bytes();
+        assert_eq!(case.written(), json!({"a": 2, "app": true}), "{format:?}");
+        case.applies(&[]);
+        assert_eq!(
+            case.target_bytes(),
+            written,
+            "{format:?}: a second apply rewrote"
+        );
+        let settled = case.run(&["--check"]);
+        assert_eq!(settled.status.code(), Some(0), "{format:?}: {settled:?}");
+    }
+}
+
+#[test]
+fn diff_prints_each_change_and_nothing_once_applied() {
+    for format in FORMATS {
+        let case = Case::new(
+            format,
+            Some(&json!({"a": 1, "b": 1, "s": {"x": 1}, "app": true})),
+            &json!({"a": 2, "c": 3, "s": {"x": 2}}),
+            Some(&json!({"b": 1})),
+        );
+        let out = case.applies(&["--diff"]);
+        let sep = format.sep();
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            format!("~ a: 1 => 2\n- b = 1\n+ c = 3\n~ s{sep}x: 1 => 2\n"),
+            "{format:?}"
+        );
+        assert_eq!(
+            case.written(),
+            json!({"a": 2, "s": {"x": 2}, "app": true, "c": 3}),
+            "{format:?}"
+        );
+        let again = case.applies(&["--diff"]);
+        assert!(again.stdout.is_empty(), "{format:?}: {again:?}");
+    }
+}
+
+#[test]
+fn stdout_prints_the_result_and_leaves_target_alone() {
+    for format in FORMATS {
+        let case = Case::new(
+            format,
+            Some(&json!({"a": 1, "app": true})),
+            &json!({"a": 2}),
+            None,
+        );
+        let before = case.target_bytes();
+        let out = case.applies(&["--stdout"]);
+        assert_eq!(
+            format.decode(&out.stdout),
+            json!({"a": 2, "app": true}),
+            "{format:?}"
+        );
+        assert_eq!(case.target_bytes(), before, "{format:?}: --stdout wrote");
+    }
+}
+
+#[test]
+fn a_rewrite_keeps_the_target_mode() {
+    for format in FORMATS {
+        let case = Case::new(format, Some(&json!({"a": 1})), &json!({"a": 2}), None);
+        fs::set_permissions(case.fx.target(), fs::Permissions::from_mode(0o640)).unwrap();
+        case.applies(&[]);
+        let mode = fs::metadata(case.fx.target()).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o640, "{format:?}");
+        assert_eq!(case.written(), json!({"a": 2}), "{format:?}");
+    }
+}
+
+#[test]
+fn a_duplicate_in_a_target_array_warns_without_failing() {
+    for format in FORMATS {
+        let case = Case::new(
+            format,
+            Some(&json!({"l": [1, 1]})),
+            &json!({"l": [2]}),
+            None,
+        );
+        for (flags, code) in [(&["--check"][..], 3), (&["--stdout"], 0), (&[], 0)] {
+            let out = case.run(flags);
+            assert_eq!(
+                out.status.code(),
+                Some(code),
+                "{format:?} {flags:?}: {out:?}"
+            );
+            assert_eq!(
+                String::from_utf8(out.stderr).unwrap(),
+                "config-graft: warning: array `l` in TARGET holds 1 2 times; array membership \
+                 is a set, so one is in the result\n",
+                "{format:?} {flags:?}"
+            );
+        }
+        assert_eq!(case.written(), json!({"l": [1, 2]}), "{format:?}");
+    }
+}
+
+#[test]
+fn an_unparseable_target_is_refused_and_left_as_it_was() {
+    for format in FORMATS {
+        let case = Case::new(format, None, &json!({"a": 1}), None);
+        fs::write(case.fx.target(), format.invalid()).unwrap();
+        let out = case.run(&[]);
+        assert_eq!(out.status.code(), Some(1), "{format:?}: {out:?}");
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            err.contains(&format!("exists but is not valid {}", format.name())),
+            "{format:?}: {err}"
+        );
+        assert_eq!(case.target_bytes(), format.invalid(), "{format:?}");
+    }
+}
+
+#[test]
+fn a_target_whose_root_is_not_a_mapping_is_refused() {
+    for format in FORMATS {
+        let Some(array) = format.array_root() else {
+            continue;
+        };
+        let case = Case::new(format, None, &json!({"a": 1}), None);
+        fs::write(case.fx.target(), &array).unwrap();
+        let out = case.run(&[]);
+        assert_eq!(out.status.code(), Some(1), "{format:?}: {out:?}");
+        let err = String::from_utf8(out.stderr).unwrap();
+        let refusal = format!("is valid {} but its root is not", format.name());
+        assert!(err.contains(&refusal), "{format:?}: {err}");
+        assert_eq!(case.target_bytes(), array, "{format:?}");
+    }
+}
+
+#[test]
+fn an_unparseable_desired_is_named_and_writes_nothing() {
+    for format in FORMATS {
+        let case = Case::new(format, Some(&json!({"a": 1})), &json!({}), None);
+        fs::write(case.fx.desired(), format.invalid()).unwrap();
+        let before = case.target_bytes();
+        let out = case.run(&[]);
+        assert_eq!(out.status.code(), Some(1), "{format:?}: {out:?}");
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            err.contains("DESIRED at") && err.contains(&format!("is not valid {}", format.name())),
+            "{format:?}: {err}"
+        );
+        assert_eq!(case.target_bytes(), before, "{format:?}");
+    }
+}
+
+#[test]
+fn a_desired_whose_root_is_not_a_mapping_is_refused() {
+    for format in FORMATS {
+        let Some(array) = format.array_root() else {
+            continue;
+        };
+        let case = Case::new(format, Some(&json!({"a": 1})), &json!({}), None);
+        fs::write(case.fx.desired(), &array).unwrap();
+        let before = case.target_bytes();
+        let out = case.run(&[]);
+        assert_eq!(out.status.code(), Some(1), "{format:?}: {out:?}");
+        let err = String::from_utf8(out.stderr).unwrap();
+        let refusal = format!("DESIRED must be {}", format.root());
+        assert!(err.contains(&refusal), "{format:?}: {err}");
+        assert_eq!(case.target_bytes(), before, "{format:?}");
+    }
+}
+
+#[test]
+fn usage_errors_exit_two_and_write_nothing() {
+    for format in FORMATS {
+        let case = Case::new(format, None, &json!({"a": 1}), Some(&json!({})));
+        let (target, desired, base) = (case.fx.target(), case.fx.desired(), case.fx.base());
+        let [target, desired, base] = [&target, &desired, &base].map(|p| p.to_str().unwrap());
+        let name = format.subcommand();
+        let indent = ["--indent", "4"];
+        let plist_format = ["--plist-format", "xml"];
+        let mut refused = vec![
+            vec![name],
+            vec![name, target],
+            vec![name, "--base", base, target, desired, base],
+            vec![name, "--array-strategy", "bogus", target, desired],
+        ];
+        if !matches!(format, Format::Json) {
+            refused.push([&[name][..], &indent, &[target, desired]].concat());
+        }
+        if !matches!(format, Format::Plist) {
+            refused.push([&[name][..], &plist_format, &[target, desired]].concat());
+        }
+        for args in refused {
+            let out = run(&args);
+            assert_eq!(out.status.code(), Some(2), "{format:?} {args:?}: {out:?}");
+            assert!(
+                !case.fx.target().exists(),
+                "{format:?} {args:?} wrote TARGET"
+            );
+        }
+    }
+}
