@@ -809,6 +809,22 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn nesting_through_arrays_is_capped_at_the_container_count_too() {
+        let deep_arrays = |depth: usize| {
+            format!(
+                "<plist version=\"1.0\"><dict><key>a</key>{}<true/>{}</dict></plist>",
+                "<array>".repeat(depth),
+                "</array>".repeat(depth)
+            )
+        };
+        assert!(Plist::parse(deep_arrays(MAX_DEPTH - 1).as_bytes()).is_ok());
+        assert!(matches!(
+            Plist::parse(deep_arrays(MAX_DEPTH).as_bytes()),
+            Err(ParseFailure::TooDeep)
+        ));
+    }
+
     /// A dictionary exercising every plist scalar type, including the exotic
     /// `Date` and `Data` whose lossless round-trip is the whole point.
     fn sample_plist() -> plist::Value {
