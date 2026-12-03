@@ -37,7 +37,10 @@ These stop the run with exit 1 and write nothing:
 - a filename that isn't valid UTF-8;
 - a TARGET that exists but isn't a directory;
 - replacing a directory with a file when the directory holds entries config-graft never managed (remove it by hand to proceed);
-- a directory that can't be read partway through the walk, since a partial view would look like deleted files.
+- a directory that can't be read partway through the walk, since a partial view would look like deleted files;
+- a managed TARGET file that can't be read, one DESIRED has an entry for (or BASE, unless `--no-prune`).
+
+Only managed files are read. Any other TARGET file is the app's and is never opened, so an app file you can't read (a `0000` lock file, a root-owned file left by `sudo`) doesn't stop a run.
 
 **Names TARGET would store as one file**, such as `Foo` and `foo` on a case-insensitive filesystem (the macOS default) or two Unicode spellings of one name, are refused too. If a DESIRED name matches an entry already on disk, the run refuses before anything is written, and `--check` refuses as well. If both names are new, the run stops only once the first is written, and `--check` and `--diff` don't report it. To recover, rename the entry on disk to DESIRED's spelling, or drop one name from DESIRED. A pair config-graft can't see is left alone: if BASE has `Foo` and TARGET holds it as `foo`, dropping `Foo` leaves `foo` behind, to remove by hand.
 

@@ -1086,6 +1086,77 @@ fn hardlink_is_broken_on_rewrite() {
     );
 }
 
+/// Write `path` and take every permission away, returning whether that stops this
+/// user reading it (it doesn't for root, which then can't exercise the case).
+fn write_unreadable(path: &Path, contents: &str) -> bool {
+    write(path, contents);
+    fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+    fs::read(path).is_err()
+}
+
+#[test]
+fn an_unreadable_app_file_does_not_block_a_run() {
+    let fx = Fixture::tree();
+    let (target, desired) = (fx.target(), fx.desired());
+    if !write_unreadable(&target.join("app/app.lock"), "lock") {
+        eprintln!("skipping an_unreadable_app_file_does_not_block_a_run: perms not enforced");
+        return;
+    }
+    write(&target.join("a.txt"), "old");
+    write(&desired.join("a.txt"), "new");
+    write(&desired.join("app/managed.txt"), "m");
+    let paths = [target.to_str().unwrap(), desired.to_str().unwrap()];
+
+    let check = graft(&[&["--check"], &paths[..]].concat());
+    assert_eq!(check.status.code(), Some(3), "{check:?}");
+    let out = graft(&paths);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(read(&target.join("a.txt")), "new");
+    assert_eq!(read(&target.join("app/managed.txt")), "m");
+    assert_eq!(mode_of(&target.join("app/app.lock")), 0o000);
+    assert!(graft(&[&["--check"], &paths[..]].concat()).status.success());
+}
+
+#[test]
+fn an_unreadable_managed_file_refuses_the_run() {
+    let fx = Fixture::tree();
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
+    // Managed through DESIRED: its contents decide whether it is rewritten.
+    if !write_unreadable(&target.join("wanted.txt"), "old") {
+        eprintln!("skipping an_unreadable_managed_file_refuses_the_run: perms not enforced");
+        return;
+    }
+    write(&desired.join("wanted.txt"), "new");
+    let out = graft(&[target.to_str().unwrap(), desired.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("wanted.txt"));
+
+    // Managed through BASE alone: its contents decide whether it is pruned.
+    fs::set_permissions(target.join("wanted.txt"), fs::Permissions::from_mode(0o644)).unwrap();
+    write_unreadable(&target.join("dropped.txt"), "d");
+    write(&base.join("dropped.txt"), "d");
+    write(&base.join("wanted.txt"), "new");
+    let out = graft(&[
+        target.to_str().unwrap(),
+        desired.to_str().unwrap(),
+        base.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("dropped.txt"));
+    assert_eq!(read(&target.join("wanted.txt")), "old");
+
+    // Without pruning, BASE's contents decide nothing, so the file isn't read.
+    let out = graft(&[
+        "--no-prune",
+        target.to_str().unwrap(),
+        desired.to_str().unwrap(),
+        base.to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(read(&target.join("wanted.txt")), "new");
+    assert_eq!(mode_of(&target.join("dropped.txt")), 0o000);
+}
+
 #[test]
 fn eacces_mid_walk_refuses_whole_run() {
     let fx = Fixture::tree();
