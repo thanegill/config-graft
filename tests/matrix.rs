@@ -401,6 +401,18 @@ fn no_prune_keeps_a_key_dropped_from_desired() {
 }
 
 #[test]
+fn no_prune_keeps_array_elements_and_records_dropped_from_desired() {
+    let target = json!({"l": [1, 2, 3], "s": [{"n": "a", "v": 1}, {"n": "b", "v": 2}]});
+    writes(
+        &target,
+        &json!({"l": [1, 3], "s": [{"n": "b", "v": 2}]}),
+        Some(&target),
+        &["--no-prune", "--merge-key", "n"],
+        &target,
+    );
+}
+
+#[test]
 fn without_a_base_nothing_is_pruned() {
     writes(
         &json!({"a": 1, "b": 2}),

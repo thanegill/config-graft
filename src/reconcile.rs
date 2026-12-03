@@ -131,7 +131,8 @@ impl MergeKeys {
 
 /// Options controlling reconciliation.
 pub struct Options {
-    /// Prune keys dropped from DESIRED (requires BASE). When false, only merge.
+    /// Prune keys, array elements and keyed records dropped from DESIRED (requires
+    /// BASE). When false, only merge.
     pub prune: bool,
     /// Fields that identify object-array elements for keyed matching.
     pub merge_keys: MergeKeys,
@@ -792,6 +793,38 @@ mod tests {
             ),
             json!({"a":1,"b":2})
         );
+    }
+
+    #[test]
+    fn no_prune_keeps_array_elements_dropped_from_desired() {
+        let opts = Options {
+            prune: false,
+            ..options(&[])
+        };
+        let (result, warnings) = reconciled_with(
+            json!({"a":[1,2,3]}),
+            json!({"a":[1,3,4]}),
+            Some(json!({"a":[1,2,3]})),
+            &opts,
+        );
+        assert_eq!(result, json!({"a":[1,2,3,4]}));
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn no_prune_keeps_keyed_records_dropped_from_desired() {
+        let opts = Options {
+            prune: false,
+            ..options(&["name"])
+        };
+        let (result, warnings) = reconciled_with(
+            json!({"s":[{"name":"a","x":1},{"name":"b","x":2}]}),
+            json!({"s":[{"name":"b"}]}),
+            Some(json!({"s":[{"name":"a","x":1},{"name":"b","x":2}]})),
+            &opts,
+        );
+        assert_eq!(result, json!({"s":[{"name":"a","x":1},{"name":"b","x":2}]}));
+        assert!(warnings.is_empty());
     }
 
     #[test]

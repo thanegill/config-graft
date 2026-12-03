@@ -110,7 +110,7 @@ pub(crate) struct CommonArgs {
     )]
     pub(crate) base_flag: Option<PathBuf>,
 
-    /// Deep-merge only; never delete keys.
+    /// Deep-merge only; never prune what DESIRED dropped since BASE.
     #[arg(long = "no-prune")]
     pub(crate) no_prune: bool,
 
