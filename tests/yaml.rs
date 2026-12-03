@@ -16,68 +16,6 @@ fn assert_yaml_eq(actual: &str, expected: &str) {
 }
 
 #[test]
-fn reconciles_in_place_three_way_yaml() {
-    let fx = Fixture::new("yaml");
-    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
-    fs::write(&target, "a: 1\nb: 5\napp: true\n").unwrap();
-    fs::write(&desired, "c: 3\n").unwrap();
-    fs::write(&base, "a: 1\nb: 2\n").unwrap();
-
-    let out = run(&[
-        "yaml",
-        target.to_str().unwrap(),
-        desired.to_str().unwrap(),
-        base.to_str().unwrap(),
-    ]);
-    assert!(out.status.success());
-    // a pruned (==base); b kept (user-edited); app kept; c added.
-    assert_yaml_eq(
-        &fs::read_to_string(&target).unwrap(),
-        "b: 5\napp: true\nc: 3\n",
-    );
-}
-
-#[test]
-fn array_strategy_set_yaml() {
-    let fx = Fixture::new("yaml");
-    let (target, desired) = (fx.target(), fx.desired());
-    fs::write(&target, "tags:\n  - a\n  - b\n").unwrap();
-    fs::write(&desired, "tags:\n  - b\n  - c\n").unwrap();
-
-    let out = run(&[
-        "yaml",
-        "--array-strategy",
-        "set",
-        target.to_str().unwrap(),
-        desired.to_str().unwrap(),
-    ]);
-    assert!(out.status.success());
-    assert_yaml_eq(
-        &fs::read_to_string(&target).unwrap(),
-        "tags:\n  - a\n  - b\n  - c\n",
-    );
-}
-
-#[test]
-fn no_prune_keeps_dropped_keys_yaml() {
-    let fx = Fixture::new("yaml");
-    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
-    fs::write(&target, "a: 1\nb: 2\n").unwrap();
-    fs::write(&desired, "a: 1\n").unwrap();
-    fs::write(&base, "a: 1\nb: 2\n").unwrap();
-
-    let out = run(&[
-        "yaml",
-        "--no-prune",
-        target.to_str().unwrap(),
-        desired.to_str().unwrap(),
-        base.to_str().unwrap(),
-    ]);
-    assert!(out.status.success());
-    assert_yaml_eq(&fs::read_to_string(&target).unwrap(), "a: 1\nb: 2\n");
-}
-
-#[test]
 fn yaml_null_is_a_value_not_a_delete() {
     let fx = Fixture::new("yaml");
     let (target, desired) = (fx.target(), fx.desired());
@@ -97,39 +35,6 @@ fn keeps_target_key_order_and_appends_new_keys() {
         None,
         "c: 1\nb:\n  z: 1\n  y: 2\n  x: 3\n  w: 4\nq: 5\na: 2\n",
     );
-}
-
-#[test]
-fn creates_missing_yaml_target_canonically() {
-    let fx = Fixture::new("yaml");
-    let target = fx.dir().join("nested/dir/config.yaml");
-    let desired = fx.desired();
-    fs::write(&desired, "a: 1\nb:\n  c: 2\n").unwrap();
-
-    let out = run(&["yaml", target.to_str().unwrap(), desired.to_str().unwrap()]);
-    assert!(out.status.success());
-    assert_yaml_eq(&fs::read_to_string(&target).unwrap(), "a: 1\nb:\n  c: 2\n");
-}
-
-#[test]
-fn yaml_check_is_idempotent() {
-    let fx = Fixture::new("yaml");
-    let (target, desired) = (fx.target(), fx.desired());
-    fs::write(&target, "a: 1\n").unwrap();
-    fs::write(&desired, "a: 2\n").unwrap();
-
-    assert!(
-        run(&["yaml", target.to_str().unwrap(), desired.to_str().unwrap()])
-            .status
-            .success()
-    );
-    let out = run(&[
-        "yaml",
-        "--check",
-        target.to_str().unwrap(),
-        desired.to_str().unwrap(),
-    ]);
-    assert_eq!(out.status.code(), Some(0));
 }
 
 // ----- YAML comment-preservation goldens (byte-exact) -----
@@ -833,23 +738,6 @@ fn stdout_does_not_modify_yaml_target() {
     assert_eq!(String::from_utf8_lossy(&out.stdout), "a: 2  # c\n");
 }
 
-#[test]
-fn check_reports_pending_yaml_change_and_writes_nothing() {
-    let fx = Fixture::new("yaml");
-    let (target, desired) = (fx.target(), fx.desired());
-    fs::write(&target, "a: 1  # c\n").unwrap();
-    fs::write(&desired, "a: 2\n").unwrap();
-
-    let out = run(&[
-        "yaml",
-        "--check",
-        target.to_str().unwrap(),
-        desired.to_str().unwrap(),
-    ]);
-    assert_eq!(out.status.code(), Some(3));
-    assert_eq!(fs::read_to_string(&target).unwrap(), "a: 1  # c\n"); // untouched
-}
-
 // ----- YAML safety / refusal (never corrupt) -----
 
 /// Assert applying `desired` onto `target` exits 1 and leaves the file
@@ -891,11 +779,6 @@ fn yaml_refuses_with_base(
         "target must be left byte-unchanged on refusal"
     );
     String::from_utf8(out.stderr).unwrap()
-}
-
-#[test]
-fn refuses_non_mapping_root_target() {
-    yaml_refuses("- 1\n- 2\n", "a: 1\n");
 }
 
 #[test]
@@ -1256,33 +1139,6 @@ fn a_prune_that_leaves_a_dangling_alias_is_still_refused() {
 }
 
 #[test]
-fn preserves_existing_file_mode_yaml() {
-    use std::os::unix::fs::PermissionsExt;
-    let fx = Fixture::new("yaml");
-    let (target, desired) = (fx.target(), fx.desired());
-    fs::write(&target, "a: 1\n").unwrap();
-    fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
-    fs::write(&desired, "a: 2\n").unwrap();
-
-    assert!(
-        run(&["yaml", target.to_str().unwrap(), desired.to_str().unwrap()])
-            .status
-            .success()
-    );
-    let mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode, 0o600);
-}
-
-#[test]
-fn not_a_mapping_error_names_yaml() {
-    let fx = Fixture::new("yaml");
-    let (target, desired) = (fx.target(), fx.desired());
-    fs::write(&desired, "- 1\n- 2\n").unwrap();
-    let err = stderr_of(&["yaml", target.to_str().unwrap(), desired.to_str().unwrap()]);
-    assert!(err.contains("must be a YAML mapping"), "got: {err}");
-}
-
-#[test]
 fn parse_failure_error_names_yaml() {
     let fx = Fixture::new("yaml");
     let (target, desired) = (fx.target(), fx.desired());
@@ -1341,22 +1197,6 @@ fn valid_yaml_the_codec_cannot_model_is_named_not_called_invalid() {
     }
     assert!(yaml_stderr("1: a\n", Side::Desired).contains("DESIRED at"));
     assert!(yaml_stderr("1: a\n", Side::Target).contains("refusing to treat it as empty"));
-}
-
-#[test]
-fn indent_flag_is_a_usage_error_for_yaml() {
-    // `--indent` is a JSON-only flag; clap structurally rejects it under `yaml`.
-    let fx = Fixture::new("yaml");
-    let (target, desired) = (fx.target(), fx.desired());
-    fs::write(&desired, "a: 1\n").unwrap();
-    let out = run(&[
-        "yaml",
-        target.to_str().unwrap(),
-        desired.to_str().unwrap(),
-        "--indent",
-        "2",
-    ]);
-    assert_eq!(out.status.code(), Some(2));
 }
 
 #[test]

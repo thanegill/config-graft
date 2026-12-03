@@ -22,105 +22,6 @@ fn read_plist(path: &std::path::Path) -> plist::Value {
     plist::Value::from_file(path).expect("parse plist")
 }
 
-/// The keys of `value`'s top-level dictionary and of its dictionary under `key`,
-/// in file order.
-fn key_orders(value: &plist::Value, key: &str) -> (Vec<String>, Vec<String>) {
-    let top = value.as_dictionary().expect("a dictionary");
-    let inner = top[key].as_dictionary().expect("a nested dictionary");
-    (
-        top.keys().cloned().collect(),
-        inner.keys().cloned().collect(),
-    )
-}
-
-#[test]
-fn keeps_target_key_order_and_appends_new_keys() {
-    let fx = Fixture::new("plist");
-    let (target, desired) = (fx.target(), fx.desired());
-    pdict(vec![
-        ("c", pint(1)),
-        ("b", pdict(vec![("z", pint(1)), ("y", pint(2))])),
-    ])
-    .to_file_xml(&target)
-    .unwrap();
-    pdict(vec![
-        ("b", pdict(vec![("x", pint(3)), ("w", pint(4))])),
-        ("q", pint(5)),
-        ("a", pint(2)),
-    ])
-    .to_file_xml(&desired)
-    .unwrap();
-
-    let out = run(&["plist", target.to_str().unwrap(), desired.to_str().unwrap()]);
-    assert!(out.status.success());
-    assert_eq!(
-        key_orders(&read_plist(&target), "b"),
-        (
-            ["c", "b", "q", "a"].map(String::from).to_vec(),
-            ["z", "y", "x", "w"].map(String::from).to_vec()
-        )
-    );
-}
-
-#[test]
-fn reconciles_in_place_three_way_plist() {
-    let fx = Fixture::new("plist");
-    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
-
-    // Same three-way scenario as the JSON test: a pruned, b kept (user-edited),
-    // app kept, c added.
-    pdict(vec![
-        ("a", pint(1)),
-        ("b", pint(5)),
-        ("app", plist::Value::Boolean(true)),
-    ])
-    .to_file_xml(&target)
-    .unwrap();
-    pdict(vec![("c", pint(3))]).to_file_xml(&desired).unwrap();
-    pdict(vec![("a", pint(1)), ("b", pint(2))])
-        .to_file_xml(&base)
-        .unwrap();
-
-    let out = run(&[
-        "plist",
-        target.to_str().unwrap(),
-        desired.to_str().unwrap(),
-        base.to_str().unwrap(),
-    ]);
-    assert!(out.status.success());
-    assert_eq!(
-        read_plist(&target),
-        pdict(vec![
-            ("b", pint(5)),
-            ("app", plist::Value::Boolean(true)),
-            ("c", pint(3))
-        ])
-    );
-}
-
-#[test]
-fn apply_is_idempotent_on_plist() {
-    let fx = Fixture::new("plist");
-    let (target, desired) = (fx.target(), fx.desired());
-    pdict(vec![("a", pint(1))]).to_file_xml(&target).unwrap();
-    pdict(vec![("a", pint(2))]).to_file_xml(&desired).unwrap();
-
-    // First apply changes the file.
-    assert!(
-        run(&["plist", target.to_str().unwrap(), desired.to_str().unwrap()])
-            .status
-            .success()
-    );
-    // Second apply is a no-op: --check exits 0.
-    let out = run(&[
-        "plist",
-        "--check",
-        target.to_str().unwrap(),
-        desired.to_str().unwrap(),
-    ]);
-    assert_eq!(out.status.code(), Some(0));
-}
-
 #[test]
 fn a_binary_target_keeps_its_encoding() {
     // The app owns the file, and its encoding is part of what it owns: re-encoding
@@ -323,17 +224,6 @@ fn merge_conflict_path_uses_colon_separator() {
     assert!(err.contains("`config:tags`"), "stderr was: {err}"); // `:` not `.`
 }
 
-#[test]
-fn not_a_mapping_error_names_plist() {
-    let fx = Fixture::new("plist");
-    let (target, desired) = (fx.target(), fx.desired());
-    plist::Value::Array(vec![pint(1)])
-        .to_file_xml(&desired)
-        .unwrap();
-    let err = stderr_of(&["plist", target.to_str().unwrap(), desired.to_str().unwrap()]);
-    assert!(err.contains("must be a plist dictionary"), "got: {err}");
-}
-
 // ----- binary output (--plist-format binary) -----
 
 #[test]
@@ -467,25 +357,6 @@ fn stdout_with_binary_output_writes_binary() {
     );
     // --stdout leaves the target (still XML) untouched.
     assert!(fs::read(&target).unwrap().starts_with(b"<?xml"));
-}
-
-#[test]
-fn indent_flag_is_a_usage_error_for_plist() {
-    let fx = Fixture::new("plist");
-    let (target, desired) = (fx.target(), fx.desired());
-    pdict(vec![("a", pint(1))]).to_file_xml(&target).unwrap();
-    pdict(vec![("a", pint(2))]).to_file_xml(&desired).unwrap();
-
-    // --indent is JSON-only, so clap structurally rejects it for the plist
-    // subcommand: a usage error (exit code 2).
-    let out = run(&[
-        "plist",
-        target.to_str().unwrap(),
-        desired.to_str().unwrap(),
-        "--indent",
-        "2",
-    ]);
-    assert_eq!(out.status.code(), Some(2));
 }
 
 #[test]

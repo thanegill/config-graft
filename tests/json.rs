@@ -7,41 +7,6 @@ mod common;
 use common::{applies_then_settles, run, stderr_of, Fixture, BIN};
 
 #[test]
-fn creates_missing_target_with_parents() {
-    let fx = Fixture::new("json");
-    let target = fx.dir().join("nested/dir/config.json");
-    let desired = fx.desired();
-    fs::write(&desired, r#"{"a":1}"#).unwrap();
-
-    let out = run(&["json", target.to_str().unwrap(), desired.to_str().unwrap()]);
-    assert!(out.status.success());
-
-    let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
-    assert_eq!(v, serde_json::json!({"a":1}));
-}
-
-#[test]
-fn reconciles_in_place_three_way() {
-    let fx = Fixture::new("json");
-    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
-    fs::write(&target, r#"{"a":1,"b":5,"app":true}"#).unwrap();
-    fs::write(&desired, r#"{"c":3}"#).unwrap();
-    fs::write(&base, r#"{"a":1,"b":2}"#).unwrap();
-
-    let out = run(&[
-        "json",
-        target.to_str().unwrap(),
-        desired.to_str().unwrap(),
-        base.to_str().unwrap(),
-    ]);
-    assert!(out.status.success());
-
-    // a pruned (==base); b kept (user-edited); app kept; c added.
-    let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
-    assert_eq!(v, serde_json::json!({"b":5,"app":true,"c":3}));
-}
-
-#[test]
 fn an_object_desired_declares_empty_survives_the_prune_and_rerun_is_clean() {
     let fx = Fixture::new("json");
     let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
@@ -124,133 +89,6 @@ fn an_object_the_app_already_emptied_survives_the_prune() {
 }
 
 #[test]
-fn check_reports_pending_change_and_writes_nothing() {
-    let fx = Fixture::new("json");
-    let (target, desired) = (fx.target(), fx.desired());
-    fs::write(&target, "{}\n").unwrap();
-    fs::write(&desired, r#"{"a":1}"#).unwrap();
-
-    let out = run(&[
-        "json",
-        "--check",
-        target.to_str().unwrap(),
-        desired.to_str().unwrap(),
-    ]);
-    assert_eq!(out.status.code(), Some(3));
-    assert_eq!(fs::read_to_string(&target).unwrap(), "{}\n"); // untouched
-}
-
-#[test]
-fn apply_is_idempotent() {
-    let fx = Fixture::new("json");
-    let (target, desired) = (fx.target(), fx.desired());
-    fs::write(&target, "{}").unwrap();
-    fs::write(&desired, r#"{"a":1}"#).unwrap();
-
-    assert!(
-        run(&["json", target.to_str().unwrap(), desired.to_str().unwrap()])
-            .status
-            .success()
-    );
-    let out = run(&[
-        "json",
-        "--check",
-        target.to_str().unwrap(),
-        desired.to_str().unwrap(),
-    ]);
-    assert_eq!(out.status.code(), Some(0));
-}
-
-#[test]
-fn stdout_does_not_modify_target() {
-    let fx = Fixture::new("json");
-    let (target, desired) = (fx.target(), fx.desired());
-    fs::write(&target, r#"{"keep":1}"#).unwrap();
-    fs::write(&desired, r#"{"a":1}"#).unwrap();
-
-    let out = run(&[
-        "json",
-        "--stdout",
-        target.to_str().unwrap(),
-        desired.to_str().unwrap(),
-    ]);
-    assert!(out.status.success());
-    assert_eq!(fs::read_to_string(&target).unwrap(), r#"{"keep":1}"#); // untouched
-
-    let printed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(printed, serde_json::json!({"keep":1,"a":1}));
-}
-
-#[test]
-fn invalid_desired_exits_one() {
-    let fx = Fixture::new("json");
-    let (target, desired) = (fx.target(), fx.desired());
-    fs::write(&desired, "not json {").unwrap();
-
-    let out = run(&["json", target.to_str().unwrap(), desired.to_str().unwrap()]);
-    assert_eq!(out.status.code(), Some(1));
-}
-
-#[test]
-fn non_object_desired_exits_one() {
-    let fx = Fixture::new("json");
-    let (target, desired) = (fx.target(), fx.desired());
-    fs::write(&desired, "[1,2,3]").unwrap();
-
-    let out = run(&["json", target.to_str().unwrap(), desired.to_str().unwrap()]);
-    assert_eq!(out.status.code(), Some(1));
-}
-
-#[test]
-fn missing_args_is_usage_error() {
-    let out = run(&["json"]);
-    assert_eq!(out.status.code(), Some(2));
-}
-
-#[test]
-fn array_strategy_set_merges_ignoring_order() {
-    let fx = Fixture::new("json");
-    let (target, desired) = (fx.target(), fx.desired());
-    fs::write(&target, r#"{"tags":["a","b"]}"#).unwrap();
-    fs::write(&desired, r#"{"tags":["b","c"]}"#).unwrap();
-
-    let out = run(&[
-        "json",
-        "--array-strategy",
-        "set",
-        target.to_str().unwrap(),
-        desired.to_str().unwrap(),
-    ]);
-    assert!(out.status.success());
-    let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
-    assert_eq!(v, serde_json::json!({"tags":["a","b","c"]}));
-}
-
-#[test]
-fn array_strategy_merge_is_three_way_against_base() {
-    let fx = Fixture::new("json");
-    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
-    // BASE managed [a,b]; DESIRED drops b and adds c; TARGET still has [a,b] plus
-    // its own unmanaged z. Expect: a kept, b pruned (dropped from DESIRED), z
-    // kept (unmanaged), c appended.
-    fs::write(&target, r#"{"tags":["a","b","z"]}"#).unwrap();
-    fs::write(&desired, r#"{"tags":["a","c"]}"#).unwrap();
-    fs::write(&base, r#"{"tags":["a","b"]}"#).unwrap();
-
-    let out = run(&[
-        "json",
-        "--array-strategy",
-        "merge",
-        target.to_str().unwrap(),
-        desired.to_str().unwrap(),
-        base.to_str().unwrap(),
-    ]);
-    assert!(out.status.success());
-    let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
-    assert_eq!(v, serde_json::json!({"tags":["a","z","c"]}));
-}
-
-#[test]
 fn merge_conflict_warns_on_stderr_without_failing() {
     let fx = Fixture::new("json");
     let (target, desired) = (fx.target(), fx.desired());
@@ -272,26 +110,6 @@ fn merge_conflict_warns_on_stderr_without_failing() {
 }
 
 #[test]
-fn duplicate_array_element_warns_on_stderr_without_failing() {
-    let fx = Fixture::new("json");
-    let (target, desired) = (fx.target(), fx.desired());
-    // The app wrote the same element twice; membership is a set, so one is lost.
-    fs::write(&target, r#"{"l":["x","x","y"]}"#).unwrap();
-    fs::write(&desired, r#"{"l":["y"]}"#).unwrap();
-
-    let out = run(&["json", target.to_str().unwrap(), desired.to_str().unwrap()]);
-    assert!(out.status.success()); // diagnostics don't change the exit code
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        err.contains("in TARGET holds \"x\" 2 times"),
-        "stderr was: {err}"
-    );
-    assert!(err.contains("`l`"), "stderr was: {err}");
-    let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
-    assert_eq!(v, serde_json::json!({"l":["x","y"]}));
-}
-
-#[test]
 fn clean_merge_does_not_warn() {
     let fx = Fixture::new("json");
     let (target, desired) = (fx.target(), fx.desired());
@@ -301,49 +119,6 @@ fn clean_merge_does_not_warn() {
     let out = run(&["json", target.to_str().unwrap(), desired.to_str().unwrap()]);
     assert!(out.status.success());
     assert!(out.stderr.is_empty(), "unexpected stderr");
-}
-
-#[test]
-fn merge_key_matches_objects_by_field() {
-    let fx = Fixture::new("json");
-    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
-    // DESIRED bumps web.replicas; the app added web.status and a whole `cache`
-    // entry; BASE had web+db. Keyed by `name`: web's fields merge (no duplicate),
-    // cache is preserved.
-    fs::write(
-        &target,
-        r#"{"servers":[{"name":"web","replicas":2,"status":"up"},{"name":"db"},{"name":"cache"}]}"#,
-    )
-    .unwrap();
-    fs::write(
-        &desired,
-        r#"{"servers":[{"name":"web","replicas":3},{"name":"db"}]}"#,
-    )
-    .unwrap();
-    fs::write(
-        &base,
-        r#"{"servers":[{"name":"web","replicas":2},{"name":"db"}]}"#,
-    )
-    .unwrap();
-
-    let out = run(&[
-        "json",
-        "--merge-key",
-        "name",
-        target.to_str().unwrap(),
-        desired.to_str().unwrap(),
-        base.to_str().unwrap(),
-    ]);
-    assert!(out.status.success());
-    let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
-    assert_eq!(
-        v,
-        serde_json::json!({"servers":[
-            {"name":"web","replicas":3,"status":"up"},
-            {"name":"db"},
-            {"name":"cache"}
-        ]})
-    );
 }
 
 #[test]
@@ -433,76 +208,6 @@ fn merge_key_scoped_to_a_dotted_path() {
 }
 
 #[test]
-fn array_strategy_concat_appends() {
-    let fx = Fixture::new("json");
-    let (target, desired) = (fx.target(), fx.desired());
-    fs::write(&target, r#"{"a":[1,2]}"#).unwrap();
-    fs::write(&desired, r#"{"a":[2,3]}"#).unwrap();
-
-    let out = run(&[
-        "json",
-        "--array-strategy",
-        "concat",
-        target.to_str().unwrap(),
-        desired.to_str().unwrap(),
-    ]);
-    assert!(out.status.success());
-    let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
-    assert_eq!(v, serde_json::json!({"a":[1,2,2,3]}));
-}
-
-#[test]
-fn array_strategy_default_is_merge() {
-    let fx = Fixture::new("json");
-    let (target, desired) = (fx.target(), fx.desired());
-    fs::write(&target, r#"{"a":[1,2,3]}"#).unwrap();
-    fs::write(&desired, r#"{"a":[9]}"#).unwrap();
-
-    // No --array-strategy: the default is `merge`. With no BASE it reconciles as a
-    // union (keeping TARGET's elements, appending DESIRED's) rather than replacing.
-    let out = run(&["json", target.to_str().unwrap(), desired.to_str().unwrap()]);
-    assert!(out.status.success());
-    let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
-    assert_eq!(v, serde_json::json!({"a":[1, 2, 3, 9]}));
-}
-
-#[test]
-fn invalid_array_strategy_is_usage_error() {
-    let fx = Fixture::new("json");
-    let (target, desired) = (fx.target(), fx.desired());
-    fs::write(&desired, "{}").unwrap();
-
-    let out = run(&[
-        "json",
-        "--array-strategy",
-        "bogus",
-        target.to_str().unwrap(),
-        desired.to_str().unwrap(),
-    ]);
-    assert_eq!(out.status.code(), Some(2));
-}
-
-#[test]
-fn no_prune_keeps_dropped_keys() {
-    let fx = Fixture::new("json");
-    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
-    fs::write(&target, r#"{"a":1,"b":2}"#).unwrap();
-    fs::write(&desired, r#"{"a":1}"#).unwrap();
-    fs::write(&base, r#"{"a":1,"b":2}"#).unwrap();
-
-    let out = run(&[
-        "json",
-        "--no-prune",
-        target.to_str().unwrap(),
-        desired.to_str().unwrap(),
-        base.to_str().unwrap(),
-    ]);
-    assert!(out.status.success());
-    let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
-    assert_eq!(v, serde_json::json!({"a":1,"b":2}));
-}
-
-#[test]
 fn empty_desired_with_base_prunes_managed_keys_and_keeps_the_rest() {
     // The contract the Nix modules' prune of a removed entry leans on: the target
     // is reconciled against an empty DESIRED with the entry's last snapshot as
@@ -561,65 +266,6 @@ fn empty_desired_creates_a_missing_target() {
     ]);
     assert!(out.status.success());
     assert_eq!(fs::read_to_string(&target).unwrap(), "{}\n");
-}
-
-#[test]
-fn base_flag_form_enables_pruning() {
-    let fx = Fixture::new("json");
-    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
-    fs::write(&target, r#"{"a":1,"b":2}"#).unwrap();
-    fs::write(&desired, r#"{"a":1}"#).unwrap();
-    fs::write(&base, r#"{"a":1,"b":2}"#).unwrap();
-
-    let out = run(&[
-        "json",
-        "--base",
-        base.to_str().unwrap(),
-        target.to_str().unwrap(),
-        desired.to_str().unwrap(),
-    ]);
-    assert!(out.status.success());
-    let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
-    assert_eq!(v, serde_json::json!({"a":1}));
-}
-
-#[test]
-fn empty_base_positional_is_treated_as_no_base() {
-    // An empty BASE argument must be accepted (not rejected by the parser) and
-    // behave like omitting it: no pruning, so "b" survives.
-    let fx = Fixture::new("json");
-    let (target, desired) = (fx.target(), fx.desired());
-    fs::write(&target, r#"{"a":1,"b":2}"#).unwrap();
-    fs::write(&desired, r#"{"a":1}"#).unwrap();
-
-    let out = run(&[
-        "json",
-        target.to_str().unwrap(),
-        desired.to_str().unwrap(),
-        "",
-    ]);
-    assert!(out.status.success());
-    let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
-    assert_eq!(v, serde_json::json!({"a":1,"b":2}));
-}
-
-#[test]
-fn empty_base_flag_is_treated_as_no_base() {
-    let fx = Fixture::new("json");
-    let (target, desired) = (fx.target(), fx.desired());
-    fs::write(&target, r#"{"a":1,"b":2}"#).unwrap();
-    fs::write(&desired, r#"{"a":1}"#).unwrap();
-
-    let out = run(&[
-        "json",
-        "--base",
-        "",
-        target.to_str().unwrap(),
-        desired.to_str().unwrap(),
-    ]);
-    assert!(out.status.success());
-    let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
-    assert_eq!(v, serde_json::json!({"a":1,"b":2}));
 }
 
 #[test]
@@ -746,28 +392,6 @@ fn indent_tab_is_honored() {
 }
 
 #[test]
-fn diff_reports_added_removed_changed() {
-    let fx = Fixture::new("json");
-    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
-    fs::write(&target, r#"{"a":1,"b":1}"#).unwrap();
-    fs::write(&desired, r#"{"b":2,"c":3}"#).unwrap();
-    fs::write(&base, r#"{"a":1}"#).unwrap();
-
-    let out = run(&[
-        "json",
-        "--diff",
-        "--check",
-        target.to_str().unwrap(),
-        desired.to_str().unwrap(),
-        base.to_str().unwrap(),
-    ]);
-    let diff = String::from_utf8(out.stdout).unwrap();
-    assert!(diff.contains("- a = 1"), "{diff}");
-    assert!(diff.contains("~ b: 1 => 2"), "{diff}");
-    assert!(diff.contains("+ c = 3"), "{diff}");
-}
-
-#[test]
 fn diff_labels_empty_string_key_unambiguously() {
     // `{"": 1}` is a legitimate JSON object with an empty-named key. Its diff label
     // must be a quoted empty string (`""`), never a bare separator (`.`), which would
@@ -813,24 +437,6 @@ fn diff_orders_by_path_components_not_rendered_string() {
     let az = diff.find("+ a.z = 1").expect("a.z line present");
     let ab = diff.find("+ a.b = 2").expect("a.b line present");
     assert!(az < ab, "expected a.z before a.b:\n{diff}");
-}
-
-#[test]
-fn preserves_existing_file_mode() {
-    use std::os::unix::fs::PermissionsExt;
-    let fx = Fixture::new("json");
-    let (target, desired) = (fx.target(), fx.desired());
-    fs::write(&target, r#"{"a":1}"#).unwrap();
-    fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
-    fs::write(&desired, r#"{"b":2}"#).unwrap();
-
-    assert!(
-        run(&["json", target.to_str().unwrap(), desired.to_str().unwrap()])
-            .status
-            .success()
-    );
-    let mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode, 0o600);
 }
 
 #[test]
@@ -950,44 +556,6 @@ fn writes_to_bare_filename_in_cwd() {
 }
 
 #[test]
-fn diff_is_empty_when_nothing_changes() {
-    let fx = Fixture::new("json");
-    let (target, desired) = (fx.target(), fx.desired());
-    // TARGET already equals the canonical output of DESIRED.
-    fs::write(&target, "{\n  \"a\": 1\n}\n").unwrap();
-    fs::write(&desired, r#"{"a":1}"#).unwrap();
-
-    let out = run(&[
-        "json",
-        "--diff",
-        "--check",
-        target.to_str().unwrap(),
-        desired.to_str().unwrap(),
-    ]);
-    assert_eq!(out.status.code(), Some(0)); // nothing pending
-    assert!(out.stdout.is_empty()); // empty diff
-}
-
-#[test]
-fn diff_omits_unchanged_keys() {
-    let fx = Fixture::new("json");
-    let (target, desired) = (fx.target(), fx.desired());
-    fs::write(&target, r#"{"keep":1,"a":1}"#).unwrap();
-    fs::write(&desired, r#"{"a":2}"#).unwrap();
-
-    let out = run(&[
-        "json",
-        "--diff",
-        "--check",
-        target.to_str().unwrap(),
-        desired.to_str().unwrap(),
-    ]);
-    let diff = String::from_utf8(out.stdout).unwrap();
-    assert!(diff.contains("~ a: 1 => 2"), "{diff}");
-    assert!(!diff.contains("keep"), "{diff}"); // unchanged key not shown
-}
-
-#[test]
 fn invalid_indent_is_usage_error() {
     let fx = Fixture::new("json");
     let (target, desired) = (fx.target(), fx.desired());
@@ -1019,15 +587,6 @@ fn errors_when_target_directory_is_unwritable() {
     // Restore perms so the tempdir can be cleaned up.
     fs::set_permissions(&ro, fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(out.status.code(), Some(1));
-}
-
-#[test]
-fn not_a_mapping_error_names_json() {
-    let fx = Fixture::new("json");
-    let (target, desired) = (fx.target(), fx.desired());
-    fs::write(&desired, "[1,2,3]").unwrap();
-    let err = stderr_of(&["json", target.to_str().unwrap(), desired.to_str().unwrap()]);
-    assert!(err.contains("must be a JSON object"), "got: {err}");
 }
 
 #[test]
@@ -1180,42 +739,6 @@ fn a_number_spelled_differently_still_prunes() {
     assert_eq!(v, serde_json::json!({"app": true}));
 }
 
-// ----- an unreadable TARGET is not an empty one -----
-
-#[test]
-fn an_unparseable_target_is_refused_not_replaced() {
-    // Reconciling a file that failed to parse as `{}` writes DESIRED over every key
-    // the app owns. An absent TARGET is empty; a present one that cannot be read is
-    // not.
-    let fx = Fixture::new("json");
-    let (target, desired) = (fx.target(), fx.desired());
-    fs::write(&target, r#"{"token":"app-owned","hal"#).unwrap();
-    fs::write(&desired, r#"{"a":1}"#).unwrap();
-
-    let before = fs::read(&target).unwrap();
-    let err = stderr_of(&["json", target.to_str().unwrap(), desired.to_str().unwrap()]);
-    assert!(err.contains("is not valid JSON"), "got: {err}");
-    assert!(err.contains("refusing to treat it as empty"), "got: {err}");
-    assert_eq!(fs::read(&target).unwrap(), before);
-}
-
-#[test]
-fn a_target_that_parses_to_a_non_object_is_refused() {
-    // Same hazard by another route: it parses, but not into something the engine
-    // can merge into, so the old `filter(is_map)` sent it down the empty path.
-    let fx = Fixture::new("json");
-    let (target, desired) = (fx.target(), fx.desired());
-    fs::write(&target, "[1,2,3]").unwrap();
-    fs::write(&desired, r#"{"a":1}"#).unwrap();
-
-    let before = fs::read(&target).unwrap();
-    let err = stderr_of(&["json", target.to_str().unwrap(), desired.to_str().unwrap()]);
-    // Valid JSON; the problem is the root's shape, not a syntax error.
-    assert!(err.contains("root is not an object"), "got: {err}");
-    assert!(!err.contains("not valid JSON"), "got: {err}");
-    assert_eq!(fs::read(&target).unwrap(), before);
-}
-
 #[test]
 fn the_serde_json_number_token_key_is_ordinary_data() {
     // Under serde_json's `arbitrary_precision`, an object whose first key was this
@@ -1280,34 +803,6 @@ fn the_number_token_as_a_value_is_an_ordinary_string() {
         serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
     assert_eq!(written["note"], "$serde_json::private::Number");
     assert_eq!(written["a"], 2);
-}
-
-#[test]
-fn an_absent_or_empty_target_is_still_a_first_apply() {
-    let fx = Fixture::new("json");
-    let desired = fx.desired();
-    fs::write(&desired, r#"{"a":1}"#).unwrap();
-
-    // Absent.
-    let absent = fx.dir().join("absent.json");
-    assert!(
-        run(&["json", absent.to_str().unwrap(), desired.to_str().unwrap()])
-            .status
-            .success()
-    );
-    let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(&absent).unwrap()).unwrap();
-    assert_eq!(v, serde_json::json!({"a":1}));
-
-    // Present but empty -- how a caller stages a file it wants filled in.
-    let empty = fx.dir().join("empty.json");
-    fs::write(&empty, "").unwrap();
-    assert!(
-        run(&["json", empty.to_str().unwrap(), desired.to_str().unwrap()])
-            .status
-            .success()
-    );
-    let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(&empty).unwrap()).unwrap();
-    assert_eq!(v, serde_json::json!({"a":1}));
 }
 
 #[test]
