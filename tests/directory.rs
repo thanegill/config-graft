@@ -335,6 +335,28 @@ fn allows_file_over_managed_only_dir() {
 }
 
 #[test]
+fn diff_escapes_terminal_controls_in_a_symlink_target() {
+    let fx = Fixture::tree();
+    let (target, desired) = (fx.target(), fx.desired());
+    fs::create_dir_all(&desired).unwrap();
+    let (escape, csi) = (char::from(0x1b_u8), char::from_u32(0x9b).unwrap());
+    symlink(format!("x{escape}[31m{csi}y\nz"), desired.join("link")).unwrap();
+
+    let out = graft(&[
+        "--diff",
+        "--check",
+        target.to_str().unwrap(),
+        desired.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    let diff = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(
+        diff,
+        concat!(r"+ link = -> x\u001b[31m\u009by\u000az", "\n")
+    );
+}
+
+#[test]
 fn creates_and_updates_symlinks() {
     let fx = Fixture::tree();
     let (target, desired) = (fx.target(), fx.desired());
