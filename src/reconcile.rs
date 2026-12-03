@@ -65,7 +65,7 @@ impl std::ops::Deref for ManagedPath {
 /// A scoped rule is keyed by the array's **full path** from the reconcile root
 /// (matched by an exact object-key path). Empty everywhere = match by whole value
 /// (the default behavior).
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct MergeKeys {
     /// Candidate key fields applied to any keyable object-array.
     pub global: Vec<String>,
@@ -84,7 +84,13 @@ impl MergeKeys {
     /// (global candidates) or `PATH=FIELD` / `PATH=f1,f2` (scoped to the array at
     /// `PATH`). `PATH` is the array's full path from the document root, its segments
     /// joined by the format separator `sep` (`.` for JSON/YAML/TOML, `:` for plist).
-    pub(crate) fn parse(specs: &[String], sep: &str) -> MergeKeys {
+    /// Fields and segments are trimmed, and an empty field in a list is skipped.
+    ///
+    /// A spec that names no field, or whose `PATH` is empty or has an empty
+    /// segment, is refused with the reason, for the caller to report as a usage
+    /// error: ignoring it, or reading an empty `PATH` as no scope, would apply a key
+    /// the user did not ask for, or none, without a word.
+    pub(crate) fn parse(specs: &[String], sep: &str) -> Result<MergeKeys, String> {
         let mut mk = MergeKeys::default();
         for spec in specs {
             let (scope, fields) = match spec.split_once('=') {
@@ -98,26 +104,29 @@ impl MergeKeys {
                 .map(String::from)
                 .collect();
             if fields.is_empty() {
-                continue;
+                return Err(format!("{spec:?} names no FIELD"));
             }
-            let path: ManagedPath = scope
-                .into_iter()
-                .flat_map(|k| k.split(sep))
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(String::from)
-                .collect();
-            if path.is_empty() {
+            let Some(scope) = scope else {
                 mk.global.extend(fields);
                 continue;
+            };
+            if scope.is_empty() {
+                return Err(format!(
+                    "{spec:?} has an empty PATH; give FIELD alone to key every array"
+                ));
+            }
+            let path: ManagedPath = scope.split(sep).map(|k| k.trim().to_string()).collect();
+            if path.iter().any(String::is_empty) {
+                return Err(format!(
+                    "{spec:?} has an empty key in its PATH, which a scope cannot name"
+                ));
             }
             if !mk.scoped.contains_key(&path) {
-                let given = scope.unwrap_or_default().to_string();
-                mk.scopes_as_given.push((path.clone(), given));
+                mk.scopes_as_given.push((path.clone(), scope.to_string()));
             }
             mk.scoped.entry(path).or_default().extend(fields);
         }
-        mk
+        Ok(mk)
     }
 
     /// The candidate key fields for an array at `path` (its full path from the
@@ -1593,7 +1602,7 @@ mod tests {
     /// `&str` literals and each scope `ManagedPath` flattened to its keys, so the
     /// expectations stay readable.
     fn parsed(specs: &[&str], sep: &str) -> (Vec<String>, HashMap<Vec<String>, Vec<String>>) {
-        let keys = MergeKeys::parse(&strings(specs), sep);
+        let keys = MergeKeys::parse(&strings(specs), sep).unwrap();
         let scoped = keys
             .scoped
             .into_iter()
@@ -1636,8 +1645,8 @@ mod tests {
     }
 
     #[test]
-    fn scope_segments_are_trimmed_and_empty_ones_dropped() {
-        let (_, scoped) = parsed(&[" a . . b = f "], ".");
+    fn scope_segments_are_trimmed() {
+        let (_, scoped) = parsed(&[" a . b = f "], ".");
         assert_eq!(
             scoped,
             HashMap::from([(strings(&["a", "b"]), strings(&["f"]))])
@@ -1645,10 +1654,29 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_scope_is_global_and_an_empty_field_list_is_ignored() {
-        let (global, scoped) = parsed(&["=name", "servers=", "servers= , "], ".");
-        assert_eq!(global, strings(&["name"]));
-        assert!(scoped.is_empty());
+    fn a_spec_with_no_field_or_an_empty_path_or_key_is_refused() {
+        for (spec, sep, reason) in [
+            ("", ".", "names no FIELD"),
+            (",", ".", "names no FIELD"),
+            ("servers=", ".", "names no FIELD"),
+            ("servers= , ", ":", "names no FIELD"),
+            ("=name", ".", "has an empty PATH"),
+            (" =name", ":", "has an empty PATH"),
+            (".=name", ".", "has an empty key"),
+            ("a..b=name", ".", "has an empty key"),
+            ("a: :b=name", ":", "has an empty key"),
+        ] {
+            let error = MergeKeys::parse(&strings(&["id", spec]), sep)
+                .err()
+                .unwrap_or_else(|| panic!("{spec:?} was accepted"));
+            assert!(error.starts_with(&format!("{spec:?} {reason}")), "{error}");
+        }
+        // The same characters are an ordinary key in the other format.
+        let (_, scoped) = parsed(&[".=name"], ":");
+        assert_eq!(
+            scoped,
+            HashMap::from([(strings(&["."]), strings(&["name"]))])
+        );
     }
 
     #[test]
