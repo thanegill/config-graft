@@ -253,14 +253,12 @@ impl Hash for FsLeaf {
     }
 }
 
-impl Node<FsLeaf> {
-    /// This node's directory-attributes map, if it is a [`FsLeaf::DirectoryAttributes`]
-    /// leaf -- pulls a directory's own attributes out of its map's reserved entry.
-    fn dir_attrs(&self) -> Option<&FsAttrs> {
-        match self {
-            Node::Leaf(FsLeaf::DirectoryAttributes(a)) => Some(a),
-            _ => None,
-        }
+/// `node`'s directory-attributes map, if it is a [`FsLeaf::DirectoryAttributes`]
+/// leaf -- pulls a directory's own attributes out of its map's reserved entry.
+fn dir_attrs(node: &Node<FsLeaf>) -> Option<&FsAttrs> {
+    match node {
+        Node::Leaf(FsLeaf::DirectoryAttributes(a)) => Some(a),
+        _ => None,
     }
 }
 
@@ -576,7 +574,7 @@ fn parse(node: &Node<FsLeaf>) -> Result<FsTree<'_>, Error> {
             let mut entries = IndexMap::with_capacity(map.len());
             for (k, v) in map {
                 if k == DIR_ATTRS_KEY {
-                    attrs = Some(v.dir_attrs().ok_or(Error::DirectoryTreeInvariant)?);
+                    attrs = Some(dir_attrs(v).ok_or(Error::DirectoryTreeInvariant)?);
                 } else {
                     entries.insert(k.as_str(), parse(v)?);
                 }
@@ -1292,14 +1290,9 @@ mod tests {
         assert!(m.starts_with("dir(0755"), "{m}");
         // A directory with managed attributes carries a reserved-key attrs leaf;
         // an unmanaged root (empty attrs) carries none.
-        assert!(
-            Node::Leaf(FsLeaf::DirectoryAttributes(attrs(&[("mode", "755")])))
-                .dir_attrs()
-                .is_some()
-        );
-        assert!(Node::Leaf(FsLeaf::Symlink { target: "x".into() })
-            .dir_attrs()
-            .is_none());
+        let managed = Node::Leaf(FsLeaf::DirectoryAttributes(attrs(&[("mode", "755")])));
+        assert!(dir_attrs(&managed).is_some());
+        assert!(dir_attrs(&Node::Leaf(FsLeaf::Symlink { target: "x".into() })).is_none());
     }
 
     #[test]
