@@ -307,20 +307,29 @@ fn printable(message: &str) -> String {
 
 /// The `serialize` YAML and TOML share: an existing target is edited in place so
 /// its comments survive; an empty or whitespace-only one (a first apply) is written
-/// canonically by `emit`, and so is one that is not UTF-8.
+/// canonically by `emit`, and so is one that is not UTF-8. A leading byte-order
+/// mark is kept out of both and written back in front of the result: the YAML
+/// parser reads it as part of the first key, and the TOML editor drops it.
 fn edit_in_place_or_emit(
     current: &[u8],
     emit: impl FnOnce() -> Result<String, Error>,
     edit: impl FnOnce(&str) -> Result<String, Error>,
 ) -> Result<Vec<u8>, Error> {
     let current = std::str::from_utf8(current).unwrap_or("");
-    let text = if current.trim().is_empty() {
+    let (bom, body) = match current.strip_prefix(BYTE_ORDER_MARK) {
+        Some(body) => (BYTE_ORDER_MARK, body),
+        None => ("", current),
+    };
+    let text = if body.trim().is_empty() {
         emit()?
     } else {
-        edit(current)?
+        edit(body)?
     };
-    Ok(text.into_bytes())
+    Ok(format!("{bom}{text}").into_bytes())
 }
+
+/// U+FEFF, which a UTF-8 file may open with.
+const BYTE_ORDER_MARK: &str = "\u{feff}";
 
 /// Whether most of `text`'s lines end in CRLF: the line ending the in-place
 /// editors give the lines they write.

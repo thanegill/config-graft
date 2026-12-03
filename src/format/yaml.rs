@@ -106,6 +106,7 @@ impl Format for Yaml {
     fn parse(bytes: &[u8]) -> Result<Node<YamlLeaf>, ParseFailure> {
         let text =
             std::str::from_utf8(bytes).map_err(|error| ParseFailure::not_utf8(bytes, error))?;
+        let text = text.strip_prefix(super::BYTE_ORDER_MARK).unwrap_or(text);
         if !nests_within_limit(text) {
             return Err(ParseFailure::TooDeep);
         }

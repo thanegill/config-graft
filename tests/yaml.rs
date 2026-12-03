@@ -325,6 +325,37 @@ fn edit_after_a_byte_order_mark() {
 }
 
 #[test]
+fn a_byte_order_mark_is_not_part_of_the_first_key() {
+    let written = applies_then_settles(
+        "yaml",
+        "\u{feff}a: 1\nb: 2\n".as_bytes(),
+        b"a: 5\n",
+        &[],
+        "~ a: 1 => 5\n",
+    );
+    assert_eq!(String::from_utf8(written).unwrap(), "\u{feff}a: 5\nb: 2\n");
+    yaml_prune_golden("\u{feff}a: 1\nb: 2\n", "b: 2\n", "\u{feff}b: 2\n");
+}
+
+#[test]
+fn a_target_of_only_a_byte_order_mark_is_a_first_apply() {
+    for target in ["\u{feff}", "\u{feff}\n", "\u{feff}  \n\n"] {
+        let written = applies_then_settles("yaml", target.as_bytes(), b"a: 1\n", &[], "+ a = 1\n");
+        assert_eq!(String::from_utf8(written).unwrap(), "\u{feff}a: 1\n");
+    }
+}
+
+#[test]
+fn a_byte_order_mark_before_a_comment_is_read() {
+    yaml_golden(
+        "\u{feff}# c\na: 1\n",
+        "b: 2\n",
+        None,
+        "\u{feff}# c\na: 1\nb: 2\n",
+    );
+}
+
+#[test]
 fn structural_change_after_a_multibyte_comment() {
     yaml_golden(
         "# üü\na: 1\nb: 2\n",
