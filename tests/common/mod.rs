@@ -53,9 +53,8 @@ pub fn applies_then_settles(
     flags: &[&str],
     expected_diff: &str,
 ) -> Vec<u8> {
-    let dir = tempfile::tempdir().unwrap();
-    let target_path = dir.path().join("target");
-    let desired_path = dir.path().join("desired");
+    let fx = Fixture::new(format);
+    let (target_path, desired_path) = (fx.target(), fx.desired());
     std::fs::write(&target_path, target).unwrap();
     std::fs::write(&desired_path, desired).unwrap();
     let paths = [
@@ -91,20 +90,37 @@ pub fn applies_then_settles(
     written
 }
 
-/// A scratch directory for one test's run, with TARGET, DESIRED and BASE named
-/// `config.<ext>`, `desired.<ext>` and `base.<ext>` inside it. None of them is
-/// created; the directory is removed when the fixture drops, so keep it bound for
-/// as long as the paths are used.
+/// A scratch directory for one test's run, with TARGET, DESIRED and BASE inside
+/// it. None of them is created; the directory is removed when the fixture drops,
+/// so keep it bound for as long as the paths are used.
 pub struct Fixture {
     dir: tempfile::TempDir,
-    ext: String,
+    target: String,
+    desired: String,
+    base: String,
 }
 
 impl Fixture {
+    /// Files named `config.<ext>`, `desired.<ext>` and `base.<ext>`.
     pub fn new(ext: &str) -> Fixture {
+        Fixture::named(
+            format!("config.{ext}"),
+            format!("desired.{ext}"),
+            format!("base.{ext}"),
+        )
+    }
+
+    /// Directory trees named `target`, `desired` and `base`.
+    pub fn tree() -> Fixture {
+        Fixture::named("target".into(), "desired".into(), "base".into())
+    }
+
+    fn named(target: String, desired: String, base: String) -> Fixture {
         Fixture {
             dir: tempfile::tempdir().unwrap(),
-            ext: ext.to_string(),
+            target,
+            desired,
+            base,
         }
     }
 
@@ -113,14 +129,14 @@ impl Fixture {
     }
 
     pub fn target(&self) -> PathBuf {
-        self.dir().join(format!("config.{}", self.ext))
+        self.dir().join(&self.target)
     }
 
     pub fn desired(&self) -> PathBuf {
-        self.dir().join(format!("desired.{}", self.ext))
+        self.dir().join(&self.desired)
     }
 
     pub fn base(&self) -> PathBuf {
-        self.dir().join(format!("base.{}", self.ext))
+        self.dir().join(&self.base)
     }
 }

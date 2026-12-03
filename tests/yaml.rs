@@ -101,9 +101,9 @@ fn keeps_target_key_order_and_appends_new_keys() {
 
 #[test]
 fn creates_missing_yaml_target_canonically() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("nested/dir/config.yaml");
-    let desired = dir.path().join("desired.yaml");
+    let fx = Fixture::new("yaml");
+    let target = fx.dir().join("nested/dir/config.yaml");
+    let desired = fx.desired();
     fs::write(&desired, "a: 1\nb:\n  c: 2\n").unwrap();
 
     let out = run(&["yaml", target.to_str().unwrap(), desired.to_str().unwrap()]);
@@ -1275,9 +1275,8 @@ fn preserves_existing_file_mode_yaml() {
 
 #[test]
 fn not_a_mapping_error_names_yaml() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("c.yaml");
-    let desired = dir.path().join("d.yaml");
+    let fx = Fixture::new("yaml");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&desired, "- 1\n- 2\n").unwrap();
     let err = stderr_of(&["yaml", target.to_str().unwrap(), desired.to_str().unwrap()]);
     assert!(err.contains("must be a YAML mapping"), "got: {err}");
@@ -1285,9 +1284,8 @@ fn not_a_mapping_error_names_yaml() {
 
 #[test]
 fn parse_failure_error_names_yaml() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("c.yaml");
-    let desired = dir.path().join("d.yaml");
+    let fx = Fixture::new("yaml");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&desired, "a: [1\n").unwrap();
     let err = stderr_of(&["yaml", target.to_str().unwrap(), desired.to_str().unwrap()]);
     assert!(err.contains("DESIRED at"), "got: {err}");
@@ -1300,9 +1298,8 @@ fn parse_failure_error_names_yaml() {
 /// The stderr of a run with `text` as TARGET or as DESIRED, the other side a
 /// plain mapping. Asserts the TARGET was left untouched.
 fn yaml_stderr(text: &str, side: Side) -> String {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("c.yaml");
-    let desired = dir.path().join("d.yaml");
+    let fx = Fixture::new("yaml");
+    let (target, desired) = (fx.target(), fx.desired());
     let (target_text, desired_text) = match side {
         Side::Target => (text, "a: 1\n"),
         Side::Desired => ("a: 1\n", text),

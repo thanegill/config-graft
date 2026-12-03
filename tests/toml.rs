@@ -12,9 +12,9 @@ fn doc(text: &str) -> toml_edit::DocumentMut {
 
 #[test]
 fn creates_missing_target_with_parents() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("nested/dir/config.toml");
-    let desired = dir.path().join("desired.toml");
+    let fx = Fixture::new("toml");
+    let target = fx.dir().join("nested/dir/config.toml");
+    let desired = fx.desired();
     fs::write(&desired, "a = 1\n").unwrap();
 
     let out = run(&["toml", target.to_str().unwrap(), desired.to_str().unwrap()]);
