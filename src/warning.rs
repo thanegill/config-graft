@@ -96,9 +96,9 @@ pub struct Warning<L: Leaf> {
 
 /// What a [`Warning`] reports.
 pub enum WarningKind<L: Leaf> {
-    /// An array where TARGET and DESIRED reordered the same elements contradictorily
-    /// (a cross-over move). The order is still resolved deterministically; this
-    /// records that it was resolved, not agreed.
+    /// An array where TARGET's and DESIRED's reorders admit no single order. The
+    /// order is still resolved deterministically; `elements` are the ones it placed
+    /// against an order one side asked for.
     ContradictoryReorder { elements: Vec<Node<L>> },
     /// One input array held the same identity twice. Membership is a set, so the
     /// repeats cannot all survive -- and where the value was also pruned, none do.

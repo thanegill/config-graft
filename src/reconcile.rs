@@ -150,10 +150,10 @@ impl Default for Options {
 
 /// Reconcile DESIRED into a copy of TARGET, using BASE as the merge ancestor.
 /// Returns the reconciled value plus any [`Warning`]s the run produced -- where the
-/// array merge hit a contradictory cross-over reorder that the tie-break had to
-/// resolve arbitrarily, and where an array held one identity twice so only the
-/// first occurrence could survive. The result is still deterministic; the warnings
-/// let a caller surface what was resolved or dropped rather than agreed or kept.
+/// array merge hit a contradictory reorder it had to resolve one way or the other,
+/// and where an array held one identity twice so only the first occurrence could
+/// survive. The result is still deterministic; the warnings let a caller surface
+/// what was resolved or dropped rather than agreed or kept.
 pub fn reconcile<L: Leaf>(
     target: &Node<L>,
     desired: &Node<L>,
@@ -1296,7 +1296,7 @@ mod tests {
     #[test]
     fn merge_reports_contradictory_reorder() {
         // TARGET and DESIRED order the same two elements oppositely, with no BASE
-        // to arbitrate -> a cross-over cycle -> a conflict at path `l`.
+        // to arbitrate -> a conflict at path `l`.
         assert_eq!(
             conflict_paths(json!({"l": ["x", "y"]}), json!({"l": ["y", "x"]}), None),
             vec!["l"]
@@ -1431,10 +1431,11 @@ mod tests {
         assert_eq!(warnings, 0);
     }
 
-    // Every even element loses both incoming edges, so each needs its closest
-    // common predecessor, and all of them share one, which gets an edge to each.
+    // BASE holds the odd elements first, TARGET holds everything ascending and
+    // DESIRED reverses everything after `0`, so nearly every pair of elements is
+    // reordered by one side and the whole array is sorted.
     #[test]
-    fn merging_a_reorder_with_many_sources_scales() {
+    fn merging_a_reorder_on_both_sides_scales() {
         let pairs = SCALE / 2;
         let target = [0]
             .into_iter()
@@ -1451,7 +1452,7 @@ mod tests {
     }
 
     // Two unrelated shuffles of BASE contradict each other almost everywhere, so
-    // nearly every element lands in one cycle.
+    // the array has no order and nearly every element is named in the warning.
     #[test]
     fn merging_contradictory_shuffles_scales() {
         let warnings = reconciles_in_time(

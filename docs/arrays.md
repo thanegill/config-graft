@@ -16,13 +16,13 @@ For each element, by value:
 
 - an element is kept if TARGET or DESIRED has it and neither side deleted it since BASE;
 - an element in BASE that DESIRED dropped is pruned (unless `--no-prune`), and one the user deleted from TARGET stays deleted;
-- a reordering on either side is preserved.
+- a reordering on either side is preserved, including a move on each side.
 
 With no BASE, every element counts as new, so the result holds every element of both sides and nothing is pruned. An element only DESIRED has goes where DESIRED puts it, not at the end, and two elements TARGET and DESIRED hold in different orders are a conflict, since without BASE nothing says which side moved them.
 
 Membership is a set, so a value held twice in one input keeps only its first copy, and config-graft warns on stderr when that drops something.
 
-If TARGET and DESIRED reorder the same elements in contradictory ways, that is a conflict. config-graft still produces a deterministic result, preferring TARGET's order, and prints a warning naming the array and the elements involved. The exit code is unchanged.
+If TARGET and DESIRED reorder elements in ways no single order can satisfy, that is a conflict. config-graft still produces a deterministic result, preferring TARGET's order where nothing else decides, and prints a warning naming the array and every element placed against one side's order. Reorders elsewhere in the array still land. The exit code is unchanged.
 
 ## Keyed lists: `--merge-key`
 

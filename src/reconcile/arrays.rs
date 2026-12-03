@@ -64,7 +64,7 @@ pub(crate) fn merge_key_fields<'o, L: Leaf>(
 /// when [`merge_key_fields`] found `keys`, by the first of them each element
 /// carries (a keyed record). Matched keyed records are three-way *merged* (fields
 /// reconciled); value-matched elements are taken as-is. Returns the ordered
-/// survivors and any [`Warning`]s (a contradictory cross-over cycle at this array,
+/// survivors and any [`Warning`]s (a contradictory reorder at this array,
 /// plus, in keyed mode, conflicts nested inside a merged record).
 fn ordered_merge<L: Leaf>(
     target: &[Node<L>],
@@ -81,7 +81,7 @@ fn ordered_merge<L: Leaf>(
 
 /// Value-identity merge: survivors are the membership set (by value); each is
 /// emitted as-is. Elements are whole values (no recursion), so the only possible
-/// conflict is a cross-over reorder of the array itself.
+/// conflict is a contradictory reorder of the array itself.
 fn value_merge<L: Leaf>(
     target: &[Node<L>],
     desired: &[Node<L>],
@@ -299,8 +299,8 @@ fn tally<T: Hash + Eq>(items: impl IntoIterator<Item = T>) -> HashMap<T, usize> 
 
 /// Shared GTS assembly: given a map from an input element to its survivor index
 /// (`id_of`) and the output value per survivor (`merged`), order the survivors
-/// move-aware and report any cross-over cycle as a single
-/// warning at this array (empty path -- callers prepend the array's own key).
+/// move-aware and report any contradictory reorder as a single warning at this
+/// array (empty path -- callers prepend the array's own key).
 ///
 /// Each survivor is moved into the result, or copied there if it is borrowed from
 /// an input, so the array is held once while it is assembled.
@@ -360,102 +360,61 @@ fn assemble<L: Leaf>(
     (out, conflicts)
 }
 
-/// The index-only generalized topological sort over `n` vertices, given the three
-/// inputs as vertex-index sequences (`target_seq`, `desired_seq`, `base_seq`).
-/// Fixed tie-break: earliest in TARGET, then DESIRED, then index -- deterministic
-/// and idempotent.
+/// The order of the survivors, given the three inputs as vertex-index sequences
+/// over `n` vertices (`target_seq`, `desired_seq`, `base_seq`). Deterministic and
+/// idempotent; ties break by [`tie_break_key`].
+///
+/// The inputs ask for `u` before `v` when a branch holds that order, unless BASE
+/// held it too and the other branch reversed it. That is the edge rule of
+/// Schwagerl, Uhrig and Westfechtel's generalized topological sort, with two
+/// changes: it applies to every pair, where applied only to neighbours, as in the
+/// paper, it loses order once both branches move something; and it drops a
+/// branch's order only when the other branch reversed the pair, not when it merely
+/// lacks one of the two. It orders every pair both branches hold, so those elements
+/// sort into the one order the rule allows, if it allows one. An element only one
+/// branch holds then goes after the last of them that branch puts before it, and
+/// before the first it puts after. The result keeps every order the inputs ask for
+/// whenever those orders admit one.
 ///
 /// Returns `(order, conflict_ids)`:
 /// - `order`: the `n` vertex indices in merged order (a permutation of `0..n`).
-/// - `conflict_ids`: the vertex indices caught in a contradictory cross-over
-///   cycle (a strongly connected component of size > 1), empty when there is no
-///   conflict. These are still placed in `order`; the list only flags that their
-///   relative order was resolved arbitrarily.
+/// - `conflict_ids`: when the orders the inputs ask for form a cycle, the vertices
+///   `order` places against one of them, in index order; otherwise empty. The sort
+///   starts from TARGET's order and compares a pair the branches order differently,
+///   with no BASE to tell which moved, TARGET's way, which settles it unless the
+///   rest of a cycle forces otherwise. A move elsewhere in the array still lands.
 fn gts_order(
     n: usize,
     target_seq: &[usize],
     desired_seq: &[usize],
     base_seq: &[usize],
 ) -> (Vec<usize>, Vec<usize>) {
-    // Position of each vertex within a restricted sequence (None if absent). The
-    // transitive closure of a linear chain is just its order, so "a precedes b in
-    // sequence j" (i.e. `Ej+`) is the O(1) test `pos_j[a] < pos_j[b]`.
-    let positions = |seq: &[usize]| -> Vec<Option<usize>> {
-        let mut p = vec![None; n];
-        for (i, &v) in seq.iter().enumerate() {
-            p[v] = Some(i);
-        }
-        p
-    };
-    let target_pos = positions(target_seq);
-    let desired_pos = positions(desired_seq);
-    let base_pos = positions(base_seq);
-    let prec = |p: &[Option<usize>], a: usize, b: usize| matches!((p[a], p[b]), (Some(x), Some(y)) if x < y);
+    let inputs = Inputs::new(n, target_seq, desired_seq, base_seq);
+    let in_both: Vec<usize> = target_seq
+        .iter()
+        .copied()
+        .filter(|&v| inputs.desired[v].is_some())
+        .collect();
+    let shared = merge_sort(in_both, |a, b| inputs.shared_before(a, b));
+    let unordered = inputs.misplaced(&shared, n, false).contains(&true);
+    let mut rank = vec![None; n];
+    for (r, &v) in shared.iter().enumerate() {
+        rank[v] = Some(r);
+    }
 
-    // Steps 3-4: merged immediate-successor edges. An immediate edge from one
-    // branch is dropped iff BASE ordered that pair transitively but the *other*
-    // branch transitively reversed/deleted it:
-    //   Em = (E1 \ (Eb+ \ E2+)) union (E2 \ (Eb+ \ E1+))
-    // A row may repeat an edge until the rows are sorted and deduped below.
     let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
-    for w in target_seq.windows(2) {
-        let (a, b) = (w[0], w[1]);
-        if prec(&base_pos, a, b) && !prec(&desired_pos, a, b) {
-            continue;
-        }
-        adj[a].push(b);
+    for w in shared.windows(2) {
+        adj[w[0]].push(w[1]);
     }
-    for w in desired_seq.windows(2) {
-        let (a, b) = (w[0], w[1]);
-        if prec(&base_pos, a, b) && !prec(&target_pos, a, b) {
-            continue;
-        }
-        adj[a].push(b);
-    }
-
-    // Steps 5-6: re-add non-contradictory transitive order that a cross-over move
-    // dropped. For a vertex with no incoming edge, connect its closest common
-    // predecessor (before it in *both* branches, nearest in TARGET); for no
-    // outgoing edge, its closest common successor.
-    // Sound to snapshot has-incoming before the loop: every edge this loop adds is
-    // `(ccp, v)` -- target the vertex being processed -- so it can only give an
-    // already-visited vertex an incoming edge, never change a later one's status.
-    let mut has_incoming = vec![false; n];
-    for &b in adj.iter().flatten() {
-        has_incoming[b] = true;
-    }
-    let common_predecessors = closest_common_predecessors(n, target_seq, desired_seq);
-    for (v, ccp) in common_predecessors.into_iter().enumerate() {
-        if has_incoming[v] {
-            continue;
-        }
-        if let Some(u) = ccp {
-            adj[u].push(v);
-        }
-    }
-    // Has-outgoing is read after the incoming pass, whose `(ccp, v)` edges have
-    // arbitrary sources and so count here. Reading it as this pass goes is the
-    // same as a snapshot: the edges it adds are all `(v, ccs)` -- source the
-    // vertex being processed -- and so never change a later vertex's status.
-    let reversed = |seq: &[usize]| seq.iter().rev().copied().collect::<Vec<usize>>();
-    let common_successors =
-        closest_common_predecessors(n, &reversed(target_seq), &reversed(desired_seq));
-    for (v, ccs) in common_successors.into_iter().enumerate() {
-        if !adj[v].is_empty() {
-            continue;
-        }
-        if let Some(u) = ccs {
-            adj[v].push(u);
-        }
-    }
-
-    // Sort and dedup each row, for determinism.
+    anchor_one_sided(target_seq, &shared, &rank, &mut adj);
+    anchor_one_sided(desired_seq, &shared, &rank, &mut adj);
     for row in adj.iter_mut() {
         row.sort_unstable();
         row.dedup();
     }
 
-    // Step 7: strongly connected components.
+    // The graph above has a cycle only where an element one branch holds is
+    // anchored between two that the merged order swapped.
     let (comp, ncomp) = strongly_connected_components(&adj);
 
     // Condensation: members, cross-component edges, in-degrees. The members of
@@ -474,18 +433,6 @@ fn gts_order(
         filled[c] += 1;
     }
     let members = |c: usize| &by_component[starts[c]..starts[c + 1]];
-    // A component with more than one vertex is a cycle: TARGET and DESIRED
-    // reordered those elements contradictorily (a cross-over move).
-    let conflict_ids: Vec<usize> = {
-        let mut ids: Vec<usize> = (0..ncomp)
-            .map(members)
-            .filter(|m| m.len() > 1)
-            .flatten()
-            .copied()
-            .collect();
-        ids.sort_unstable();
-        ids
-    };
     // Two edges between the same pair of components are both counted and both
     // released, so the condensation needs no deduplication.
     let mut cadj: Vec<Vec<usize>> = vec![Vec::new(); ncomp];
@@ -500,21 +447,20 @@ fn gts_order(
         }
     }
 
-    let key = |v: usize| tie_break_key(&target_pos, &desired_pos, v);
+    let key = |v: usize| tie_break_key(&inputs.target, &inputs.desired, v);
     let ckey: Vec<(usize, usize, usize)> = (0..ncomp)
         .map(|c| members(c).iter().map(|&v| key(v)).min().unwrap())
         .collect();
 
-    // Step 8: topological sort of the condensation (Kahn), emitting a ready
-    // component with the smallest key, each serialized internally by the marking
-    // rule.
+    // Topological sort of the condensation (Kahn), emitting a ready component with
+    // the smallest key, each serialized internally by the marking rule.
     let mut ready: BinaryHeap<_> = (0..ncomp)
         .filter(|&c| cindeg[c] == 0)
         .map(|c| Reverse((ckey[c], c)))
         .collect();
     let mut out: Vec<usize> = Vec::with_capacity(n);
     while let Some(Reverse((_, c))) = ready.pop() {
-        out.extend(order_scc(members(c), &adj, &target_pos, &desired_pos));
+        out.extend(order_scc(members(c), &adj, &inputs.target, &inputs.desired));
         for &d in &cadj[c] {
             cindeg[d] -= 1;
             if cindeg[d] == 0 {
@@ -522,43 +468,226 @@ fn gts_order(
             }
         }
     }
+
+    let conflict_ids = if unordered || ncomp < n {
+        let marked = inputs.misplaced(&out, n, true);
+        (0..n).filter(|&v| marked[v]).collect()
+    } else {
+        Vec::new()
+    };
     (out, conflict_ids)
 }
 
-/// Each vertex's closest common predecessor: of the vertices before it in both
-/// `first` and `second`, the one nearest it in `first`. `None` for a vertex missing
-/// from either sequence or with no such predecessor. Run on both sequences
-/// reversed, it gives each vertex's closest common successor instead.
-///
-/// One pass over `first`, with a Fenwick tree indexed by position in `second`
-/// holding the latest `first` position seen there, so a vertex's answer is a prefix
-/// maximum over the `second` positions before its own.
-fn closest_common_predecessors(n: usize, first: &[usize], second: &[usize]) -> Vec<Option<usize>> {
-    let mut second_pos = vec![None; n];
-    for (i, &v) in second.iter().enumerate() {
-        second_pos[v] = Some(i);
-    }
-    // One-based tree; a node holds one more than a `first` position, 0 for none.
-    let mut latest = vec![0usize; second.len() + 1];
-    let mut closest = vec![None; n];
-    for (first_index, &v) in first.iter().enumerate() {
-        let Some(second_index) = second_pos[v] else {
-            continue;
+/// Each vertex's position in each input, `None` where the input lacks it.
+struct Inputs {
+    target: Vec<Option<usize>>,
+    desired: Vec<Option<usize>>,
+    base: Vec<Option<usize>>,
+}
+
+impl Inputs {
+    fn new(n: usize, target_seq: &[usize], desired_seq: &[usize], base_seq: &[usize]) -> Inputs {
+        let positions = |seq: &[usize]| {
+            let mut pos = vec![None; n];
+            for (i, &v) in seq.iter().enumerate() {
+                pos[v] = Some(i);
+            }
+            pos
         };
-        let mut best = 0;
-        let mut node = second_index;
-        while node > 0 {
-            best = best.max(latest[node]);
-            node &= node - 1;
+        Inputs {
+            target: positions(target_seq),
+            desired: positions(desired_seq),
+            base: positions(base_seq),
         }
-        closest[v] = best.checked_sub(1).map(|position| first[position]);
-        let mut node = second_index + 1;
-        while node < latest.len() {
-            latest[node] = first_index + 1;
+    }
+
+    /// Whether `a` goes before `b`, two vertices both branches hold: where the
+    /// branches disagree, the one that changed BASE's order wins, and without
+    /// BASE's order to tell which, TARGET does.
+    fn shared_before(&self, a: usize, b: usize) -> bool {
+        let target_says = self.target[a] < self.target[b];
+        if target_says == (self.desired[a] < self.desired[b]) {
+            return target_says;
+        }
+        match (self.base[a], self.base[b]) {
+            (Some(x), Some(y)) => y < x,
+            _ => target_says,
+        }
+    }
+
+    /// Mark each vertex `order` places against an order the inputs ask for: the
+    /// later vertex of each such pair, and with `both_ends` the earlier one too.
+    ///
+    /// For `u` placed before `v`, a branch asks for `v` first when it holds `v`
+    /// first and either `u` or `v` is missing from BASE or the other branch, or
+    /// BASE holds `u` first, or the other branch holds `u` later. Each of those is
+    /// a pair of comparisons between `u` and `v`, which one sweep over `order`
+    /// finds with a prefix-minimum tree, so the check is O(n log n).
+    fn misplaced(&self, order: &[usize], n: usize, both_ends: bool) -> Vec<bool> {
+        let mut marked = vec![false; n];
+        let base = &self.base;
+        for (pos, other) in [(&self.target, &self.desired), (&self.desired, &self.target)] {
+            let size = pos.iter().flatten().max().map_or(0, |&p| p + 1);
+            let lacks = |v: usize| base[v].is_none() || other[v].is_none();
+            let flagged = |v: usize, flag: bool| pos[v].filter(|_| flag).map(|x| (x, 1));
+            let any = |v: usize| pos[v].map(|x| (x, 0));
+            let base_first = |v: usize| Some((pos[v]?, !base[v]?));
+            let other_later = |v: usize| Some((pos[v]?, other[v]?));
+            let cases: [(Coordinates, Coordinates); 4] = [
+                (&|u| flagged(u, lacks(u)), &any),
+                (&|u| flagged(u, true), &|v| any(v).filter(|_| lacks(v))),
+                (&base_first, &base_first),
+                (&other_later, &other_later),
+            ];
+            for (earlier, later) in cases {
+                mark_inversions(order, size, earlier, later, both_ends, &mut marked);
+            }
+        }
+        marked
+    }
+}
+
+/// A vertex's point in one of [`Inputs::misplaced`]'s comparisons, if it has one.
+type Coordinates<'a> = &'a dyn Fn(usize) -> Option<(usize, usize)>;
+
+/// Mark each vertex `v` of `order` that some `u` before it beats: `earlier(u)` is
+/// above `later(v)` in both coordinates, the first of which is below `size`. With
+/// `both_ends`, mark each such `u` as well.
+fn mark_inversions(
+    order: &[usize],
+    size: usize,
+    earlier: Coordinates,
+    later: Coordinates,
+    both_ends: bool,
+    marked: &mut [bool],
+) {
+    let flipped = |(x, y): (usize, usize)| (size - 1 - x, !y);
+    sweep(
+        order.iter().copied(),
+        size,
+        |u| earlier(u).map(flipped),
+        |v| later(v).map(flipped),
+        marked,
+    );
+    if both_ends {
+        sweep(order.iter().rev().copied(), size, later, earlier, marked);
+    }
+}
+
+/// Walk `vertices`, marking each whose `query` point has an `insert` point of an
+/// earlier vertex below it in both coordinates.
+fn sweep(
+    vertices: impl Iterator<Item = usize>,
+    size: usize,
+    insert: impl Fn(usize) -> Option<(usize, usize)>,
+    query: impl Fn(usize) -> Option<(usize, usize)>,
+    marked: &mut [bool],
+) {
+    let mut lowest = PrefixMin::new(size);
+    for v in vertices {
+        if let Some((index, value)) = query(v) {
+            if lowest.min_before(index) < value {
+                marked[v] = true;
+            }
+        }
+        if let Some((index, value)) = insert(v) {
+            lowest.lower(index, value);
+        }
+    }
+}
+
+/// A Fenwick tree over `0..len` answering the minimum value below an index.
+struct PrefixMin(Vec<usize>);
+
+impl PrefixMin {
+    fn new(len: usize) -> PrefixMin {
+        PrefixMin(vec![usize::MAX; len + 1])
+    }
+
+    fn lower(&mut self, index: usize, value: usize) {
+        let mut node = index + 1;
+        while node < self.0.len() {
+            self.0[node] = self.0[node].min(value);
             node += node & node.wrapping_neg();
         }
     }
-    closest
+
+    fn min_before(&self, end: usize) -> usize {
+        let mut best = usize::MAX;
+        let mut node = end;
+        while node > 0 {
+            best = best.min(self.0[node]);
+            node &= node - 1;
+        }
+        best
+    }
+}
+
+/// A stable merge sort by `before`, which never panics when `before` is not a
+/// total order (as the standard sorts may); its result is then only some order.
+fn merge_sort(mut items: Vec<usize>, before: impl Fn(usize, usize) -> bool) -> Vec<usize> {
+    let len = items.len();
+    let mut merged = items.clone();
+    let mut width = 1;
+    while width < len {
+        for start in (0..len).step_by(2 * width) {
+            let middle = (start + width).min(len);
+            let end = (start + 2 * width).min(len);
+            let (mut left, mut right) = (start, middle);
+            for slot in &mut merged[start..end] {
+                let take_right =
+                    right < end && (left == middle || before(items[right], items[left]));
+                if take_right {
+                    *slot = items[right];
+                    right += 1;
+                } else {
+                    *slot = items[left];
+                    left += 1;
+                }
+            }
+        }
+        std::mem::swap(&mut items, &mut merged);
+        width *= 2;
+    }
+    items
+}
+
+/// Add the edges that place each element of `seq` that is not in `shared` (it is
+/// in one branch only): after the latest element of `shared` that `seq` puts
+/// before it, before the earliest it puts after, and after the previous such
+/// element. `rank` is each vertex's index in `shared`.
+fn anchor_one_sided(
+    seq: &[usize],
+    shared: &[usize],
+    rank: &[Option<usize>],
+    adj: &mut [Vec<usize>],
+) {
+    let mut latest: Option<usize> = None;
+    let mut previous: Option<usize> = None;
+    for &v in seq {
+        if let Some(r) = rank[v] {
+            latest = latest.max(Some(r));
+            continue;
+        }
+        if let Some(r) = latest {
+            adj[shared[r]].push(v);
+        }
+        if let Some(u) = previous {
+            adj[u].push(v);
+        }
+        previous = Some(v);
+    }
+    let mut earliest: Option<usize> = None;
+    for &v in seq.iter().rev() {
+        match rank[v] {
+            Some(r) => earliest = Some(earliest.map_or(r, |e| e.min(r))),
+            None => {
+                if let Some(r) = earliest {
+                    adj[v].push(shared[r]);
+                }
+            }
+        }
+    }
 }
 
 /// Label every vertex of the graph `adj` with its strongly connected component,
@@ -774,10 +903,7 @@ fn order_scc(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        closest_common_predecessors, gts_order, order_scc, strongly_connected_components,
-        tie_break_key,
-    };
+    use super::{gts_order, order_scc, strongly_connected_components, tie_break_key};
     use std::collections::HashSet;
 
     /// The components by brute force, numbered the same way: a Warshall
@@ -882,57 +1008,6 @@ mod tests {
         vertices
     }
 
-    /// The closest common predecessor and successor by brute force: every vertex
-    /// before (after) `v` in both sequences, nearest in `first`.
-    fn closest_common_by_scan(
-        n: usize,
-        first: &[usize],
-        second: &[usize],
-    ) -> (Vec<Option<usize>>, Vec<Option<usize>>) {
-        let pos = |seq: &[usize], v: usize| seq.iter().position(|&u| u == v);
-        let before = |seq: &[usize], u: usize, v: usize| matches!((pos(seq, u), pos(seq, v)), (Some(x), Some(y)) if x < y);
-        let predecessors = (0..n)
-            .map(|v| {
-                (0..n)
-                    .filter(|&u| before(first, u, v) && before(second, u, v))
-                    .max_by_key(|&u| pos(first, u))
-            })
-            .collect();
-        let successors = (0..n)
-            .map(|v| {
-                (0..n)
-                    .filter(|&u| before(first, v, u) && before(second, v, u))
-                    .min_by_key(|&u| pos(first, u))
-            })
-            .collect();
-        (predecessors, successors)
-    }
-
-    #[test]
-    fn closest_common_neighbours_match_a_scan() {
-        let mut rng = Lcg(51);
-        let mut compared = 0;
-        for _ in 0..2000 {
-            let n = rng.below(24);
-            let first = random_sequence(&mut rng, n);
-            let second = random_sequence(&mut rng, n);
-            let reversed = |seq: &[usize]| seq.iter().rev().copied().collect::<Vec<usize>>();
-            let (predecessors, successors) = closest_common_by_scan(n, &first, &second);
-            assert_eq!(
-                closest_common_predecessors(n, &first, &second),
-                predecessors,
-                "first: {first:?}, second: {second:?}"
-            );
-            assert_eq!(
-                closest_common_predecessors(n, &reversed(&first), &reversed(&second)),
-                successors,
-                "first: {first:?}, second: {second:?}"
-            );
-            compared += predecessors.iter().chain(&successors).flatten().count();
-        }
-        assert_eq!(compared, 16_399);
-    }
-
     /// `order_scc`'s marking rule by brute force: every pick rescans the vertices
     /// not yet emitted.
     fn order_scc_by_scan(
@@ -1025,10 +1100,98 @@ mod tests {
         assert_eq!(compared, 1324);
     }
 
-    // One vertex is the closest common predecessor of half a million others, which
-    // all lose both incoming edges, so it gets an edge to each.
+    /// Whether the inputs, given as each vertex's position in them, ask for `u` to
+    /// go before `v`: a branch's order of the pair, unless BASE had the pair that
+    /// way too and the other branch reversed it.
+    fn asked_before(
+        [target_pos, desired_pos, base_pos]: [&[Option<usize>]; 3],
+        u: usize,
+        v: usize,
+    ) -> bool {
+        let before = |pos: &[Option<usize>], a: usize, b: usize| matches!((pos[a], pos[b]), (Some(x), Some(y)) if x < y);
+        let kept = |pos: &[Option<usize>], other: &[Option<usize>]| {
+            before(pos, u, v) && !(before(base_pos, u, v) && before(other, v, u))
+        };
+        kept(target_pos, desired_pos) || kept(desired_pos, target_pos)
+    }
+
     #[test]
-    fn ordering_a_vertex_with_many_successors_scales() {
+    fn every_order_the_inputs_ask_for_holds_unless_they_conflict() {
+        let mut rng = Lcg(97);
+        let (mut compared, mut conflicts) = (0, 0);
+        while compared < 20_000 {
+            let n = 1 + rng.below(5);
+            let target = random_sequence(&mut rng, n);
+            let desired = random_sequence(&mut rng, n);
+            let base = random_sequence(&mut rng, n);
+            if !(0..n).all(|v| target.contains(&v) || desired.contains(&v)) {
+                continue;
+            }
+            let case = format!("target {target:?}, desired {desired:?}, base {base:?}");
+            let positions = |seq: &[usize]| {
+                let mut pos = vec![None; n];
+                for (i, &v) in seq.iter().enumerate() {
+                    pos[v] = Some(i);
+                }
+                pos
+            };
+            let inputs = [
+                &positions(&target)[..],
+                &positions(&desired),
+                &positions(&base),
+            ];
+            let mut reaches = vec![vec![false; n]; n];
+            for (u, row) in reaches.iter_mut().enumerate() {
+                for (v, reached) in row.iter_mut().enumerate() {
+                    *reached = asked_before(inputs, u, v);
+                }
+            }
+            for k in 0..n {
+                for u in 0..n {
+                    for v in 0..n {
+                        reaches[u][v] |= reaches[u][k] && reaches[k][v];
+                    }
+                }
+            }
+            let cyclic = (0..n).any(|v| reaches[v][v]);
+
+            let (order, conflict) = gts_order(n, &target, &desired, &base);
+            let mut sorted = order.clone();
+            sorted.sort_unstable();
+            assert_eq!(sorted, (0..n).collect::<Vec<_>>(), "{case}");
+            let placed = positions(&order);
+            let mut misplaced: Vec<usize> = (0..n)
+                .filter(|&u| {
+                    (0..n).any(|v| {
+                        (asked_before(inputs, u, v) && placed[v] < placed[u])
+                            || (asked_before(inputs, v, u) && placed[u] < placed[v])
+                    })
+                })
+                .collect();
+            misplaced.sort_unstable();
+            assert!(
+                !conflict.is_empty() || misplaced.is_empty(),
+                "{case}: {order:?} goes against {misplaced:?} with no conflict reported"
+            );
+            assert_eq!(conflict.is_empty(), !cyclic, "{case}: {order:?}");
+            assert_eq!(conflict, misplaced, "{case}: {order:?}");
+            assert_eq!(
+                gts_order(n, &order, &desired, &desired),
+                (order.clone(), Vec::new()),
+                "{case}: a rerun moved something"
+            );
+            compared += 1;
+            conflicts += usize::from(cyclic);
+        }
+        assert_eq!(conflicts, 4446);
+    }
+
+    // BASE holds the odd elements before the even ones, TARGET holds everything
+    // ascending, and DESIRED reverses everything after `0`. Every pair is ordered
+    // by one side's change or by agreement, and the evens all go first, so a
+    // million vertices sort and are checked as a whole.
+    #[test]
+    fn ordering_a_long_reorder_on_both_sides_scales() {
         let pairs = 500_000;
         let target: Vec<usize> = (0..=2 * pairs).collect();
         let desired: Vec<usize> = [0]
@@ -1044,16 +1207,17 @@ mod tests {
         });
         let expected: Vec<usize> = [0]
             .into_iter()
-            .chain((1..=pairs).flat_map(|i| [2 * i, 2 * i - 1]))
+            .chain((1..=pairs).rev().map(|i| 2 * i))
+            .chain((1..=pairs).rev().map(|i| 2 * i - 1))
             .collect();
         assert_eq!(order, expected);
         assert!(conflict.is_empty());
     }
 
     /// Run `gts_order` over space-separated element names and render its result
-    /// the same way, as `(order, conflict)`. A name's vertex index is its
-    /// position in TARGET (then any DESIRED-only name), which is how `assemble`
-    /// numbers survivors.
+    /// the same way, as `(order, conflict)`. A name's vertex index is its position
+    /// in TARGET (then any DESIRED-only name), which is how `assemble` numbers
+    /// survivors.
     fn order(base: &str, target: &str, desired: &str) -> (String, String) {
         let mut names: Vec<&str> = Vec::new();
         for name in target.split_whitespace().chain(desired.split_whitespace()) {
@@ -1082,76 +1246,77 @@ mod tests {
         (render(&out), render(&conflict))
     }
 
-    // TARGET pulled `c` ahead of `d`; DESIRED pulled `e` to the front and pushed
-    // `b` to the end. That drops both immediate edges into `c` -- TARGET's `b ->
-    // c` (DESIRED reversed it) and DESIRED's `d -> c` (TARGET reversed it) --
-    // leaving `c` a source the tie-break would emit first, ahead of the `a` that
-    // both branches keep before it. Step 5 re-adds `a -> c`; without it the
-    // order is `c e a b d`.
+    // TARGET and DESIRED each moved a different element: DESIRED took `x` from
+    // between `z` and `y` to the end, TARGET took `z` from the front to the end.
+    // Each pair keeps the order of the branch that changed it, which is one order.
     #[test]
-    fn ccp_connects_a_source_to_its_common_predecessor() {
+    fn a_move_on_each_side_both_land() {
         assert_eq!(
-            order("a b d c e", "a b c d e", "e a d c b"),
-            ("e a c b d".to_string(), String::new())
+            order("z x y", "x y z", "y z x"),
+            ("y x z".to_string(), String::new())
         );
     }
 
-    // `d` is a source with two common predecessors, `a` and `b`. Step 5 takes the
-    // closest, `b`, so `d` waits for it; the farther `a` would leave `d` free to
-    // be emitted second, as `a d f b c e`.
+    // Every input holds `a` before `d`, so the result does too, and `e`, which
+    // DESIRED put first, stays ahead of everything both branches hold.
     #[test]
-    fn ccp_takes_the_closest_of_several_common_predecessors() {
+    fn an_order_all_three_inputs_hold_is_kept() {
         assert_eq!(
-            order("a b c e d f", "a b c d e f", "a f b e d c"),
-            ("a f b d c e".to_string(), String::new())
+            order("a b c d", "b a c d", "e a b d f c"),
+            ("e b a d f c".to_string(), String::new())
         );
     }
 
-    // The re-added edge can contradict order already derived from the immediate
-    // edges: here `c -> d -> a` is settled, and both branches also keep `a`
-    // before `c`. Step 5 adds `a -> c`, closing the cycle that step 7 reports as
-    // a contradictory reorder; without it the three sort cleanly as `c d a b e`.
+    // An element only TARGET holds stays ahead of the elements TARGET puts after
+    // it, wherever DESIRED moved them.
     #[test]
-    fn ccp_reconnection_can_close_a_contradictory_cycle() {
+    fn a_one_sided_element_keeps_its_place_around_a_move() {
+        assert_eq!(
+            order("a b c", "x a b c", "a c b"),
+            ("x a c b".to_string(), String::new())
+        );
+    }
+
+    // `a` before `c` (all agree), `c` before `d` (TARGET moved it) and `d` before
+    // `a` (DESIRED moved it) cannot all hold. One of them gives way and only its
+    // pair is named, while DESIRED's move of `b` to the end still lands.
+    #[test]
+    fn a_cycle_among_shared_elements_names_only_the_pair_it_breaks() {
         assert_eq!(
             order("a b d e c", "a b c d e", "d a e c b"),
-            ("a c d b e".to_string(), "a c d".to_string())
+            ("a c d e b".to_string(), "a d".to_string())
         );
     }
 
-    // Mirror of the predecessor case: TARGET pulled `a` ahead of `b`, DESIRED
-    // pulled `c` and `e` to the front, dropping both immediate edges out of `b`
-    // and leaving it a sink the tie-break would emit last -- behind the `d` both
-    // branches keep after it. Step 6 re-adds `b -> d`; without it the order is
-    // `a c d e b`.
+    // Both branches added `n`, in different places and with no BASE to say which
+    // moved it, so its order against `a`, `b` and `c` is a conflict, settled in
+    // TARGET's favour. DESIRED's swap of `h` and `i` is not part of it and lands.
     #[test]
-    fn ccs_connects_a_sink_to_its_common_successor() {
+    fn a_conflict_leaves_an_unrelated_move_to_land() {
         assert_eq!(
-            order("b a c d e", "a b c d e", "c e b a d"),
-            ("a c e b d".to_string(), String::new())
+            order("a b c d e f h i", "n a b c d e f h i", "a b c n d e f i h"),
+            ("n a b c d e f i h".to_string(), "n a b c".to_string())
         );
     }
 
-    // The same list with a trailing `f`, so the sink `b` has two common
-    // successors, `d` and `f`. Step 6 takes the closest, `d`, which pulls `b`
-    // ahead of it; the farther `f` would constrain nothing already settled and
-    // leave the order at `a c d e b f`.
+    // `d` and `f` are only in TARGET, which puts `d` first; that order holds even
+    // inside the conflict DESIRED's move of `b` ahead of `a` causes.
     #[test]
-    fn ccs_takes_the_closest_of_several_common_successors() {
+    fn one_sided_elements_keep_their_own_order_inside_a_conflict() {
         assert_eq!(
-            order("b a c d e f", "a b c d e f", "c e b a d f"),
-            ("a c e b d f".to_string(), String::new())
+            order("a c b e", "a d f b e c", "b a c e"),
+            ("a d f b e c".to_string(), "a b".to_string())
         );
     }
 
-    // And the mirror of the cycle: `d -> e -> b` is settled from the immediate
-    // edges, while both branches keep `b` before `d`. Step 6's `b -> d` closes
-    // the cycle; without it the order is `a c d e b` with nothing reported.
+    // TARGET put `x` between `a` and `b`, which DESIRED swapped, so `x` has no
+    // place both branches accept. The cycle is broken in TARGET's order, which
+    // leaves the swap out and names its pair.
     #[test]
-    fn ccs_reconnection_can_close_a_contradictory_cycle() {
+    fn an_element_anchored_between_a_swapped_pair_conflicts() {
         assert_eq!(
-            order("b a c e d", "a b c d e", "c e b a d"),
-            ("a c b d e".to_string(), "b d e".to_string())
+            order("a b", "a x b", "b a"),
+            ("a x b".to_string(), "a b".to_string())
         );
     }
 }
