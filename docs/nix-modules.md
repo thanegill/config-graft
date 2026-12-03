@@ -78,6 +78,10 @@ home.managedJson.".config/app/config.json".settings = {
 };
 ```
 
+A target the first activation creates (a `cfprefsdDomain` entry creates none) is a new file with mode 0644 whatever the umask, owned by the user the activation runs as: root under NixOS and nix-darwin, so a service running as another user can't write it. Missing parent directories get the activation's umask applied: mode 0755 under NixOS and nix-darwin, which set umask 0022, and your own umask under home-manager.
+
+There is no owner or mode option. On NixOS and nix-darwin, which activate as root, a rewrite keeps the owner and mode the file already has, so set them once with `chown` and `chmod` after the first activation. On NixOS a `systemd.tmpfiles` `z` rule can do that, and puts them back at every boot.
+
 ## plist entries
 
 plist entries take two more options.
@@ -102,6 +106,10 @@ Set it to a preference domain (`com.example.app`) to reconcile through `cfprefsd
 - Set it when `settings` hold a character XML 1.0 forbids, such as the ESC (`0x1B`) separators in `NSUserKeyEquivalents`. If such a character appears while `binary` is false, a build-time assertion says so, rather than the reconcile refusing at activation.
 
 See [formats.md](formats.md#plist) for what XML can and can't carry.
+
+### Floats in `settings`
+
+A float in plist `settings` goes through nixpkgs' `lib.generators.toPlist`, which writes six decimal places: `0.123456789` becomes `0.123457`, and `1.0e-7` becomes `0.000000`. That holds for `binary` and `cfprefsdDomain` entries too, since both are built from that XML. For more precision, build the entry from `source`, or give `format` a generator that keeps it.
 
 ## Directory entries
 
