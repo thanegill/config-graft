@@ -53,9 +53,8 @@ pub fn applies_then_settles(
     flags: &[&str],
     expected_diff: &str,
 ) -> Vec<u8> {
-    let dir = tempfile::tempdir().unwrap();
-    let target_path = dir.path().join("target");
-    let desired_path = dir.path().join("desired");
+    let fx = Fixture::new(format);
+    let (target_path, desired_path) = (fx.target(), fx.desired());
     std::fs::write(&target_path, target).unwrap();
     std::fs::write(&desired_path, desired).unwrap();
     let paths = [
