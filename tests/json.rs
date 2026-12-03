@@ -1049,6 +1049,38 @@ fn warnings_of(target: &str, desired: &str, flags: &[&str]) -> String {
 }
 
 #[test]
+fn values_in_warnings_and_the_diff_escape_terminal_controls() {
+    let (csi, rlo) = (
+        char::from_u32(0x9b).unwrap(),
+        char::from_u32(0x202e).unwrap(),
+    );
+    let value = format!("{csi}2J{rlo}");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
+    fs::write(&target, format!(r#"{{"a":["{value}","{value}"]}}"#)).unwrap();
+    fs::write(&desired, format!(r#"{{"a":[],"b":"{value}"}}"#)).unwrap();
+    let out = run(&[
+        "json",
+        "--diff",
+        "--check",
+        target.to_str().unwrap(),
+        desired.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    let (stdout, stderr) = (
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8(out.stderr).unwrap(),
+    );
+    let escaped = r#""\u009b2J\u202e""#;
+    assert!(
+        stderr.contains(&format!("holds {escaped} 2 times")),
+        "{stderr}"
+    );
+    assert!(stdout.contains(&format!("+ b = {escaped}")), "{stdout}");
+    assert!(!stdout.contains([csi, rlo]) && !stderr.contains([csi, rlo]));
+}
+
+#[test]
 fn a_key_holding_a_bracket_is_quoted_so_it_cannot_read_as_a_selector() {
     let stderr = warnings_of(
         r#"{"x":{"[b]":[3],"a[b]":[3],"plain":[3]}}"#,
