@@ -10,7 +10,8 @@ use std::time::{Duration, SystemTime};
 use indexmap::IndexMap;
 
 use super::{
-    Format, FormatKind, Normalization, Normalized, ParseFailure, PlistFormat, WriteOpts, MAX_DEPTH,
+    Format, FormatKind, Normalization, Normalized, ParseFailure, PlistFormat, WriteOpts,
+    EXPANDED_VALUE_COST, MAX_DEPTH, MAX_EXPANDED_BYTES,
 };
 use crate::error::Error;
 use crate::reconcile::ManagedPath;
@@ -156,12 +157,247 @@ fn dismantle(value: plist::Value) {
     }
 }
 
+/// The parts of a binary plist the expansion check reads: the trailer's fields,
+/// and the object table they locate, cut off where the trailer starts.
+struct ObjectTable<'a> {
+    body: &'a [u8],
+    offset_size: usize,
+    ref_size: usize,
+    objects: usize,
+    root: usize,
+    offsets_at: usize,
+}
+
+/// One object of an [`ObjectTable`]: a container and where its references are,
+/// or any other value, with the string or data bytes it takes in the file and
+/// once read.
+enum Object {
+    Container { refs_at: usize, count: usize },
+    Value { encoded: u64, payload: u64 },
+}
+
+/// The big-endian integer `width` bytes wide at `at`, if `bytes` holds all of it.
+/// `width` is at most 8, which every caller's width is by construction.
+fn big_endian(bytes: &[u8], at: usize, width: usize) -> Option<u64> {
+    let field = bytes.get(at..at.checked_add(width)?)?;
+    let mut padded = [0; 8];
+    padded[8 - width..].copy_from_slice(field);
+    Some(u64::from_be_bytes(padded))
+}
+
+impl ObjectTable<'_> {
+    /// The table `bytes` describes, or `None` where the `plist` reader refuses
+    /// the trailer before it reads a single object.
+    fn read(bytes: &[u8]) -> Option<ObjectTable<'_>> {
+        let body_len = bytes.len().checked_sub(32)?;
+        let trailer = &bytes[body_len..];
+        let field = |at| usize::try_from(big_endian(trailer, at, 8)?).ok();
+        let widths = [1, 2, 3, 4, 8];
+        let (offset_size, ref_size) = (usize::from(trailer[6]), usize::from(trailer[7]));
+        let table = ObjectTable {
+            body: &bytes[..body_len],
+            offset_size,
+            ref_size,
+            objects: field(8)?,
+            root: field(16)?,
+            offsets_at: field(24)?,
+        };
+        let offsets_end = table
+            .offsets_at
+            .checked_add(table.objects.checked_mul(offset_size)?)?;
+        (widths.contains(&offset_size)
+            && widths.contains(&ref_size)
+            && offsets_end <= body_len
+            && table.root < table.objects)
+            .then_some(table)
+    }
+
+    /// Object `index`, or `None` where the reader refuses it when it gets there.
+    fn object(&self, index: usize) -> Option<Object> {
+        let at = self.offsets_at + index * self.offset_size;
+        let at = usize::try_from(big_endian(self.body, at, self.offset_size)?).ok()?;
+        let token = *self.body.get(at)?;
+        let (kind, short_len) = (token >> 4, token & 0x0f);
+        let (len, after) = if short_len == 0x0f && matches!(kind, 0x4 | 0x5 | 0x6 | 0xa | 0xd) {
+            let width = 1 << (self.body.get(at + 1)? & 0x03);
+            (big_endian(self.body, at + 2, width)?, at + 2 + width)
+        } else {
+            (u64::from(short_len), at + 1)
+        };
+        let len = usize::try_from(len).ok()?;
+        let fits = |bytes: usize| {
+            after
+                .checked_add(bytes)
+                .is_some_and(|end| end <= self.body.len())
+        };
+        let object = match kind {
+            0xa | 0xd => {
+                let count = if kind == 0xd {
+                    len.checked_mul(2)?
+                } else {
+                    len
+                };
+                fits(count.checked_mul(self.ref_size)?).then_some(Object::Container {
+                    refs_at: after,
+                    count,
+                })?
+            }
+            0x4..=0x6 => {
+                // A UTF-16 string takes two bytes a unit in the file and up to
+                // three as the UTF-8 the reader turns it into.
+                let (encoded, payload) = if kind == 0x6 {
+                    (len.checked_mul(2)?, len.checked_mul(3)?)
+                } else {
+                    (len, len)
+                };
+                fits(encoded).then_some(Object::Value {
+                    encoded: u64::try_from(encoded).ok()?,
+                    payload: u64::try_from(payload).ok()?,
+                })?
+            }
+            _ => Object::Value {
+                encoded: 0,
+                payload: 0,
+            },
+        };
+        Some(object)
+    }
+
+    /// The object the reference `n` of the container at `refs_at` names, if the
+    /// table holds one.
+    fn reference(&self, refs_at: usize, n: usize) -> Option<usize> {
+        let object = big_endian(self.body, refs_at + n * self.ref_size, self.ref_size)?;
+        usize::try_from(object)
+            .ok()
+            .filter(|&object| object < self.objects)
+    }
+}
+
+/// How much a binary plist grows, in estimated bytes, from the copies the `plist`
+/// reader makes of its shared objects: it copies an object into every place that
+/// refers to it while it builds the tree, before the depth check can look at it, so
+/// an object table that refers to one array ten times per level grows tenfold per
+/// level, and a file of 134 bytes reaches gigabytes. The walk stops once the copies
+/// pass the limit, and returns what they came to by then; `None` when the reader
+/// refuses the trailer before reading any object.
+///
+/// Only copies count, each a use of an object after its first. A copied container
+/// counts its whole expanded size, [`EXPANDED_VALUE_COST`] per value plus every
+/// string and data byte inside; a copied string, data or other scalar counts only
+/// its own bytes. Exponential growth needs a shared container, while every writer
+/// shares each repeated key and boolean, so a record file is not refused for its
+/// keys, and a file that shares nothing adds nothing however large it is.
+///
+/// The reader reads each object by its index, and two indices can name the same
+/// bytes. So a first use is free only while what the first uses so far take in the
+/// file fits in it, as it does when no two objects overlap; past that, a first use
+/// is a copy too.
+///
+/// Reads only the trailer, the offset table, each container's references and each
+/// value's length, and settles each object's expanded size once. Anything the
+/// reader would refuse counts as little as it can, except a reference the reader
+/// stops at (one past the last object, or back into an object still being walked,
+/// a cycle), which costs a value, so a malformed file cannot keep the walk going
+/// for free.
+fn shared_copies(bytes: &[u8]) -> Option<u64> {
+    #[derive(Clone, Copy)]
+    enum Seen {
+        Not,
+        Walking,
+        Container { size: u64 },
+        Value { payload: u64 },
+    }
+    /// A container whose references are still being walked.
+    struct Open {
+        object: usize,
+        refs_at: usize,
+        count: usize,
+        walked: usize,
+        size: u64,
+    }
+    let table = ObjectTable::read(bytes)?;
+    let mut seen = vec![Seen::Not; table.objects];
+    let mut open: Vec<Open> = Vec::new();
+    let mut copies = 0u64;
+    let mut unshared_left = table.body.len() as u64;
+    let mut first_use = |encoded: u64| {
+        let overlaps = encoded > unshared_left;
+        unshared_left = unshared_left.saturating_sub(encoded);
+        overlaps
+    };
+    let mut next = Some(table.root);
+    loop {
+        if copies > MAX_EXPANDED_BYTES {
+            return Some(copies);
+        }
+        let (settled, copied) = match next.take() {
+            Some(object) => match seen[object] {
+                Seen::Not => match table.object(object).unwrap_or(Object::Value {
+                    encoded: 0,
+                    payload: 0,
+                }) {
+                    Object::Container { refs_at, count } => {
+                        seen[object] = Seen::Walking;
+                        let references = (count * table.ref_size) as u64;
+                        if first_use(references) {
+                            copies = copies.saturating_add(EXPANDED_VALUE_COST * count as u64);
+                        }
+                        open.push(Open {
+                            object,
+                            refs_at,
+                            count,
+                            walked: 0,
+                            size: EXPANDED_VALUE_COST,
+                        });
+                        continue;
+                    }
+                    Object::Value { encoded, payload } => {
+                        seen[object] = Seen::Value { payload };
+                        let copied = if first_use(encoded) { payload } else { 0 };
+                        (EXPANDED_VALUE_COST + payload, copied)
+                    }
+                },
+                Seen::Walking => (0, EXPANDED_VALUE_COST),
+                Seen::Container { size } => (size, size),
+                Seen::Value { payload } => (EXPANDED_VALUE_COST + payload, payload),
+            },
+            None => {
+                let container = open
+                    .last_mut()
+                    .expect("a container is open between objects");
+                if container.walked < container.count {
+                    next = table.reference(container.refs_at, container.walked);
+                    container.walked += 1;
+                    if next.is_none() {
+                        copies = copies.saturating_add(EXPANDED_VALUE_COST);
+                    }
+                    continue;
+                }
+                let size = container.size;
+                seen[container.object] = Seen::Container { size };
+                open.pop();
+                (size, 0)
+            }
+        };
+        copies = copies.saturating_add(copied);
+        let Some(parent) = open.last_mut() else {
+            return Some(copies);
+        };
+        parent.size = parent.size.saturating_add(settled);
+    }
+}
+
 impl Format for Plist {
     type Leaf = PlistLeaf;
     const KIND: FormatKind = FormatKind::Plist;
     const PATH_SEP: &'static str = ":";
 
     fn parse(bytes: &[u8]) -> Result<Node<PlistLeaf>, ParseFailure> {
+        if bytes.starts_with(b"bplist00")
+            && shared_copies(bytes).is_some_and(|copies| copies > MAX_EXPANDED_BYTES)
+        {
+            return Err(ParseFailure::TooLarge);
+        }
         let value = plist::Value::from_reader(Cursor::new(bytes)).map_err(|error| {
             if error.is_io() || error.is_eof() {
                 ParseFailure::syntax("ends early or is malformed")
@@ -676,9 +912,231 @@ mod tests {
     use super::*;
     use crate::format::Indent;
     use crate::reconcile::{reconcile, Options};
+    use std::collections::HashMap;
 
     fn pint(i: i64) -> plist::Value {
         plist::Value::Integer(i.into())
+    }
+
+    fn pdict_of(pairs: Vec<(&str, plist::Value)>) -> plist::Value {
+        plist::Value::Dictionary(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+    }
+
+    fn binary(value: &plist::Value) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        value.to_writer_binary(&mut bytes).unwrap();
+        bytes
+    }
+
+    /// What a string counts toward [`shared_copies`]: its bytes, or three a UTF-16
+    /// unit for one the writer stores as UTF-16 because it is not ASCII.
+    fn string_payload(text: &str) -> u64 {
+        if text.is_ascii() {
+            text.len() as u64
+        } else {
+            3 * text.encode_utf16().count() as u64
+        }
+    }
+
+    /// What [`shared_copies`] counts for `value` as the `plist` writer lays it out:
+    /// the writer shares each equal scalar, keys included, and never a container,
+    /// so every occurrence of a scalar after its first is a copy of its bytes.
+    fn counted(value: &plist::Value) -> u64 {
+        let mut occurrences: HashMap<String, (u64, u64)> = HashMap::new();
+        let mut note = |identity: String, payload: u64| {
+            occurrences.entry(identity).or_insert((0, payload)).0 += 1;
+        };
+        let mut pending = vec![value];
+        while let Some(value) = pending.pop() {
+            match value {
+                plist::Value::Dictionary(d) => {
+                    for (key, value) in d {
+                        note(format!("string {key}"), string_payload(key));
+                        pending.push(value);
+                    }
+                }
+                plist::Value::Array(a) => pending.extend(a),
+                plist::Value::String(s) => note(format!("string {s}"), string_payload(s)),
+                plist::Value::Data(d) => note(format!("data {d:?}"), d.len() as u64),
+                other => note(format!("{other:?}"), 0),
+            }
+        }
+        occurrences
+            .values()
+            .map(|&(times, payload)| (times - 1) * payload)
+            .sum()
+    }
+
+    #[test]
+    fn the_expansion_walk_counts_each_reference_after_an_objects_first() {
+        // Over 256 objects, references and offsets take two bytes each.
+        let small = pdict_of(vec![
+            ("a", pint(1)),
+            ("s", plist::Value::String("x".into())),
+        ]);
+        let distinct: Vec<plist::Value> = (0..300)
+            .map(|i| plist::Value::String(format!("value {i}")))
+            .collect();
+        let records: Vec<plist::Value> = (0..300)
+            .map(|i| {
+                pdict_of(vec![
+                    ("id", pint(i)),
+                    ("name", plist::Value::String(format!("record {i}"))),
+                    ("kind", plist::Value::String("shared".into())),
+                    ("label", plist::Value::String("caf\u{e9} shared".into())),
+                    ("blob", plist::Value::Data(vec![0; 20])),
+                    ("on", plist::Value::Boolean(i % 2 == 0)),
+                ])
+            })
+            .collect();
+        let large = pdict_of(vec![
+            ("records", plist::Value::Array(records)),
+            (
+                "nested",
+                plist::Value::Array(vec![small.clone(), small.clone()]),
+            ),
+        ]);
+        assert_eq!(
+            shared_copies(&binary(&plist::Value::Array(distinct))),
+            Some(0)
+        );
+        assert!(counted(&large) > 0, "the shared values are what this tests");
+        for value in [small, large] {
+            assert_eq!(shared_copies(&binary(&value)), Some(counted(&value)));
+        }
+    }
+
+    #[test]
+    fn a_record_file_is_not_refused_for_the_keys_it_shares() {
+        // Every writer shares each repeated key and boolean; at 256 bytes a reuse,
+        // these 300,000 records would pass the limit on their keys alone.
+        let records: Vec<plist::Value> = (0..300_000)
+            .map(|i| {
+                pdict_of(vec![
+                    ("id", pint(i)),
+                    ("name", plist::Value::String(format!("record {i}"))),
+                    ("on", plist::Value::Boolean(i % 2 == 0)),
+                ])
+            })
+            .collect();
+        let value = plist::Value::Array(records);
+        let copies = shared_copies(&binary(&value)).unwrap();
+        assert_eq!(copies, counted(&value));
+        assert!(copies < MAX_EXPANDED_BYTES / 100, "{copies}");
+    }
+
+    /// A binary plist of `objects` laid end to end after the header, whose offset
+    /// table gives entry `n` the offset of `objects[entries[n]]`, so two entries
+    /// can name the same bytes. Two-byte references; entry 0 is the root.
+    fn table_of(objects: &[Vec<u8>], entries: &[usize]) -> Vec<u8> {
+        let mut bytes = b"bplist00".to_vec();
+        let mut starts = Vec::new();
+        for object in objects {
+            starts.push(bytes.len() as u32);
+            bytes.extend(object);
+        }
+        let table_at = bytes.len() as u64;
+        for &entry in entries {
+            bytes.extend(starts[entry].to_be_bytes());
+        }
+        bytes.extend([0; 6]);
+        bytes.extend([4, 2]);
+        bytes.extend((entries.len() as u64).to_be_bytes());
+        bytes.extend(0u64.to_be_bytes());
+        bytes.extend(table_at.to_be_bytes());
+        bytes
+    }
+
+    /// An array object of `refs`, with a two-byte length and two-byte references.
+    fn array_of(refs: impl IntoIterator<Item = u16>) -> Vec<u8> {
+        let refs: Vec<u16> = refs.into_iter().collect();
+        let mut object = vec![0xaf, 0x11];
+        object.extend((refs.len() as u16).to_be_bytes());
+        for reference in refs {
+            object.extend(reference.to_be_bytes());
+        }
+        object
+    }
+
+    #[test]
+    fn entries_that_name_the_same_bytes_count_as_copies() {
+        // Entries 1 to 3 all name one 100-byte data object; the reader reads it
+        // once per entry, so the second and third are copies.
+        let data = [vec![0x4f, 0x10, 100], vec![0; 100]].concat();
+        let file = table_of(&[array_of(1..=3), data], &[0, 1, 1, 1]);
+        assert_eq!(shared_copies(&file), Some(200));
+    }
+
+    #[test]
+    fn a_copied_container_counts_every_value_in_it() {
+        // The root holds one array twice, and the array holds one string twice:
+        // inside it the second "abc" is a copy of its 3 bytes, and the second use
+        // of the array copies its whole expanded size, a value for itself and one
+        // for each "abc" with its bytes.
+        let file = table_of(
+            &[array_of([1, 1]), array_of([2, 2]), b"\x53abc".to_vec()],
+            &[0, 1, 2],
+        );
+        let array = 3 * EXPANDED_VALUE_COST + 2 * 3;
+        assert_eq!(shared_copies(&file), Some(3 + array));
+    }
+
+    #[test]
+    fn a_reference_the_reader_stops_at_costs_a_value() {
+        // The array's one reference names an entry past the last.
+        assert_eq!(
+            shared_copies(&table_of(&[array_of([1])], &[0])),
+            Some(EXPANDED_VALUE_COST)
+        );
+    }
+
+    #[test]
+    fn an_entry_aliasing_a_container_past_the_allowance_pays_for_its_references() {
+        // Entry 1 names the root array's bytes again. Its thirteen two-byte
+        // references no longer fit in what the file has left once the root's are
+        // counted, so its first use is a copy at a value a reference; inside it,
+        // the reference back to itself is a cycle and costs one more. The `true`
+        // it repeats is free.
+        let references = [2, 1].into_iter().chain([2; 11]);
+        let file = table_of(&[array_of(references), vec![0x09]], &[0, 0, 1]);
+        assert_eq!(shared_copies(&file), Some(14 * EXPANDED_VALUE_COST));
+    }
+
+    #[test]
+    fn entries_that_alias_one_array_cannot_keep_the_walk_going_for_free() {
+        // Every entry names the array, whose references name every other entry:
+        // each nested use is a copy, and the walk stops at the limit at once
+        // rather than taking a step for every pair.
+        let references = 60_000;
+        let file = table_of(&[array_of(1..=references)], &[0; 60_001]);
+        let started = std::time::Instant::now();
+        assert!(shared_copies(&file).unwrap() > MAX_EXPANDED_BYTES);
+        assert!(started.elapsed().as_secs() < 5);
+    }
+
+    #[test]
+    fn a_trailer_the_reader_refuses_is_left_to_it() {
+        let valid = binary(&pdict_of(vec![("a", pint(1))]));
+        let objects = u64::from_be_bytes(valid[valid.len() - 24..][..8].try_into().unwrap());
+        let body_len = (valid.len() - 32) as u64;
+        let with = |at_from_end: usize, field: &[u8]| {
+            let mut bytes = valid.clone();
+            let at = bytes.len() - at_from_end;
+            bytes[at..at + field.len()].copy_from_slice(field);
+            bytes
+        };
+        for broken in [
+            valid[..31].to_vec(),
+            with(26, &[0]),                    // offset size 0
+            with(26, &[9]),                    // offset size 9
+            with(25, &[0]),                    // reference size 0
+            with(25, &[16]),                   // reference size 16
+            with(24, &body_len.to_be_bytes()), // more objects than the body holds
+            with(16, &objects.to_be_bytes()),  // a root past the last object
+        ] {
+            assert_eq!(shared_copies(&broken), None);
+        }
+        assert!(shared_copies(&valid).is_some());
     }
 
     /// An XML plist nested `depth` dictionaries deep, as text -- building it as a

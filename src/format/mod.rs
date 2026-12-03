@@ -52,6 +52,21 @@ pub enum FormatKind {
 /// issue #48).
 pub(crate) const MAX_DEPTH: usize = 512;
 
+/// How much the copies a parser makes of a document's shared values (a binary
+/// plist's shared objects) may add. Only the copies count, each use after a
+/// value's first: a copied container counts [`EXPANDED_VALUE_COST`] per value in
+/// it plus every string and data byte, a copied scalar only its own string or data
+/// bytes, so a document that shares nothing is never refused whatever its size,
+/// and nor is one that only repeats keys. A format whose parser copies shared
+/// values bounds this before parsing: a file of a few hundred bytes can otherwise
+/// expand to tens of gigabytes.
+pub(crate) const MAX_EXPANDED_BYTES: u64 = 256 << 20;
+
+/// What one value inside a copied container counts toward [`MAX_EXPANDED_BYTES`]
+/// besides its string or data bytes: roughly what a run holds per value, between
+/// the parsed tree, the engine's copy of it and the result.
+pub(crate) const EXPANDED_VALUE_COST: u64 = 256;
+
 impl FormatKind {
     /// The format's name, for diagnostics.
     pub fn name(self) -> &'static str {
@@ -256,6 +271,8 @@ pub enum ParseFailure {
     Syntax(String),
     /// Nested deeper than [`MAX_DEPTH`] containers.
     TooDeep,
+    /// The copies of its shared values would add more than [`MAX_EXPANDED_BYTES`].
+    TooLarge,
     /// Well-formed, but holding something config-graft cannot reconcile, named
     /// as a noun phrase ("a tagged value").
     Unsupported(&'static str),

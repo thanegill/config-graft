@@ -2,7 +2,7 @@
 //! magic exit codes.
 
 use crate::format::plist::CurrentBytes;
-use crate::format::{Format, FormatKind, ParseFailure, Yaml, MAX_DEPTH};
+use crate::format::{Format, FormatKind, ParseFailure, Yaml, MAX_DEPTH, MAX_EXPANDED_BYTES};
 use crate::mode::{special_bit_names, SETGID};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -190,6 +190,12 @@ fn write_reason(
         ParseFailure::TooDeep => write!(
             f,
             "{exists}nests deeper than the {MAX_DEPTH} levels config-graft reads"
+        ),
+        ParseFailure::TooLarge => write!(
+            f,
+            "{exists}expands past the {} MiB config-graft reads once each value it \
+             shares is copied into every place that uses it",
+            MAX_EXPANDED_BYTES >> 20
         ),
         ParseFailure::Unsupported(what) => write!(
             f,

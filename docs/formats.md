@@ -57,7 +57,7 @@ A target counts as XML however its prologue opens: comments and processing instr
 
 A date outside the years 0 to 9999 is refused in an XML run. A binary write has none of the XML limits on this page.
 
-A document nested deeper than 512 containers is refused, in either encoding.
+A document nested deeper than 512 containers is refused, in either encoding. So is a binary plist whose shared objects, copied into every place that refers to them, would add more than 256 MiB: a 134-byte file can otherwise reach gigabytes. Only the copies count, and a copied string or number counts only its own bytes, so a large file that shares nothing is never refused, and a record file is not refused for the keys it repeats.
 
 ## YAML
 
