@@ -527,8 +527,8 @@ fn target_keys_keep_their_order_and_new_keys_follow_in_desired_order() {
         );
         case.applies(&[]);
         let written = case.written();
-        // TOML writes a table after the plain keys, so only the other formats
-        // keep `t` in place.
+        // TOML keeps `[t]` in place too, but a `[table]` section always follows
+        // the plain keys, so the new plain keys go before it.
         let top = match format {
             Format::Toml => ["c", "b", "a", "d", "t"],
             _ => ["c", "b", "t", "a", "d"],
