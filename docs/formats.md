@@ -34,7 +34,7 @@ On a retry, a later pass that finds TARGET missing or empty, after an earlier pa
 
 Reads accept XML and binary plists. By default (`--plist-format follow`) the output keeps the encoding the target already has: binary stays binary, XML stays XML, and a target that is absent, empty or neither is written as XML. `--plist-format xml` or `--plist-format binary` forces one. An existing binary Preferences file therefore stays binary, and none of the XML limits below apply to it.
 
-`Date`, `Data` and `Uid` values round-trip unchanged, except for the XML date floor below. plist has no `null`.
+`Date`, `Data` and `Uid` values round-trip unchanged, except for the XML date floor below. The XML writer config-graft uses has no way to write a `Uid` (NSKeyedArchiver data is where one turns up), so an XML run holding one is refused (exit 1) and names the key; `--plist-format binary` keeps it. plist has no `null`.
 
 ### Dates in an XML run
 

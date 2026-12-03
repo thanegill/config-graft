@@ -66,6 +66,8 @@ pub enum Error {
         /// What the target held, so the refusal can say why nothing carried over.
         current: CurrentBytes,
     },
+    /// A UID at `path`, which only a binary plist can hold, in a run writing XML.
+    PlistUidInXml { path: String },
     /// A date at `path` is so far from the epoch that flooring it overflows, so
     /// the XML this run would write cannot hold it. Unreachable through the plist
     /// parsers; refused rather than emitted as the fractional date an XML parser
@@ -311,6 +313,12 @@ impl fmt::Display for Error {
                     CurrentBytes::Absent | CurrentBytes::Xml => Ok(()),
                 }
             }
+            Error::PlistUidInXml { path } => write!(
+                f,
+                "`{path}` holds a UID, which an XML plist cannot represent, so this run \
+                 cannot write XML; pass --plist-format binary (or set `binary = true`) \
+                 to keep it"
+            ),
             Error::PlistDateOutOfRange { path } => write!(
                 f,
                 "the date at `{path}` falls outside the years an XML plist can \

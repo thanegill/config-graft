@@ -2625,3 +2625,33 @@ fn an_xml_plist_cut_off_before_its_closing_tag_is_refused_and_not_used_as_base()
     assert!(err.contains("BASE cannot be used"), "got: {err}");
     assert!(err.contains("`</plist>`"), "got: {err}");
 }
+
+#[test]
+fn a_uid_in_an_xml_run_is_refused_naming_its_key_and_the_remedy() {
+    // NSKeyedArchiver data carries UIDs, which only a binary plist can spell; an
+    // absent TARGET is written as XML by default, so a first apply meets this.
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
+    let archived = pdict(vec![(
+        "archive",
+        pdict(vec![("root", plist::Value::Uid(plist::Uid::new(5)))]),
+    )]);
+    archived.to_file_binary(&desired).unwrap();
+    let paths = [target.to_str().unwrap(), desired.to_str().unwrap()];
+
+    for flags in [&[][..], &["--check"]] {
+        let err = stderr_of(&[&["plist"][..], flags, &paths].concat());
+        assert_eq!(
+            err,
+            "config-graft: `archive:root` holds a UID, which an XML plist cannot \
+             represent, so this run cannot write XML; pass --plist-format binary (or \
+             set `binary = true`) to keep it\n",
+            "{flags:?}"
+        );
+        assert!(!target.exists(), "{flags:?}");
+    }
+
+    let out = run(&[&["plist", "--plist-format", "binary"][..], &paths].concat());
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(read_plist(&target), archived);
+}
