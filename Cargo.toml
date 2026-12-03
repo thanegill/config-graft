@@ -9,6 +9,15 @@ license = "MIT"
 [workspace]
 members = ["xtask"]
 
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[lints]
+workspace = true
+
 [dependencies]
 json-syntax = "0.12"
 clap = { version = "4", features = ["derive"] }
