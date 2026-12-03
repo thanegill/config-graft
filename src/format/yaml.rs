@@ -10,7 +10,10 @@ use std::hash::Hash;
 use indexmap::IndexMap;
 use saphyr::LoadableYamlNode;
 
-use super::{is_blank, Format, FormatKind, ParseFailure, WriteOpts, MAX_DEPTH};
+use super::{
+    is_blank, Format, FormatKind, ParseFailure, WriteOpts, EXPANDED_VALUE_COST, MAX_DEPTH,
+    MAX_EXPANDED_BYTES,
+};
 use crate::error::Error;
 use crate::render::{quote, render_f64};
 use crate::value::{CanonicalF64, Leaf, Node};
@@ -138,9 +141,7 @@ impl Format for Yaml {
         let text =
             std::str::from_utf8(bytes).map_err(|error| ParseFailure::not_utf8(bytes, error))?;
         let text = text.strip_prefix(super::BYTE_ORDER_MARK).unwrap_or(text);
-        if !nests_within_limit(text) {
-            return Err(ParseFailure::TooDeep);
-        }
+        check_expansion(text)?;
         let mut parser = saphyr_parser::Parser::new_from_iter(text.chars());
         let mut loader = saphyr::YamlLoader::<saphyr::Yaml>::default();
         loader.early_parse(false);
@@ -206,57 +207,136 @@ fn is_empty_document(text: &str) -> bool {
         .is_ok_and(|docs| matches!(docs.as_slice(), [root] if root.span.start == root.span.end))
 }
 
-/// Whether every document in `text` nests no deeper than `MAX_DEPTH`, counted
-/// from the parser's event stream before any tree is built. saphyr bounds only
-/// flow nesting, and a deeper tree recurses past the stack while it loads (a
-/// mapping key is hashed, an alias cloned), and again when it is walked or
-/// dropped. An alias counts as deep as the node it names, because loading
-/// expands it in place. The scan reads the text the way the loader in
-/// `Yaml::parse` does, so text that fails to parse passes here for the loader
-/// to report.
-fn nests_within_limit(text: &str) -> bool {
+/// Refuses `text` if loading it would build a tree nested deeper than
+/// `MAX_DEPTH` ([`ParseFailure::TooDeep`]) or copy more than
+/// `MAX_EXPANDED_BYTES` for its shared values ([`ParseFailure::TooLarge`]),
+/// measured from the parser's event stream before any tree is built.
+///
+/// saphyr bounds only flow nesting, and a deeper tree recurses past the stack
+/// while it loads (a mapping key is hashed, an alias cloned), and again when it
+/// is walked or dropped. Loading also copies the node an alias names into the
+/// alias's place, so a few hundred bytes of aliases to aliases can expand
+/// tenfold per line until memory runs out. An alias therefore counts as deep
+/// and as large as the node it names. The loader also keeps a copy of every
+/// anchored node until it is done. Only those copies count toward the budget,
+/// a copied scalar only for its text (see `Extent::copy_cost`), and the text of
+/// a kept tag, which is a copy per node (see `kept_tag_len`): a file that
+/// shares nothing takes memory in proportion to its own size. The copies are
+/// summed over the whole stream, which is loaded before a second document is
+/// refused. The scan reads the text the way the loader in `Yaml::parse` does,
+/// so text that fails to parse passes here for the loader to report.
+fn check_expansion(text: &str) -> Result<(), ParseFailure> {
     use saphyr_parser::{Event, Parser};
 
     struct OpenCollection {
         anchor: usize,
         deepest_child: usize,
+        expanded: u64,
     }
 
-    let mut anchor_depths: HashMap<usize, usize> = HashMap::new();
+    /// How deep a finished node nests and how large it expands to.
+    #[derive(Clone, Copy, Default)]
+    struct Extent {
+        depth: usize,
+        expanded: u64,
+    }
+
+    impl Extent {
+        /// What one more copy of the node costs: a container its whole
+        /// expanded size, a scalar only its text. Copying scalars grows memory
+        /// only in proportion to the file; growing it exponentially takes a
+        /// shared container.
+        fn copy_cost(self) -> u64 {
+            if self.depth == 0 {
+                self.expanded.saturating_sub(EXPANDED_VALUE_COST)
+            } else {
+                self.expanded
+            }
+        }
+    }
+
+    fn tag_len(tag: &saphyr_parser::Tag) -> u64 {
+        (tag.handle.len() + tag.suffix.len()) as u64
+    }
+
+    /// The length of a tag outside the core schema, which saphyr keeps on any
+    /// node and `decode` refuses only after the load. Its text is a copy per
+    /// node, even when a `%TAG` directive wrote it once, so it counts as a copy
+    /// on every node that carries it. A core tag's handle is fixed and its
+    /// suffix written out on the node, so it counts only where the node is
+    /// copied.
+    fn kept_tag_len(tag: Option<&saphyr_parser::Tag>) -> u64 {
+        tag.filter(|tag| !tag.is_yaml_core_schema())
+            .map_or(0, tag_len)
+    }
+
+    let mut anchors: HashMap<usize, Extent> = HashMap::new();
     let mut open: Vec<OpenCollection> = Vec::new();
+    let mut copied: u64 = 0;
     for event in Parser::new_from_iter(text.chars()) {
         let Ok((event, _)) = event else {
-            return true;
+            return if copied > MAX_EXPANDED_BYTES {
+                Err(ParseFailure::TooLarge)
+            } else {
+                Ok(())
+            };
         };
-        let (anchor, depth) = match event {
-            Event::SequenceStart(anchor, _) | Event::MappingStart(anchor, _) => {
+        let (anchor, extent) = match event {
+            Event::SequenceStart(anchor, tag) | Event::MappingStart(anchor, tag) => {
                 if open.len() == MAX_DEPTH {
-                    return false;
+                    return Err(ParseFailure::TooDeep);
                 }
+                let tag_len = kept_tag_len(tag.as_deref());
+                copied = copied.saturating_add(tag_len);
                 open.push(OpenCollection {
                     anchor,
                     deepest_child: 0,
+                    expanded: EXPANDED_VALUE_COST.saturating_add(tag_len),
                 });
                 continue;
             }
             Event::SequenceEnd | Event::MappingEnd => match open.pop() {
-                Some(closed) => (closed.anchor, closed.deepest_child + 1),
+                Some(closed) => (
+                    closed.anchor,
+                    Extent {
+                        depth: closed.deepest_child + 1,
+                        expanded: closed.expanded,
+                    },
+                ),
                 None => continue,
             },
-            Event::Alias(anchor) => (0, anchor_depths.get(&anchor).copied().unwrap_or(0)),
+            Event::Scalar(value, _, anchor, tag) => {
+                copied = copied.saturating_add(kept_tag_len(tag.as_deref()));
+                // The loader keeps a scalar's tag, core or not, on the
+                // unresolved node `decode` resolves later.
+                let expanded = EXPANDED_VALUE_COST
+                    .saturating_add(value.len() as u64)
+                    .saturating_add(tag.as_deref().map_or(0, tag_len));
+                (anchor, Extent { depth: 0, expanded })
+            }
+            Event::Alias(anchor) => {
+                let named = anchors.get(&anchor).copied().unwrap_or_default();
+                copied = copied.saturating_add(named.copy_cost());
+                (0, named)
+            }
             _ => continue,
         };
-        if open.len() + depth > MAX_DEPTH {
-            return false;
-        }
         if anchor != 0 {
-            anchor_depths.insert(anchor, depth);
+            copied = copied.saturating_add(extent.copy_cost());
+            anchors.insert(anchor, extent);
+        }
+        if copied > MAX_EXPANDED_BYTES {
+            return Err(ParseFailure::TooLarge);
+        }
+        if open.len() + extent.depth > MAX_DEPTH {
+            return Err(ParseFailure::TooDeep);
         }
         if let Some(parent) = open.last_mut() {
-            parent.deepest_child = parent.deepest_child.max(depth);
+            parent.deepest_child = parent.deepest_child.max(extent.depth);
+            parent.expanded = parent.expanded.saturating_add(extent.expanded);
         }
     }
-    true
+    Ok(())
 }
 
 /// Canonical YAML emission, used only when there is no original text to
@@ -722,6 +802,151 @@ mod tests {
         let node = yaml_to_node("a: &x 1\nb: *x\n").unwrap();
         assert_eq!(leaf(&node, "a"), YamlLeaf::Int(1));
         assert_eq!(leaf(&node, "b"), YamlLeaf::Int(1));
+    }
+
+    /// A document whose shared values are copied to exactly
+    /// `MAX_EXPANDED_BYTES` plus `over`: an anchored sequence holding a
+    /// 1024-byte scalar, aliased to fill most of the budget, and an anchored
+    /// scalar that tops it up. Each anchor and each alias copies its node once:
+    /// the sequence at `EXPANDED_VALUE_COST` for itself and for its scalar,
+    /// plus the scalar's length, and the scalar at its length alone.
+    fn expanding_to_the_budget_plus(over: u64) -> String {
+        let anchored = 1024;
+        let copy = 2 * EXPANDED_VALUE_COST + anchored;
+        let aliases = (MAX_EXPANDED_BYTES - copy) / copy;
+        let top_up = (MAX_EXPANDED_BYTES - copy) % copy + over;
+        format!(
+            "a: &a [{}]\nb: [{}]\nc: &c {}\n",
+            "x".repeat(anchored as usize),
+            vec!["*a"; aliases as usize].join(", "),
+            "y".repeat(top_up as usize)
+        )
+    }
+
+    #[test]
+    fn copies_held_when_the_text_breaks_off_are_counted() {
+        // 256 nested sequences, each keeping the handle `tag:` plus the prefix,
+        // and the suffix `x`: 256 * 1 MiB is exactly the budget.
+        let breaking_off = |prefix_len: usize| {
+            let mut text = format!("%TAG !e! tag:{}\n---\na:\n", "p".repeat(prefix_len));
+            for level in 1..=256 {
+                text.push_str(&format!("{}- !e!x\n", "  ".repeat(level)));
+            }
+            text.push_str(&format!("{}- \"unterminated\n", "  ".repeat(257)));
+            text
+        };
+        assert!(check_expansion(&breaking_off(1_048_571)).is_ok());
+        assert!(matches!(
+            check_expansion(&breaking_off(1_048_572)),
+            Err(ParseFailure::TooLarge)
+        ));
+    }
+
+    #[test]
+    fn a_reused_scalar_costs_only_its_text() {
+        let aliases = vec!["*a"; 800_000].join(", ");
+        let text = format!("a: &a {}\nb: [{aliases}]\n", "x".repeat(200));
+        assert!(check_expansion(&text).is_ok());
+    }
+
+    #[test]
+    fn a_large_document_that_shares_nothing_is_read() {
+        let text = format!("a: [{}]\n", vec!["x"; 1_100_000].join(", "));
+        assert!(check_expansion(&text).is_ok());
+    }
+
+    #[test]
+    fn expansion_up_to_the_budget_is_read() {
+        assert!(check_expansion(&expanding_to_the_budget_plus(0)).is_ok());
+        assert!(matches!(
+            check_expansion(&expanding_to_the_budget_plus(1)),
+            Err(ParseFailure::TooLarge)
+        ));
+    }
+
+    #[test]
+    fn an_alias_counts_as_large_as_what_it_names_at_every_level() {
+        let mut text = String::from("l0: &l0 [x, x, x, x, x, x, x, x, x, x]\n");
+        for level in 1..=5 {
+            let aliases = vec![format!("*l{}", level - 1); 10].join(", ");
+            text.push_str(&format!("l{level}: &l{level} [{aliases}]\n"));
+        }
+        assert!(text.len() < 400);
+        assert!(matches!(
+            Yaml::parse(text.as_bytes()),
+            Err(ParseFailure::TooLarge)
+        ));
+    }
+
+    /// 300 block sequences nested inside each other around one flow sequence
+    /// of 4000 values: about 1 MB expanded, copied once more for each anchored
+    /// level around it.
+    fn nested_wrappers(anchored: bool) -> String {
+        let mut text = String::new();
+        for level in 0..300 {
+            let anchor = if anchored {
+                format!(" &a{level}")
+            } else {
+                String::new()
+            };
+            text.push_str(&format!("{}-{anchor}\n", "  ".repeat(level)));
+        }
+        let payload = vec!["x"; 4000].join(", ");
+        text.push_str(&format!("{}- [{payload}]\n", "  ".repeat(300)));
+        text
+    }
+
+    #[test]
+    fn an_anchored_node_counts_for_the_copy_the_loader_keeps() {
+        assert!(check_expansion(&nested_wrappers(false)).is_ok());
+        assert!(matches!(
+            check_expansion(&nested_wrappers(true)),
+            Err(ParseFailure::TooLarge)
+        ));
+    }
+
+    #[test]
+    fn a_tag_counts_for_every_copy_of_its_node() {
+        let tagged = |tag: &str| {
+            let aliases = vec!["*a"; 3000].join(", ");
+            format!("a: &a {tag}[]\nb: [{aliases}]\n")
+        };
+        assert!(check_expansion(&tagged("")).is_ok());
+        assert!(matches!(
+            check_expansion(&tagged(&format!("!{} ", "t".repeat(100_000)))),
+            Err(ParseFailure::TooLarge)
+        ));
+    }
+
+    #[test]
+    fn a_core_tag_on_a_reused_scalar_counts_for_every_copy() {
+        let tagged = |tag: &str| {
+            let aliases = vec!["*a"; 3000].join(", ");
+            format!("a: &a {tag}x\nb: [{aliases}]\n")
+        };
+        assert!(check_expansion(&tagged("")).is_ok());
+        assert!(matches!(
+            check_expansion(&tagged(&format!("!!{} ", "s".repeat(100_000)))),
+            Err(ParseFailure::TooLarge)
+        ));
+    }
+
+    #[test]
+    fn a_tag_prefix_written_once_counts_for_every_node_it_tags() {
+        // Each of the 4096 nodes keeps the handle `tag:` plus the prefix, and
+        // the suffix `x`: 4096 * 65536 bytes is exactly the budget.
+        let tagged = |prefix_len: usize| {
+            let nodes = vec!["!e!x a"; 4096].join(", ");
+            format!(
+                "%TAG !e! tag:{}\n---\na: [{nodes}]\n",
+                "p".repeat(prefix_len)
+            )
+        };
+        assert!(check_expansion(&tagged(65_531)).is_ok());
+        assert!(matches!(
+            check_expansion(&tagged(65_532)),
+            Err(ParseFailure::TooLarge)
+        ));
     }
 
     #[test]
