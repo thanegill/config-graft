@@ -626,9 +626,10 @@ pub(crate) trait Backend {
 
     /// Reduce a freshly read input to the precision this run's output encoding can
     /// hold. [`Backend::pass`] calls it on each of TARGET, DESIRED and BASE, so all
-    /// three agree with what lands on disk -- prune compares TARGET against BASE,
-    /// `--diff` compares TARGET against the result, and change detection compares
-    /// bytes; normalizing only one of them desyncs the other two. Refuses when the
+    /// three agree with what lands on disk -- prune compares TARGET against BASE, and
+    /// normalizing only one of them strands a managed key that can then never be
+    /// pruned. `--diff` and change detection compare the result with TARGET as read,
+    /// so a value normalization rewrites is a change to the file. Refuses when the
     /// output encoding cannot carry a value at all, and reports any array whose
     /// elements it made equal so [`Backend::pass`] can decide whether that actually
     /// costs anything. Default: nothing to adjust.
@@ -642,7 +643,9 @@ pub(crate) trait Backend {
     /// Prepare the reconciled `result` for the output phase: its [`Backend::Output`]
     /// and whether applying it would change on-disk state. Both come from `snapshot`,
     /// the bytes `target` was parsed from: serializing from a later read could apply
-    /// the comment-preserving edit to a template the reconcile never saw.
+    /// the comment-preserving edit to a template the reconcile never saw. `target` is
+    /// as read, before [`Backend::normalize_for_run`], since what decides a change is
+    /// the value a write would replace.
     fn prepare(
         args: &RunArgs<Self::Flags>,
         opts: Self::OutputOpts,
@@ -840,16 +843,16 @@ pub(crate) trait Backend {
         emit(&warnings, Self::PATH_SEP);
         emit(&lossy_collapses(&combined), Self::PATH_SEP);
 
+        let before = target_as_read.as_ref().unwrap_or(&target);
         // Before `prepare`, which serializes and can refuse: `--diff` is a preview,
         // so it should still show what the run would do to a target the writer then
         // turns out to be unable to represent.
         if args.diff {
-            let before = target_as_read.as_ref().unwrap_or(&target);
             print!("{}", before.diff(&result, Self::PATH_SEP));
         }
 
         let Prepared { output, changed } =
-            Self::prepare(args, write_opts, &snapshot, &target, &result)?;
+            Self::prepare(args, write_opts, &snapshot, before, &result)?;
 
         if args.check {
             if !changed {
@@ -959,10 +962,15 @@ impl<F: Format> Backend for ByteBackend<F> {
             Self::PATH_SEP,
         );
         let output = F::serialize(result, current, opts)?;
-        Ok(Prepared {
-            changed: output != current,
-            output,
-        })
+        // A file in another layout than this writer's (compact JSON, an Apple plist
+        // that shares objects) is not a change while its value is the result's; a
+        // first apply has no value to compare, so its bytes decide.
+        let changed = if Self::is_vacant(snapshot) {
+            output != current
+        } else {
+            result != target || F::changes_encoding(current, opts)
+        };
+        Ok(Prepared { changed, output })
     }
 
     fn apply(
