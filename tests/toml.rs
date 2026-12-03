@@ -366,3 +366,18 @@ fn diff_shows_a_non_finite_float_as_toml_spells_it() {
 fn diff_shows_an_empty_table_added() {
     applies_then_settles("toml", b"app = true\n", b"[a]\n", &[], "+ a = {}\n");
 }
+
+#[test]
+fn a_byte_order_mark_is_kept() {
+    let written = applies_then_settles(
+        "toml",
+        "\u{feff}# c\na = 1\n".as_bytes(),
+        b"a = 2\nb = 3\n",
+        &[],
+        "~ a: 1 => 2\n+ b = 3\n",
+    );
+    assert_eq!(
+        String::from_utf8(written).unwrap(),
+        "\u{feff}# c\na = 2\nb = 3\n"
+    );
+}

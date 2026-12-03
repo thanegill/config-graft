@@ -2,7 +2,7 @@
 //! magic exit codes.
 
 use crate::format::plist::CurrentBytes;
-use crate::format::{FormatKind, ParseFailure, MAX_DEPTH};
+use crate::format::{Format, FormatKind, ParseFailure, Yaml, MAX_DEPTH};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -159,6 +159,12 @@ fn write_reason(
         ParseFailure::Unsupported(what) => write!(
             f,
             "is valid {name} but config-graft cannot reconcile {what}"
+        ),
+        ParseFailure::IntegerOutOfRange { literal, path } => write!(
+            f,
+            "is valid {name} but its integer {literal} at `{}` is outside the 64-bit \
+             range config-graft holds integers in",
+            path.render(Yaml::PATH_SEP)
         ),
     }
 }
