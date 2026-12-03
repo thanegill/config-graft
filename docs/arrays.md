@@ -18,7 +18,7 @@ For each element, by value:
 - an element in BASE that DESIRED dropped is pruned (unless `--no-prune`), and one the user deleted from TARGET stays deleted;
 - a reordering on either side is preserved.
 
-With no BASE, every element counts as new, so the result holds every element of both sides and nothing is pruned.
+With no BASE, every element counts as new, so the result holds every element of both sides and nothing is pruned. An element only DESIRED has goes where DESIRED puts it, not at the end, and two elements TARGET and DESIRED hold in different orders are a conflict, since without BASE nothing says which side moved them.
 
 Membership is a set, so a value held twice in one input keeps only its first copy, and config-graft warns on stderr when that drops something.
 

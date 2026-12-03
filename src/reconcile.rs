@@ -1024,6 +1024,16 @@ mod tests {
     }
 
     #[test]
+    fn merge_without_base_places_a_desired_insertion_where_desired_does() {
+        // Not appended: the merge keeps the order of each pair a branch holds, so
+        // `3` stays ahead of `1` and `2`.
+        assert_eq!(
+            reconciled_arrays_base(json!({"a":[1, 2]}), json!({"a":[3, 1, 2]}), None),
+            json!({"a":[3, 1, 2]})
+        );
+    }
+
+    #[test]
     fn merge_is_idempotent_on_a_settled_list() {
         // TARGET already equals DESIRED with BASE matching -> no change.
         assert_eq!(
