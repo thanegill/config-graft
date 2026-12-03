@@ -1576,6 +1576,42 @@ let
         };
     }
     {
+      name = "a home-manager target under $HOME is taken relative to it, and one outside is refused";
+      expected = {
+        target = true;
+        overlap = [ "`home.file.\".config/abs.json\"`" ];
+        outside = [
+          "home.managedDirectory.\"/srv/tree\""
+          "home.managedJson.\"/etc/app.json\""
+        ];
+      };
+      actual =
+        let
+          home = hmConfig {
+            managedJson."/home/probe/.config/abs.json".settings.a = 1;
+            file.".config/abs.json".text = "{}";
+            managedJson."/etc/app.json".settings.a = 1;
+            managedDirectory."/srv/tree".source = pkgs.emptyDirectory;
+            managedPlist."/Library/Preferences/com.example.app.plist" = {
+              cfprefsdDomain = "com.example.app";
+              settings.a = 1;
+            };
+          };
+          failed = failedAssertions home;
+        in
+        {
+          target = lib.hasInfix "_target=/home/probe/.config/abs.json\n" home.home.activation.managedJson.data;
+          overlap = map (message: builtins.head (lib.splitString " and a config-graft" message)) (
+            builtins.filter (lib.hasInfix "both manage") failed
+          );
+          outside = lib.sort lib.lessThan (
+            map (message: builtins.head (lib.splitString ".target is" message)) (
+              builtins.filter (lib.hasInfix "outside the home") failed
+            )
+          );
+        };
+    }
+    {
       name = "home-manager gives a/b.json and a-b.json their own snapshots";
       expected = [
         ".local/state/home-manager/managed-json/a-b.json"
