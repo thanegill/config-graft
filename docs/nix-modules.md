@@ -44,6 +44,25 @@ A skipped entry still advances BASE. When the activation warns about an entry an
 
 A failed graft or `defaults import` fails the activation (above), which under home-manager and nix-darwin ends it before BASE moves, so the next activation retries against the old one. On nix-darwin that holds only until a reboot: `darwin-rebuild` has already pointed the system profile at the failed generation, and boot re-links `/run/current-system` to it. It cuts both ways: entries that did succeed in a failed run are next reconciled against the older BASE too. NixOS never ends early: it records a failed snippet and carries on, so there every skip and failure advances BASE. This is deliberate: BASE comes from the previous generation, not from mutable state.
 
+### BASE across reboots (NixOS)
+
+NixOS runs activation at every boot (and under `nixos-enter` and `nixos-install`) where `/run/current-system` doesn't exist, and the generation it activates need not be the one last activated. So the snapshots also go into the etc tree, as `/etc/config-graft` (empty on a system with no entries), and a NixOS entry takes BASE from the first of these roots that applies:
+
+1. The last activated generation, read through `/etc/static` as it pointed before this activation's `etc` step repointed it, when that generation has `/etc/config-graft`.
+2. `/run/current-system`: the previous generation on a switch.
+3. The system profile, `/nix/var/nix/profiles/system`.
+4. The generation being activated.
+
+With a classic, persistent `/etc` (the default), BASE is the last activated generation after a `switch`, a reboot, `nixos-rebuild boot`, `nixos-rebuild test` and a bootloader rollback, so keys you dropped are pruned and an element you removed from a `merge` array stays removed.
+
+What remains:
+
+- With an overlay `/etc` (`system.etc.overlay.enable`), or a tmpfs root that doesn't persist `/etc`, there is no `/etc/static` to read at boot, so BASE comes from the system profile. That covers a bootloader rollback, but after `nixos-rebuild boot` or `test` it is the booted generation itself, which never prunes what that generation dropped and never adds the `merge`-array elements it introduced. In one narrow case it is worse than no BASE: when the profile's generation was never activated (`nixos-rebuild boot` to N, then picking the previous generation in the bootloader), a key or `merge`-array element that N added and the booted generation lacks is pruned, even though no generation ever applied it, so a value that you or the app wrote there is removed.
+- With `system.nixos-init.enable`, which requires an overlay `/etc`, nothing runs at boot, and nixos-init points `/run/current-system` at the booted generation. A generation installed with `nixos-rebuild boot` is therefore not applied until the next switch, which takes it as BASE: it never prunes what it dropped and never adds the `merge`-array elements it introduced.
+- A fresh install, and the first boot after upgrading config-graft without a switch, find no `/etc/config-graft` under `/etc/static` and fall through to the later roots, at boot to the generation itself: a fresh install's target that already exists gets the managed keys but not the `merge`-array elements it lacks.
+
+nix-darwin is unchanged and reads `/run/current-system` only. Its boot doesn't run the managed entries, and a failed `darwin-rebuild` stops before it repoints `/run/current-system`, so the next switch retries against the older BASE; nix-darwin repoints `/etc/static` earlier in activation, so reading it would lose that retry.
+
 ### Removing an entry
 
 Removing an entry forgets it: what it applied stays where it is. To take it out, remove it by hand, or keep the entry for one more activation with `settings = null` (`source = null` for `managedDirectory`; for a file entry built from `source`, drop `source` and set `settings = null`):

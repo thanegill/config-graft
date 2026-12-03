@@ -4,14 +4,15 @@
 # `--plist-format binary` would reintroduce issue #33 with the Rust suite fully
 # green (the engine's floor never runs on a binary write).
 #
-# Almost everything here is a pure evaluation of `lib/common.nix`, so the
-# assertions read as plain expected/actual. `binaryTargetRun`,
-# `homeFileMigrationRun`, `domainRuns`, `runningRuns`, `restartRuns` and
-# `failingSystemRun` are the exceptions: they run the generated script, with the
-# real binary, against files the builder makes, and `patternRuns` runs it against
-# a logging `pgrep` alone. `hmActivation` evaluates the home-manager module
-# itself, with home-manager's own pieces stubbed, and `failingSystemRun` evaluates
-# the system module itself.
+# Almost everything here is a pure evaluation of `lib/common.nix`, so the assertions
+# read as plain expected/actual. `binaryTargetRun`, `homeFileMigrationRun`,
+# `domainRuns`, `runningRuns`, `restartRuns`, `failingSystemRun` and `bootBaseRun`
+# are the exceptions: they run the generated script, with the real binary, against
+# files the builder makes, and `patternRuns` runs it against a logging `pgrep`
+# alone. `hmActivation` evaluates the home-manager module itself, with
+# home-manager's own pieces stubbed, `failingSystemRun` the system module itself,
+# `bootBaseRun` the NixOS module, and `nixosActivateScript` the NixOS module inside
+# a real NixOS evaluation.
 {
   lib,
   pkgs,
@@ -831,24 +832,16 @@ let
         echo "whileRunning.restart ok" > $out
       '';
 
-  # The system module's activation script, from a real evaluation of
-  # `lib/system.nix` with `managed` as its `environment` settings, so what runs is
-  # the wiring around the shared reconcile bodies: the shims, the BASE probe and the
-  # failure handling. The few platform options the module sets are declared here as
-  # plain sinks.
-  systemConfig =
-    managed:
+  # A system module evaluated with `managed` as its `environment` settings, or as a
+  # whole module when it is a function. The few platform options the module sets
+  # are declared here as plain sinks.
+  systemModuleConfig =
+    module: managed:
     (lib.evalModules {
       modules = [
-        (
-          { config, ... }:
-          import ./lib/system.nix {
-            inherit config lib pkgs;
-            defaultPackage = package;
-            activationWiring = script: { config-graft = script; };
-          }
-        )
+        module
         {
+          config._module.args.pkgs = pkgs;
           options = {
             system.activationScripts = lib.mkOption {
               type = lib.types.attrsOf lib.types.raw;
@@ -868,9 +861,142 @@ let
             };
           };
         }
-        { environment = managed; }
+        (if builtins.isFunction managed then managed else { environment = managed; })
       ];
     }).config;
+
+  # The system module's activation script, from a real evaluation of
+  # `lib/system.nix`, so what runs is the wiring around the shared reconcile
+  # bodies: the shims, the BASE probe and the failure handling.
+  systemConfig = systemModuleConfig (
+    { config, ... }:
+    import ./lib/system.nix {
+      inherit config lib pkgs;
+      defaultPackage = package;
+      activationWiring = script: { config-graft = script; };
+    }
+  );
+
+  # The NixOS module itself, wired into activation as nixos.nix wires it.
+  nixosConfig = systemModuleConfig (
+    import ./nixos.nix {
+      self.packages.${pkgs.stdenv.hostPlatform.system}.default = package;
+    }
+  );
+
+  # Which BASE a NixOS activation reads, with every root it can come from faked in
+  # the build directory: /etc/static (as the capture snippet records it before
+  # `etc`), /run/current-system and the system profile. Generation `last` was the
+  # last activated and wrote `plugins = [a b]`; generation `next`, the one being
+  # activated, declares `[a c]`. Only BASE = last turns [a b] into [a c]: BASE =
+  # next keeps b and reads the missing c as the user's deletion ([a b]), and no
+  # BASE keeps b and adds c ([a b c]).
+  bootGeneration = plugins: nixosConfig { managedJson."/etc/app.json".settings.plugins = plugins; };
+
+  bootLast = bootGeneration [
+    "a"
+    "b"
+  ];
+
+  bootNext = bootGeneration [
+    "a"
+    "c"
+  ];
+
+  bootBaseRun =
+    let
+      scripts = bootNext.system.activationScripts;
+      inherit (scripts.config-graft) text;
+      script = builtins.head (lib.splitString " " text);
+      generation = config: name: ''
+        (
+          out=$PWD/${name}
+          mkdir -p "$out"
+          ${config.system.systemBuilderCommands}
+        )
+        mkdir ${name}-etc
+        ln -s ${config.environment.etc.config-graft.source} ${name}-etc/config-graft
+      '';
+    in
+    pkgs.runCommand "config-graft-module-boot-base" { nativeBuildInputs = [ pkgs.jq ]; } ''
+      ${generation bootLast "last"}
+      ${generation bootNext "next"}
+      mkdir pre-upgrade-etc
+      mkdir -p no-entry-etc/config-graft
+      sed -e "s|/run/current-system|$PWD/current-system|g" \
+        -e "s|/nix/var/nix/profiles/system|$PWD/profile|g" \
+        -e "s|/etc/app.json|$PWD/app.json|g" ${script} > reconcile
+      chmod +x reconcile
+      {
+        printf '%s\n' ${lib.escapeShellArg scripts.config-graft-etc-static.text} \
+          | sed "s|/etc/static|$PWD/etc-static|g"
+        printf '%s\n' ${lib.escapeShellArg (lib.replaceStrings [ script ] [ "./reconcile" ] text)}
+      } > activate
+      export systemConfig=$PWD/next
+
+      # expect LABEL WANT ETC-STATIC CURRENT-SYSTEM PROFILE [COMMAND]
+      expect() {
+        rm -f etc-static current-system profile
+        if [ -n "$3" ]; then ln -s "$PWD/$3" etc-static; fi
+        if [ -n "$4" ]; then ln -s "$PWD/$4" current-system; fi
+        if [ -n "$5" ]; then ln -s "$PWD/$5" profile; fi
+        echo '{"plugins": ["a", "b"], "app": 1}' > app.json
+        ''${6:-bash ./activate} > out 2>&1 || { echo "$1: the activation failed"; cat out; exit 1; }
+        [ "$(jq -c .plugins app.json)" = "$2" ] \
+          || { echo "$1: plugins are $(jq -c .plugins app.json), expected $2"; exit 1; }
+      }
+
+      expect "a boot after nixos-rebuild boot" '["a","c"]' last-etc "" next
+      expect "a switch" '["a","c"]' last-etc last next
+      expect "the first switch after upgrading" '["a","c"]' pre-upgrade-etc last next
+      expect "a switch on an overlay /etc" '["a","c"]' "" last next
+      expect "a bootloader rollback on an overlay /etc" '["a","c"]' "" "" last
+      expect "a new entry, under a root without its snapshot" '["a","b","c"]' no-entry-etc last next
+      expect "the first boot after upgrading" '["a","b"]' pre-upgrade-etc "" next
+      expect "an activation with nothing to read" '["a","b"]' "" "" ""
+      expect "nix-darwin's call, with no arguments" '["a","b","c"]' "" "" next ./reconcile
+      echo "boot BASE ok" > $out
+    '';
+
+  # The NixOS module inside a real NixOS evaluation, with a classic and an overlay
+  # /etc: the activate script records /etc/static before `etc` repoints it, and
+  # reconciles after. Only evaluated, never built.
+  nixosActivateScript =
+    overlay:
+    (import "${pkgs.path}/nixos/lib/eval-config.nix" {
+      system = "x86_64-linux";
+      modules = [
+        (import ./nixos.nix { self.packages.x86_64-linux.default = package; })
+        {
+          boot.loader.grub.enable = false;
+          fileSystems."/" = {
+            device = "/dev/null";
+            fsType = "ext4";
+          };
+          system.stateVersion = "25.11";
+          environment.managedJson."/etc/app.json".settings.a = 1;
+        }
+        (lib.mkIf overlay {
+          system.etc.overlay.enable = true;
+          boot.initrd.systemd.enable = true;
+          systemd.sysusers.enable = true;
+        })
+      ];
+    }).config.system.activationScripts.script;
+
+  # The script before and after the headline activation-script.nix gives `etc`.
+  splitAtEtc =
+    script:
+    let
+      parts = lib.splitString "#### Activation script snippet etc:" (
+        builtins.unsafeDiscardStringContext script
+      );
+    in
+    {
+      count = builtins.length parts;
+      before = builtins.head parts;
+      after = lib.last parts;
+    };
 
   systemActivation = managed: (systemConfig managed).system.activationScripts.config-graft;
 
@@ -976,7 +1102,7 @@ let
         [ "$(jq -c . toplevel/config-graft/managed-json/etc-a-b.json)" = '{"a":1}' ] \
           && [ "$(jq -c . 'toplevel/config-graft/managed-json/etc-a\x2db.json')" = '{"a":2}' ] \
           || { echo "a/b.json and a-b.json do not have their own snapshots"; ls -R toplevel; exit 1; }
-        grep -qF "_prev='/run/current-system/config-graft/managed-json/Library-Application\x20Support-x.json'" \
+        grep -qF "_prev=\"\$_prevRoot\"/'config-graft/managed-json/Library-Application\x20Support-x.json'" \
           ${spacedSystem.system.activationScripts.config-graft} \
           || { echo "the activation reads BASE from another path"; exit 1; }
         [ "$(jq -c . ${
@@ -1805,6 +1931,85 @@ let
       actual = builtins.length (restartFailures { });
     }
     {
+      name = "NixOS records /etc/static before the etc step and reconciles after it, classic or overlay";
+      expected = {
+        classic = {
+          count = 2;
+          recordedBefore = true;
+          recordedAfter = false;
+          reconciledAfter = true;
+        };
+        overlay = {
+          count = 2;
+          recordedBefore = true;
+          recordedAfter = false;
+          reconciledAfter = true;
+        };
+      };
+      actual =
+        let
+          check =
+            overlay:
+            let
+              parts = splitAtEtc (nixosActivateScript overlay);
+              recorded = "_configGraftEtcStatic=$(readlink -f /etc/static)";
+            in
+            {
+              inherit (parts) count;
+              recordedBefore = lib.hasInfix recorded parts.before;
+              recordedAfter = lib.hasInfix recorded parts.after;
+              reconciledAfter = lib.hasInfix "\"$systemConfig\" \"$_configGraftEtcStatic\"" parts.after;
+            };
+        in
+        {
+          classic = check false;
+          overlay = check true;
+        };
+    }
+    {
+      # An empty /etc/config-graft marks a generation activated with no entries, so
+      # the next generation's new entries start from an empty BASE.
+      name = "NixOS links /etc/config-graft even with no entries, and nix-darwin never does";
+      expected = {
+        nixos = true;
+        darwin = false;
+      };
+      actual = {
+        nixos = (nixosConfig { }).environment.etc ? config-graft;
+        darwin =
+          (systemConfig { managedJson."/srv/app.json".settings.a = 1; }).environment.etc ? config-graft;
+      };
+    }
+    {
+      # `environment.etc` sits outside the module's config condition, which runs
+      # `isActive` on every entry and would recurse through an entry reading it.
+      name = "an entry whose source reads environment.etc evaluates, on NixOS and nix-darwin";
+      expected = {
+        nixos = [
+          "app.json"
+          "config-graft"
+        ];
+        darwin = [ "app.json" ];
+      };
+      actual =
+        let
+          etcNames =
+            moduleConfig:
+            builtins.attrNames
+              (moduleConfig (
+                { config, ... }:
+                {
+                  environment.etc."app.json".source = pkgs.writeText "app.json" "{}";
+                  environment.managedJson."/srv/app.json".source = config.environment.etc."app.json".source;
+                }
+              )).environment.etc;
+        in
+        {
+          nixos = etcNames nixosConfig;
+          darwin = etcNames systemConfig;
+        };
+    }
+    {
       # What each pattern holds is `patternRuns`' to check; this is which pgrep.
       name = "macOS runs /usr/bin/pgrep and Linux procps' pgrep";
       expected = true;
@@ -1833,6 +2038,7 @@ pkgs.runCommand "config-graft-module-tests" { } ''
   cat ${homeFileMigrationRun} >> $out
   cat ${restartRuns} >> $out
   cat ${failingSystemRun} >> $out
+  cat ${bootBaseRun} >> $out
   cat ${spacedNameRun} >> $out
   cat ${removeRuns} >> $out
 ''
