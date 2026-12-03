@@ -1271,27 +1271,11 @@ impl PathExt for Path {
     fn atomic_symlink(&self, target: &Path) -> io::Result<()> {
         let dir = crate::write::dest_dir(self);
         fs::create_dir_all(&dir)?;
-        let base = self
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        // symlink(2) fails with AlreadyExists rather than clobbering, so a counter
-        // finds a free temp name without needing randomness.
-        for n in 0u32.. {
-            let tmp = dir.join(format!("{TEMP_PREFIX}{base}.{n}"));
-            match symlink(target, &tmp) {
-                Ok(()) => {
-                    if let Err(e) = fs::rename(&tmp, self) {
-                        let _ = fs::remove_file(&tmp);
-                        return Err(e);
-                    }
-                    return Ok(());
-                }
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(e),
-            }
-        }
-        unreachable!()
+        tempfile::Builder::new()
+            .prefix(TEMP_PREFIX)
+            .make_in(&dir, |tmp| symlink(target, tmp))?
+            .persist(self)
+            .map_err(|e| e.error)
     }
 }
 
