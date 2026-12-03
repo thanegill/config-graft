@@ -574,6 +574,9 @@ pub(crate) trait Backend {
     type Output;
     /// The flags only this backend's subcommand has.
     type Flags;
+    /// The output preferences a pass settles: [`WriteOpts`] for a byte format,
+    /// nothing for a tree.
+    type OutputOpts: Copy;
     /// Separator between key-path components in diagnostics (`--diff` lines and
     /// `merge` conflict warnings) and, for byte formats, in a `--merge-key` scope:
     /// the format's own separator for byte formats (`.` for JSON/YAML/TOML, `:` for
@@ -616,14 +619,10 @@ pub(crate) trait Backend {
     ) -> Result<Option<Node<Self::Leaf>>, Error>;
 
     /// This pass's settled output preferences. [`Backend::pass`] takes them once, up
-    /// front, and hands the same value to every step: plist's `--plist-format
-    /// follow` reads them off the snapshot, and the date floor that
-    /// [`Backend::normalize_for_run`] applies to all three inputs depends on the
-    /// answer. Default: `WriteOpts::default()`, which a backend with no byte output
-    /// never reads.
-    fn write_opts(_args: &RunArgs<Self::Flags>, _snapshot: &Self::Snapshot) -> WriteOpts {
-        WriteOpts::default()
-    }
+    /// front, and hands the same value to every step: plist's `--plist-format follow`
+    /// reads them off the snapshot, and the date floor that
+    /// [`Backend::normalize_for_run`] applies to all three inputs depends on them.
+    fn write_opts(args: &RunArgs<Self::Flags>, snapshot: &Self::Snapshot) -> Self::OutputOpts;
 
     /// Reduce a freshly read input to the precision this run's output encoding can
     /// hold. [`Backend::pass`] calls it on each of TARGET, DESIRED and BASE, so all
@@ -634,7 +633,7 @@ pub(crate) trait Backend {
     /// elements it made equal so [`Backend::pass`] can decide whether that actually
     /// costs anything. Default: nothing to adjust.
     fn normalize_for_run(
-        _opts: WriteOpts,
+        _opts: Self::OutputOpts,
         _node: &Node<Self::Leaf>,
     ) -> Result<Option<Normalization<Self::Leaf>>, Error> {
         Ok(None)
@@ -646,7 +645,7 @@ pub(crate) trait Backend {
     /// the comment-preserving edit to a template the reconcile never saw.
     fn prepare(
         args: &RunArgs<Self::Flags>,
-        opts: WriteOpts,
+        opts: Self::OutputOpts,
         snapshot: &Self::Snapshot,
         target: &Node<Self::Leaf>,
         result: &Node<Self::Leaf>,
@@ -882,6 +881,7 @@ impl<F: Format> Backend for ByteBackend<F> {
     type Snapshot = Option<Vec<u8>>;
     type Output = Vec<u8>;
     type Flags = ByteFlags;
+    type OutputOpts = WriteOpts;
     const PATH_SEP: &'static str = F::PATH_SEP;
 
     fn array_opts(args: &RunArgs<ByteFlags>) -> (ArrayStrategy, MergeKeys) {
@@ -1029,6 +1029,7 @@ impl Backend for Directory {
     type Snapshot = ();
     type Output = ();
     type Flags = DirFlags;
+    type OutputOpts = ();
     const PATH_SEP: &'static str = "/";
 
     fn error_desired_absent(path: PathBuf) -> Error {
@@ -1062,9 +1063,11 @@ impl Backend for Directory {
         Self::read(args, &args.target)
     }
 
+    fn write_opts(_args: &RunArgs<DirFlags>, _snapshot: &()) {}
+
     fn prepare(
         args: &RunArgs<DirFlags>,
-        _opts: WriteOpts,
+        _opts: (),
         _snapshot: &(),
         target: &Node<FsLeaf>,
         result: &Node<FsLeaf>,
@@ -1213,6 +1216,7 @@ mod tests {
             type Snapshot = Snapshot;
             type Output = Vec<u8>;
             type Flags = ByteFlags;
+            type OutputOpts = WriteOpts;
             const PATH_SEP: &'static str = JsonBackend::PATH_SEP;
 
             fn array_opts(args: &RunArgs<ByteFlags>) -> (ArrayStrategy, MergeKeys) {
