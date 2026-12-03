@@ -50,6 +50,16 @@ impl Format {
         }
     }
 
+    /// The format's mapping, as a refusal of a non-mapping TARGET names it.
+    fn mapping(self) -> &'static str {
+        match self {
+            Format::Json => "an object",
+            Format::Yaml => "a mapping",
+            Format::Toml => "a table",
+            Format::Plist => "a dictionary",
+        }
+    }
+
     /// The mapping DESIRED's root must be, as the refusal names it.
     fn root(self) -> &'static str {
         match self {
@@ -489,36 +499,45 @@ fn each_array_strategy_combines_arrays_alike() {
 
 #[test]
 fn a_merge_key_matches_records_by_field() {
+    // `a` is matched by its key and its fields merge (`up` is the app's), `b` is
+    // pruned, `c` is unchanged and `app` is the app's own record.
     writes(
-        &json!({"s": [{"n": "a", "v": 1}, {"n": "b", "v": 2}, {"n": "app", "v": 9}]}),
-        &json!({"s": [{"n": "a", "v": 3}]}),
-        Some(&json!({"s": [{"n": "a", "v": 1}, {"n": "b", "v": 2}]})),
+        &json!({"s": [
+            {"n": "a", "v": 1, "up": true},
+            {"n": "b", "v": 2},
+            {"n": "c"},
+            {"n": "app", "v": 9}
+        ]}),
+        &json!({"s": [{"n": "a", "v": 3}, {"n": "c"}]}),
+        Some(&json!({"s": [{"n": "a", "v": 1}, {"n": "b", "v": 2}, {"n": "c"}]})),
         &["--merge-key", "n"],
-        &json!({"s": [{"n": "a", "v": 3}, {"n": "app", "v": 9}]}),
+        &json!({"s": [{"n": "a", "v": 3, "up": true}, {"n": "c"}, {"n": "app", "v": 9}]}),
     );
 }
 
 #[test]
 fn target_keys_keep_their_order_and_new_keys_follow_in_desired_order() {
+    let keys = |map: &Value| -> Vec<String> { map.as_object().unwrap().keys().cloned().collect() };
     for format in FORMATS {
         let case = Case::new(
             format,
-            Some(&json!({"c": 1, "b": 2})),
-            &json!({"a": 3, "b": 4, "d": 5}),
+            Some(&json!({"c": 1, "b": 2, "t": {"z": 1, "y": 2}})),
+            &json!({"a": 3, "b": 4, "t": {"x": 3, "w": 4}, "d": 5}),
             None,
         );
         case.applies(&[]);
         let written = case.written();
-        let keys: Vec<&str> = written
-            .as_object()
-            .unwrap()
-            .keys()
-            .map(String::as_str)
-            .collect();
-        assert_eq!(keys, ["c", "b", "a", "d"], "{format:?}");
+        // TOML writes a table after the plain keys, so only the other formats
+        // keep `t` in place.
+        let top = match format {
+            Format::Toml => ["c", "b", "a", "d", "t"],
+            _ => ["c", "b", "t", "a", "d"],
+        };
+        assert_eq!(keys(&written), top, "{format:?}");
+        assert_eq!(keys(&written["t"]), ["z", "y", "x", "w"], "{format:?}");
         assert_eq!(
             written,
-            json!({"c": 1, "b": 4, "a": 3, "d": 5}),
+            json!({"c": 1, "b": 4, "t": {"z": 1, "y": 2, "x": 3, "w": 4}, "a": 3, "d": 5}),
             "{format:?}"
         );
     }
@@ -694,6 +713,10 @@ fn an_unparseable_target_is_refused_and_left_as_it_was() {
             err.contains(&format!("exists but is not valid {}", format.name())),
             "{format:?}: {err}"
         );
+        assert!(
+            err.contains("refusing to treat it as empty"),
+            "{format:?}: {err}"
+        );
         assert_eq!(case.target_bytes(), format.invalid(), "{format:?}");
     }
 }
@@ -709,8 +732,13 @@ fn a_target_whose_root_is_not_a_mapping_is_refused() {
         let out = case.run(&[]);
         assert_eq!(out.status.code(), Some(1), "{format:?}: {out:?}");
         let err = String::from_utf8(out.stderr).unwrap();
-        let refusal = format!("is valid {} but its root is not", format.name());
+        let refusal = format!(
+            "is valid {} but its root is not {}",
+            format.name(),
+            format.mapping()
+        );
         assert!(err.contains(&refusal), "{format:?}: {err}");
+        assert!(!err.contains("not valid"), "{format:?}: {err}");
         assert_eq!(case.target_bytes(), array, "{format:?}");
     }
 }
