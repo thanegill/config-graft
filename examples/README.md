@@ -21,7 +21,7 @@ nix eval ./examples/nixos#nixosConfigurations.example.config.system.build.toplev
 nix eval ./examples/nix-darwin#darwinConfigurations.example.config.system.build.toplevel.drvPath
 ```
 
-The examples pull config-graft from `github:thanegill/config-graft`. To try them against a local checkout instead, override the input:
+The examples pull config-graft from `github:thanegill/config-graft`, at the revision each example's `flake.lock` pins, along with its nixpkgs and, where used, home-manager or nix-darwin; run `nix flake update` in an example's directory to move them. CI evaluates the examples against the checkout under test, not the pinned revision, so when an example starts using a new option, also run `nix flake update config-graft` there once that option is published. To try them against a local checkout instead, override the input:
 
 ```sh
 nix eval ./examples/home-manager#homeConfigurations.alice.activationPackage.drvPath \
