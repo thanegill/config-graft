@@ -1106,39 +1106,34 @@ fn a_date_outside_the_years_xml_can_spell_is_refused_not_a_panic() {
 fn a_duplicate_is_reported_only_when_the_file_really_held_one() {
     // Normalization can make elements equal that the file distinguished, so the
     // duplicate report must not count those as repeats -- but must still count the
-    // repeats the file genuinely held. Only the arrays and the strategy vary.
+    // repeats the file genuinely held. Only the arrays vary.
     let fx = Fixture::new("plist");
     let whole = || vec![instant(1_000_000, 0)];
 
-    let reports_for = |name: &str,
-                       strategy: &str,
-                       target_elements: Vec<plist::Value>,
-                       desired_elements: Vec<plist::Value>| {
-        let target = fx.dir().join(format!("{name}.plist"));
-        let desired = fx.dir().join(format!("{name}-desired.plist"));
-        pdict(vec![("l", plist::Value::Array(target_elements))])
-            .to_file_binary(&target)
-            .unwrap();
-        pdict(vec![("l", plist::Value::Array(desired_elements))])
-            .to_file_binary(&desired)
-            .unwrap();
-        // Forced, or `follow` keeps the binary target binary and floors nothing.
-        let out = run(&[
-            "plist",
-            "--plist-format",
-            "xml",
-            "--array-strategy",
-            strategy,
-            target.to_str().unwrap(),
-            desired.to_str().unwrap(),
-        ]);
-        String::from_utf8_lossy(&out.stderr)
-            .lines()
-            .filter(|l| l.contains("times; array membership"))
-            .count()
-    };
-    let reports =
-        |name: &str, elements: Vec<plist::Value>| reports_for(name, "merge", elements, whole());
+    let reports_for =
+        |name: &str, target_elements: Vec<plist::Value>, desired_elements: Vec<plist::Value>| {
+            let target = fx.dir().join(format!("{name}.plist"));
+            let desired = fx.dir().join(format!("{name}-desired.plist"));
+            pdict(vec![("l", plist::Value::Array(target_elements))])
+                .to_file_binary(&target)
+                .unwrap();
+            pdict(vec![("l", plist::Value::Array(desired_elements))])
+                .to_file_binary(&desired)
+                .unwrap();
+            // Forced, or `follow` keeps the binary target binary and floors nothing.
+            let out = run(&[
+                "plist",
+                "--plist-format",
+                "xml",
+                target.to_str().unwrap(),
+                desired.to_str().unwrap(),
+            ]);
+            String::from_utf8_lossy(&out.stderr)
+                .lines()
+                .filter(|l| l.contains("times; array membership"))
+                .count()
+        };
+    let reports = |name: &str, elements: Vec<plist::Value>| reports_for(name, elements, whole());
 
     // Two different instants floored together: the file held no duplicate.
     assert_eq!(
@@ -1189,50 +1184,28 @@ fn a_duplicate_is_reported_only_when_the_file_really_held_one() {
         reports("dicts", vec![dict_at(200_000_000), dict_at(700_000_000)]),
         0
     );
-    // DESIRED is normalized too, and its repeats are counted the same way -- under
-    // `set` as well, which reports only DESIRED's.
-    for strategy in ["merge", "set"] {
-        assert_eq!(
-            reports_for(
-                &format!("desired-distinct-{strategy}"),
-                strategy,
-                whole(),
-                vec![
-                    instant(1_000_000, 200_000_000),
-                    instant(1_000_000, 700_000_000)
-                ]
-            ),
-            0,
-            "{strategy}"
-        );
-        assert_eq!(
-            reports_for(
-                &format!("desired-repeated-{strategy}"),
-                strategy,
-                whole(),
-                vec![
-                    instant(1_000_000, 700_000_000),
-                    instant(1_000_000, 700_000_000)
-                ]
-            ),
-            1,
-            "{strategy}"
-        );
-    }
-    // A genuine repeat that survives as often as the file held it lost nothing:
-    // `set` keeps TARGET's two copies, so DESIRED's discounted pair is all kept.
+    // DESIRED is normalized too, and its repeats are counted the same way.
     assert_eq!(
         reports_for(
-            "desired-repeat-all-kept",
-            "set",
-            vec![instant(1_000_000, 0), instant(1_000_000, 0)],
+            "desired-distinct",
+            whole(),
             vec![
                 instant(1_000_000, 200_000_000),
-                instant(1_000_000, 700_000_000),
                 instant(1_000_000, 700_000_000)
             ]
         ),
         0
+    );
+    assert_eq!(
+        reports_for(
+            "desired-repeated",
+            whole(),
+            vec![
+                instant(1_000_000, 700_000_000),
+                instant(1_000_000, 700_000_000)
+            ]
+        ),
+        1
     );
 }
 
@@ -1931,7 +1904,7 @@ fn zero_and_negative_zero_are_two_array_members_plist() {
             "a",
             plist::Value::Array(vec![plist::Value::Real(-0.0)]),
         )])),
-        &["--array-strategy", "set"],
+        &[],
         "~ a: [0.0] => [0.0,-0.0]\n",
     );
     assert_eq!(

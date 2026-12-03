@@ -1457,7 +1457,7 @@ fn zero_and_negative_zero_are_two_array_members_yaml() {
         "yaml",
         b"a:\n  - 0.0\n",
         b"a:\n  - -0.0\n",
-        &["--array-strategy", "set"],
+        &[],
         "~ a: [0.0] => [0.0,-0.0]\n",
     );
     assert_yaml_eq(
