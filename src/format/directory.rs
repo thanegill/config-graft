@@ -31,6 +31,7 @@ use indexmap::IndexMap;
 use sha2::{Digest as _, Sha256};
 
 use crate::error::Error;
+use crate::mode::{mode_of, SPECIAL_BITS};
 use crate::reconcile::ManagedPath;
 use crate::render::write_separated;
 use crate::value::{Leaf, Node};
@@ -827,13 +828,24 @@ impl<'a> EntryAccess<'a> {
         Ok(())
     }
 
-    /// Put back the mode [`EntryAccess::lift`] lifted owner-write from, if it did.
+    /// Put back the mode [`EntryAccess::lift`] lifted owner-write from, if it did,
+    /// refusing a special bit the system did not keep: lifting owner-write already
+    /// drops setgid from a directory whose group the caller is not in.
     fn restore(&mut self) -> Result<(), Error> {
+        self.restore_with(chmod)
+    }
+
+    /// [`EntryAccess::restore`], setting the mode with `chmod`: a stand-in can drop
+    /// a special bit, which only a non-member group makes chmod(2) do.
+    fn restore_with(
+        &mut self,
+        chmod: impl FnOnce(&Path, u32) -> io::Result<u32>,
+    ) -> Result<(), Error> {
         if let AccessState::Lifted(mode) =
             std::mem::replace(&mut self.state, AccessState::NothingToRestore)
         {
-            fs::set_permissions(self.dir, fs::Permissions::from_mode(mode))
-                .map_err(|e| Error::write(self.dir, e))?;
+            let kept = chmod(self.dir, mode).map_err(|e| Error::write(self.dir, e))?;
+            refuse_dropped_special_bits(self.dir, mode, kept)?;
         }
         Ok(())
     }
@@ -1153,8 +1165,8 @@ impl FsAttrs {
         }
 
         if let Some(mode) = self.num(entry, "mode", 8)? {
-            fs::set_permissions(path, fs::Permissions::from_mode(mode))
-                .map_err(|e| Error::write(entry, e))?;
+            let kept = chmod(path, mode).map_err(|e| Error::write(entry, e))?;
+            refuse_dropped_special_bits(entry, mode, kept)?;
         }
         Ok(())
     }
@@ -1175,6 +1187,33 @@ impl FsAttrs {
                 }),
         }
     }
+}
+
+/// Set `mode` on `path` and return the mode the system kept. chmod(2) can leave
+/// out a special bit it was asked for, so only a mode holding one is read back.
+fn chmod(path: &Path, mode: u32) -> io::Result<u32> {
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
+    if mode & SPECIAL_BITS == 0 {
+        return Ok(mode);
+    }
+    fs::metadata(path).map(|metadata| mode_of(&metadata))
+}
+
+/// Refuse a mode whose setuid, setgid or sticky bit the system did not keep.
+/// chmod(2) drops setgid without an error when the entry's group is one the caller
+/// is not in. A file is then never written; a directory, whose mode is set in
+/// place, has already lost the bit, and the refusal is what reports it.
+/// The byte formats detect the same drop through [`crate::mode`], but write the file
+/// and warn: there the mode is carried over from TARGET, not part of what is managed.
+fn refuse_dropped_special_bits(entry: &Path, wanted: u32, kept: u32) -> Result<(), Error> {
+    if wanted & !kept & SPECIAL_BITS == 0 {
+        return Ok(());
+    }
+    Err(Error::ModeNotKept {
+        path: entry.to_path_buf(),
+        wanted,
+        kept,
+    })
 }
 
 /// Filesystem operations local to the directory backend, expressed as methods on
@@ -1471,6 +1510,87 @@ mod tests {
             other => panic!("expected the chown to fail, got {other:?}"),
         }
         assert!(!root.join("f").exists());
+    }
+
+    #[test]
+    fn a_dropped_special_bit_is_refused_naming_the_entry() {
+        let entry = Path::new("/t/g");
+        for wanted in [0o4755, 0o2755, 0o1755, 0o6755] {
+            assert!(refuse_dropped_special_bits(entry, wanted, wanted).is_ok());
+        }
+        assert!(refuse_dropped_special_bits(entry, 0o755, 0o2755).is_ok());
+        for wanted in [0o4755, 0o2755, 0o1755] {
+            assert!(matches!(
+                refuse_dropped_special_bits(entry, wanted, 0o755),
+                Err(Error::ModeNotKept { path, wanted: w, kept: 0o755 })
+                    if path == entry && w == wanted
+            ));
+        }
+        assert_eq!(
+            refuse_dropped_special_bits(entry, 0o6755, 0o4755)
+                .unwrap_err()
+                .to_string(),
+            "/t/g: the system kept mode 4755 instead of 6755, dropping setgid, as it \
+             does for a group this user is not in; refusing, since this user cannot \
+             give it that mode"
+        );
+        assert_eq!(
+            refuse_dropped_special_bits(entry, 0o4755, 0o755)
+                .unwrap_err()
+                .to_string(),
+            "/t/g: the system kept mode 0755 instead of 4755, dropping setuid; refusing, \
+             since this user cannot give it that mode"
+        );
+    }
+
+    #[test]
+    fn a_special_bit_dropped_when_a_directory_mode_is_put_back_is_refused() {
+        fn drops_setgid(path: &Path, mode: u32) -> io::Result<u32> {
+            chmod(path, mode & !0o2000)
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let lifted_from = |mode| EntryAccess {
+            dir: dir.path(),
+            state: AccessState::Lifted(mode),
+        };
+
+        match lifted_from(0o2755).restore_with(drops_setgid) {
+            Err(Error::ModeNotKept { path, wanted, kept }) => {
+                assert_eq!((path.as_path(), wanted, kept), (dir.path(), 0o2755, 0o755));
+            }
+            other => panic!("expected ModeNotKept, got {other:?}"),
+        }
+        assert!(lifted_from(0o755).restore_with(drops_setgid).is_ok());
+        assert!(lifted_from(0o700).restore().is_ok());
+        assert_eq!(dir_mode(dir.path()), 0o700);
+    }
+
+    #[test]
+    fn setgid_the_system_drops_is_refused() {
+        let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let probe = dst.path().join("probe");
+        fs::write(&probe, "").unwrap();
+        // A sandbox may refuse setgid outright (EPERM), which the apply already
+        // reports as an error; only a silent drop exercises the read-back.
+        let dropped = fs::set_permissions(&probe, fs::Permissions::from_mode(0o2755)).is_ok()
+            && fs::metadata(&probe).unwrap().mode() & 0o2000 == 0;
+        fs::remove_file(&probe).unwrap();
+        if !dropped {
+            eprintln!("skipping setgid_the_system_drops_is_refused: setgid is not dropped here");
+            return;
+        }
+        let root = dst.path().join("out");
+        let want = file_with_attrs(src.path(), attrs(&[("mode", "2755")]));
+        let no_owner = AttrPolicy {
+            owner: false,
+            xattrs: XattrScope::All,
+        };
+
+        match apply_tree(&root, None, &want, None, no_owner) {
+            Err(Error::ModeNotKept { path, .. }) => assert_eq!(path, root.join("f")),
+            other => panic!("expected ModeNotKept, got {other:?}"),
+        }
+        assert!(names_in(&root).is_empty(), "{:?}", names_in(&root));
     }
 
     #[test]

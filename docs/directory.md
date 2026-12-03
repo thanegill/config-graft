@@ -26,6 +26,7 @@ A file's and a directory's mode, owner (uid/gid) and extended attributes are par
 - `--no-owner` leaves uid/gid alone.
 - `--xattrs safe` skips privileged and system namespaces; `--xattrs none` ignores extended attributes. Attributes out of scope are neither read nor removed.
 - An attribute that can't be set (no privilege to `chown`, say, or an xattr the filesystem rejects) refuses the run with nothing written, rather than leaving a half-applied file.
+- A setuid, setgid or sticky bit the system drops without an error refuses the run too, naming the entry. `chmod` drops setgid when the entry's group is one you aren't in, and the entry would then never match DESIRED. That includes a read-only directory whose mode is put back after config-graft changed its entries.
 - A DESIRED tree owned by another user, such as a root-owned Nix store path, needs privilege to apply. Run as that owner, or pass `--no-owner`.
 - The root directory you point at is left alone by default. `--manage-root` reconciles its own attributes too.
 
