@@ -645,7 +645,7 @@ impl ValueProperties {
     }
 }
 
-/// Diff `tmap` → `rmap` for one mapping (whose marked node is `node`), pushing
+/// Diff `tmap` to `rmap` for one mapping (whose marked node is `node`), pushing
 /// edits. Recurses into mappings non-empty on both sides. A mapping the result
 /// empties or fills is re-rendered whole: deleting its last entry would leave
 /// `key:`, which reads as null, and an empty `{}` has no entry to add after.

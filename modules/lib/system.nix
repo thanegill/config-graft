@@ -118,8 +118,8 @@ let
     };
   };
 
-  # Directory entries (all active — `source` is required), each with its snapshot
-  # path and reconcile script. `entry.target` is absolute.
+  # Directory entries (all active -- `source` is required), each with its
+  # snapshot path and reconcile script. `entry.target` is absolute.
   directoryEntries = lib.mapAttrsToList (name: entry: {
     inherit entry name;
     option = "environment.managedDirectory";

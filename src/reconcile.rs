@@ -402,7 +402,7 @@ mod tests {
     use json_syntax::{Parse, Print};
     use serde_json::{json, Value};
 
-    /// JSON value → `Node`, so the tests can keep expressing inputs and
+    /// JSON value to `Node`, so the tests can keep expressing inputs and
     /// expectations as readable `json!(...)` literals. Routed through the codec's
     /// own value type by text, which is also what the engine sees at runtime.
     fn n(v: Value) -> Node<JsonLeaf> {
@@ -410,7 +410,7 @@ mod tests {
         Json::decode(&json_syntax::Value::parse_str(&text).unwrap().0)
     }
 
-    /// `Node` → JSON value, for comparing results against `json!(...)`.
+    /// `Node` to JSON value, for comparing results against `json!(...)`.
     fn j(node: &Node<JsonLeaf>) -> Value {
         serde_json::from_str(&Json::encode(node).compact_print().to_string()).unwrap()
     }

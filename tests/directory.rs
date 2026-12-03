@@ -660,7 +660,7 @@ fn empty_declared_dir_is_created() {
 fn empty_declared_dir_is_prunable() {
     // In the reserved-key representation a directory carries an attributes leaf
     // under an empty-string key, so even an *empty* declared directory has a
-    // managed leaf path — which means it can be pruned when dropped (unlike the
+    // managed leaf path -- which means it can be pruned when dropped (unlike the
     // map-metadata design, where an empty directory had no leaf path and stuck).
     let fx = Fixture::tree();
     let target = fx.target();
@@ -1060,7 +1060,7 @@ fn leftover_temp_name_is_ignored() {
 }
 
 // --- Characterization tests: documented limitations, locked so they don't change
-// silently (see SPEC §10). ---
+// silently (see SPEC 10). ---
 
 #[test]
 fn hardlink_is_broken_on_rewrite() {
