@@ -173,7 +173,7 @@ let
   # Links one DESIRED into `$out` at its snapshot path.
   linkSnapshot = desired: snapshotRel: ''
     mkdir -p "$(dirname "$out"/${lib.escapeShellArg snapshotRel})"
-    ln -s ${desired} "$out"/${lib.escapeShellArg snapshotRel}
+    ln -s ${lib.escapeShellArg "${desired}"} "$out"/${lib.escapeShellArg snapshotRel}
   '';
 
   # Every snapshot, linked under `$out/config-graft`: into the toplevel, and on
