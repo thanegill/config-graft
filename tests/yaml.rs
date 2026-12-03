@@ -308,6 +308,16 @@ fn an_empty_value_is_set_in_place() {
 }
 
 #[test]
+fn a_scalar_replaced_in_json_read_as_yaml_stays_json() {
+    yaml_golden(
+        "{\"a\": 1, \"b\": \"s\", \"c\": 2}\n",
+        "b: t\nc: null\n",
+        None,
+        "{\"a\": 1, \"b\": \"t\", \"c\": null}\n",
+    );
+}
+
+#[test]
 fn edit_after_a_multibyte_value() {
     yaml_golden(
         "name: \"héllo wörld\"\nport: 1\n",

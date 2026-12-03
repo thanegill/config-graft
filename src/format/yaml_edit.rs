@@ -477,6 +477,14 @@ fn flow_mapping_close(node: &MarkedYaml, src: &str, offsets: &ByteOffsets) -> Op
     rest.starts_with('}').then(|| src.len() - rest.len())
 }
 
+/// Whether `node` is a mapping written in flow form, `{...}`.
+fn is_flow_mapping(node: &MarkedYaml, src: &str, offsets: &ByteOffsets) -> bool {
+    matches!(node.data, YamlData::Mapping(_))
+        && offsets
+            .of(node.span.start)
+            .is_some_and(|start| src[start..].starts_with('{'))
+}
+
 /// Where a new scalar goes in place of an entry's scalar value: the byte range
 /// it replaces, with the text that has to come before and after it there.
 struct ScalarSlot<'a> {
@@ -702,7 +710,12 @@ fn diff_map(
                 diff_map(tc, rc, entry.value, src, offsets, edits, line_edit_starts)?
             }
             (Node::Leaf(_), Node::Leaf(_), Some(slot)) => {
-                edits.push(slot.holding(&emit_fragment(&YamlCodec::encode(rv))));
+                let value = if is_flow_mapping(node, src, offsets) {
+                    FlowStyle::of(&entries, src).value(rv)
+                } else {
+                    emit_fragment(&YamlCodec::encode(rv))
+                };
+                edits.push(slot.holding(&value));
             }
             _ => {
                 // A structural change (to/from a block): re-render the whole entry.
@@ -788,7 +801,8 @@ fn flow_addition(
     }
 }
 
-/// How a flow mapping's entries are written, for adding entries that match.
+/// How a flow mapping's entries are written, for adding or replacing entries so
+/// they match.
 struct FlowStyle<'a> {
     /// What goes between two entries: a comma and the spaces around it.
     comma: &'a str,
@@ -1045,6 +1059,21 @@ mod tests {
             let out = apply(text, &result(expected));
             assert_eq!(out.ok().as_deref(), Some(expected), "{text:?}");
         }
+    }
+
+    #[test]
+    fn a_scalar_replaced_in_a_json_style_flow_mapping_stays_json() {
+        let text = "{\"a\": 1, \"b\": \"s\"}\n";
+        let out = apply(text, &result("a: 1\nb: t\n")).unwrap();
+        assert_eq!(out, "{\"a\": 1, \"b\": \"t\"}\n");
+        let out = apply(text, &result("a: 1\nb: null\n")).unwrap();
+        assert_eq!(out, "{\"a\": 1, \"b\": null}\n");
+        let out = apply("x: {\"a\":\"s\"}\n", &result("x:\n  a: two words\n")).unwrap();
+        assert_eq!(out, "x: {\"a\":\"two words\"}\n");
+        let out = apply("{a: 1, b: s}\n", &result("a: 1\nb: null\n")).unwrap();
+        assert_eq!(out, "{a: 1, b: ~}\n");
+        let out = apply("a: s\n\"b\": 1\n", &result("a: t\nb: 1\n")).unwrap();
+        assert_eq!(out, "a: t\n\"b\": 1\n");
     }
 
     #[test]
