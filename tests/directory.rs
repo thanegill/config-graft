@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::Command;
 
 mod common;
-use common::run;
+use common::{run, Fixture};
 
 /// Run config-graft's `directory` subcommand with the given trailing args.
 fn graft(args: &[&str]) -> std::process::Output {
@@ -31,9 +31,9 @@ fn read(path: &Path) -> String {
 
 #[test]
 fn first_apply_creates_tree() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("target"); // does not exist yet
-    let desired = dir.path().join("desired");
+    let fx = Fixture::tree();
+    let target = fx.target(); // does not exist yet
+    let desired = fx.desired();
     write(&desired.join("a/b.txt"), "deep");
     write(&desired.join("c.txt"), "top");
 
@@ -45,9 +45,8 @@ fn first_apply_creates_tree() {
 
 #[test]
 fn base_given_both_ways_is_a_usage_error() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("target");
-    let desired = dir.path().join("desired");
+    let fx = Fixture::tree();
+    let (target, desired) = (fx.target(), fx.desired());
     write(&desired.join("c.txt"), "top");
     let desired = desired.to_str().unwrap();
 
@@ -64,9 +63,8 @@ fn base_given_both_ways_is_a_usage_error() {
 
 #[test]
 fn app_owned_file_is_preserved_untouched() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("target");
-    let desired = dir.path().join("desired");
+    let fx = Fixture::tree();
+    let (target, desired) = (fx.target(), fx.desired());
     write(&target.join("app.log"), "app data");
     write(&desired.join("x.txt"), "managed");
 
@@ -85,10 +83,8 @@ fn app_owned_file_is_preserved_untouched() {
 
 #[test]
 fn prunes_dropped_file_when_unchanged() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("target");
-    let desired = dir.path().join("desired");
-    let base = dir.path().join("base");
+    let fx = Fixture::tree();
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
     write(&target.join("f.txt"), "v1");
     write(&desired.join("keep.txt"), "k");
     write(&base.join("f.txt"), "v1"); // f.txt was ours; target still == base
@@ -105,10 +101,8 @@ fn prunes_dropped_file_when_unchanged() {
 
 #[test]
 fn keeps_user_edited_file_on_prune() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("target");
-    let desired = dir.path().join("desired");
-    let base = dir.path().join("base");
+    let fx = Fixture::tree();
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
     write(&target.join("f.txt"), "user edit"); // diverged from base
     write(&desired.join("keep.txt"), "k");
     write(&base.join("f.txt"), "v1");
@@ -124,10 +118,8 @@ fn keeps_user_edited_file_on_prune() {
 
 #[test]
 fn prune_collapses_emptied_parent_dir() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("target");
-    let desired = dir.path().join("desired");
-    let base = dir.path().join("base");
+    let fx = Fixture::tree();
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
     write(&target.join("sub/only.txt"), "v");
     write(&desired.join("keep.txt"), "k");
     write(&base.join("sub/only.txt"), "v");
@@ -143,10 +135,8 @@ fn prune_collapses_emptied_parent_dir() {
 
 #[test]
 fn prune_removes_a_dir_the_app_already_emptied() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("target");
-    let desired = dir.path().join("desired");
-    let base = dir.path().join("base");
+    let fx = Fixture::tree();
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
     fs::create_dir_all(target.join("sub")).unwrap();
     write(&desired.join("keep.txt"), "k");
     write(&base.join("sub/only.txt"), "v");
@@ -210,10 +200,8 @@ fn empty_desired_tree_prunes_managed_files_and_keeps_the_rest() {
 
 #[test]
 fn no_prune_keeps_dropped_file() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("target");
-    let desired = dir.path().join("desired");
-    let base = dir.path().join("base");
+    let fx = Fixture::tree();
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
     write(&target.join("f.txt"), "v1");
     write(&desired.join("keep.txt"), "k");
     write(&base.join("f.txt"), "v1");
@@ -230,9 +218,8 @@ fn no_prune_keeps_dropped_file() {
 
 #[test]
 fn type_change_file_to_dir() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("target");
-    let desired = dir.path().join("desired");
+    let fx = Fixture::tree();
+    let (target, desired) = (fx.target(), fx.desired());
     write(&target.join("p"), "i am a file");
     write(&desired.join("p/inner.txt"), "now a dir");
 
@@ -244,9 +231,8 @@ fn type_change_file_to_dir() {
 
 #[test]
 fn refuses_file_over_app_populated_dir() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("target");
-    let desired = dir.path().join("desired");
+    let fx = Fixture::tree();
+    let (target, desired) = (fx.target(), fx.desired());
     // The app filled p/ with content never under management (no BASE, not in DESIRED).
     write(&target.join("p/app.txt"), "app data");
     write(&desired.join("p"), "now a file");
@@ -258,10 +244,8 @@ fn refuses_file_over_app_populated_dir() {
 
 #[test]
 fn allows_file_over_managed_only_dir() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("target");
-    let desired = dir.path().join("desired");
-    let base = dir.path().join("base");
+    let fx = Fixture::tree();
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
     // p/ held only managed content (present in BASE), so replacing it is allowed.
     write(&target.join("p/inner.txt"), "was a dir");
     write(&base.join("p/inner.txt"), "was a dir");
@@ -279,9 +263,8 @@ fn allows_file_over_managed_only_dir() {
 
 #[test]
 fn creates_and_updates_symlinks() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("target");
-    let desired = dir.path().join("desired");
+    let fx = Fixture::tree();
+    let (target, desired) = (fx.target(), fx.desired());
     fs::create_dir_all(&desired).unwrap();
     symlink("/old/target", desired.join("link")).unwrap();
 
@@ -317,9 +300,8 @@ fn creates_and_updates_symlinks() {
 
 #[test]
 fn dangling_symlink_is_allowed() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("target");
-    let desired = dir.path().join("desired");
+    let fx = Fixture::tree();
+    let (target, desired) = (fx.target(), fx.desired());
     fs::create_dir_all(&desired).unwrap();
     symlink("/does/not/exist", desired.join("link")).unwrap();
 
@@ -336,9 +318,8 @@ fn dangling_symlink_is_allowed() {
 
 #[test]
 fn symlink_to_dir_is_not_followed() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("target");
-    let desired = dir.path().join("desired");
+    let fx = Fixture::tree();
+    let (target, desired) = (fx.target(), fx.desired());
     write(&desired.join("realdir/f.txt"), "real");
     symlink("realdir", desired.join("link")).unwrap();
 
@@ -364,9 +345,8 @@ fn symlink_to_dir_is_not_followed() {
 
 #[test]
 fn refuses_special_file_in_target() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("target");
-    let desired = dir.path().join("desired");
+    let fx = Fixture::tree();
+    let (target, desired) = (fx.target(), fx.desired());
     fs::create_dir_all(&target).unwrap();
     write(&desired.join("x.txt"), "managed");
 
@@ -387,10 +367,10 @@ fn refuses_special_file_in_target() {
 
 #[test]
 fn non_directory_target_errors() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("target"); // a plain file, not a dir
+    let fx = Fixture::tree();
+    let target = fx.target(); // a plain file, not a dir
     fs::write(&target, "i am a file").unwrap();
-    let desired = dir.path().join("desired");
+    let desired = fx.desired();
     write(&desired.join("x.txt"), "managed");
 
     let out = graft(&[target.to_str().unwrap(), desired.to_str().unwrap()]);
@@ -400,9 +380,9 @@ fn non_directory_target_errors() {
 
 #[test]
 fn missing_desired_error_is_distinct() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("target");
-    let desired = dir.path().join("desired"); // does not exist
+    let fx = Fixture::tree();
+    let target = fx.target();
+    let desired = fx.desired(); // does not exist
 
     let out = graft(&[target.to_str().unwrap(), desired.to_str().unwrap()]);
     assert_eq!(out.status.code(), Some(1));
@@ -413,9 +393,8 @@ fn missing_desired_error_is_distinct() {
 
 #[test]
 fn non_directory_desired_says_not_a_directory() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("target");
-    let desired = dir.path().join("desired");
+    let fx = Fixture::tree();
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&desired, "i am a file").unwrap(); // exists, but not a directory
 
     let out = graft(&[target.to_str().unwrap(), desired.to_str().unwrap()]);
@@ -426,9 +405,8 @@ fn non_directory_desired_says_not_a_directory() {
 
 #[test]
 fn check_reports_pending_and_writes_nothing() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("target");
-    let desired = dir.path().join("desired");
+    let fx = Fixture::tree();
+    let (target, desired) = (fx.target(), fx.desired());
     write(&desired.join("a.txt"), "hi");
 
     let out = graft(&[
@@ -442,9 +420,8 @@ fn check_reports_pending_and_writes_nothing() {
 
 #[test]
 fn check_is_clean_after_apply() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("target");
-    let desired = dir.path().join("desired");
+    let fx = Fixture::tree();
+    let (target, desired) = (fx.target(), fx.desired());
     write(&desired.join("a.txt"), "hi");
 
     assert!(
@@ -462,10 +439,8 @@ fn check_is_clean_after_apply() {
 
 #[test]
 fn diff_reports_added_removed_changed_with_slash_paths() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("target");
-    let desired = dir.path().join("desired");
-    let base = dir.path().join("base");
+    let fx = Fixture::tree();
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
     write(&target.join("change.txt"), "1");
     write(&target.join("gone.txt"), "x");
     write(&desired.join("change.txt"), "22");
@@ -498,9 +473,8 @@ fn diff_reports_added_removed_changed_with_slash_paths() {
 fn stdout_flag_is_a_usage_error_for_directory() {
     // The directory subcommand no longer exposes `--stdout`, so clap rejects it
     // structurally as a usage error (exit 2), not a runtime error.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("target");
-    let desired = dir.path().join("desired");
+    let fx = Fixture::tree();
+    let (target, desired) = (fx.target(), fx.desired());
     write(&desired.join("a.txt"), "hi");
 
     let out = graft(&[
@@ -513,9 +487,8 @@ fn stdout_flag_is_a_usage_error_for_directory() {
 
 #[test]
 fn mode_is_set_on_create_and_changed_on_update() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("target");
-    let desired = dir.path().join("desired");
+    let fx = Fixture::tree();
+    let (target, desired) = (fx.target(), fx.desired());
     let script = desired.join("run.sh");
     write(&script, "#!/bin/sh\n");
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
@@ -663,9 +636,8 @@ fn dropped_readonly_dir_holding_app_files_is_pruned_around_them() {
 
 #[test]
 fn empty_declared_dir_is_created() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("target");
-    let desired = dir.path().join("desired");
+    let fx = Fixture::tree();
+    let (target, desired) = (fx.target(), fx.desired());
     fs::create_dir_all(desired.join("emptydir")).unwrap();
     write(&desired.join("a.txt"), "hi");
 
@@ -690,10 +662,10 @@ fn empty_declared_dir_is_prunable() {
     // under an empty-string key, so even an *empty* declared directory has a
     // managed leaf path — which means it can be pruned when dropped (unlike the
     // map-metadata design, where an empty directory had no leaf path and stuck).
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("target");
-    let d1 = dir.path().join("d1");
-    let d2 = dir.path().join("d2");
+    let fx = Fixture::tree();
+    let target = fx.target();
+    let d1 = fx.dir().join("d1");
+    let d2 = fx.dir().join("d2");
     fs::create_dir_all(d1.join("sub")).unwrap(); // d1 declares an empty dir `sub`
     fs::create_dir_all(&d2).unwrap(); // d2 drops it
 
@@ -716,9 +688,8 @@ fn empty_declared_dir_is_prunable() {
 
 #[test]
 fn apply_is_idempotent() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("target");
-    let desired = dir.path().join("desired");
+    let fx = Fixture::tree();
+    let (target, desired) = (fx.target(), fx.desired());
     write(&desired.join("a/b.txt"), "x");
     write(&desired.join("c.txt"), "y");
 
@@ -739,9 +710,8 @@ fn apply_is_idempotent() {
 
 #[test]
 fn manage_root_reconciles_the_target_root_mode() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("target");
-    let desired = dir.path().join("desired");
+    let fx = Fixture::tree();
+    let (target, desired) = (fx.target(), fx.desired());
     fs::create_dir(&desired).unwrap();
     fs::set_permissions(&desired, fs::Permissions::from_mode(0o751)).unwrap();
     write(&desired.join("f.txt"), "x");
@@ -769,9 +739,8 @@ fn manage_root_reconciles_the_target_root_mode() {
 
 #[test]
 fn diff_reports_directory_mode_change() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("target");
-    let desired = dir.path().join("desired");
+    let fx = Fixture::tree();
+    let (target, desired) = (fx.target(), fx.desired());
     // Identical file in both; only the subdirectory's own mode differs.
     write(&desired.join("d/f.txt"), "x");
     fs::set_permissions(desired.join("d"), fs::Permissions::from_mode(0o700)).unwrap();
@@ -795,9 +764,8 @@ fn diff_reports_directory_mode_change() {
 
 #[test]
 fn diff_labels_a_bracketed_directory_with_its_separator() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("target");
-    let desired = dir.path().join("desired");
+    let fx = Fixture::tree();
+    let (target, desired) = (fx.target(), fx.desired());
     write(&desired.join("d/[x]/f.txt"), "x");
     fs::set_permissions(desired.join("d/[x]"), fs::Permissions::from_mode(0o700)).unwrap();
     write(&target.join("d/[x]/f.txt"), "x");
@@ -816,9 +784,8 @@ fn diff_labels_a_bracketed_directory_with_its_separator() {
 
 #[test]
 fn diff_reports_root_mode_change_with_manage_root() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("target");
-    let desired = dir.path().join("desired");
+    let fx = Fixture::tree();
+    let (target, desired) = (fx.target(), fx.desired());
     write(&desired.join("f.txt"), "x");
     fs::set_permissions(&desired, fs::Permissions::from_mode(0o755)).unwrap();
     write(&target.join("f.txt"), "x");
@@ -841,9 +808,8 @@ fn diff_reports_root_mode_change_with_manage_root() {
 
 #[test]
 fn no_owner_applies_without_managing_ownership() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("target");
-    let desired = dir.path().join("desired");
+    let fx = Fixture::tree();
+    let (target, desired) = (fx.target(), fx.desired());
     write(&desired.join("f.txt"), "hi");
 
     let out = graft(&[
@@ -865,9 +831,8 @@ fn no_owner_applies_without_managing_ownership() {
 
 #[test]
 fn ownership_is_part_of_a_diff_unless_no_owner() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("target");
-    let desired = dir.path().join("desired");
+    let fx = Fixture::tree();
+    let (target, desired) = (fx.target(), fx.desired());
     write(&target.join("f.txt"), "old");
     write(&desired.join("f.txt"), "new");
     let meta = fs::metadata(target.join("f.txt")).unwrap();
@@ -903,8 +868,8 @@ fn keeps_case_apart(dir: &Path) -> bool {
 
 #[test]
 fn new_names_the_filesystem_stores_as_one_file_are_refused_while_writing() {
-    let dir = tempfile::tempdir().unwrap();
-    let desired = dir.path().join("desired");
+    let fx = Fixture::tree();
+    let desired = fx.desired();
     write(&desired.join("Foo"), "1");
     write(&desired.join("foo"), "2");
     // DESIRED can hold both only on a filesystem that keeps case apart.
@@ -945,9 +910,8 @@ fn new_names_the_filesystem_stores_as_one_file_are_refused_while_writing() {
 }
 
 /// TARGET holding `foo` and DESIRED declaring `Foo`: only the case differs.
-fn case_only_trees(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
-    let target = dir.join("target");
-    let desired = dir.join("desired");
+fn case_only_trees(fx: &Fixture) -> (std::path::PathBuf, std::path::PathBuf) {
+    let (target, desired) = (fx.target(), fx.desired());
     write(&target.join("foo"), "A");
     write(&desired.join("Foo"), "B");
     (target, desired)
@@ -955,9 +919,9 @@ fn case_only_trees(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
 
 #[test]
 fn existing_entry_under_another_spelling_follows_the_target_filesystem() {
-    let dir = tempfile::tempdir().unwrap();
-    let (target, desired) = case_only_trees(dir.path());
-    let apart = keeps_case_apart(dir.path());
+    let fx = Fixture::tree();
+    let (target, desired) = case_only_trees(&fx);
+    let apart = keeps_case_apart(fx.dir());
 
     if apart {
         let out = graft(&[target.to_str().unwrap(), desired.to_str().unwrap()]);
@@ -990,12 +954,11 @@ fn existing_entry_under_another_spelling_follows_the_target_filesystem() {
 
 #[test]
 fn existing_entry_under_another_spelling_in_a_subdirectory_names_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("target");
-    let desired = dir.path().join("desired");
+    let fx = Fixture::tree();
+    let (target, desired) = (fx.target(), fx.desired());
     write(&target.join("sub/bar"), "A");
     write(&desired.join("sub/Bar"), "B");
-    if keeps_case_apart(dir.path()) {
+    if keeps_case_apart(fx.dir()) {
         eprintln!(
             "skipping existing_entry_under_another_spelling_in_a_subdirectory_names_it: \
              case-sensitive FS"
@@ -1013,12 +976,12 @@ fn existing_entry_under_another_spelling_in_a_subdirectory_names_it() {
 
 #[test]
 fn case_only_rename_never_deletes_the_file() {
-    let dir = tempfile::tempdir().unwrap();
-    let [target, desired, base] = ["target", "desired", "base"].map(|name| dir.path().join(name));
+    let fx = Fixture::tree();
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
     write(&target.join("foo"), "A");
     write(&base.join("foo"), "A");
     write(&desired.join("Foo"), "A");
-    let apart = keeps_case_apart(dir.path());
+    let apart = keeps_case_apart(fx.dir());
 
     let out = graft(&[
         target.to_str().unwrap(),
@@ -1044,9 +1007,8 @@ fn case_only_rename_never_deletes_the_file() {
 fn unicode_normalization_pair_follows_the_target_filesystem() {
     // Assumes APFS or a byte-exact filesystem: HFS+ stores names as NFD, so DESIRED
     // would read back already matching TARGET.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("target");
-    let desired = dir.path().join("desired");
+    let fx = Fixture::tree();
+    let (target, desired) = (fx.target(), fx.desired());
     let acute = char::from_u32(0x301).unwrap();
     let decomposed = format!("cafe{acute}");
     let composed = String::from_iter(['c', 'a', 'f', char::from_u32(0xe9).unwrap()]);
@@ -1067,9 +1029,8 @@ fn unicode_normalization_pair_follows_the_target_filesystem() {
 
 #[test]
 fn refuses_excessively_deep_tree() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("target");
-    let desired = dir.path().join("desired");
+    let fx = Fixture::tree();
+    let (target, desired) = (fx.target(), fx.desired());
     let mut p = desired.clone();
     for _ in 0..150 {
         p = p.join("d"); // deeper than MAX_TREE_DEPTH
@@ -1085,9 +1046,8 @@ fn refuses_excessively_deep_tree() {
 
 #[test]
 fn leftover_temp_name_is_ignored() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("target");
-    let desired = dir.path().join("desired");
+    let fx = Fixture::tree();
+    let (target, desired) = (fx.target(), fx.desired());
     write(&desired.join("a.txt"), "x");
     // A crashed run left a temp entry in the target; it must be ignored (not pruned,
     // not surfaced) and survive.
@@ -1104,9 +1064,8 @@ fn leftover_temp_name_is_ignored() {
 
 #[test]
 fn hardlink_is_broken_on_rewrite() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("target");
-    let desired = dir.path().join("desired");
+    let fx = Fixture::tree();
+    let (target, desired) = (fx.target(), fx.desired());
     write(&target.join("a"), "old");
     fs::hard_link(target.join("a"), target.join("b")).unwrap(); // a and b share an inode
     write(&desired.join("a"), "new");
@@ -1129,9 +1088,8 @@ fn hardlink_is_broken_on_rewrite() {
 
 #[test]
 fn eacces_mid_walk_refuses_whole_run() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("target");
-    let desired = dir.path().join("desired");
+    let fx = Fixture::tree();
+    let (target, desired) = (fx.target(), fx.desired());
     write(&target.join("readable.txt"), "x");
     let locked = target.join("locked");
     fs::create_dir(&locked).unwrap();
@@ -1177,9 +1135,9 @@ fn first_write_of_new_file_preserves_no_xattrs() {
     // A first-time write has no existing `dest`, so the out-of-scope xattr
     // preservation block is skipped entirely (no wasted ENOENT `xattr::list`). The
     // observable effect: the freshly written file carries no grafted xattrs.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("target"); // does not exist yet
-    let desired = dir.path().join("desired");
+    let fx = Fixture::tree();
+    let target = fx.target(); // does not exist yet
+    let desired = fx.desired();
     write(&desired.join("new.txt"), "fresh");
 
     // `--xattrs none` puts every xattr out of scope, exercising the preservation
@@ -1206,12 +1164,11 @@ fn replacing_symlink_does_not_graft_link_target_xattrs() {
     // (every xattr out of scope, so preservation runs), we must read the *link's*
     // own xattrs -- not the link target's. Reading through the symlink would copy an
     // unrelated file's xattrs onto the new file.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("target");
-    let desired = dir.path().join("desired");
+    let fx = Fixture::tree();
+    let (target, desired) = (fx.target(), fx.desired());
 
     // A real file the symlink points at, carrying an out-of-scope xattr.
-    let pointee = dir.path().join("pointee");
+    let pointee = fx.dir().join("pointee");
     fs::write(&pointee, "pointee").unwrap();
     if !pointee.try_set_xattr("user.graft_test", b"leak") {
         eprintln!(
@@ -1254,9 +1211,8 @@ fn replacing_symlink_does_not_graft_link_target_xattrs() {
 fn reads_a_tree_nested_exactly_to_the_depth_limit() {
     // `refuses_excessively_deep_tree` shows a tree far past the limit is refused;
     // this pins the boundary itself, 100 directories deep.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("target");
-    let desired = dir.path().join("desired");
+    let fx = Fixture::tree();
+    let (target, desired) = (fx.target(), fx.desired());
     let mut deepest = desired.clone();
     for _ in 0..100 {
         deepest = deepest.join("d");
@@ -1277,9 +1233,8 @@ fn reads_a_tree_nested_exactly_to_the_depth_limit() {
 fn applying_directory_attributes_keeps_an_out_of_scope_xattr() {
     // A directory is never rewritten: its attributes are applied in place, so an
     // xattr `--xattrs safe` leaves out of scope must survive that.
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("target");
-    let desired = dir.path().join("desired");
+    let fx = Fixture::tree();
+    let (target, desired) = (fx.target(), fx.desired());
     write(&target.join("sub").join("f.txt"), "same");
     write(&desired.join("sub").join("f.txt"), "same");
     let on_target = target.join("sub");
