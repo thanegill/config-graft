@@ -17,21 +17,27 @@ use saphyr::{LoadableYamlNode, MarkedYaml, Marker, Scalar, Yaml, YamlData};
 
 use super::yaml::{emit_without_marker, yaml_string, YamlLeaf};
 use super::{mostly_crlf, Format, Yaml as YamlCodec};
-use crate::error::Error;
+use crate::error::{Error, Refusal};
 use crate::value::Node;
+use crate::warning::{DiagnosticPath, Step};
 
 /// Apply `result` onto the original YAML `text`, preserving comments/formatting
 /// on untouched regions. Returns `Err(Error::YamlUnsafe)` (caller must not write)
 /// when the document can't be edited safely.
 pub fn apply(text: &str, result: &Node<YamlLeaf>) -> Result<String, Error> {
-    let result_map = result.as_map().ok_or(Error::YamlUnsafe)?;
+    let result_map = result
+        .as_map()
+        .ok_or_else(|| refuse("the result is not a mapping"))?;
 
     // Re-parse the original for both the structural tree (authoritative target)
     // and the marked tree (spans). Anything unsupported refuses here.
-    let target = parse_node(text).ok_or(Error::YamlUnsafe)?;
-    let target_map = target.as_map().ok_or(Error::YamlUnsafe)?;
+    let target = parse_node(text).ok_or_else(|| refuse("the target no longer parses"))?;
+    let target_map = target
+        .as_map()
+        .ok_or_else(|| refuse("the target is not a mapping"))?;
 
-    let marked = MarkedYaml::load_from_str(text).map_err(|_| Error::YamlUnsafe)?;
+    let marked = MarkedYaml::load_from_str(text)
+        .map_err(|_| refuse("the target's spans could not be read"))?;
     let mut edits = Vec::new();
     match marked.as_slice() {
         [root] if !root.data.is_null() && target_map.is_empty() => {
@@ -40,19 +46,12 @@ pub fn apply(text: &str, result: &Node<YamlLeaf>) -> Result<String, Error> {
         }
         [root] if !root.data.is_null() => {
             let offsets = ByteOffsets::new(text);
-            let mut line_edit_starts = HashSet::new();
-            diff_map(
-                target_map,
-                result_map,
-                root,
-                text,
-                &offsets,
-                &mut edits,
-                &mut line_edit_starts,
-            )?
+            let mut walk = Walk::default();
+            diff_map(target_map, result_map, root, text, &offsets, &mut walk)?;
+            edits = walk.edits;
         }
         [] | [_] => edits.extend(append_to_empty(text, result_map)),
-        _ => return Err(Error::YamlUnsafe),
+        _ => return Err(refuse("the target holds more than one document")),
     }
     let newline = if mostly_crlf(text) { "\r\n" } else { "\n" };
     if newline == "\r\n" {
@@ -61,22 +60,49 @@ pub fn apply(text: &str, result: &Node<YamlLeaf>) -> Result<String, Error> {
         }
     }
 
-    let mut out = splice(text, edits).ok_or(Error::YamlUnsafe)?;
+    let mut out = splice(text, edits).ok_or_else(|| refuse(SHARED_LINE))?;
     if result_map.is_empty() && !target_map.is_empty() && holds_no_node(&out) {
         // The line helpers split only on LF, so in a file broken by bare CRs a
         // removal can swallow comments; the round-trip cannot see them, and the
         // `{}` would make the over-deletion parse.
         if text.replace("\r\n", "").contains('\r') {
-            return Err(Error::YamlUnsafe);
+            return Err(refuse(
+                "pruning every key of a file with bare carriage returns could take its \
+                 comments with it",
+            ));
         }
         out = with_empty_mapping(&out, newline);
     }
 
     // Backstop: the edited text must parse back to exactly the reconciled result.
-    match parse_node(&out) {
-        Some(ref got) if got == result => Ok(out),
-        _ => Err(Error::YamlUnsafe),
-    }
+    const WHY: &str = "the edited text does not read back as the result, as when an \
+        edit changes a node an alias still refers to";
+    let refusal = match parse_node(&out) {
+        Some(got) => match result.first_difference(&got) {
+            None => return Ok(out),
+            Some(path) => Refusal::because(WHY).at(path),
+        },
+        None => Refusal::because(
+            "the edited text does not parse, as when an edit removes or re-renders an \
+             anchored node an alias still refers to",
+        ),
+    };
+    Err(Error::YamlUnsafe(refusal))
+}
+
+/// Why two edits of one line refuse: the second would rewrite text the first
+/// already rewrites.
+const SHARED_LINE: &str = "an entry shares a line with another entry this run rewrites";
+
+fn refuse(why: &'static str) -> Error {
+    Error::YamlUnsafe(Refusal::because(why))
+}
+
+/// The refusal `why`, at `key` under `path`.
+fn refuse_at(why: &'static str, path: &DiagnosticPath, key: &str) -> Error {
+    let mut at = path.clone();
+    at.push(Step::Key(key.to_string()));
+    Error::YamlUnsafe(Refusal::because(why).at(at))
 }
 
 /// Whether saphyr loads no node from `text`, or a single null one: what is left
@@ -188,8 +214,9 @@ fn fill_empty_root(
     if rmap.is_empty() {
         return Ok(None);
     }
-    let start = offsets.of(root.span.start).ok_or(Error::YamlUnsafe)?;
-    let end = content_end(root, src, offsets).ok_or(Error::YamlUnsafe)?;
+    let outside = || refuse("a span lies outside the text");
+    let start = offsets.of(root.span.start).ok_or_else(outside)?;
+    let end = content_end(root, src, offsets).ok_or_else(outside)?;
     let entries: Vec<String> = rmap
         .iter()
         .map(|(key, value)| emit_entry(key, value, 0))
@@ -645,12 +672,21 @@ impl ValueProperties {
     }
 }
 
+/// What [`diff_map`] gathers as it walks the target: the edits, where each
+/// removal or re-render starts, and the key path of the mapping it is in.
+#[derive(Default)]
+struct Walk {
+    edits: Vec<Edit>,
+    line_edit_starts: HashSet<usize>,
+    path: DiagnosticPath,
+}
+
 /// Diff `tmap` to `rmap` for one mapping (whose marked node is `node`), pushing
 /// edits. Recurses into mappings non-empty on both sides. A mapping the result
 /// empties or fills is re-rendered whole: deleting its last entry would leave
 /// `key:`, which reads as null, and an empty `{}` has no entry to add after.
 ///
-/// `line_edit_starts` holds where every removal or re-render made so far
+/// `walk.line_edit_starts` holds where every removal or re-render made so far
 /// starts. Each runs from its line's start past its key, so two that start
 /// together overlap, which [`splice`] refuses; the second refuses at once: on
 /// a long line of flow mappings, the edits that would follow it each cost as
@@ -661,10 +697,14 @@ fn diff_map(
     node: &MarkedYaml,
     src: &str,
     offsets: &ByteOffsets,
-    edits: &mut Vec<Edit>,
-    line_edit_starts: &mut HashSet<usize>,
+    walk: &mut Walk,
 ) -> Result<(), Error> {
-    let entries = marked_entries(node, src, offsets).ok_or(Error::YamlUnsafe)?;
+    let entries = marked_entries(node, src, offsets).ok_or_else(|| {
+        Error::YamlUnsafe(
+            Refusal::because("a key is not a plain string, or a span lies outside the text")
+                .at(walk.path.clone()),
+        )
+    })?;
     let mut by_key: HashMap<&str, &MarkedEntry> = HashMap::with_capacity(entries.len());
     for entry in &entries {
         by_key.entry(&entry.key).or_insert(entry);
@@ -672,42 +712,50 @@ fn diff_map(
     let find = |key: &str| by_key.get(key).copied();
     let flow_close = flow_mapping_close(node, src, offsets);
     let mut close_rewritten = false;
-    let mut push_line_edit = |edit: Edit, edits: &mut Vec<Edit>, starts: &mut HashSet<usize>| {
-        if !starts.insert(edit.start) {
-            return Err(Error::YamlUnsafe);
+    let missing = |key: &str, path: &DiagnosticPath| {
+        refuse_at("the key has no entry in the target's text", path, key)
+    };
+    let mut push_line_edit = |edit: Edit, walk: &mut Walk| {
+        if !walk.line_edit_starts.insert(edit.start) {
+            return false;
         }
         close_rewritten |= flow_close.is_some_and(|close| (edit.start..edit.end).contains(&close));
-        edits.push(edit);
-        Ok(())
+        walk.edits.push(edit);
+        true
     };
 
     // Removed keys: delete the whole entry line range.
     for (k, _) in tmap {
         if !rmap.contains_key(k) {
-            let entry = find(k).ok_or(Error::YamlUnsafe)?;
-            push_line_edit(
-                Edit {
-                    start: offsets.line_start(entry.key_start),
-                    end: entry.end_with_comments,
-                    text: String::new(),
-                },
-                edits,
-                line_edit_starts,
-            )?;
+            let entry = find(k).ok_or_else(|| missing(k, &walk.path))?;
+            let removal = Edit {
+                start: offsets.line_start(entry.key_start),
+                end: entry.end_with_comments,
+                text: String::new(),
+            };
+            if !push_line_edit(removal, walk) {
+                return Err(refuse_at(SHARED_LINE, &walk.path, k));
+            }
         }
     }
 
     // Changed / recursed keys.
     for (k, rv) in rmap {
         let Some(tv) = tmap.get(k) else { continue };
-        let entry = find(k).ok_or(Error::YamlUnsafe)?;
+        let entry = find(k).ok_or_else(|| missing(k, &walk.path))?;
         match (tv, rv, ScalarSlot::of(entry, src, offsets)) {
             _ if tv == rv => {}
             (Node::Map(tc), Node::Map(rc), _) if !tc.is_empty() && !rc.is_empty() => {
                 if is_collection_alias(entry.value) {
-                    return Err(Error::YamlUnsafe);
+                    return Err(refuse_at(
+                        "the value is an alias to a mapping, which cannot be edited inside",
+                        &walk.path,
+                        k,
+                    ));
                 }
-                diff_map(tc, rc, entry.value, src, offsets, edits, line_edit_starts)?
+                walk.path.push(Step::Key(k.clone()));
+                diff_map(tc, rc, entry.value, src, offsets, walk)?;
+                walk.path.pop();
             }
             (Node::Leaf(_), Node::Leaf(_), Some(slot)) => {
                 let value = if is_flow_mapping(node, src, offsets) {
@@ -715,21 +763,20 @@ fn diff_map(
                 } else {
                     emit_fragment(&YamlCodec::encode(rv))
                 };
-                edits.push(slot.holding(&value));
+                walk.edits.push(slot.holding(&value));
             }
             _ => {
                 // A structural change (to/from a block): re-render the whole entry.
                 let ind = line_indent(src, offsets, entry.key_start);
                 let frag = emit_entry(k, rv, ind);
-                push_line_edit(
-                    Edit {
-                        start: offsets.line_start(entry.key_start),
-                        end: entry.end,
-                        text: format!("{frag}\n"),
-                    },
-                    edits,
-                    line_edit_starts,
-                )?;
+                let re_render = Edit {
+                    start: offsets.line_start(entry.key_start),
+                    end: entry.end,
+                    text: format!("{frag}\n"),
+                };
+                if !push_line_edit(re_render, walk) {
+                    return Err(refuse_at(SHARED_LINE, &walk.path, k));
+                }
             }
         }
     }
@@ -740,7 +787,12 @@ fn diff_map(
         return Ok(());
     }
     // Need an existing sibling to anchor indentation and insertion point.
-    let last = entries.last().ok_or(Error::YamlUnsafe)?;
+    let last = entries.last().ok_or_else(|| {
+        Error::YamlUnsafe(
+            Refusal::because("the mapping has no entry to add new keys after")
+                .at(walk.path.clone()),
+        )
+    })?;
     let at = last.end_with_comments;
     // A flow mapping closed on a later line takes a block line, which reads
     // back after a trailing comma. So does one whose bracket a removal or
@@ -763,7 +815,7 @@ fn diff_map(
             }
         }
     };
-    edits.push(edit);
+    walk.edits.push(edit);
     Ok(())
 }
 
@@ -1022,7 +1074,10 @@ mod tests {
             "k: !!str\n  # c\n  text\nz: 1\n",
         ] {
             let out = apply(text, &result("k: 7\nz: 1\n"));
-            assert!(matches!(out, Err(Error::YamlUnsafe)), "{text:?}: {out:?}");
+            assert!(
+                matches!(out, Err(Error::YamlUnsafe(_))),
+                "{text:?}: {out:?}"
+            );
         }
     }
 
@@ -1253,8 +1308,13 @@ mod tests {
             "a:\n  p: 1\nb:\n  p: 1\n  q: 2\n",
             "a:\n  p: 1\n  q: 2\nb:\n  p: 1\n  q: 2\n",
         ] {
-            let out = apply(text, &result(edited));
-            assert!(matches!(out, Err(Error::YamlUnsafe)), "got: {out:?}");
+            let refusal = apply(text, &result(edited)).unwrap_err().to_string();
+            assert_eq!(
+                refusal,
+                "cannot safely edit this YAML at `b`: the value is an alias to a mapping, \
+                 which cannot be edited inside; aborting rather than risk corrupting the file",
+                "{edited:?}"
+            );
         }
     }
 
@@ -1367,7 +1427,7 @@ mod tests {
         let out = apply("x: {\n  a: 1,\n}\n", &result("x:\n  a: 1\n  b: 2\n")).unwrap();
         assert_eq!(out, "x: {\n  a: 1,\n  b: 2\n}\n");
         let out = apply("{\n  a: 1\n}\n", &result("a: 1\nb: 2\n"));
-        assert!(matches!(out, Err(Error::YamlUnsafe)), "got: {out:?}");
+        assert!(matches!(out, Err(Error::YamlUnsafe(_))), "got: {out:?}");
     }
 
     // The entry's removal takes the line, brackets and all, so the addition
@@ -1383,7 +1443,22 @@ mod tests {
     #[test]
     fn refuses_overlapping_edits() {
         let out = apply("{a: 1, b: 2}\n", &result("b: é€\n"));
-        assert!(matches!(out, Err(Error::YamlUnsafe)), "got: {out:?}");
+        let refusal = out.unwrap_err().to_string();
+        assert!(refusal.contains(&format!(": {SHARED_LINE};")), "{refusal}");
+    }
+
+    #[test]
+    fn a_refusal_names_the_key_it_stops_at() {
+        let refusal = apply(
+            "m:\n  {a: 1, b: 2, c: 3}\nz: 1\n",
+            &result("m: {c: 3}\nz: 1\n"),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            refusal.contains(&format!(" at `m.b`: {SHARED_LINE};")),
+            "{refusal}"
+        );
     }
 
     #[test]
@@ -1511,6 +1586,6 @@ mod tests {
         let text = flow_mappings_on_one_line("\"a\":1");
         let renamed = result(&flow_mappings_on_one_line("\"b\":1"));
         let out = within_a_minute(move || apply(&text, &renamed));
-        assert!(matches!(out, Err(Error::YamlUnsafe)), "got: {out:?}");
+        assert!(matches!(out, Err(Error::YamlUnsafe(_))), "got: {out:?}");
     }
 }

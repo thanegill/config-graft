@@ -11,6 +11,8 @@ use std::hash::{Hash, Hasher};
 
 use indexmap::IndexMap;
 
+use crate::warning::{DiagnosticPath, Step};
+
 /// A format's atomic leaf value. The engine treats leaves opaquely -- it only
 /// needs `Clone` + `Eq` + `Hash` (and `Debug` for diagnostics/tests) -- plus
 /// `Display`, the compact single-line rendering `--diff` is built from.
@@ -145,6 +147,33 @@ impl<L: Leaf> Node<L> {
             _ => None,
         }
     }
+
+    /// Where `other` first differs from `self`, in `self`'s key order and then
+    /// at keys only `other` holds: the path to a key one of them lacks, or to
+    /// the first values that differ and are not both maps. `None` when equal.
+    pub(crate) fn first_difference(&self, other: &Node<L>) -> Option<DiagnosticPath> {
+        fn descend<L: Leaf>(a: &Node<L>, b: &Node<L>, path: &mut DiagnosticPath) -> bool {
+            let (Node::Map(a), Node::Map(b)) = (a, b) else {
+                return a != b;
+            };
+            for (key, a_value) in a {
+                path.push(Step::Key(key.clone()));
+                match b.get(key) {
+                    Some(b_value) if !descend(a_value, b_value, path) => path.pop(),
+                    _ => return true,
+                }
+            }
+            match b.keys().find(|key| !a.contains_key(*key)) {
+                Some(key) => {
+                    path.push(Step::Key(key.clone()));
+                    true
+                }
+                None => false,
+            }
+        }
+        let mut path = DiagnosticPath::new();
+        descend(self, other, &mut path).then_some(path)
+    }
 }
 
 #[cfg(test)]
@@ -181,5 +210,27 @@ mod tests {
     fn debug_shows_the_bare_float() {
         assert_eq!(format!("{:?}", CanonicalF64(2.5)), "2.5");
         assert_eq!(format!("{:?}", CanonicalF64(-0.0)), "-0.0");
+    }
+
+    #[test]
+    fn first_difference_names_where_two_trees_part() {
+        use crate::format::{Format, Yaml};
+        let at = |a: &str, b: &str| {
+            let (a, b) = (Yaml::parse(a.as_bytes()), Yaml::parse(b.as_bytes()));
+            a.unwrap()
+                .first_difference(&b.unwrap())
+                .map(|path| path.render("."))
+        };
+        assert_eq!(at("a: 1\nb: {c: 2}\n", "b: {c: 2}\na: 1\n"), None);
+        assert_eq!(
+            at("a: 1\nb: {c: 2}\n", "a: 1\nb: {c: 3}\n").as_deref(),
+            Some("b.c")
+        );
+        assert_eq!(at("a: 1\nb: 2\n", "b: 2\n").as_deref(), Some("a"));
+        assert_eq!(at("a: 1\n", "a: 1\nz: 2\n").as_deref(), Some("z"));
+        assert_eq!(at("a: [1, 2]\n", "a: [2, 1]\n").as_deref(), Some("a"));
+        assert_eq!(at("a: {b: 1}\n", "a: 1\n").as_deref(), Some("a"));
+        assert_eq!(at("a: 1\nb: 1\n", "a: 2\nb: 2\n").as_deref(), Some("a"));
+        assert_eq!(at("x: 1\n", "{}\n").as_deref(), Some("x"));
     }
 }
