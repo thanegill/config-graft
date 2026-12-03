@@ -186,7 +186,7 @@ pub enum PlistFormat {
 /// [`Backend::pass`](crate::backend::Backend::pass) resolves these once per pass,
 /// from TARGET's snapshot and before any input is parsed, so `plist_format` is never
 /// still [`PlistFormat::Follow`] by the time a codec sees it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct WriteOpts {
     /// JSON indentation.
     pub indent: Indent,

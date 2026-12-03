@@ -19,7 +19,7 @@ mod warning;
 mod write;
 use backend::{Backend, ByteBackend, Directory};
 use format::directory::{AttrPolicy, XattrScope};
-use format::{Indent, Json, Plist, PlistFormat, Toml, Yaml};
+use format::{Indent, Json, Plist, PlistFormat, Toml, WriteOpts, Yaml};
 use reconcile::ArrayStrategy;
 use symlink::SymlinkPolicy;
 
@@ -223,34 +223,39 @@ pub(crate) struct DirArgs {
 }
 
 /// The resolved options a [`Backend`] run reads, built from whichever subcommand
-/// clap parsed. A flag the subcommand doesn't expose holds an inert default, so
-/// one run driver serves every format: a directory run never writes stdout,
-/// follows no symlinks and has no arrays or indent, and a byte-format run manages
-/// no directory attributes.
-pub(crate) struct RunArgs {
+/// clap parsed: the flags every subcommand shares, and `flags`, the ones only its
+/// backend has ([`ByteFlags`] or [`DirFlags`]).
+pub(crate) struct RunArgs<F> {
     pub(crate) target: PathBuf,
     pub(crate) desired: PathBuf,
     /// BASE, from `--base` or the positional, or `None` when neither names a path.
     pub(crate) base: Option<PathBuf>,
     pub(crate) no_prune: bool,
-    pub(crate) stdout: bool,
-    pub(crate) symlinks: SymlinkPolicy,
     pub(crate) diff: bool,
     pub(crate) check: bool,
-    pub(crate) indent: Indent,
-    pub(crate) plist_format: PlistFormat,
-    pub(crate) array_strategy: ArrayStrategy,
-    merge_key: Vec<String>,
-    pub(crate) manage_root: bool,
-    pub(crate) no_owner: bool,
-    pub(crate) xattrs: XattrScope,
+    pub(crate) flags: F,
 }
 
-impl RunArgs {
-    /// A [`RunArgs`] from the flags every subcommand shares, with every other
-    /// field at its inert default. BASE is resolved here, once: from `--base` or the
-    /// positional (clap refuses both), and an empty path means no BASE.
-    fn from_common(target: PathBuf, desired: PathBuf, common: CommonArgs) -> RunArgs {
+/// The flags of the byte-format subcommands.
+pub(crate) struct ByteFlags {
+    stdout: bool,
+    symlinks: SymlinkPolicy,
+    array_strategy: ArrayStrategy,
+    merge_key: Vec<String>,
+    /// As the flags ask; `--plist-format follow` is settled per pass.
+    write_opts: WriteOpts,
+}
+
+/// The flags of the `directory` subcommand.
+pub(crate) struct DirFlags {
+    manage_root: bool,
+    policy: AttrPolicy,
+}
+
+impl<F> RunArgs<F> {
+    /// BASE is resolved here, once: from `--base` or the positional (clap refuses
+    /// both), and an empty path means no BASE.
+    fn from_common(target: PathBuf, desired: PathBuf, common: CommonArgs, flags: F) -> RunArgs<F> {
         let CommonArgs {
             base,
             base_flag,
@@ -263,56 +268,62 @@ impl RunArgs {
             desired,
             base: base_flag.or(base).filter(|p| !p.as_os_str().is_empty()),
             no_prune,
-            stdout: false,
-            symlinks: SymlinkPolicy::Refuse,
             diff,
             check,
-            indent: Indent::default(),
-            plist_format: PlistFormat::default(),
-            array_strategy: ArrayStrategy::default(),
-            merge_key: Vec::new(),
-            manage_root: false,
-            no_owner: false,
-            xattrs: XattrScope::default(),
+            flags,
         }
     }
+}
 
-    /// A [`RunArgs`] from a byte-format subcommand's flags. `indent`/`plist_format`
-    /// are format-specific, so the caller supplies them (JSON sets `indent`, plist
-    /// sets `plist_format`, YAML/TOML use the defaults).
-    fn from_byte(byte: ByteArgs, indent: Indent, plist_format: PlistFormat) -> RunArgs {
-        RunArgs {
+impl RunArgs<ByteFlags> {
+    /// A byte-format subcommand's run. `write_opts` holds the format-specific
+    /// output flags, defaulted for a format that has none.
+    fn byte(byte: ByteArgs, write_opts: WriteOpts) -> RunArgs<ByteFlags> {
+        let flags = ByteFlags {
             stdout: byte.stdout,
             symlinks: if byte.follow_symlinks {
                 SymlinkPolicy::Follow
             } else {
                 SymlinkPolicy::Refuse
             },
-            indent,
-            plist_format,
             array_strategy: byte.array_strategy,
             merge_key: byte.merge_key,
-            ..RunArgs::from_common(byte.target, byte.desired, byte.common)
-        }
+            write_opts,
+        };
+        RunArgs::from_common(byte.target, byte.desired, byte.common, flags)
     }
 
-    /// A [`RunArgs`] from the `directory` subcommand's flags.
-    fn from_dir(args: DirArgs) -> RunArgs {
-        RunArgs {
+    /// The `json` subcommand's run, with its `--indent`.
+    fn json(args: JsonArgs) -> RunArgs<ByteFlags> {
+        let write_opts = WriteOpts {
+            indent: args.indent,
+            ..WriteOpts::default()
+        };
+        RunArgs::byte(args.byte, write_opts)
+    }
+
+    /// The `plist` subcommand's run, with its `--plist-format`.
+    fn plist(args: PlistArgs) -> RunArgs<ByteFlags> {
+        let write_opts = WriteOpts {
+            plist_format: args.plist_format,
+            ..WriteOpts::default()
+        };
+        RunArgs::byte(args.byte, write_opts)
+    }
+}
+
+impl RunArgs<DirFlags> {
+    /// The `directory` subcommand's run. Its metadata policy manages everything by
+    /// default, with `--no-owner` and `--xattrs` as opt-outs.
+    fn dir(args: DirArgs) -> RunArgs<DirFlags> {
+        let flags = DirFlags {
             manage_root: args.manage_root,
-            no_owner: args.no_owner,
-            xattrs: args.xattrs,
-            ..RunArgs::from_common(args.target, args.desired, args.common)
-        }
-    }
-
-    /// The metadata policy for a directory run: manage everything by default, with
-    /// `--no-owner` and `--xattrs` as opt-outs.
-    fn dir_policy(&self) -> AttrPolicy {
-        AttrPolicy {
-            owner: !self.no_owner,
-            xattrs: self.xattrs,
-        }
+            policy: AttrPolicy {
+                owner: !args.no_owner,
+                xattrs: args.xattrs,
+            },
+        };
+        RunArgs::from_common(args.target, args.desired, args.common, flags)
     }
 }
 
@@ -327,27 +338,11 @@ pub fn main() -> process::ExitCode {
     // The subcommand picks the format; dispatch statically -- the node type carries
     // the format's leaf type, so each format is its own monomorphization of `run`.
     let result = match cli.command {
-        Command::Json(a) => ByteBackend::<Json>::run(&RunArgs::from_byte(
-            a.byte,
-            a.indent,
-            PlistFormat::default(),
-        )),
-        Command::Yaml(a) => ByteBackend::<Yaml>::run(&RunArgs::from_byte(
-            a,
-            Indent::default(),
-            PlistFormat::default(),
-        )),
-        Command::Toml(a) => ByteBackend::<Toml>::run(&RunArgs::from_byte(
-            a,
-            Indent::default(),
-            PlistFormat::default(),
-        )),
-        Command::Plist(a) => ByteBackend::<Plist>::run(&RunArgs::from_byte(
-            a.byte,
-            Indent::default(),
-            a.plist_format,
-        )),
-        Command::Directory(a) => Directory::run(&RunArgs::from_dir(a)),
+        Command::Json(a) => ByteBackend::<Json>::run(&RunArgs::json(a)),
+        Command::Yaml(a) => ByteBackend::<Yaml>::run(&RunArgs::byte(a, WriteOpts::default())),
+        Command::Toml(a) => ByteBackend::<Toml>::run(&RunArgs::byte(a, WriteOpts::default())),
+        Command::Plist(a) => ByteBackend::<Plist>::run(&RunArgs::plist(a)),
+        Command::Directory(a) => Directory::run(&RunArgs::dir(a)),
     };
     match result {
         Ok(outcome) => outcome.into(),
