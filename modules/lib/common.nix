@@ -2,8 +2,9 @@
 # functions with no per-platform dispatch: each module writes its own
 # `options`/`config` linearly and calls these for the entry submodule, the DESIRED
 # store path, the reconcile script, and the build-time assertions. Every format is
-# uniform, serialized by its `pkgs.formats.<name>` generator (`format.name` is the
-# format name, e.g. "json"; the entry's `format` option is that generator).
+# uniform, serialized by the `pkgs.formats` generator its descriptor names
+# (`format.generator`; `format.name` is the format name, e.g. "json"); the entry's
+# `format` option defaults to that generator.
 let
   # An entry's attribute name may be a path (e.g. ".config/app/config.json"). Its
   # snapshot is named by systemd's path escaping: `/` becomes `-`, and a literal
@@ -574,8 +575,8 @@ in
 
             format = mkOption {
               type = types.raw;
-              default = pkgs.formats.${format.name} { };
-              defaultText = literalExpression "pkgs.formats.${format.name} { }";
+              default = pkgs.formats.${format.generator} { };
+              defaultText = literalExpression "pkgs.formats.${format.generator} { }";
               description = ''
                 A `pkgs.formats`-style generator (providing `type` and `generate`)
                 used to build {option}`settings`. Override to use a validating format.
