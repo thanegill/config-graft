@@ -137,14 +137,11 @@ A float in plist `settings` goes through nixpkgs' `lib.generators.toPlist`, whic
 `managedDirectory` wraps the `directory` subcommand. Each entry reconciles a `source` directory tree into its target, keeping files the app created and pruning files dropped from `source`. In place of `settings` it takes:
 
 - `manageRoot`: also reconcile the target directory's own mode, owner and xattrs.
-- `noOwner`: leave uid/gid alone. Set it on a non-root home-manager activation, since a store-built `source` is owned by root.
+- `noOwner`: leave uid/gid alone. It defaults to `true` under home-manager, whose non-root activation can't chown to the root owner of a store-built `source`, and to `false` under NixOS and nix-darwin, which activate as root.
 - `xattrs`: `all` (default), `safe` or `none`.
 
 ```nix
-home.managedDirectory.".config/app/plugins" = {
-  source = ./plugins;
-  noOwner = true;
-};
+home.managedDirectory.".config/app/plugins".source = ./plugins;
 ```
 
 See [directory.md](directory.md) for how a tree is reconciled.

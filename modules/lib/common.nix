@@ -751,6 +751,8 @@ in
   # directory tree given as `source`, so the `directory` subcommand gets its own entry
   # type with the directory-specific reconcile flags. Every declared entry is
   # active (`source` is required), so there is no `settings != {}` liveness test.
+  # The caller supplies `noOwner`'s default, since only it knows whether its
+  # activation runs as root.
   directoryEntryType =
     {
       lib,
@@ -759,6 +761,7 @@ in
       defaultPackage,
       targetOption,
       sourceDescription,
+      noOwnerDefault,
     }:
     let
       inherit (lib) mkOption types literalExpression;
@@ -817,11 +820,13 @@ in
 
             noOwner = mkOption {
               type = types.bool;
-              default = false;
+              default = noOwnerDefault;
               description = ''
                 Don't reconcile file/directory ownership, uid/gid (`--no-owner`). A
-                store-built {option}`source` is owned by the build user (root), which a
-                non-root (home-manager) activation can't chown to, so set this there.
+                store-built {option}`source` is owned by root, which a non-root
+                activation can't chown to, so this defaults to `true` under
+                home-manager and to `false` under NixOS and nix-darwin, which
+                activate as root.
               '';
             };
 

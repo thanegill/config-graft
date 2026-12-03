@@ -136,6 +136,7 @@ let
       defaultPackage = pkgs.hello;
       targetOption = lib.mkOption { type = lib.types.str; };
       sourceDescription = "test";
+      noOwnerDefault = false;
     };
 
   # The documented default of an entry's `package` option, as the manual renders it.
@@ -1942,7 +1943,7 @@ let
         && lib.hasInfix "--xattrs safe" script;
     }
     {
-      name = "managedDirectory omits every flag at its defaults";
+      name = "managedDirectory omits every flag when all are off";
       expected = false;
       actual =
         let
@@ -2097,6 +2098,22 @@ let
       name = "a system managedDirectory entry documents its package default as the module's";
       expected = "config.environment.managed.package";
       actual = packageDefaultText (directoryEntryType "environment");
+    }
+    {
+      # A non-root activation can't chown files to root, a store tree's owner.
+      name = "managedDirectory.noOwner defaults to true under home-manager and false on a system";
+      expected = {
+        home = true;
+        system = false;
+      };
+      actual = {
+        home =
+          (hmConfig { managedDirectory.tree.source = pkgs.emptyDirectory; })
+          .home.managedDirectory.tree.noOwner;
+        system =
+          (systemConfig { managedDirectory."/srv/tree".source = pkgs.emptyDirectory; })
+          .environment.managedDirectory."/srv/tree".noOwner;
+      };
     }
     {
       name = "an entry without whileRunning.skip looks for no process";

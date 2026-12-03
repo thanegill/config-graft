@@ -115,9 +115,10 @@ let
       sourceDescription = ''
         The directory tree reconciled into {option}`target` (a path, or a derivation
         that builds one). Its files' modes become the desired modes, so build it with
-        the modes you want; a plain store copy is root-owned and read-only, so on this
-        (non-root) activation set {option}`noOwner`.
+        the modes you want; a plain store copy is root-owned and read-only, which is
+        why {option}`noOwner` defaults to `true` on this (non-root) activation.
       '';
+      noOwnerDefault = true;
     };
   };
 
