@@ -16,7 +16,7 @@ use indexmap::IndexMap;
 use saphyr::{LoadableYamlNode, MarkedYaml, Marker, Scalar, Yaml, YamlData};
 
 use super::yaml::{emit_without_marker, yaml_string, YamlLeaf};
-use super::{mostly_crlf, Format, Yaml as YamlCodec};
+use super::{mostly_crlf, Format, ParseFailure, Yaml as YamlCodec};
 use crate::error::{Error, Refusal};
 use crate::value::Node;
 use crate::warning::{DiagnosticPath, Step};
@@ -77,12 +77,16 @@ pub fn apply(text: &str, result: &Node<YamlLeaf>) -> Result<String, Error> {
     // Backstop: the edited text must parse back to exactly the reconciled result.
     const WHY: &str = "the edited text does not read back as the result, as when an \
         edit changes a node an alias still refers to";
-    let refusal = match parse_node(&out) {
-        Some(got) => match result.first_difference(&got) {
+    let refusal = match YamlCodec::parse(out.as_bytes()) {
+        Ok(got) => match result.first_difference(&got) {
             None => return Ok(out),
             Some(path) => Refusal::because(WHY).at(path),
         },
-        None => Refusal::because(
+        Err(ParseFailure::TooLarge) => Refusal::because(
+            "the edited text would expand past the alias budget, as when an edit grows a \
+             node an alias still refers to",
+        ),
+        Err(_) => Refusal::because(
             "the edited text does not parse, as when an edit removes or re-renders an \
              anchored node an alias still refers to",
         ),
@@ -1460,6 +1464,27 @@ mod tests {
         assert_eq!(out, " b: 2\n");
         let out = apply("x:\n  {a: 1}\n", &result("x:\n  b: 2\n")).unwrap();
         assert_eq!(out, "x:\n   b: 2\n");
+    }
+
+    #[test]
+    fn an_edit_that_grows_an_aliased_node_past_the_budget_says_so() {
+        let aliases = vec!["*a"; 100_000].join(", ");
+        let text = format!("a: &a {{k: v}}\nb: [{aliases}]\n");
+        let grown = result(&format!("k: v\nk2: {}\n", "x".repeat(3000)));
+        let kept = Node::Array(vec![result("k: v\n"); 100_000]);
+        let wanted = Node::Map(IndexMap::from([
+            ("a".to_string(), grown),
+            ("b".to_string(), kept),
+        ]));
+        let out = apply(&text, &wanted);
+        let refusal = out
+            .err()
+            .map(|refusal| refusal.to_string())
+            .unwrap_or_default();
+        assert!(
+            refusal.contains(": the edited text would expand past the alias budget,"),
+            "{refusal}"
+        );
     }
 
     #[test]

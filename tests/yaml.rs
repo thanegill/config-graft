@@ -1754,6 +1754,25 @@ fn nesting_built_from_aliases_counts_toward_the_cap() {
 }
 
 #[test]
+fn aliases_that_would_expand_past_the_budget_are_refused() {
+    let mut bomb = String::from("l0: &l0 [x, x, x, x, x, x, x, x, x, x]\n");
+    for level in 1..=5 {
+        let aliases = vec![format!("*l{}", level - 1); 10].join(", ");
+        bomb.push_str(&format!("l{level}: &l{level} [{aliases}]\n"));
+    }
+    for side in [Side::Target, Side::Desired] {
+        let err = yaml_stderr(&bomb, side);
+        assert!(
+            err.contains(
+                "expands past the 256 MiB config-graft reads once each value it shares is \
+                 copied into every place that uses it"
+            ),
+            "{side:?}: {err}"
+        );
+    }
+}
+
+#[test]
 fn a_document_at_the_depth_cap_reconciles_end_to_end() {
     for at_cap in [
         deep_block_sequence(511),
