@@ -8,13 +8,12 @@ use std::fs;
 use std::process::{Command, Stdio};
 
 mod common;
-use common::BIN;
+use common::{Fixture, BIN};
 
 #[test]
 fn stdout_write_failure_is_reported() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.json");
-    let desired = dir.path().join("desired.json");
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, r#"{"keep":1}"#).unwrap();
     fs::write(&desired, r#"{"a":1}"#).unwrap();
 
