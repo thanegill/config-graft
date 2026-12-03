@@ -833,8 +833,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(out, "? a\n: x: 1\n  y: 2\n  z: 3\n");
-        let out = apply("? a\n: &k x: 1\n", &result("a:\n  x: 1\n  y: 2\n")).unwrap();
-        assert_eq!(out, "? a\n: &k x: 1\n  y: 2\n");
+        let out = apply("? a\n: &k x: 1\n", &result("a:\n  x: 1\n  w: 2\n")).unwrap();
+        assert_eq!(out, "? a\n: &k x: 1\n  w: 2\n");
     }
 
     #[test]
@@ -868,28 +868,28 @@ mod tests {
             apply(text, &result("a:\n  x: 1\nc: 2\n")).unwrap(),
             text.replace("c: 1", "c: 2")
         );
-        let out = apply("m:\n  &a\u{3000}b k: 1\n", &result("m:\n  k: 1\n  y: 2\n")).unwrap();
-        assert_eq!(out, "m:\n  &a\u{3000}b k: 1\n  y: 2\n");
+        let out = apply("m:\n  &a\u{3000}b k: 1\n", &result("m:\n  k: 1\n  w: 2\n")).unwrap();
+        assert_eq!(out, "m:\n  &a\u{3000}b k: 1\n  w: 2\n");
     }
 
     #[test]
     fn adds_a_nested_key_before_a_key_added_after_its_mapping() {
-        let out = apply("a:\n  x: 1\n", &result("a:\n  x: 1\n  y: 2\nb: 3\n")).unwrap();
-        assert_eq!(out, "a:\n  x: 1\n  y: 2\nb: 3\n");
+        let out = apply("a:\n  x: 1\n", &result("a:\n  x: 1\n  w: 2\nb: 3\n")).unwrap();
+        assert_eq!(out, "a:\n  x: 1\n  w: 2\nb: 3\n");
         let out = apply(
             "a:\n  b:\n    x: 1\n",
-            &result("a:\n  b:\n    x: 1\n    y: 2\n  c: 4\nd: 5\n"),
+            &result("a:\n  b:\n    x: 1\n    w: 2\n  c: 4\nd: 5\n"),
         )
         .unwrap();
-        assert_eq!(out, "a:\n  b:\n    x: 1\n    y: 2\n  c: 4\nd: 5\n");
+        assert_eq!(out, "a:\n  b:\n    x: 1\n    w: 2\n  c: 4\nd: 5\n");
         let out = apply(
             "a:\n  b:\n    x: 1\n  # under a\n",
-            &result("a:\n  b:\n    x: 1\n    y: 2\n  c: 4\nd: 5\n"),
+            &result("a:\n  b:\n    x: 1\n    w: 2\n  c: 4\nd: 5\n"),
         )
         .unwrap();
         assert_eq!(
             out,
-            "a:\n  b:\n    x: 1\n    y: 2\n  c: 4\n  # under a\nd: 5\n"
+            "a:\n  b:\n    x: 1\n    w: 2\n  c: 4\n  # under a\nd: 5\n"
         );
     }
 
@@ -929,16 +929,16 @@ mod tests {
         assert_eq!(out, "a: &x\n  p: 1\nz: 2\nb: *x\nc: 3\n");
         let out = apply(
             "s: &a\n  x: 1\nu: *a\n",
-            &result("s:\n  x: 1\nu:\n  x: 1\nn: 1\n"),
+            &result("s:\n  x: 1\nu:\n  x: 1\no: 1\n"),
         )
         .unwrap();
-        assert_eq!(out, "s: &a\n  x: 1\nu: *a\nn: 1\n");
+        assert_eq!(out, "s: &a\n  x: 1\nu: *a\no: 1\n");
         let out = apply(
             "a: &x\n  - 1\nm:\n  k: *x\nz: 1\n",
-            &result("a: [1]\nm:\n  k: [1]\n  n: 2\nz: 1\n"),
+            &result("a: [1]\nm:\n  k: [1]\n  o: 2\nz: 1\n"),
         )
         .unwrap();
-        assert_eq!(out, "a: &x\n  - 1\nm:\n  k: *x\n  n: 2\nz: 1\n");
+        assert_eq!(out, "a: &x\n  - 1\nm:\n  k: *x\n  o: 2\nz: 1\n");
     }
 
     #[test]
@@ -967,10 +967,10 @@ mod tests {
     fn a_key_added_after_an_alias_lands_above_a_comment_indented_under_it() {
         let out = apply(
             "a: &x\n  p: 1\nb: *x\n  # c\n",
-            &result("a:\n  p: 1\nb:\n  p: 1\nn: 1\n"),
+            &result("a:\n  p: 1\nb:\n  p: 1\no: 1\n"),
         )
         .unwrap();
-        assert_eq!(out, "a: &x\n  p: 1\nb: *x\nn: 1\n  # c\n");
+        assert_eq!(out, "a: &x\n  p: 1\nb: *x\no: 1\n  # c\n");
         let out = apply(
             "base: &b\n  p: 1\nsvc:\n  <<: *b\n  # trailing\nother: 1\n",
             &result("base:\n  p: 1\nsvc:\n  \"<<\":\n    p: 1\n  q: 2\nother: 1\n"),
@@ -992,12 +992,12 @@ mod tests {
         assert_eq!(out, "k: &k foo\n# about z\nz: 1\n");
         let out = apply(
             "k: &k foo\na:\n  m:\n    *k : 1\n# about z\nz: 1\n",
-            &result("k: foo\na:\n  m:\n    foo: 1\n  n: 2\nz: 1\n"),
+            &result("k: foo\na:\n  m:\n    foo: 1\n  o: 2\nz: 1\n"),
         )
         .unwrap();
         assert_eq!(
             out,
-            "k: &k foo\na:\n  m:\n    *k : 1\n  n: 2\n# about z\nz: 1\n"
+            "k: &k foo\na:\n  m:\n    *k : 1\n  o: 2\n# about z\nz: 1\n"
         );
     }
 

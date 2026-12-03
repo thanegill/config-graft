@@ -328,9 +328,9 @@ fn edit_after_a_byte_order_mark() {
 fn structural_change_after_a_multibyte_comment() {
     yaml_golden(
         "# üü\na: 1\nb: 2\n",
-        "a:\n  n: 1\n",
+        "a:\n  o: 1\n",
         None,
-        "# üü\na:\n  n: 1\nb: 2\n",
+        "# üü\na:\n  o: 1\nb: 2\n",
     );
 }
 
@@ -497,9 +497,9 @@ fn prune_of_an_empty_value_keeps_the_comment_above_the_next_key() {
     );
     yaml_golden(
         "m:\n  a: &e\n  # about b\n  b: 1\n",
-        "m:\n  a:\n    n: 1\n",
+        "m:\n  a:\n    o: 1\n",
         None,
-        "m:\n  a:\n    n: 1\n  # about b\n  b: 1\n",
+        "m:\n  a:\n    o: 1\n  # about b\n  b: 1\n",
     );
 }
 
@@ -566,9 +566,9 @@ fn a_comment_indented_under_a_scalar_entry_stays() {
     yaml_prune_golden("a: 1\n  # deeper\nb: 2\n", "b: 2\n", "  # deeper\nb: 2\n");
     yaml_golden(
         "a: 1\n  # deeper\nb: 2\n",
-        "a: {n: 1}\n",
+        "a: {o: 1}\n",
         None,
-        "a:\n  n: 1\n  # deeper\nb: 2\n",
+        "a:\n  o: 1\n  # deeper\nb: 2\n",
     );
     yaml_golden(
         "a: 1\nb: 2\n  # deeper\n# top\n",
@@ -1098,12 +1098,12 @@ fn an_empty_desired_prunes_managed_keys_and_keeps_the_apps_keys_and_comments() {
 fn an_empty_mapping_left_by_a_prune_is_filled_again() {
     let base = Some("{}\n");
     yaml_golden("# c\n{}\n", "x: 1\n", base, "# c\nx: 1\n");
-    yaml_golden("{}\n", "x: 1\nt:\n  y: 2\n", base, "x: 1\nt:\n  y: 2\n");
+    yaml_golden("{}\n", "x: 1\nt:\n  w: 2\n", base, "x: 1\nt:\n  w: 2\n");
     yaml_golden(
         "{}\r\n",
-        "x: 1\nt:\n  y: 2\n",
+        "x: 1\nt:\n  w: 2\n",
         base,
-        "x: 1\r\nt:\r\n  y: 2\r\n",
+        "x: 1\r\nt:\r\n  w: 2\r\n",
     );
     yaml_golden("---\n{}\n", "x: 1\n", base, "---\nx: 1\n");
     yaml_golden("{}\n...\n", "x: 1\n", base, "x: 1\n...\n");
@@ -1112,7 +1112,7 @@ fn an_empty_mapping_left_by_a_prune_is_filled_again() {
     yaml_golden("&r {}\n", "x: 1\n", base, "&r\nx: 1\n");
     yaml_golden("!!map {}\n", "x: 1\n", base, "!!map\nx: 1\n");
     yaml_golden("---\t{}\n", "x: 1\n", base, "---\nx: 1\n");
-    yaml_golden("  {}\n", "x: 1\nt:\n  y: 2\n", base, "x: 1\nt:\n  y: 2\n");
+    yaml_golden("  {}\n", "x: 1\nt:\n  w: 2\n", base, "x: 1\nt:\n  w: 2\n");
 }
 
 #[test]
@@ -1233,6 +1233,38 @@ fn a_first_apply_keeps_every_float_a_float() {
     assert_eq!(
         fs::read_to_string(&target).unwrap(),
         "a: 1.0\nb: .inf\nc: -.inf\nd: .nan\ne: -0.0\nf: 2.5\ng:\n  - 1.0\n  - 1.0e+300\n"
+    );
+}
+
+const STRINGS_THAT_LOOK_LIKE_OTHER_TYPES: &[u8] =
+    b"mode: \"0o644\"\nlimit: \"+.inf\"\nflag: \"y\"\nday: \"2001-01-01\"\n\"on\": \"a\\u2028b\"\n";
+
+const STRINGS_THAT_LOOK_LIKE_OTHER_TYPES_QUOTED: &str =
+    "mode: \"0o644\"\nlimit: \"+.inf\"\nflag: \"y\"\nday: \"2001-01-01\"\n\"on\": \"a\\u2028b\"\n";
+
+#[test]
+fn a_first_apply_keeps_every_string_a_string() {
+    let written = applies_then_settles(
+        "yaml",
+        b"",
+        STRINGS_THAT_LOOK_LIKE_OTHER_TYPES,
+        &[],
+        "+ day = \"2001-01-01\"\n+ flag = \"y\"\n+ limit = \"+.inf\"\n+ mode = \"0o644\"\n\
+         + on = \"a\u{2028}b\"\n",
+    );
+    assert_eq!(
+        String::from_utf8(written).unwrap(),
+        STRINGS_THAT_LOOK_LIKE_OTHER_TYPES_QUOTED
+    );
+}
+
+#[test]
+fn an_in_place_edit_keeps_every_string_a_string() {
+    yaml_golden(
+        "x: 1\n",
+        std::str::from_utf8(STRINGS_THAT_LOOK_LIKE_OTHER_TYPES).unwrap(),
+        None,
+        &format!("x: 1\n{STRINGS_THAT_LOOK_LIKE_OTHER_TYPES_QUOTED}"),
     );
 }
 

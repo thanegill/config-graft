@@ -111,7 +111,7 @@ impl Format for Toml {
     ) -> Result<Vec<u8>, Error> {
         super::edit_in_place_or_emit(
             current,
-            || write_canonical(node),
+            || Ok(write_canonical(node)),
             |text| super::toml_edit_apply::apply(text, node),
         )
     }
