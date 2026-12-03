@@ -93,7 +93,7 @@ fn merge_conflict_warns_on_stderr_without_failing() {
     let fx = Fixture::new("json");
     let (target, desired) = (fx.target(), fx.desired());
     // TARGET and DESIRED reorder the same elements oppositely -> a contradiction
-    // the tie-break must resolve. `merge` is the default strategy.
+    // the tie-break must resolve.
     fs::write(&target, r#"{"l":["x","y"]}"#).unwrap();
     fs::write(&desired, r#"{"l":["y","x"]}"#).unwrap();
 
@@ -881,30 +881,6 @@ fn an_unparseable_desired_is_reported_as_desired() {
 }
 
 #[test]
-fn a_duplicate_warning_needs_something_to_have_been_dropped() {
-    // `set` starts from TARGET and keeps its duplicates, so a repeat can survive
-    // intact. Warning then announces a loss and its own tail reports none.
-    let fx = Fixture::new("json");
-    let (target, desired) = (fx.target(), fx.desired());
-    fs::write(&target, r#"{"l":["b","b"]}"#).unwrap();
-    fs::write(&desired, r#"{"l":["b","b"]}"#).unwrap();
-
-    let out = run(&[
-        "json",
-        "--array-strategy",
-        "set",
-        target.to_str().unwrap(),
-        desired.to_str().unwrap(),
-    ]);
-    assert!(out.status.success());
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        !err.contains("array membership is a set"),
-        "warned about a loss that did not happen: {err}"
-    );
-}
-
-#[test]
 fn a_deeply_nested_target_is_refused_not_aborted() {
     // json-syntax parses iteratively but drops a `Value` recursively, so a depth
     // limit enforced after the tree is built still lets that drop run off the
@@ -1015,8 +991,6 @@ fn warnings_are_printed_in_check_and_stdout_runs_too() {
     for (mode, code) in [("--check", 3), ("--stdout", 0)] {
         let out = run(&[
             "json",
-            "--array-strategy",
-            "set",
             mode,
             target.to_str().unwrap(),
             desired.to_str().unwrap(),
@@ -1040,7 +1014,7 @@ fn warnings_reach_stderr_before_the_diff_and_the_output() {
         // Both streams on one pipe, as under `2>&1`, so their order shows.
         let (mut reader, writer) = std::io::pipe().unwrap();
         let mut child = Command::new(BIN)
-            .args(["json", "--array-strategy", "set", mode])
+            .args(["json", mode])
             .args([&target, &desired])
             .stdout(writer.try_clone().unwrap())
             .stderr(writer)
@@ -1079,7 +1053,7 @@ fn a_key_holding_a_bracket_is_quoted_so_it_cannot_read_as_a_selector() {
     let stderr = warnings_of(
         r#"{"x":{"[b]":[3],"a[b]":[3],"plain":[3]}}"#,
         r#"{"x":{"[b]":[1,1],"a[b]":[1,1],"plain":[1,1]}}"#,
-        &["--array-strategy", "set"],
+        &[],
     );
     assert!(stderr.contains("array `x.\"[b]\"` in DESIRED"), "{stderr}");
     assert!(stderr.contains("array `x.\"a[b]\"` in DESIRED"), "{stderr}");
@@ -1159,7 +1133,7 @@ fn zero_and_negative_zero_are_two_array_members() {
         "json",
         br#"{"a":[0.0]}"#,
         br#"{"a":[-0.0]}"#,
-        &["--array-strategy", "set"],
+        &[],
         "~ a: [0.0] => [0.0,-0.0]\n",
     );
     assert_eq!(

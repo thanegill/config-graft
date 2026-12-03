@@ -26,7 +26,6 @@ config-graft <FORMAT> <TARGET> <DESIRED> [BASE]   # FORMAT: json | yaml | toml |
 config-graft json config.json desired.json .state/last-applied.json
 config-graft json --check config.json desired.json base.json    # exit 3 if it would change
 config-graft json --stdout --diff config.json desired.json       # preview without writing
-config-graft json --array-strategy replace config.json desired.json  # own the list wholesale
 config-graft json --merge-key name config.json desired.json          # match list-of-objects by `name`
 
 config-graft plist app.plist desired.plist base.plist        # same merge, plist files
@@ -41,7 +40,7 @@ config-graft directory dest/ desired/                       # reconcile a direct
 
 The format is a required **subcommand** (`json`, `yaml`, `toml`, `plist`, or `directory`); each subcommand exposes only the flags that apply to it, so an unsupported flag/format pairing is a usage error rather than a runtime one. `config-graft <format> --help` lists them. Exit codes: 0 success, 1 error, 2 usage error, 3 change pending under `--check`.
 
-Arrays are merged three-way against BASE by default; [`docs/arrays.md`](docs/arrays.md) covers `--array-strategy` and `--merge-key`.
+Arrays are always merged three-way against BASE; [`docs/arrays.md`](docs/arrays.md) covers how, and `--merge-key` for lists of records.
 
 ## What it looks like
 
@@ -111,7 +110,7 @@ servers:
 </tr>
 </table>
 
-Without a key, the edited `web` would count as a new record and appear twice. See [`docs/arrays.md`](docs/arrays.md) for the array strategies.
+Without a key, the edited `web` would count as a new record and appear twice. See [`docs/arrays.md`](docs/arrays.md) for how arrays merge.
 
 ### Drift checks
 
@@ -220,7 +219,7 @@ home.managedJson.".config/app/config.json".settings = {
 ## Documentation
 
 - [`docs/formats.md`](docs/formats.md): how each format reads and writes, including JSON number spelling, plist encodings and dates, and YAML/TOML in-place edits.
-- [`docs/arrays.md`](docs/arrays.md): array strategies and `--merge-key` for lists of records.
+- [`docs/arrays.md`](docs/arrays.md): the three-way array merge, and `--merge-key` for lists of records.
 - [`docs/directory.md`](docs/directory.md): reconciling a directory tree, with metadata.
 - [`docs/nix-modules.md`](docs/nix-modules.md): every module option, including `cfprefsdDomain` for macOS preferences.
 - `man config-graft` and `man config-graft-<format>`: the command-line reference, installed by the Nix package along with the formats, arrays and directory guides as `man 7 config-graft-formats`, `man 7 config-graft-arrays` and `man 7 config-graft-directory`.

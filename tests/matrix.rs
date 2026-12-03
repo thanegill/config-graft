@@ -457,44 +457,21 @@ fn a_nested_mapping_merges_key_by_key() {
 }
 
 #[test]
-fn each_array_strategy_combines_arrays_alike() {
-    // TARGET holds `4`, which the user added since BASE, so with BASE no two
-    // strategies agree; without it, merge is set's union by design.
+fn arrays_merge_three_way() {
+    // TARGET holds `4`, which the user added since BASE, and DESIRED dropped `1`
+    // and added `3`; without BASE every element is an insertion, so nothing is
+    // pruned.
     let target = json!({"l": [1, 2, 4]});
     let desired = json!({"l": [2, 3]});
     let base = json!({"l": [1, 2]});
-    for (flags, with_base, without_base) in [
-        (&[][..], json!([2, 4, 3]), json!([1, 2, 4, 3])),
-        (
-            &["--array-strategy", "merge"],
-            json!([2, 4, 3]),
-            json!([1, 2, 4, 3]),
-        ),
-        (
-            &["--array-strategy", "replace"],
-            json!([2, 3]),
-            json!([2, 3]),
-        ),
-        (
-            &["--array-strategy", "concat"],
-            json!([1, 2, 4, 2, 3]),
-            json!([1, 2, 4, 2, 3]),
-        ),
-        (
-            &["--array-strategy", "set"],
-            json!([1, 2, 4, 3]),
-            json!([1, 2, 4, 3]),
-        ),
-    ] {
-        writes(
-            &target,
-            &desired,
-            Some(&base),
-            flags,
-            &json!({"l": with_base}),
-        );
-        writes(&target, &desired, None, flags, &json!({"l": without_base}));
-    }
+    writes(
+        &target,
+        &desired,
+        Some(&base),
+        &[],
+        &json!({"l": [2, 4, 3]}),
+    );
+    writes(&target, &desired, None, &[], &json!({"l": [1, 2, 4, 3]}));
 }
 
 #[test]
@@ -791,7 +768,8 @@ fn usage_errors_exit_two_and_write_nothing() {
             vec![name],
             vec![name, target],
             vec![name, "--base", base, target, desired, base],
-            vec![name, "--array-strategy", "bogus", target, desired],
+            vec![name, "--array-strategy", "merge", target, desired],
+            vec![name, "--array-strategy", "replace", target, desired],
         ];
         if !matches!(format, Format::Json) {
             refused.push([&[name][..], &indent, &[target, desired]].concat());

@@ -341,7 +341,7 @@ fn zero_and_negative_zero_are_two_array_members_toml() {
         "toml",
         b"a = [0.0]\n",
         b"a = [-0.0]\n",
-        &["--array-strategy", "set"],
+        &[],
         "~ a: [0.0] => [0.0,-0.0]\n",
     );
     assert_eq!(String::from_utf8(written).unwrap(), "a = [0.0, -0.0]\n");

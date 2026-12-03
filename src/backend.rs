@@ -19,9 +19,7 @@ use crate::format::directory::{self, FsLeaf};
 use crate::format::{
     is_blank, parse_file, read_bytes, read_file, Format, Normalization, Normalized, WriteOpts,
 };
-use crate::reconcile::{
-    key_of, merge_key_fields, reconcile, ArrayStrategy, ManagedPath, MergeKeys, Options,
-};
+use crate::reconcile::{key_of, merge_key_fields, reconcile, ManagedPath, MergeKeys, Options};
 use crate::render::render_selector;
 use crate::value::{Leaf, Node};
 use crate::warning::{DiagnosticPath, Source, Step, Warning, WarningKind};
@@ -185,11 +183,6 @@ fn combined_arrays<'a, L: Leaf>(
     result: &'a Node<L>,
     opts: &Options,
 ) -> Vec<CombinedArray<'a, L>> {
-    // `concat` keeps duplicates and `replace` discards TARGET's array by request,
-    // so neither can lose an element to another.
-    if !matches!(opts.arrays, ArrayStrategy::Merge | ArrayStrategy::Set) {
-        return Vec::new();
-    }
     let mut found = Vec::new();
     collect_combined(
         [target, desired],
@@ -583,11 +576,10 @@ pub(crate) trait Backend {
     /// plist), `/` for a directory tree.
     const PATH_SEP: &'static str;
 
-    /// How the array engine combines arrays: `--array-strategy` and the parsed
-    /// `--merge-key` specs, which byte formats parse against their own key-path
-    /// separator. A tree has no arrays, so the default is the engine's own.
-    fn array_opts(_args: &RunArgs<Self::Flags>) -> (ArrayStrategy, MergeKeys) {
-        (ArrayStrategy::default(), MergeKeys::default())
+    /// The parsed `--merge-key` specs, which byte formats parse against their own
+    /// key-path separator. A tree has no arrays, so it has none.
+    fn merge_keys(_args: &RunArgs<Self::Flags>) -> MergeKeys {
+        MergeKeys::default()
     }
     /// Error for a DESIRED that is absent or empty, as opposed to unparseable.
     fn error_desired_absent(path: PathBuf) -> Error;
@@ -800,11 +792,9 @@ pub(crate) trait Backend {
             }
         }
 
-        let (arrays, merge_keys) = Self::array_opts(args);
         let opts = Options {
             prune: !args.no_prune,
-            arrays,
-            merge_keys,
+            merge_keys: Self::merge_keys(args),
         };
         let (result, mut warnings) = reconcile(&target, &desired, base.as_ref(), &opts);
         let inputs = [Some(&target), Some(&desired), base.as_ref()];
@@ -887,10 +877,8 @@ impl<F: Format> Backend for ByteBackend<F> {
     type OutputOpts = WriteOpts;
     const PATH_SEP: &'static str = F::PATH_SEP;
 
-    fn array_opts(args: &RunArgs<ByteFlags>) -> (ArrayStrategy, MergeKeys) {
-        let flags = &args.flags;
-        let merge_keys = MergeKeys::parse(&flags.merge_key, Self::PATH_SEP);
-        (flags.array_strategy, merge_keys)
+    fn merge_keys(args: &RunArgs<ByteFlags>) -> MergeKeys {
+        MergeKeys::parse(&args.flags.merge_key, Self::PATH_SEP)
     }
 
     /// Read through a symlinked TARGET, so under `--follow-symlinks` this is the
@@ -1189,7 +1177,7 @@ mod tests {
         use super::super::{Backend, ByteBackend, Prepared};
         use crate::error::{Error, Outcome};
         use crate::format::{Json, Normalization, WriteOpts};
-        use crate::reconcile::{ArrayStrategy, MergeKeys};
+        use crate::reconcile::MergeKeys;
         use crate::value::Node;
         use crate::write::WriteOutcome;
         use crate::{ByteFlags, Cli, Command, RunArgs};
@@ -1227,8 +1215,8 @@ mod tests {
             type OutputOpts = WriteOpts;
             const PATH_SEP: &'static str = JsonBackend::PATH_SEP;
 
-            fn array_opts(args: &RunArgs<ByteFlags>) -> (ArrayStrategy, MergeKeys) {
-                JsonBackend::array_opts(args)
+            fn merge_keys(args: &RunArgs<ByteFlags>) -> MergeKeys {
+                JsonBackend::merge_keys(args)
             }
 
             fn error_desired_absent(path: PathBuf) -> Error {

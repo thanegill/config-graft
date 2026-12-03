@@ -20,7 +20,6 @@ mod write;
 use backend::{Backend, ByteBackend, Directory};
 use format::directory::{AttrPolicy, XattrScope};
 use format::{Indent, Json, Plist, PlistFormat, Toml, WriteOpts, Yaml};
-use reconcile::ArrayStrategy;
 use symlink::SymlinkPolicy;
 
 /// Three-way reconcile for app-owned JSON, plist, YAML, and TOML files, or a
@@ -146,24 +145,13 @@ pub(crate) struct ByteArgs {
     #[arg(long = "follow-symlinks")]
     follow_symlinks: bool,
 
-    /// How DESIRED arrays combine with TARGET arrays: merge (three-way,
-    /// move-aware against BASE; the default), replace (atomic), concat (append),
-    /// or set (two-way union, ignoring order and duplicates).
-    #[arg(
-        long = "array-strategy",
-        value_enum,
-        default_value_t,
-        value_name = "STRATEGY"
-    )]
-    array_strategy: ArrayStrategy,
-
-    /// Identify object-array elements by a field, so merge matches keyed records
-    /// (and merges their fields) instead of whole values. FIELD (or f1,f2) applies to
-    /// any array of objects; PATH=FIELD applies only to the array at PATH, its full
-    /// path from the document root with segments joined by a dot (a colon for
-    /// plist), each key written unquoted. A PATH that names no array in TARGET,
-    /// DESIRED or BASE is reported on stderr. Repeatable, e.g. --merge-key name
-    /// --merge-key spec.containers=name.
+    /// Identify object-array elements by a field, so the array merge matches keyed
+    /// records (and merges their fields) instead of whole values. FIELD (or f1,f2)
+    /// applies to any array of objects; PATH=FIELD applies only to the array at
+    /// PATH, its full path from the document root with segments joined by a dot (a
+    /// colon for plist), each key written unquoted. A PATH that names no array in
+    /// TARGET, DESIRED or BASE is reported on stderr. Repeatable, e.g. --merge-key
+    /// name --merge-key spec.containers=name.
     #[arg(long = "merge-key", value_name = "[PATH=]FIELD")]
     merge_key: Vec<String>,
 }
@@ -240,7 +228,6 @@ pub(crate) struct RunArgs<F> {
 pub(crate) struct ByteFlags {
     stdout: bool,
     symlinks: SymlinkPolicy,
-    array_strategy: ArrayStrategy,
     merge_key: Vec<String>,
     /// As the flags ask; `--plist-format follow` is settled per pass.
     write_opts: WriteOpts,
@@ -286,7 +273,6 @@ impl RunArgs<ByteFlags> {
             } else {
                 SymlinkPolicy::Refuse
             },
-            array_strategy: byte.array_strategy,
             merge_key: byte.merge_key,
             write_opts,
         };

@@ -1,13 +1,12 @@
-//! Array-combining strategies for the reconcile engine.
+//! The array merge of the reconcile engine.
 //!
-//! `deep_merge` delegates every array-vs-array case here; the strategy decides
-//! whether DESIRED's list replaces, appends to, or unions with TARGET's -- or, for
-//! `Merge`, reconciles element membership three-way against BASE. `Merge` matches
-//! elements by whole value by default, or -- when a key field is configured and
-//! every element of both sides is an object carrying it -- by that key, deep-merging
-//! the matched records.
+//! `deep_merge` delegates every array-vs-array case here, which reconciles element
+//! membership three-way against BASE and orders the survivors move-aware. It
+//! matches elements by whole value by default, or -- when a key field is configured
+//! and every element of both sides is an object carrying it -- by that key,
+//! deep-merging the matched records.
 
-use super::{reconcile, ArrayStrategy, ManagedPath, Options};
+use super::{reconcile, ManagedPath, Options};
 use crate::render::render_selector;
 use crate::value::{Leaf, Node};
 use crate::warning::{DiagnosticPath, Source, Step, Warning, WarningKind};
@@ -16,13 +15,14 @@ use std::cmp::Reverse;
 use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet};
 use std::hash::Hash;
 
-/// Combine a TARGET array with a DESIRED array per `opts.arrays`, returning the
-/// new element list and any [`Warning`]s (each with a path *relative to*
-/// this array -- empty for a cross-over reorder of the array itself, a
+/// Merge a TARGET array with a DESIRED array three-way against `base`, returning
+/// the new element list and any [`Warning`]s (each with a path *relative to* this
+/// array -- empty for a contradictory reorder of the array itself, a
 /// `[field=value]` element selector for a conflict nested inside a keyed record).
-/// `base` is the merge ancestor at this path (used only by `Merge`); only `Merge`
-/// can conflict. `path` is this array's full object-key path from the reconcile
-/// root -- used to resolve per-path merge keys.
+/// BASE elements only matter when BASE is itself an array here; anything else
+/// (absent / type change) leaves membership a plain two-way union. `path` is this
+/// array's full object-key path from the reconcile root -- used to resolve per-path
+/// merge keys.
 pub(super) fn combine<L: Leaf>(
     target: &[Node<L>],
     desired: &[Node<L>],
@@ -30,63 +30,24 @@ pub(super) fn combine<L: Leaf>(
     opts: &Options,
     path: &ManagedPath,
 ) -> (Vec<Node<L>>, Vec<Warning<L>>) {
-    match opts.arrays {
-        // Atomic: DESIRED's array wins wholesale.
-        ArrayStrategy::Replace => (desired.to_vec(), Vec::new()),
-        // Append DESIRED onto TARGET, keeping order and duplicates.
-        ArrayStrategy::Concat => {
-            let mut out = target.to_vec();
-            out.extend(desired.iter().cloned());
-            (out, Vec::new())
-        }
-        // Union ignoring order: keep TARGET's elements, append any DESIRED
-        // element not already present (dedup by value).
-        ArrayStrategy::Set => {
-            // Membership set of what's already present, so each DESIRED element is
-            // an O(1) lookup instead of an O(N) `out.contains` scan. `seen`
-            // borrows the (immutable) input slices, so pushing clones into the
-            // separate `out` vec doesn't alias it. Seeding with TARGET then
-            // inserting each DESIRED element in order preserves the exact
-            // semantics: keep TARGET's elements, append DESIRED elements not
-            // already present, first occurrence wins (a repeated DESIRED value is
-            // inserted once, since its first occurrence is already in `seen`).
-            let mut out = target.to_vec();
-            let mut seen: HashSet<&Node<L>> = target.iter().collect();
-            for e in desired {
-                if seen.insert(e) {
-                    out.push(e.clone());
-                }
-            }
-            // DESIRED's own repeats only: a DESIRED element equal to a TARGET one
-            // is the union working as asked, not a collapse.
-            let warnings = value_duplicates(desired, &out, Source::Desired);
-            (out, warnings)
-        }
-        // Three-way, move-aware merge against BASE -- the only strategy that can
-        // conflict. BASE elements only matter when BASE is itself an array here;
-        // anything else (absent / type change) leaves membership a plain two-way
-        // union, matching `Set`.
-        ArrayStrategy::Merge => {
-            let base_arr: &[Node<L>] = match base {
-                Some(Node::Array(b)) => b,
-                _ => &[],
-            };
-            ordered_merge(
-                target,
-                desired,
-                base_arr,
-                opts,
-                merge_key_fields(target, desired, opts, path),
-            )
-        }
-    }
+    let base_arr: &[Node<L>] = match base {
+        Some(Node::Array(b)) => b,
+        _ => &[],
+    };
+    ordered_merge(
+        target,
+        desired,
+        base_arr,
+        opts,
+        merge_key_fields(target, desired, opts, path),
+    )
 }
 
-/// The merge-key fields `merge` matches the elements of these two arrays by, or
-/// `None` when it matches them by whole value: keyed only under `merge`, with a
-/// candidate configured for the array at `path` and carried by every element of
-/// both sides. The one place that decides, so the collapse check in
-/// [`crate::backend`] sees each array matched exactly as the engine matched it.
+/// The merge-key fields the merge matches the elements of these two arrays by, or
+/// `None` when it matches them by whole value: keyed only with a candidate
+/// configured for the array at `path` and carried by every element of both sides.
+/// The one place that decides, so the collapse check in [`crate::backend`] sees each
+/// array matched exactly as the engine matched it.
 pub(crate) fn merge_key_fields<'o, L: Leaf>(
     target: &[Node<L>],
     desired: &[Node<L>],
@@ -94,10 +55,7 @@ pub(crate) fn merge_key_fields<'o, L: Leaf>(
     path: &ManagedPath,
 ) -> Option<&'o [String]> {
     let keys = opts.merge_keys.candidates(path);
-    let keyed = opts.arrays == ArrayStrategy::Merge
-        && !keys.is_empty()
-        && all_keyed(target, keys)
-        && all_keyed(desired, keys);
+    let keyed = !keys.is_empty() && all_keyed(target, keys) && all_keyed(desired, keys);
     keyed.then_some(keys)
 }
 
@@ -274,12 +232,6 @@ fn value_duplicates<L: Leaf>(seq: &[Node<L>], out: &[Node<L>], source: Source) -
             .get(element)
             .copied()
             .unwrap_or(0);
-        // `out` can keep every repeat (the `set` arm starts from TARGET, duplicates
-        // and all), and a warning that announces a loss that did not happen is
-        // worse than none.
-        if kept >= held[element] {
-            continue;
-        }
         warnings.push(Warning {
             path: DiagnosticPath::new(),
             kind: WarningKind::DuplicateCollapsed {
