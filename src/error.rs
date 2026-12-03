@@ -27,8 +27,8 @@ pub enum Error {
     /// TARGET changed between read and write, or was found emptied after an earlier
     /// pass read content, on every pass, so nothing was written.
     TargetKeptChanging { path: PathBuf, passes: usize },
-    /// Reading a `directory` tree entry failed (I/O error other than a
-    /// plain "not found", which the single-file readers treat as empty).
+    /// Reading `path` failed with an I/O error: a byte-format file (including its
+    /// symlink check) or a `directory` tree entry.
     Read {
         path: PathBuf,
         source: std::io::Error,
