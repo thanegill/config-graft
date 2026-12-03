@@ -1612,6 +1612,74 @@ let
         };
     }
     {
+      name = "two entries with one target or cfprefsd domain are refused, across formats";
+      expected = {
+        home = [
+          "home.managedJson.\"app.json\" and home.managedYaml.\"moved\" reconcile the same target `app.json`"
+          "home.managedJson.\"tree\" and home.managedDirectory.\"tree\" reconcile the same target `tree`"
+          "home.managedPlist.\"a.plist\" and home.managedPlist.\"b.plist\" reconcile the same cfprefsd domain `com.example.app`"
+        ];
+        system = [
+          "environment.managedJson.\"/etc/app.json\" and environment.managedToml.\"/etc/other.toml\" reconcile the same target `/etc/app.json`"
+          "environment.managedPlist.\"/Library/Preferences/a.plist\" and environment.managedPlist.\"/Library/Preferences/b.plist\" reconcile the same cfprefsd domain `/Library/Preferences/com.example.app`"
+        ];
+      };
+      actual =
+        let
+          shared =
+            config:
+            lib.sort lib.lessThan (
+              map (
+                message: builtins.head (lib.splitString "," (builtins.replaceStrings [ "\n" ] [ " " ] message))
+              ) (builtins.filter (lib.hasInfix "reconcile the same") (failedAssertions config))
+            );
+        in
+        {
+          home = shared (hmConfig {
+            managedJson."app.json".settings.a = 1;
+            managedYaml.moved = {
+              target = "/home/probe/app.json";
+              settings.a = 1;
+            };
+            managedJson.tree.settings.a = 1;
+            managedDirectory.tree.source = pkgs.emptyDirectory;
+            managedJson."own.json".settings.a = 1;
+            managedToml.idle = {
+              target = "app.json";
+              settings = { };
+            };
+            managedPlist."a.plist" = {
+              cfprefsdDomain = "com.example.app";
+              settings.a = 1;
+            };
+            managedPlist."b.plist" = {
+              cfprefsdDomain = "com.example.app";
+              settings.a = 1;
+            };
+            managedPlist."c.plist" = {
+              cfprefsdDomain = "com.example.other";
+              settings.a = 1;
+            };
+          });
+          system = shared (systemConfig {
+            managedJson."/etc/app.json".settings.a = 1;
+            managedToml."/etc/other.toml" = {
+              target = "/etc/app.json";
+              settings.a = 1;
+            };
+            managedJson."/etc/own.json".settings.a = 1;
+            managedPlist."/Library/Preferences/a.plist" = {
+              cfprefsdDomain = "com.example.app";
+              settings.a = 1;
+            };
+            managedPlist."/Library/Preferences/b.plist" = {
+              cfprefsdDomain = "/Library/Preferences/com.example.app";
+              settings.a = 1;
+            };
+          });
+        };
+    }
+    {
       name = "home-manager gives a/b.json and a-b.json their own snapshots";
       expected = [
         ".local/state/home-manager/managed-json/a-b.json"

@@ -410,6 +410,29 @@ in
       '';
     }) (builtins.groupBy (e: e.snapshot) entries);
 
+  # Build-time guard against two entries reconciling one target (or one cfprefsd
+  # domain), in one format or across formats. Each reconciles against its own BASE,
+  # so a key both set flips on every activation, a key moved between them is pruned
+  # by one and re-added by the other, and two formats can't both parse one file.
+  # Targets are compared as written, so `a` and `./a` are not caught. `entries` is a
+  # list of `{ option, name, target }`, `option` the full option path; `what` names
+  # the target in the message.
+  mkSharedTargetAssertions =
+    {
+      lib,
+      what,
+      entries,
+    }:
+    lib.mapAttrsToList (target: sharing: {
+      assertion = builtins.length sharing < 2;
+      message = ''
+        ${lib.concatMapStringsSep " and " (e: "${e.option}.\"${e.name}\"") sharing}
+        reconcile the same ${what} `${target}`, each against its own BASE: a key
+        both set flips on every activation, and a key moved between them is pruned
+        by one and re-added by the other. Set the keys in one entry.
+      '';
+    }) (builtins.groupBy (e: e.target) entries);
+
   # Whether a byte-format entry does anything: one with `settings = {}` and no
   # `source` is inert. `settings = null` is active: it removes what was applied.
   isActive = entry: entry.settings != { } || entry.source != null;

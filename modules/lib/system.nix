@@ -367,6 +367,20 @@ in
             given; start it with `/`, or give a bare id such as `com.example.app`.
           '';
         }) (builtins.filter (e: (e.entry.cfprefsdDomain or null) != null) entries)
+        ++ configGraftLib.mkSharedTargetAssertions {
+          inherit lib;
+          what = "target";
+          entries = map (e: e // { target = e.entry.target; }) (
+            (builtins.filter (e: (e.entry.cfprefsdDomain or null) == null) entries) ++ directoryEntries
+          );
+        }
+        ++ configGraftLib.mkSharedTargetAssertions {
+          inherit lib;
+          what = "cfprefsd domain";
+          entries = map (e: e // { target = configGraftLib.systemDomain e.entry.cfprefsdDomain; }) (
+            builtins.filter (e: (e.entry.cfprefsdDomain or null) != null) entries
+          );
+        }
         ++ (
           # config-graft reconciles a mutable file/tree in place; `environment.etc`
           # symlinks an immutable store path into /etc. Reject a target that is

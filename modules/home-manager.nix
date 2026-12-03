@@ -261,6 +261,7 @@ let
     }) config.home.managedDirectory;
   isDomainEntry = e: (e.entry.cfprefsdDomain or null) != null;
   targetEntries = builtins.filter (e: !isDomainEntry e) activeEntries;
+  domainEntries = builtins.filter isDomainEntry activeEntries;
 in
 {
   options.home =
@@ -368,6 +369,16 @@ in
           relative to it; manage a file elsewhere from the NixOS or nix-darwin module.
         '';
       }) targetEntries
+      ++ configGraftLib.mkSharedTargetAssertions {
+        inherit lib;
+        what = "target";
+        entries = map (e: e // { target = e.entry.target; }) targetEntries;
+      }
+      ++ configGraftLib.mkSharedTargetAssertions {
+        inherit lib;
+        what = "cfprefsd domain";
+        entries = map (e: e // { target = e.entry.cfprefsdDomain; }) domainEntries;
+      }
       # config-graft reconciles a mutable file/tree in place; `home.file` symlinks an
       # immutable store path. The same path can't be both, so reject the overlap
       # (byte formats and directories alike). A `home.file` entry links to its
