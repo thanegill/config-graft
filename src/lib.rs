@@ -96,7 +96,8 @@ fn path_allowing_empty() -> impl TypedValueParser<Value = PathBuf> {
 #[derive(Args)]
 pub(crate) struct CommonArgs {
     /// Previous snapshot (last applied); enables pruning. Optional. An empty
-    /// value is treated the same as omitting it (no pruning).
+    /// value is treated the same as omitting it (no pruning), and so is one that
+    /// cannot be read, which is reported on stderr.
     #[arg(value_parser = path_allowing_empty())]
     pub(crate) base: Option<PathBuf>,
 

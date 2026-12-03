@@ -446,6 +446,67 @@ fn an_empty_base_is_no_base_and_the_flag_form_is_a_base() {
 }
 
 #[test]
+fn an_unusable_base_disables_pruning_and_says_why() {
+    /// What is wrong with BASE.
+    enum Broken {
+        Holds(&'static [u8]),
+        NoReadPermission,
+    }
+    for format in FORMATS {
+        let mut cases = vec![
+            (Broken::Holds(b"{ not valid"), "exists but is not valid"),
+            (Broken::NoReadPermission, "Permission denied"),
+        ];
+        let not_a_mapping: Option<&'static [u8]> = match format {
+            Format::Json => Some(b"[1]"),
+            Format::Yaml => Some(b"- 1\n"),
+            Format::Plist => Some(b"<plist version=\"1.0\"><array/></plist>"),
+            // A TOML document's root is always a table.
+            Format::Toml => None,
+        };
+        if let Some(bytes) = not_a_mapping {
+            cases.push((Broken::Holds(bytes), "its root is not"));
+        }
+        for (broken, why) in cases {
+            let case = Case::new(
+                format,
+                Some(&json!({"a": 1, "b": 2})),
+                &json!({"a": 1}),
+                Some(&json!({"a": 1, "b": 2})),
+            );
+            let base = case.fx.base();
+            match broken {
+                Broken::Holds(bytes) => fs::write(&base, bytes).unwrap(),
+                Broken::NoReadPermission => {
+                    fs::set_permissions(&base, fs::Permissions::from_mode(0o000)).unwrap();
+                    if fs::read(&base).is_ok() {
+                        // Running as root, which reads it anyway.
+                        continue;
+                    }
+                }
+            }
+
+            let out = case.run(&[]);
+
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{format:?} {why}: {stderr}");
+            assert_eq!(case.written(), json!({"a": 1, "b": 2}), "{format:?} {why}");
+            assert!(
+                stderr.starts_with(
+                    "config-graft: warning: BASE cannot be used, so this run reconciles \
+                     without it and prunes nothing: "
+                ),
+                "{format:?} {why}: {stderr}"
+            );
+            assert!(
+                stderr.contains(base.to_str().unwrap()) && stderr.contains(why),
+                "{format:?} {why}: {stderr}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_nested_mapping_merges_key_by_key() {
     writes(
         &json!({"s": {"x": 1, "app": 2, "gone": 1}, "top": 1}),

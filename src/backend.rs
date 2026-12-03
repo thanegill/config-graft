@@ -788,12 +788,32 @@ pub(crate) trait Backend {
             None => Vec::new(),
         };
 
-        // Empty/missing/unreadable BASE disables pruning (first run).
-        let mut base = args
-            .base
-            .as_deref()
-            .and_then(|p| Self::read(args, p).ok().flatten())
-            .filter(Node::is_map);
+        // A missing or empty BASE is a first run. One that is there but unusable
+        // disables pruning too, but says so: otherwise a corrupt snapshot looks
+        // exactly like a first run, and a dropped key is silently never pruned.
+        let mut base = None;
+        if let Some(path) = args.base.as_deref() {
+            let unusable = match Self::read(args, path) {
+                Ok(None) => None,
+                Ok(Some(node)) if node.is_map() => {
+                    base = Some(node);
+                    None
+                }
+                Ok(Some(_)) => Some(Self::error_target_not_mapping(path.to_path_buf())),
+                Err(error) => Some(error),
+            };
+            if let Some(error) = unusable {
+                emit::<Self::Leaf>(
+                    &[Warning {
+                        path: DiagnosticPath::new(),
+                        kind: WarningKind::BaseUnusable {
+                            reason: error.what_is_wrong(),
+                        },
+                    }],
+                    Self::PATH_SEP,
+                );
+            }
+        }
         // BASE must be normalized too, or a floored TARGET never equals it and a
         // managed key can never be pruned. BASE is never written, so a failure here
         // leaves it as read rather than failing the run.

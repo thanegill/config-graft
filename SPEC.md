@@ -33,7 +33,7 @@ config-graft <FORMAT> [OPTIONS] --base <BASE> <TARGET> <DESIRED>
 
 - `TARGET` — path to the file to reconcile, in place. Created (with parents) if absent. With the `directory` subcommand it is a directory tree (§5b).
 - `DESIRED` — path to the managed config. Must be a valid JSON object / plist dictionary / YAML mapping / TOML table (or, with the `directory` subcommand, a directory).
-- `BASE` — path to the previous snapshot. Optional; absent/empty/invalid ⇒ no pruning (first-run behavior).
+- `BASE` — path to the previous snapshot. Optional; absent/empty/invalid ⇒ no pruning (first-run behavior). An invalid one, which is there but cannot be read as the format's mapping, is reported on stderr (see *Diagnostics*).
 
 ### Options
 
@@ -114,6 +114,7 @@ The warnings:
 - a **scoped `--merge-key` whose PATH names no array** in TARGET, DESIRED or BASE, so it applies to nothing: most often a key copied in the quoted form a warning prints. A scope counts as used if it names an array from the document root, or from a record of an array some merge key could match, where the merge starts scopes again. A scope whose array is absent from every input on this run is reported too; that is the accepted cost of catching typos and stale paths. An unscoped `--merge-key FIELD` is never reported;
 - a **value the output encoding cannot render**, rewritten on the way to disk: today only a plist `Date` written as XML, floored to a whole second (§5a);
 - a byte-format **rewrite that drops one of TARGET's setuid, setgid or sticky bits** (§8). This one names the file rather than a key path, and only a run that writes reports it: `--check`, `--stdout` and an unchanged result leave the file's mode alone;
+- a **BASE that is there but cannot be used**: it does not parse, its root is not the format's mapping, or it cannot be read; in directory mode, also a BASE that is not a directory or holds an entry a read refuses (§5b). The run reconciles without it, so nothing is pruned. This one names the file (or the entry in a BASE tree) rather than a key path;
 - a byte-format TARGET that **changed between the read and the write**, or was found emptied after an earlier pass read content, so that pass wrote nothing and the run starts over from the new contents (§8). This one names the file too, and likewise only a run that writes can report it.
 
 ## 5a. Formats
@@ -227,11 +228,11 @@ If the user/app changed the value, it is left intact. With no BASE, nothing is e
 - **Missing (or empty) TARGET** ⇒ treated as `{}` (TARGET becomes a copy of DESIRED, structurally); that is the first apply.
   - Exception: a non-empty YAML or TOML target that can't be edited safely is **refused**, not overwritten (§5a).
   - In directory mode a *missing* TARGET is likewise treated as empty, but a TARGET that exists and is **not** a directory is **refused**, not coerced (§5b).
-- **Unreadable TARGET** ⇒ refused. A TARGET that **exists but cannot be read** (it does not parse, or it parses into something that is not a JSON object / plist dictionary / YAML mapping / TOML table) is **refused** (exit 1, file untouched) rather than treated as empty: reconciling it as `{}` would write DESIRED over every key the app owns. An unreadable BASE still just disables pruning, since BASE is never written.
+- **Unreadable TARGET** ⇒ refused. A TARGET that **exists but cannot be read** (it does not parse, or it parses into something that is not a JSON object / plist dictionary / YAML mapping / TOML table) is **refused** (exit 1, file untouched) rather than treated as empty: reconciling it as `{}` would write DESIRED over every key the app owns. An unreadable BASE still just disables pruning, with a warning, since BASE is never written.
 - **Empty documents.** An *empty* file is still a first apply. For a format whose empty document is a valid empty mapping (TOML), an empty DESIRED prunes every managed key rather than failing.
   - A YAML file that holds only comments, or a bare `---`, is likewise an empty mapping in every role (§5a). As TARGET its comments are kept. As DESIRED it prunes every managed key. A prune that removes TARGET's last key writes `{}` on a line of its own, after any comments or bare `---` the file keeps but before a document-end `...`, as JSON leaves `{}`: most YAML loaders read a file with no node as null, not as an empty mapping. A TARGET that already holds no node and has nothing pruned is left as it is, and a later run that adds keys to the `{}` replaces it with them.
   - A YAML file of whitespace alone is still absent.
-- **Missing/empty/unparseable/non-object BASE** ⇒ pruning disabled (first run).
+- **Missing/empty/unparseable/non-object BASE** ⇒ pruning disabled (first run). An unparseable, non-object or unreadable one is reported on stderr, since it otherwise looks exactly like a first run and a key dropped from DESIRED is silently never pruned.
 - **Invalid DESIRED** ⇒ hard error (exit 1); TARGET untouched.
 - Parent directories of TARGET created as needed.
 - Files are parsed as the resolved format (§5a); a TARGET that doesn't parse as that format is refused, as above.

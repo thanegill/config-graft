@@ -175,6 +175,10 @@ pub enum WarningKind<L: Leaf> {
         pass: usize,
         passes: usize,
     },
+    /// BASE was given and is there, but could not be read as this format's
+    /// mapping, so the run went on without it and pruned nothing. `reason` says
+    /// what was wrong with it. Its warning's `path` is always the document root.
+    BaseUnusable { reason: String },
 }
 
 impl<L: Leaf> Warning<L> {
@@ -295,6 +299,10 @@ impl<L: Leaf> Warning<L> {
                  an app partway through saving it would leave it, so pass {pass} of \
                  {passes} wrote nothing",
                 file.display()
+            ),
+            WarningKind::BaseUnusable { reason } => format!(
+                "BASE cannot be used, so this run reconciles without it and prunes \
+                 nothing: {reason}"
             ),
             WarningKind::MoreValuesNormalized {
                 source,
