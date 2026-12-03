@@ -154,10 +154,8 @@ fn an_empty_xml_desired_prunes_a_binary_target_and_keeps_it_binary() {
     // The Nix modules prune a removed `managedPlist` entry against an empty XML
     // `<dict/>`: the managed key goes, the app's stays, and the binary target is
     // still written as binary, since the write follows the target (issue #43).
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.plist");
-    let desired = dir.path().join("empty.plist");
-    let base = dir.path().join("base.plist");
+    let fx = Fixture::new("plist");
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
 
     let f = fs::File::create(&target).unwrap();
     pdict(vec![("managed", pint(1)), ("app", pint(2))])
@@ -327,9 +325,8 @@ fn merge_conflict_path_uses_colon_separator() {
 
 #[test]
 fn not_a_mapping_error_names_plist() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("c.plist");
-    let desired = dir.path().join("d.plist");
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
     plist::Value::Array(vec![pint(1)])
         .to_file_xml(&desired)
         .unwrap();
@@ -886,14 +883,14 @@ fn normalization_does_not_warn_where_nothing_is_dropped() {
     // scalar date on both sides, where DESIRED simply wins; an array of dicts and
     // an array of arrays, both unmanaged and so copied through with every element;
     // and a managed array the user removed from DESIRED, which is pruned.
-    let dir = tempfile::tempdir().unwrap();
+    let fx = Fixture::new("plist");
     let quiet = |name: &str,
                  target_value: plist::Value,
                  desired: plist::Value,
                  base: Option<plist::Value>| {
-        let target = dir.path().join(format!("{name}-t.plist"));
-        let desired_path = dir.path().join(format!("{name}-d.plist"));
-        let base_path = dir.path().join(format!("{name}-b.plist"));
+        let target = fx.dir().join(format!("{name}-t.plist"));
+        let desired_path = fx.dir().join(format!("{name}-d.plist"));
+        let base_path = fx.dir().join(format!("{name}-b.plist"));
         pdict(vec![(name, target_value), ("a", pint(1))])
             .to_file_binary(&target)
             .unwrap();
@@ -1024,23 +1021,23 @@ fn a_byte_is_passed_through_only_while_the_file_still_carries_it() {
     // is one this run did not put there -- but licensed by value, so relocating it
     // introduces nothing. When the target's own copy is pruned the byte becomes
     // this run's alone, and that is refused.
-    let dir = tempfile::tempdir().unwrap();
+    let fx = Fixture::new("plist");
     let esc = char::from(27u8);
     let body = format!(
         "\t<key>a</key>\n\t<string>{esc}X</string>\n\t<key>keep</key>\n\t<integer>1</integer>\n"
     );
 
-    let base = dir.path().join("base.plist");
+    let base = fx.base();
     pdict(vec![("a", plist::Value::String(format!("{esc}X")))])
         .to_file_binary(&base)
         .unwrap();
 
     // The original survives: relocating the same text is not introducing it.
-    let moved = dir.path().join("moved.plist");
+    let moved = fx.dir().join("moved.plist");
     pdict(vec![("c", plist::Value::String(format!("{esc}X")))])
         .to_file_binary(&moved)
         .unwrap();
-    let target = xml_target(dir.path(), "keep.plist", &body);
+    let target = xml_target(fx.dir(), "keep.plist", &body);
     let out = run(&["plist", target.to_str().unwrap(), moved.to_str().unwrap()]);
     assert!(
         out.status.success(),
@@ -1049,7 +1046,7 @@ fn a_byte_is_passed_through_only_while_the_file_still_carries_it() {
     );
 
     // BASE prunes `a`, so nothing carries over and the byte is newly ours.
-    let target = xml_target(dir.path(), "pruned.plist", &body);
+    let target = xml_target(fx.dir(), "pruned.plist", &body);
     let before = fs::read(&target).unwrap();
     let err = stderr_of(&[
         "plist",
@@ -1066,21 +1063,21 @@ fn a_byte_is_passed_through_only_while_the_file_still_carries_it() {
 fn a_key_that_renders_like_a_nested_path_does_not_license_a_byte() {
     // Positions are compared as key paths, not as their rendered form: a key called
     // `a:b` must not be mistaken for the nested path `a` -> `b`.
-    let dir = tempfile::tempdir().unwrap();
+    let fx = Fixture::new("plist");
     let esc = char::from(27u8);
     let target = xml_target(
-        dir.path(),
+        fx.dir(),
         "config.plist",
         &format!("\t<key>a</key>\n\t<dict>\n\t\t<key>b</key>\n\t\t<string>{esc}X</string>\n\t</dict>\n\t<key>keep</key>\n\t<integer>1</integer>\n"),
     );
-    let base = dir.path().join("base.plist");
+    let base = fx.base();
     pdict(vec![(
         "a",
         pdict(vec![("b", plist::Value::String(format!("{esc}X")))]),
     )])
     .to_file_binary(&base)
     .unwrap();
-    let desired = dir.path().join("desired.plist");
+    let desired = fx.desired();
     pdict(vec![("a:b", plist::Value::String(format!("{esc}X")))])
         .to_file_binary(&desired)
         .unwrap();
@@ -1239,15 +1236,15 @@ fn a_duplicate_is_reported_only_when_the_file_really_held_one() {
     // Normalization can make elements equal that the file distinguished, so the
     // duplicate report must not count those as repeats -- but must still count the
     // repeats the file genuinely held. Only the arrays and the strategy vary.
-    let dir = tempfile::tempdir().unwrap();
+    let fx = Fixture::new("plist");
     let whole = || vec![instant(1_000_000, 0)];
 
     let reports_for = |name: &str,
                        strategy: &str,
                        target_elements: Vec<plist::Value>,
                        desired_elements: Vec<plist::Value>| {
-        let target = dir.path().join(format!("{name}.plist"));
-        let desired = dir.path().join(format!("{name}-desired.plist"));
+        let target = fx.dir().join(format!("{name}.plist"));
+        let desired = fx.dir().join(format!("{name}-desired.plist"));
         pdict(vec![("l", plist::Value::Array(target_elements))])
             .to_file_binary(&target)
             .unwrap();
@@ -1373,7 +1370,7 @@ fn a_key_collision_made_by_the_floor_is_reported_as_a_collapse() {
     // Under `--merge-key`, records whose key dates differ only below a second share
     // one floored key: the file never held that key twice, but the merge still
     // keeps at most one of the records.
-    let dir = tempfile::tempdir().unwrap();
+    let fx = Fixture::new("plist");
     let record = |(secs, nanos), v| pdict(vec![("id", instant(secs, nanos)), ("v", pint(v))]);
     let records = |ids: &[(u64, u32)], first: i64| {
         let records = (first..).zip(ids).map(|(v, id)| record(*id, v)).collect();
@@ -1385,9 +1382,9 @@ fn a_key_collision_made_by_the_floor_is_reported_as_a_collapse() {
                     target_ids: &[(u64, u32)],
                     desired_ids: &[(u64, u32)],
                     base_ids: Option<&[(u64, u32)]>| {
-        let target = dir.path().join(format!("{name}.plist"));
-        let desired = dir.path().join(format!("{name}-desired.plist"));
-        let base = dir.path().join(format!("{name}-base.plist"));
+        let target = fx.dir().join(format!("{name}.plist"));
+        let desired = fx.dir().join(format!("{name}-desired.plist"));
+        let base = fx.dir().join(format!("{name}-base.plist"));
         records(target_ids, 1).to_file_binary(&target).unwrap();
         records(desired_ids, 100).to_file_binary(&desired).unwrap();
         // Forced, or `follow` keeps the binary target binary and floors nothing.
@@ -1616,8 +1613,8 @@ fn an_xml_target_opening_with_a_comment_can_still_carry_a_byte_xml_cannot_hold()
 fn a_binary_target_is_named_as_the_reason_a_refused_value_could_not_carry() {
     // The refusal is the same either way, but the reason is not: a user whose file
     // is XML needs to see that its opening bytes are what decided the run.
-    let dir = tempfile::tempdir().unwrap();
-    let desired = dir.path().join("desired.plist");
+    let fx = Fixture::new("plist");
+    let desired = fx.desired();
     let esc = char::from(27u8);
 
     pdict(vec![(
@@ -1630,7 +1627,7 @@ fn a_binary_target_is_named_as_the_reason_a_refused_value_could_not_carry() {
     .to_file_binary(&desired)
     .unwrap();
 
-    let binary = dir.path().join("binary.plist");
+    let binary = fx.dir().join("binary.plist");
     pdict(vec![("b", pint(1))]).to_file_binary(&binary).unwrap();
     let err = stderr_of(&[
         "plist",
@@ -1647,7 +1644,7 @@ fn a_binary_target_is_named_as_the_reason_a_refused_value_could_not_carry() {
 
     // A first apply has nothing to carry for a reason of its own, so it says
     // nothing about the bytes on disk.
-    let absent = dir.path().join("absent.plist");
+    let absent = fx.dir().join("absent.plist");
     let err = stderr_of(&["plist", absent.to_str().unwrap(), desired.to_str().unwrap()]);
     assert!(err.contains("U+001B"), "got: {err}");
     assert!(
@@ -1938,8 +1935,8 @@ fn a_deeply_nested_binary_target_is_refused_not_aborted() {
 fn a_document_at_the_depth_cap_reconciles_end_to_end() {
     // The cap is only worth its number if a document sitting on it survives a
     // whole run -- three inputs, diffed, and written back as XML.
-    let dir = tempfile::tempdir().unwrap();
-    let paths = ["config.plist", "desired.plist", "base.plist"].map(|n| dir.path().join(n));
+    let fx = Fixture::new("plist");
+    let paths = [fx.target(), fx.desired(), fx.base()];
     for (path, leaf) in paths.iter().zip([1, 2, 1]) {
         fs::write(
             path,
@@ -2083,10 +2080,8 @@ fn xml_run(
     base: Option<plist::Value>,
     flags: &[&str],
 ) -> String {
-    let dir = tempfile::tempdir().unwrap();
-    let target_path = dir.path().join(format!("{name}-t.plist"));
-    let desired_path = dir.path().join(format!("{name}-d.plist"));
-    let base_path = dir.path().join(format!("{name}-b.plist"));
+    let fx = Fixture::new("plist");
+    let (target_path, desired_path, base_path) = (fx.target(), fx.desired(), fx.base());
     target.to_file_binary(&target_path).unwrap();
     desired.to_file_binary(&desired_path).unwrap();
     let mut args = vec!["plist", "--plist-format", "xml"];
@@ -2593,9 +2588,8 @@ fn a_keyed_collapse_escapes_what_a_terminal_would_act_on() {
 
 #[test]
 fn an_unused_merge_key_scope_is_named_with_the_plist_separator() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("t.plist");
-    let desired = dir.path().join("d.plist");
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
     pdict(vec![("a", pint(1))]).to_file_xml(&target).unwrap();
     pdict(vec![("a", pint(2))]).to_file_xml(&desired).unwrap();
     let out = run(&[
