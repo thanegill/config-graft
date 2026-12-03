@@ -98,6 +98,14 @@ fn check_predicts_the_refusal_and_stdout_never_refuses() {
         "{\n  \"a\": 2\n}\n"
     );
 
+    let both = scratch.run(&["--check", "--stdout"], &link, "change.json");
+    assert_eq!(both.status.code(), Some(3), "{}", stderr(&both));
+    assert_eq!(String::from_utf8_lossy(&both.stdout), "{\n  \"a\": 2\n}\n");
+    assert!(both.stderr.is_empty(), "{}", stderr(&both));
+    let settled = scratch.run(&["--check", "--stdout"], &link, "same.json");
+    assert_eq!(settled.status.code(), Some(0), "{}", stderr(&settled));
+    assert_eq!(String::from_utf8_lossy(&settled.stdout), CANONICAL);
+
     let diff = scratch.run(&["--diff"], &link, "change.json");
     assert_eq!(diff.status.code(), Some(1));
     let printed = String::from_utf8_lossy(&diff.stdout);

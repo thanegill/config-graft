@@ -1416,3 +1416,27 @@ fn a_target_already_holding_the_result_is_left_in_its_own_layout() {
         "{\n  \"b\": 2,\n  \"a\": 3\n}\n"
     );
 }
+
+#[test]
+fn check_with_stdout_prints_the_canonical_layout_of_a_target_left_as_it_is() {
+    let compact = r#"{"a":1,"b":2}"#;
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
+    fs::write(&target, compact).unwrap();
+    fs::write(&desired, r#"{"a":1}"#).unwrap();
+
+    let out = run(&[
+        "json",
+        "--check",
+        "--stdout",
+        target.to_str().unwrap(),
+        desired.to_str().unwrap(),
+    ]);
+
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "{\n  \"a\": 1,\n  \"b\": 2\n}\n"
+    );
+    assert_eq!(fs::read_to_string(&target).unwrap(), compact);
+}

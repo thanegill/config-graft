@@ -875,15 +875,21 @@ pub(crate) trait Backend {
         let Prepared { output, changed } =
             Self::prepare(args, write_opts, &snapshot, before, &result)?;
 
-        if args.check {
-            if !changed {
-                return Ok(Pass::Done(Outcome::Applied));
-            }
-            Self::preflight_write(args)?;
-            return Ok(Pass::Done(Outcome::WouldChange));
-        }
+        // `--stdout` writes nothing to TARGET, so a refusal of that write has
+        // nothing to predict; under `--check` it still prints the result.
+        let pending = if args.check && changed {
+            Outcome::WouldChange
+        } else {
+            Outcome::Applied
+        };
         if Self::write_stdout(args, &output)? {
-            return Ok(Pass::Done(Outcome::Applied));
+            return Ok(Pass::Done(pending));
+        }
+        if args.check {
+            if changed {
+                Self::preflight_write(args)?;
+            }
+            return Ok(Pass::Done(pending));
         }
         if changed {
             let written = Self::apply(args, &snapshot, &target, &result, base.as_ref(), &output)?;

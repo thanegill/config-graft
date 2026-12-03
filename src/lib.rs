@@ -118,7 +118,7 @@ pub(crate) struct CommonArgs {
     #[arg(long)]
     pub(crate) diff: bool,
 
-    /// Exit 3 if applying would change TARGET; write nothing.
+    /// Exit 3 if applying would change TARGET; leave TARGET untouched.
     #[arg(long)]
     pub(crate) check: bool,
 }
@@ -137,7 +137,8 @@ pub(crate) struct ByteArgs {
     #[command(flatten)]
     common: CommonArgs,
 
-    /// Write the result to stdout; do not modify TARGET.
+    /// Write the result to stdout; do not modify TARGET. With --check, still print
+    /// it, and exit 3 if TARGET would change.
     #[arg(long)]
     stdout: bool,
 
