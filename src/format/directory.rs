@@ -909,7 +909,7 @@ fn apply_dir(
     match want_attrs {
         Some(want_attrs) if cur_dir.and_then(|(a, _)| a) != Some(want_attrs) => {
             access.lift()?;
-            want_attrs.apply(dir, dir, policy)?;
+            want_attrs.apply(dir, dir, policy, &[])?;
             access.dismiss();
             changed = true;
         }
@@ -1059,9 +1059,6 @@ fn write_file(
     tmp.as_file()
         .sync_all()
         .map_err(|e| Error::write(dest, e))?;
-    // Attributes go on the temp file, before the rename, so a failure to set any
-    // of them leaves nothing on disk.
-    attrs.apply(tmp.path(), dest, policy)?;
     // Carry the existing target's *out-of-scope* xattrs onto the temp (SPEC 5b:
     // attributes outside the active scope are left exactly as they are). `attrs`
     // holds only in-scope xattrs and the fresh temp starts with none, so without
@@ -1074,31 +1071,61 @@ fn write_file(
     // `dest` is a symlink being replaced by this file we read the *link's* own
     // xattrs, not the link target's -- the `xattr` crate's `list`/`get` are the
     // no-follow variants (`llistxattr`/`lgetxattr`), matching that intent.
+    let mut carried = Vec::new();
     if fs::symlink_metadata(dest).is_ok() {
-        let names = xattr::list(dest).unwrap_or_default();
-        for name in names {
+        for name in xattr::list(dest).unwrap_or_default() {
             let Some(name) = name.to_str() else { continue };
             if policy.xattrs.in_scope(name) {
                 continue;
             }
             if let Ok(Some(value)) = xattr::get(dest, name) {
-                xattr::set(tmp.path(), name, &value).map_err(|e| Error::write(dest, e))?;
+                carried.push((name.to_owned(), value));
             }
         }
     }
+    // Attributes go on the temp file, before the rename, so a failure to set any
+    // of them leaves nothing on disk.
+    attrs.apply(tmp.path(), dest, policy, &carried)?;
     tmp.persist(dest).map_err(|e| Error::write(dest, e.error))?;
     Ok(())
 }
 
 impl FsAttrs {
     /// Apply these attributes (mode/owner/xattrs) to `path` -- a file or a directory --
-    /// honoring `policy`. Extended attributes first (setting the in-scope desired ones
-    /// and removing in-scope ones on disk that DESIRED omits, so they converge), then
-    /// ownership, then mode last (chown(2) clears the setuid/setgid bits, so mode must
-    /// follow it). Any failure is propagated so the caller refuses rather than landing
-    /// a half-attributed entry. Errors name `entry`, the tree entry `path` stands for:
-    /// a file's attributes go on its temp file, whose random name means nothing.
-    fn apply(&self, path: &Path, entry: &Path, policy: AttrPolicy) -> Result<(), Error> {
+    /// honoring `policy`, plus `carried`, out-of-scope xattrs to set as they are.
+    ///
+    /// Ownership first: chown(2) clears setuid/setgid and, on Linux, strips
+    /// `security.capability`. Then extended attributes: the in-scope desired ones are
+    /// set, in-scope ones on disk that DESIRED omits are removed so they converge, and
+    /// `carried` is set. Mode last: setting an xattr needs write access, which a
+    /// read-only mode (`0444`) takes away. Any failure is propagated so the caller
+    /// refuses rather than landing a half-attributed entry. Errors name `entry`, the
+    /// tree entry `path` stands for: a file's attributes go on its temp file, whose
+    /// random name means nothing.
+    fn apply(
+        &self,
+        path: &Path,
+        entry: &Path,
+        policy: AttrPolicy,
+        carried: &[(String, Vec<u8>)],
+    ) -> Result<(), Error> {
+        // Ownership only with `--owner`, and only for a uid/gid that actually differs
+        // from what `path` already has -- a fresh temp file is owned by the caller, so
+        // a self-owned tree needs no chown (avoiding a gratuitous chown that can EPERM
+        // on a non-member group).
+        if policy.owner {
+            let uid = self.num(entry, "uid", 10)?;
+            let gid = self.num(entry, "gid", 10)?;
+            let cur = fs::metadata(path).ok();
+            let cur_uid = cur.as_ref().map(MetadataExt::uid);
+            let cur_gid = cur.as_ref().map(MetadataExt::gid);
+            let want_uid = uid.filter(|&u| Some(u) != cur_uid);
+            let want_gid = gid.filter(|&g| Some(g) != cur_gid);
+            if want_uid.is_some() || want_gid.is_some() {
+                chown(path, want_uid, want_gid).map_err(|e| Error::write(entry, e))?;
+            }
+        }
+
         if policy.xattrs != XattrScope::None {
             let desired: HashSet<&str> = self
                 .keys()
@@ -1121,22 +1148,8 @@ impl FsAttrs {
                 }
             }
         }
-
-        // Ownership only with `--owner`, and only for a uid/gid that actually differs
-        // from what `path` already has -- a fresh temp file is owned by the caller, so
-        // a self-owned tree needs no chown (avoiding a gratuitous chown that can EPERM
-        // on a non-member group).
-        if policy.owner {
-            let uid = self.num(entry, "uid", 10)?;
-            let gid = self.num(entry, "gid", 10)?;
-            let cur = fs::metadata(path).ok();
-            let cur_uid = cur.as_ref().map(MetadataExt::uid);
-            let cur_gid = cur.as_ref().map(MetadataExt::gid);
-            let want_uid = uid.filter(|&u| Some(u) != cur_uid);
-            let want_gid = gid.filter(|&g| Some(g) != cur_gid);
-            if want_uid.is_some() || want_gid.is_some() {
-                chown(path, want_uid, want_gid).map_err(|e| Error::write(entry, e))?;
-            }
+        for (name, value) in carried {
+            xattr::set(path, name, value).map_err(|e| Error::write(entry, e))?;
         }
 
         if let Some(mode) = self.num(entry, "mode", 8)? {
@@ -1656,6 +1669,61 @@ mod tests {
     }
 
     #[test]
+    fn a_file_is_given_another_group_the_user_belongs_to() {
+        let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let root = dst.path().join("out");
+        fs::create_dir(&root).unwrap();
+        let probe = root.join("probe");
+        fs::write(&probe, "").unwrap();
+        let as_created = fs::metadata(&probe).unwrap();
+        // A non-root user can chgrp only to a group they are in, and `id -G` can
+        // list groups a user namespace leaves unmapped, so each one is tried.
+        let other_group = std::process::Command::new("id")
+            .arg("-G")
+            .output()
+            .ok()
+            .and_then(|out| String::from_utf8(out.stdout).ok())
+            .and_then(|groups| {
+                groups
+                    .split_whitespace()
+                    .filter_map(|gid| gid.parse::<u32>().ok())
+                    .filter(|&gid| gid != as_created.gid())
+                    .find(|&gid| chown(&probe, None, Some(gid)).is_ok())
+            });
+        let xattrs_supported = xattr::set(&probe, "user.cg", b"v").is_ok();
+        fs::remove_file(&probe).unwrap();
+        let Some(gid) = other_group.filter(|_| xattrs_supported) else {
+            eprintln!(
+                "skipping a_file_is_given_another_group_the_user_belongs_to: no second \
+                 group, or no xattrs"
+            );
+            return;
+        };
+        let (uid, gid_text) = (as_created.uid().to_string(), gid.to_string());
+        // Read-only and carrying an xattr, so the chgrp, the xattr and the mode
+        // all have to land in an order that lets each one through.
+        let want = file_with_attrs(
+            src.path(),
+            attrs(&[
+                ("mode", "444"),
+                ("uid", &uid),
+                ("gid", &gid_text),
+                ("xattr:user.cg", "v"),
+            ]),
+        );
+
+        apply_tree(&root, None, &want, None, POLICY).unwrap();
+
+        let written = fs::metadata(root.join("f")).unwrap();
+        assert_eq!((written.uid(), written.gid()), (as_created.uid(), gid));
+        assert_eq!(dir_mode(&root.join("f")), 0o444);
+        assert_eq!(
+            xattr::get(root.join("f"), "user.cg").unwrap().as_deref(),
+            Some(b"v".as_slice())
+        );
+    }
+
+    #[test]
     fn read_attrs_honors_owner_policy() {
         let src = tempfile::tempdir().unwrap();
         let f = src.path().join("f");
@@ -1707,34 +1775,43 @@ mod tests {
         // Under `--xattrs none` every xattr is out of scope, so config-graft must
         // leave the file's existing xattrs untouched even when it rewrites the
         // contents (a fresh temp + rename must not drop them). `user.*` is settable
-        // unprivileged, so this exercises the out-of-scope path portably.
+        // unprivileged, so this exercises the out-of-scope path portably. A
+        // read-only DESIRED mode, as a Nix store file has, must not stop the carry.
         const NONE: AttrPolicy = AttrPolicy {
             owner: true,
             xattrs: XattrScope::None,
         };
-        let src = tempfile::tempdir().unwrap();
-        fs::write(src.path().join("f.txt"), "new").unwrap();
-        let want = read_tree(src.path(), false, NONE).unwrap().unwrap();
+        for mode in [0o644, 0o444] {
+            let src = tempfile::tempdir().unwrap();
+            let new = src.path().join("f.txt");
+            fs::write(&new, "new").unwrap();
+            fs::set_permissions(&new, fs::Permissions::from_mode(mode)).unwrap();
+            let want = read_tree(src.path(), false, NONE).unwrap().unwrap();
 
-        let dst = tempfile::tempdir().unwrap();
-        let root = dst.path().join("out");
-        fs::create_dir(&root).unwrap();
-        fs::write(root.join("f.txt"), "old").unwrap();
-        if xattr::set(root.join("f.txt"), "user.keep", b"v").is_err() {
-            eprintln!("skipping out_of_scope_xattr_survives_content_rewrite: xattrs unsupported");
-            return;
+            let dst = tempfile::tempdir().unwrap();
+            let root = dst.path().join("out");
+            fs::create_dir(&root).unwrap();
+            fs::write(root.join("f.txt"), "old").unwrap();
+            if xattr::set(root.join("f.txt"), "user.keep", b"v").is_err() {
+                eprintln!(
+                    "skipping out_of_scope_xattr_survives_content_rewrite: xattrs unsupported"
+                );
+                return;
+            }
+
+            // The content differs, so `apply` rewrites the file through a fresh temp.
+            apply_tree(&root, None, &want, None, NONE).unwrap();
+            assert_eq!(fs::read_to_string(root.join("f.txt")).unwrap(), "new");
+            assert_eq!(dir_mode(&root.join("f.txt")), mode);
+            // The out-of-scope xattr rode across the rewrite rather than being dropped.
+            assert_eq!(
+                xattr::get(root.join("f.txt"), "user.keep")
+                    .unwrap()
+                    .as_deref(),
+                Some(b"v".as_slice()),
+                "mode {mode:o}"
+            );
         }
-
-        // The content differs, so `apply` rewrites the file through a fresh temp.
-        apply_tree(&root, None, &want, None, NONE).unwrap();
-        assert_eq!(fs::read_to_string(root.join("f.txt")).unwrap(), "new");
-        // The out-of-scope xattr rode across the rewrite rather than being dropped.
-        assert_eq!(
-            xattr::get(root.join("f.txt"), "user.keep")
-                .unwrap()
-                .as_deref(),
-            Some(b"v".as_slice())
-        );
     }
 
     #[test]
