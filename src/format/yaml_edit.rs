@@ -374,11 +374,17 @@ fn empty_value_end(
 ) -> Option<usize> {
     let key_end = offsets.of(key.span.end)?;
     let value_pos = offsets.of(value.span.end)?;
-    let mut rest = src[value_pos..].chars();
-    if rest.next() == Some(':') && rest.next().is_none_or(char::is_whitespace) {
+    if is_bare_colon(&src[value_pos..]) {
         return Some(value_pos + 1);
     }
     Some(key_end.max(back_over_comments(src, offsets, value_pos)))
+}
+
+/// Whether `rest` opens with a `:` followed by whitespace or the end of the
+/// text: the indicator saphyr puts an empty value's span on.
+fn is_bare_colon(rest: &str) -> bool {
+    let mut chars = rest.chars();
+    chars.next() == Some(':') && chars.next().is_none_or(char::is_whitespace)
 }
 
 /// Whether `node` is a scalar, tag or anchor with no text of its own.
@@ -471,6 +477,166 @@ fn flow_mapping_close(node: &MarkedYaml, src: &str, offsets: &ByteOffsets) -> Op
     rest.starts_with('}').then(|| src.len() - rest.len())
 }
 
+/// Where a new scalar goes in place of an entry's scalar value: the byte range
+/// it replaces, with the text that has to come before and after it there.
+struct ScalarSlot<'a> {
+    start: usize,
+    end: usize,
+    before: String,
+    after: &'a str,
+}
+
+impl<'a> ScalarSlot<'a> {
+    /// The slot of `entry`'s value, or `None` when the entry has to be
+    /// re-rendered whole instead. saphyr's value span is the slot for most
+    /// scalars. It is not for these, and the slot keeps a comment on the line:
+    ///
+    /// - A tag would retype the new value (`k: !!str 5`), so the slot starts at
+    ///   the tag when the value follows it on its line. An anchor before it
+    ///   stays.
+    /// - An empty value (`k:`, `k: # c`, `k: &a`, `k: !!str`, `k: |`) has an
+    ///   empty span, sitting on its `:` or at the next token. The new value
+    ///   goes after the `:`, over any anchor, tag or header there, and so does
+    ///   one for a block scalar whose content is blank. An explicit `? k` with
+    ///   no `:` gets a `: value` line of its own below the key.
+    /// - A block scalar's span starts at its first line of content, below the
+    ///   `|` or `>` header, and runs on past any blank lines after its last.
+    ///   The slot runs from the header (or a tag before it) to the end of that
+    ///   last line, and keeps whatever follows the header on its line.
+    fn of(entry: &MarkedEntry, src: &'a str, offsets: &ByteOffsets) -> Option<Self> {
+        let (start, end) = (entry.value_start, entry.value_end);
+        let properties = ValueProperties::after(src, entry.key_end);
+        if is_empty_leaf(entry.value) {
+            let Some(properties) = properties else {
+                return Some(Self::on_a_line_below(entry, src, offsets));
+            };
+            return Some(ScalarSlot {
+                start: properties.colon_end,
+                end: properties.end,
+                before: " ".to_string(),
+                after: "",
+            });
+        }
+        let Some(properties) = properties else {
+            return Some(ScalarSlot {
+                start,
+                end,
+                before: String::new(),
+                after: "",
+            });
+        };
+        let Some(header) = properties.header else {
+            let tag_on_the_value_line = properties
+                .retyping_start
+                .filter(|&tag| !src[tag..start].contains(['\r', '\n']));
+            return Some(ScalarSlot {
+                start: tag_on_the_value_line.unwrap_or(start),
+                end,
+                before: String::new(),
+                after: "",
+            });
+        };
+        let content = src[start..end].trim_end_matches([' ', '\t', '\r', '\n']);
+        if content.is_empty() {
+            return Some(ScalarSlot {
+                start: properties.colon_end,
+                end: properties.end,
+                before: " ".to_string(),
+                after: "",
+            });
+        }
+        let header_line_end = header + src[header..].find(['\r', '\n'])?;
+        Some(ScalarSlot {
+            start: properties.retyping_start.unwrap_or(header),
+            end: start + content.len(),
+            before: String::new(),
+            after: &src[properties.end..header_line_end],
+        })
+    }
+
+    /// The slot for the value of an explicit `? key` written with no `:`: a
+    /// line of its own after the key's line, at the `?`'s indent.
+    fn on_a_line_below(entry: &MarkedEntry, src: &str, offsets: &ByteOffsets) -> Self {
+        let at = offsets.line_end(entry.key_end);
+        let indent = " ".repeat(entry_indent(src, offsets, entry.key_start));
+        let (before, after) = if src[..at].ends_with('\n') {
+            (format!("{indent}: "), "\n")
+        } else {
+            (format!("\n{indent}: "), "")
+        };
+        ScalarSlot {
+            start: at,
+            end: at,
+            before,
+            after,
+        }
+    }
+
+    fn holding(&self, value: &str) -> Edit {
+        Edit {
+            start: self.start,
+            end: self.end,
+            text: format!("{}{value}{}", self.before, self.after),
+        }
+    }
+}
+
+/// What follows an entry's key up to its value's text: the `:` indicator, maybe
+/// on a line of its own after an explicit key and any comments, then on its
+/// line any anchors and tags and a block scalar header.
+struct ValueProperties {
+    /// Just past the `:`.
+    colon_end: usize,
+    /// Where the first tag or block scalar header starts: what a new value must
+    /// not be written after.
+    retyping_start: Option<usize>,
+    /// Where the `|` or `>` header starts, when the value is a block scalar.
+    header: Option<usize>,
+    /// Just past the last anchor, tag or header.
+    end: usize,
+}
+
+impl ValueProperties {
+    /// The properties after a key that ends at `key_end`, or `None` when no `:`
+    /// followed by whitespace comes next.
+    fn after(src: &str, key_end: usize) -> Option<Self> {
+        let mut rest = src[key_end..].trim_start();
+        while rest.starts_with('#') {
+            rest = rest
+                .split_once('\n')
+                .map_or("", |(_, next)| next)
+                .trim_start();
+        }
+        let colon = src.len() - rest.len();
+        if !is_bare_colon(&src[colon..]) {
+            return None;
+        }
+        let colon_end = colon + 1;
+        let (mut retyping_start, mut header, mut end) = (None, None, colon_end);
+        while header.is_none() {
+            let rest = &src[end..];
+            let token = rest.trim_start_matches([' ', '\t']);
+            if !token.starts_with(['&', '!', '|', '>']) {
+                break;
+            }
+            let token_start = end + rest.len() - token.len();
+            if !token.starts_with('&') {
+                retyping_start.get_or_insert(token_start);
+            }
+            if token.starts_with(['|', '>']) {
+                header = Some(token_start);
+            }
+            end = token_start + token.find([' ', '\t', '\r', '\n']).unwrap_or(token.len());
+        }
+        Some(ValueProperties {
+            colon_end,
+            retyping_start,
+            header,
+            end,
+        })
+    }
+}
+
 /// Diff `tmap` → `rmap` for one mapping (whose marked node is `node`), pushing
 /// edits. Recurses into mappings non-empty on both sides. A mapping the result
 /// empties or fills is re-rendered whole: deleting its last entry would leave
@@ -527,22 +693,16 @@ fn diff_map(
     for (k, rv) in rmap {
         let Some(tv) = tmap.get(k) else { continue };
         let entry = find(k).ok_or(Error::YamlUnsafe)?;
-        match (tv, rv) {
+        match (tv, rv, ScalarSlot::of(entry, src, offsets)) {
             _ if tv == rv => {}
-            (Node::Map(tc), Node::Map(rc)) if !tc.is_empty() && !rc.is_empty() => {
+            (Node::Map(tc), Node::Map(rc), _) if !tc.is_empty() && !rc.is_empty() => {
                 if is_collection_alias(entry.value) {
                     return Err(Error::YamlUnsafe);
                 }
                 diff_map(tc, rc, entry.value, src, offsets, edits, line_edit_starts)?
             }
-            (Node::Leaf(_), Node::Leaf(_)) => {
-                // Scalar → scalar: replace just the value span (keeps any inline
-                // comment, which sits past the value's end).
-                edits.push(Edit {
-                    start: entry.value_start,
-                    end: entry.value_end,
-                    text: emit_fragment(&YamlCodec::encode(rv)),
-                });
+            (Node::Leaf(_), Node::Leaf(_), Some(slot)) => {
+                edits.push(slot.holding(&emit_fragment(&YamlCodec::encode(rv))));
             }
             _ => {
                 // A structural change (to/from a block): re-render the whole entry.
@@ -779,6 +939,112 @@ mod tests {
         )
         .unwrap();
         assert_eq!(out, "c:\n  d: 30  # x\n  e: 4\n");
+    }
+
+    #[test]
+    fn replaces_a_block_scalar_from_its_header_to_its_last_line() {
+        let cases = [
+            ("k: |\n  a\n  b\nz: 1\n", "k: x\nz: 1\n", "k: x\nz: 1\n"),
+            (
+                "k: >-  # c\n  a\n  b\n\n\nz: 1\n",
+                "k: x\nz: 1\n",
+                "k: x  # c\n\n\nz: 1\n",
+            ),
+            ("a: 1\ns: |\n  old\n", "a: 1\ns: new\n", "a: 1\ns: new\n"),
+            ("a: 1\ns: |\n  old", "a: 1\ns: new\n", "a: 1\ns: new"),
+            (
+                "? k\n: &a |2-\n   x\nz: 1\n",
+                "k: 5\nz: 1\n",
+                "? k\n: &a 5\nz: 1\n",
+            ),
+            (
+                "m:\n  k: |+\n    a\n\nz: 1\n",
+                "m:\n  k: b\nz: 1\n",
+                "m:\n  k: b\n\nz: 1\n",
+            ),
+            (
+                "k: |\r\n  a\r\nz: 1\r\n",
+                "k: x\nz: 1\n",
+                "k: x\r\nz: 1\r\n",
+            ),
+            (
+                "k: |\n  a\nz: 1\n",
+                "k: \"x\\ny\"\nz: 1\n",
+                "k: \"x\\ny\"\nz: 1\n",
+            ),
+            ("k: !!str |\n  x\nz: 1\n", "k: 7\nz: 1\n", "k: 7\nz: 1\n"),
+            (
+                "k: &a !!str | # c\n  x\nz: 1\n",
+                "k: 7\nz: 1\n",
+                "k: &a 7 # c\nz: 1\n",
+            ),
+            (
+                "s: |\n  old\u{a0}\nz: 1\n",
+                "s: new\nz: 1\n",
+                "s: new\nz: 1\n",
+            ),
+        ];
+        for (text, desired, expected) in cases {
+            let out = apply(text, &result(desired));
+            assert_eq!(out.ok().as_deref(), Some(expected), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_tag_is_dropped_when_its_scalar_is_replaced() {
+        let out = apply("k: !!str 5  # c\nz: 1\n", &result("k: 7\nz: 1\n")).unwrap();
+        assert_eq!(out, "k: 7  # c\nz: 1\n");
+        let out = apply("k: &a !!str 5\nz: 1\n", &result("k: 7\nz: 1\n")).unwrap();
+        assert_eq!(out, "k: &a 7\nz: 1\n");
+    }
+
+    #[test]
+    fn a_tag_on_an_earlier_line_than_its_value_keeps_its_comment() {
+        let text = "k: !!str # c\n  \"quoted\"\nz: 1\n";
+        let out = apply(text, &result("k: other\nz: 1\n")).unwrap();
+        assert_eq!(out, "k: !!str # c\n  other\nz: 1\n");
+        for text in [
+            "k: !!str # c\n  text\nz: 1\n",
+            "k: !!str\n  # c\n  text\nz: 1\n",
+        ] {
+            let out = apply(text, &result("k: 7\nz: 1\n"));
+            assert!(matches!(out, Err(Error::YamlUnsafe)), "{text:?}: {out:?}");
+        }
+    }
+
+    #[test]
+    fn sets_a_scalar_on_an_empty_value() {
+        let cases = [
+            ("k:\nz: 1\n", "k: 5\nz: 1\n"),
+            ("k:  # c\nz: 1\n", "k: 5  # c\nz: 1\n"),
+            ("m:\n  k:\nz: 1\n", "m:\n  k: 5\nz: 1\n"),
+            ("z: 1\nk:", "z: 1\nk: 5"),
+            ("k: &a\nz: 1\n", "k: 5\nz: 1\n"),
+            ("k: &a # c\nz: 1\n", "k: 5 # c\nz: 1\n"),
+            ("k: !!str\nz: 1\n", "k: 5\nz: 1\n"),
+            ("k: !!str  # c\nz: 1\n", "k: 5  # c\nz: 1\n"),
+            ("k: |\nz: 1\n", "k: 5\nz: 1\n"),
+            ("k: |- # c\nz: 1\n", "k: 5 # c\nz: 1\n"),
+            ("? k\nz: 1\n", "? k\n: 5\nz: 1\n"),
+            ("? k # c\nz: 1\n", "? k # c\n: 5\nz: 1\n"),
+            ("m:\n  ? k\n", "m:\n  ? k\n  : 5\n"),
+            ("z: 1\n? k", "z: 1\n? k\n: 5"),
+            ("? k\n: &a # c\nz: 1\n", "? k\n: 5 # c\nz: 1\n"),
+            ("k: !!str\r\nz: 1\r\n", "k: 5\r\nz: 1\r\n"),
+            ("? k\r\nz: 1\r\n", "? k\r\n: 5\r\nz: 1\r\n"),
+            ("? k # c\n:\nz: 1\n", "? k # c\n: 5\nz: 1\n"),
+            (
+                "? k\n# between\n: &a\nz: 1\n",
+                "? k\n# between\n: 5\nz: 1\n",
+            ),
+            ("k: >2 # c\n    \nz: 1\n", "k: 5 # c\n    \nz: 1\n"),
+            ("{k: } # c\n", "{k: 5 } # c\n"),
+            ("{a: 1, k: }\n", "{a: 1, k: 5 }\n"),
+        ];
+        for (text, expected) in cases {
+            let out = apply(text, &result(expected));
+            assert_eq!(out.ok().as_deref(), Some(expected), "{text:?}");
+        }
     }
 
     #[test]

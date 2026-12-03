@@ -274,6 +274,40 @@ fn block_scalar_is_preserved_through_a_sibling_change() {
 }
 
 #[test]
+fn block_scalar_value_is_replaced_whole() {
+    for header in ["|", ">", "|-", ">+"] {
+        yaml_golden(
+            &format!("# top\nscript: {header}  # run\n  line1\n\n  line2\n\na: 1\n"),
+            "script: echo hi\n",
+            None,
+            "# top\nscript: echo hi  # run\n\na: 1\n",
+        );
+    }
+    yaml_golden(
+        "a: 1\nscript: |\n  old\n",
+        "script: |\n  new\n",
+        None,
+        "a: 1\nscript: \"new\\n\"\n",
+    );
+}
+
+#[test]
+fn an_empty_value_is_set_in_place() {
+    yaml_golden(
+        "a:  # set me\nsrv:\n  proxy:\n  port: 80\n",
+        "a: 5\nsrv:\n  proxy: x\n",
+        None,
+        "a: 5  # set me\nsrv:\n  proxy: x\n  port: 80\n",
+    );
+    yaml_golden(
+        "? c # keep\na: &e # keep\nb: !!str # keep\n",
+        "a: true\nb: 2\nc: 3\n",
+        None,
+        "? c # keep\n: 3\na: true # keep\nb: 2 # keep\n",
+    );
+}
+
+#[test]
 fn edit_after_a_multibyte_value() {
     yaml_golden(
         "name: \"héllo wörld\"\nport: 1\n",
