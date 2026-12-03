@@ -566,6 +566,17 @@ fn a_merge_key_matches_records_by_field() {
 }
 
 #[test]
+fn a_merge_key_record_dropped_from_desired_is_kept_once_the_app_edited_it() {
+    writes(
+        &json!({"s": [{"n": "a", "v": 1}, {"n": "b", "v": 5}]}),
+        &json!({"s": [{"n": "a", "v": 1}]}),
+        Some(&json!({"s": [{"n": "a", "v": 1}, {"n": "b", "v": 2}]})),
+        &["--merge-key", "n"],
+        &json!({"s": [{"n": "a", "v": 1}, {"n": "b", "v": 5}]}),
+    );
+}
+
+#[test]
 fn target_keys_keep_their_order_and_new_keys_follow_in_desired_order() {
     let keys = |map: &Value| -> Vec<String> { map.as_object().unwrap().keys().cloned().collect() };
     for format in FORMATS {

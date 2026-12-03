@@ -58,4 +58,6 @@ Forms of `--merge-key`, which can be repeated:
 
 Keying engages only when a key resolves and every element on both sides is an object carrying it; otherwise the merge falls back to matching by value. Two records with the same key in one input collapse to the first, with a warning.
 
+A record you drop from DESIRED is pruned as one value, and only if TARGET's copy still equals BASE's. If the app has changed or added a field in it since, the whole record is kept, your fields included.
+
 A warning about an array inside a matched record names it with a selector, such as `servers[name="web"].tags`.

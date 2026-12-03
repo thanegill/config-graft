@@ -495,6 +495,21 @@ mod tests {
     }
 
     #[test]
+    fn keyed_keeps_a_dropped_record_the_app_edited() {
+        // A record is pruned as one value, only while TARGET still holds what BASE
+        // did (SPEC 6); here the app bumped `v`, so `db` is kept whole.
+        assert_eq!(
+            reconciled_keyed(
+                json!({"s": [{"name": "web"}, {"name": "db", "v": 5}]}),
+                json!({"s": [{"name": "web"}]}),
+                Some(json!({"s": [{"name": "web"}, {"name": "db", "v": 1}]})),
+                &["name"],
+            ),
+            json!({"s": [{"name": "web"}, {"name": "db", "v": 5}]})
+        );
+    }
+
+    #[test]
     fn keyed_candidate_falls_through_to_second_field() {
         // `name` absent -> match by `id`.
         assert_eq!(

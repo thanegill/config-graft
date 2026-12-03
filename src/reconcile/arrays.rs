@@ -100,11 +100,12 @@ fn value_merge<L: Leaf>(
 }
 
 /// Key-identity merge: elements are matched by the first present `keys` field.
-/// Survivors are the membership set of *keys*; each survivor's value is the
-/// three-way merge of the matched objects (or the lone side's object when present
-/// on only one branch). A conflict *inside* a merged record is surfaced too, with
-/// a `[field=value]` element selector prepended to its path so it locates down to
-/// the record (e.g. `[name="web"].tags`).
+/// Survivors are the membership set of *keys*, except that a record DESIRED dropped
+/// is pruned only while TARGET's still equals BASE's, as one value; each survivor's
+/// value is the three-way merge of the matched objects (or the lone side's object
+/// when present on only one branch). A conflict *inside* a merged record is surfaced
+/// too, with a `[field=value]` element selector prepended to its path so it locates
+/// down to the record (e.g. `[name="web"].tags`).
 fn keyed_merge<'a, L: Leaf>(
     target: &'a [Node<L>],
     desired: &'a [Node<L>],
@@ -128,7 +129,8 @@ fn keyed_merge<'a, L: Leaf>(
         }
     }
 
-    // Survivor keys, in membership order (the `membership_merge` rule, on keys).
+    // Survivor keys, in membership order: the `membership_merge` rule on keys,
+    // except that a dropped record the app edited survives.
     let mut survivors: Vec<Ident<'a, L>> = Vec::new();
     let mut survive = |k: Ident<'a, L>, records: &mut KeyedRecords<'a, L>| {
         if records.survivor_index.is_none() {
@@ -139,9 +141,8 @@ fn keyed_merge<'a, L: Leaf>(
     for e in target {
         let k = key(e).expect("gated: every target element is keyed");
         let records = by_key.get_mut(&k).expect("every target key was noted");
-        let dropped_from_desired =
-            opts.prune && records.base.is_some() && records.desired.is_none();
-        if !dropped_from_desired {
+        let pruned = opts.prune && records.desired.is_none() && records.base == records.target;
+        if !pruned {
             survive(k, records);
         }
     }

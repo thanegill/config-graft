@@ -84,7 +84,7 @@ Keys in `target` that were never in `base` or `desired` are always preserved.
     - **Keyed matching.** `--merge-key` instead identifies object-array elements by a field, so a record whose non-key field changes is *merged in place* (its fields reconciled three-way, like top-level object keys) rather than seen as a delete+insert (a duplicate).
       - `FIELD` (or `f1,f2`: candidates, first present wins) applies to any object-array. `PATH=FIELD` scopes it to the array whose full path from the document root equals `PATH` (segments joined by the format separator: `.`, or `:` for plist), so same-named arrays at different depths (`spec.containers` vs `spec.template.containers`) can take different rules.
       - Because arrays are atomic in this path model, a scope path addresses within one array-free subtree. A matched keyed record is reconciled as its own subtree, so a path is anchored at the document root or the nearest enclosing keyed record.
-      - Keying engages only when a key resolves and **every** element of both sides is an object carrying one; otherwise value matching. Membership (prune/keep) and move-aware ordering then run on the keys. Duplicate keys within one side collapse (first wins), warned about on stderr like a duplicate value.
+      - Keying engages only when a key resolves and **every** element of both sides is an object carrying one; otherwise value matching. Membership (prune/keep) and move-aware ordering then run on the keys, except that a record DESIRED dropped is pruned as one value, only while TARGET's record still deep-equals BASE's (§6): a record the app edited is kept whole. Duplicate keys within one side collapse (first wins), warned about on stderr like a duplicate value.
       - A conflict *inside* a merged record (a contradictory reorder of one of its nested arrays) is surfaced too: its path carries a `[field=value]` element selector attached to the array key, e.g. `servers[name="web"].tags` (`servers[name="web"]:tags` for plist).
     - Objects in an array with no key are matched by whole value. An element the app edited is a new value, so where DESIRED changed the same element (or there is no BASE yet) the app's copy and DESIRED's are both kept; where only the app edited it, BASE's copy counts as deleted on TARGET's side and only the app's remains.
 
@@ -223,6 +223,8 @@ A managed key is removed **only** when:
 - TARGET still holds exactly the BASE value (deep-equal).
 
 If the user/app changed the value, it is left intact. With no BASE, nothing is ever pruned.
+
+A `--merge-key` record dropped from an array is held to the same condition, but as one value, as an element matched by value is, not leaf by leaf: it is removed only while TARGET's record deep-equals BASE's, so one the app added or changed a field in is kept whole, managed fields included (§5).
 
 ## 7. File handling & robustness
 
