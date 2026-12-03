@@ -670,10 +670,11 @@ pub(crate) trait Backend {
         output: &Self::Output,
     ) -> Result<WriteOutcome, Error>;
 
-    /// Write `output` to stdout, for `--stdout`. Surfaces write failures
-    /// (ENOSPC/EIO/BrokenPipe/...): a discarded error means `config-graft ...
-    /// --stdout > file` could truncate the file yet still exit 0.
-    fn write_stdout(output: &Self::Output) -> Result<(), Error>;
+    /// Under `--stdout`, write `output` to stdout and return `true`: the run then
+    /// writes nothing else. Default: `false`, for a backend with no `--stdout`.
+    fn write_stdout(_args: &RunArgs, _output: &Self::Output) -> Result<bool, Error> {
+        Ok(false)
+    }
 
     /// Refuse now what [`Backend::apply`] would refuse before writing anything, so a
     /// `--check` with a change pending predicts the apply. Default: nothing to refuse.
@@ -863,8 +864,7 @@ pub(crate) trait Backend {
             Self::preflight_write(args)?;
             return Ok(Pass::Done(Outcome::WouldChange));
         }
-        if args.stdout {
-            Self::write_stdout(&output)?;
+        if Self::write_stdout(args, &output)? {
             return Ok(Pass::Done(Outcome::Applied));
         }
         if changed {
@@ -1003,11 +1003,17 @@ impl<F: Format> Backend for ByteBackend<F> {
         Ok(outcome)
     }
 
-    fn write_stdout(output: &Vec<u8>) -> Result<(), Error> {
+    /// Surfaces write failures (ENOSPC/EIO/BrokenPipe/...): a discarded error means
+    /// `config-graft ... --stdout > file` could truncate the file yet still exit 0.
+    fn write_stdout(args: &RunArgs, output: &Vec<u8>) -> Result<bool, Error> {
+        if !args.stdout {
+            return Ok(false);
+        }
         // Flush too, so a deferred buffer error isn't lost.
         let mut out = std::io::stdout();
         out.write_all(output).map_err(Error::StdoutWrite)?;
-        out.flush().map_err(Error::StdoutWrite)
+        out.flush().map_err(Error::StdoutWrite)?;
+        Ok(true)
     }
 
     fn preflight_write(args: &RunArgs) -> Result<(), Error> {
@@ -1079,10 +1085,6 @@ impl Backend for Directory {
     ) -> Result<WriteOutcome, Error> {
         directory::apply_tree(&args.target, Some(target), result, base, args.dir_policy())
             .map(|_| WriteOutcome::Written(None))
-    }
-
-    fn write_stdout(_output: &()) -> Result<(), Error> {
-        unreachable!("the directory subcommand has no --stdout flag")
     }
 }
 
@@ -1295,8 +1297,8 @@ mod tests {
                 JsonBackend::apply(args, snapshot, target, result, base, output)
             }
 
-            fn write_stdout(output: &Vec<u8>) -> Result<(), Error> {
-                JsonBackend::write_stdout(output)
+            fn write_stdout(args: &RunArgs, output: &Vec<u8>) -> Result<bool, Error> {
+                JsonBackend::write_stdout(args, output)
             }
 
             fn preflight_write(args: &RunArgs) -> Result<(), Error> {
