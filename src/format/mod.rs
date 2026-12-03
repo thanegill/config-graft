@@ -19,7 +19,7 @@ use std::str::FromStr;
 use crate::error::Error;
 use crate::render::escape_debug;
 use crate::value::{Leaf, Node};
-use crate::warning::{DiagnosticPath, Warning};
+use crate::warning::{DiagnosticPath, Step, Warning};
 
 pub(crate) mod directory;
 pub(crate) mod json;
@@ -259,9 +259,27 @@ pub enum ParseFailure {
     /// Well-formed, but holding something config-graft cannot reconcile, named
     /// as a noun phrase ("a tagged value").
     Unsupported(&'static str),
+    /// A YAML integer, spelled `literal`, at `path`, outside the `i64` range
+    /// `YamlLeaf` holds integers in.
+    IntegerOutOfRange {
+        literal: String,
+        path: DiagnosticPath,
+    },
 }
 
 impl ParseFailure {
+    /// `self`, met one step below the node it is now reported for: a failure
+    /// that names where it was found gains that step in front of its path.
+    fn within(self, step: impl FnOnce() -> Step) -> Self {
+        match self {
+            ParseFailure::IntegerOutOfRange { literal, mut path } => {
+                path.prepend(step());
+                ParseFailure::IntegerOutOfRange { literal, path }
+            }
+            other => other,
+        }
+    }
+
     /// A syntax error with no position.
     fn syntax(message: impl fmt::Display) -> Self {
         ParseFailure::Syntax(printable(&message.to_string()))

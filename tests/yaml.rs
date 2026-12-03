@@ -1231,6 +1231,20 @@ fn valid_yaml_the_codec_cannot_model_is_named_not_called_invalid() {
 }
 
 #[test]
+fn an_integer_outside_64_bits_is_refused_naming_its_key() {
+    for side in [Side::Target, Side::Desired] {
+        let err = yaml_stderr("ids:\n  big: 9223372036854775809\n", side);
+        assert!(
+            err.contains(
+                "is valid YAML but its integer 9223372036854775809 at `ids.big` is outside \
+                 the 64-bit range config-graft holds integers in"
+            ),
+            "{side:?}: {err}"
+        );
+    }
+}
+
+#[test]
 fn a_deeply_nested_target_is_refused_not_aborted() {
     // saphyr's own flow-level limit refuses this before the `MAX_DEPTH` scan
     // does; either has to, or the recursion aborts the process.
