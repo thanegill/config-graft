@@ -26,7 +26,7 @@ use crate::render::render_selector;
 use crate::value::{Leaf, Node};
 use crate::warning::{DiagnosticPath, Source, Step, Warning, WarningKind};
 use crate::write::WriteOutcome;
-use crate::{symlink, RunArgs};
+use crate::{symlink, ByteFlags, DirFlags, RunArgs};
 
 /// How many times a run reconciles before giving up on a TARGET that changes under
 /// every write. One retry covers an app saving once in the window and a second a
@@ -41,15 +41,6 @@ pub(crate) enum Pass {
     TargetChanged,
     /// TARGET was vacant after an earlier pass saw content, so the pass was not run.
     TargetEmptied,
-}
-
-/// Output preferences as the flags asked for them, before any format settles what
-/// depends on the target's bytes.
-fn requested_write_opts(args: &RunArgs) -> WriteOpts {
-    WriteOpts {
-        indent: args.indent,
-        plist_format: args.plist_format,
-    }
 }
 
 /// What the engine matched an array element by: `(None, element)` for its whole
@@ -581,17 +572,22 @@ pub(crate) trait Backend {
     /// What [`Backend::prepare`] hands the write: the serialized bytes for a byte
     /// format, nothing for a tree, which is written from the result itself.
     type Output;
+    /// The flags only this backend's subcommand has.
+    type Flags;
+    /// The output preferences a pass settles: [`WriteOpts`] for a byte format,
+    /// nothing for a tree.
+    type OutputOpts: Copy;
     /// Separator between key-path components in diagnostics (`--diff` lines and
     /// `merge` conflict warnings) and, for byte formats, in a `--merge-key` scope:
     /// the format's own separator for byte formats (`.` for JSON/YAML/TOML, `:` for
     /// plist), `/` for a directory tree.
     const PATH_SEP: &'static str;
 
-    /// Parsed `--merge-key` specs for the array engine. Byte formats parse them
-    /// against their own key-path separator; a tree has no arrays, so the default
-    /// is empty.
-    fn merge_keys(_args: &RunArgs) -> MergeKeys {
-        MergeKeys::default()
+    /// How the array engine combines arrays: `--array-strategy` and the parsed
+    /// `--merge-key` specs, which byte formats parse against their own key-path
+    /// separator. A tree has no arrays, so the default is the engine's own.
+    fn array_opts(_args: &RunArgs<Self::Flags>) -> (ArrayStrategy, MergeKeys) {
+        (ArrayStrategy::default(), MergeKeys::default())
     }
     /// Error for a DESIRED that is absent or empty, as opposed to unparseable.
     fn error_desired_absent(path: PathBuf) -> Error;
@@ -604,10 +600,10 @@ pub(crate) trait Backend {
 
     /// Read a path into a `Node`. `Ok(None)` means absent/coercible-to-empty; an
     /// `Err` is a hard failure (e.g. a non-directory target for the tree backend).
-    fn read(args: &RunArgs, path: &Path) -> Result<Option<Node<Self::Leaf>>, Error>;
+    fn read(args: &RunArgs<Self::Flags>, path: &Path) -> Result<Option<Node<Self::Leaf>>, Error>;
 
     /// Take this pass's [`Backend::Snapshot`] of TARGET.
-    fn snapshot(args: &RunArgs) -> Result<Self::Snapshot, Error>;
+    fn snapshot(args: &RunArgs<Self::Flags>) -> Result<Self::Snapshot, Error>;
 
     /// Whether `snapshot` shows TARGET with nothing in it -- absent, or only
     /// whitespace -- which a pass reconciles as a first apply. Default: never, as
@@ -618,18 +614,15 @@ pub(crate) trait Backend {
 
     /// TARGET as of `snapshot`, with [`Backend::read`]'s meaning of `Ok(None)`.
     fn read_target(
-        args: &RunArgs,
+        args: &RunArgs<Self::Flags>,
         snapshot: &Self::Snapshot,
     ) -> Result<Option<Node<Self::Leaf>>, Error>;
 
     /// This pass's settled output preferences. [`Backend::pass`] takes them once, up
-    /// front, and hands the same value to every step: plist's `--plist-format
-    /// follow` reads them off the snapshot, and the date floor that
-    /// [`Backend::normalize_for_run`] applies to all three inputs depends on the
-    /// answer. Default: whatever the flags asked for.
-    fn write_opts(args: &RunArgs, _snapshot: &Self::Snapshot) -> WriteOpts {
-        requested_write_opts(args)
-    }
+    /// front, and hands the same value to every step: plist's `--plist-format follow`
+    /// reads them off the snapshot, and the date floor that
+    /// [`Backend::normalize_for_run`] applies to all three inputs depends on them.
+    fn write_opts(args: &RunArgs<Self::Flags>, snapshot: &Self::Snapshot) -> Self::OutputOpts;
 
     /// Reduce a freshly read input to the precision this run's output encoding can
     /// hold. [`Backend::pass`] calls it on each of TARGET, DESIRED and BASE, so all
@@ -640,7 +633,7 @@ pub(crate) trait Backend {
     /// elements it made equal so [`Backend::pass`] can decide whether that actually
     /// costs anything. Default: nothing to adjust.
     fn normalize_for_run(
-        _opts: WriteOpts,
+        _opts: Self::OutputOpts,
         _node: &Node<Self::Leaf>,
     ) -> Result<Option<Normalization<Self::Leaf>>, Error> {
         Ok(None)
@@ -651,8 +644,8 @@ pub(crate) trait Backend {
     /// the bytes `target` was parsed from: serializing from a later read could apply
     /// the comment-preserving edit to a template the reconcile never saw.
     fn prepare(
-        args: &RunArgs,
-        opts: WriteOpts,
+        args: &RunArgs<Self::Flags>,
+        opts: Self::OutputOpts,
         snapshot: &Self::Snapshot,
         target: &Node<Self::Leaf>,
         result: &Node<Self::Leaf>,
@@ -662,7 +655,7 @@ pub(crate) trait Backend {
     /// matches `snapshot` and write nothing. `base` is the reconcile ancestor (used
     /// by the tree backend to refuse deleting app content).
     fn apply(
-        args: &RunArgs,
+        args: &RunArgs<Self::Flags>,
         snapshot: &Self::Snapshot,
         target: &Node<Self::Leaf>,
         result: &Node<Self::Leaf>,
@@ -670,14 +663,15 @@ pub(crate) trait Backend {
         output: &Self::Output,
     ) -> Result<WriteOutcome, Error>;
 
-    /// Write `output` to stdout, for `--stdout`. Surfaces write failures
-    /// (ENOSPC/EIO/BrokenPipe/...): a discarded error means `config-graft ...
-    /// --stdout > file` could truncate the file yet still exit 0.
-    fn write_stdout(output: &Self::Output) -> Result<(), Error>;
+    /// Under `--stdout`, write `output` to stdout and return `true`: the run then
+    /// writes nothing else. Default: `false`, for a backend with no `--stdout`.
+    fn write_stdout(_args: &RunArgs<Self::Flags>, _output: &Self::Output) -> Result<bool, Error> {
+        Ok(false)
+    }
 
     /// Refuse now what [`Backend::apply`] would refuse before writing anything, so a
     /// `--check` with a change pending predicts the apply. Default: nothing to refuse.
-    fn preflight_write(_args: &RunArgs) -> Result<(), Error> {
+    fn preflight_write(_args: &RunArgs<Self::Flags>) -> Result<(), Error> {
         Ok(())
     }
 
@@ -693,7 +687,7 @@ pub(crate) trait Backend {
     /// truncating its file and refilling it, and reconciling it as a first apply
     /// would write DESIRED alone over every key the app owns. Such a pass does no
     /// work, so the next follows at once and usually ends the same way.
-    fn run(args: &RunArgs) -> Result<Outcome, Error> {
+    fn run(args: &RunArgs<Self::Flags>) -> Result<Outcome, Error> {
         let mut seen_content = false;
         for pass in 1..=PASSES {
             let snapshot = Self::snapshot(args)?;
@@ -733,7 +727,7 @@ pub(crate) trait Backend {
     }
 
     /// One read-reconcile-write pass of [`Backend::run`], from `snapshot`.
-    fn pass(args: &RunArgs, snapshot: Self::Snapshot) -> Result<Pass, Error> {
+    fn pass(args: &RunArgs<Self::Flags>, snapshot: Self::Snapshot) -> Result<Pass, Error> {
         // Settled before any input is parsed: every input is normalized for the
         // encoding the write will use, so all three stay comparable to each other
         // and to what lands on disk.
@@ -803,10 +797,11 @@ pub(crate) trait Backend {
             }
         }
 
+        let (arrays, merge_keys) = Self::array_opts(args);
         let opts = Options {
             prune: !args.no_prune,
-            arrays: args.array_strategy,
-            merge_keys: Self::merge_keys(args),
+            arrays,
+            merge_keys,
         };
         let (result, mut warnings) = reconcile(&target, &desired, base.as_ref(), &opts);
         let inputs = [Some(&target), Some(&desired), base.as_ref()];
@@ -863,8 +858,7 @@ pub(crate) trait Backend {
             Self::preflight_write(args)?;
             return Ok(Pass::Done(Outcome::WouldChange));
         }
-        if args.stdout {
-            Self::write_stdout(&output)?;
+        if Self::write_stdout(args, &output)? {
             return Ok(Pass::Done(Outcome::Applied));
         }
         if changed {
@@ -886,15 +880,19 @@ impl<F: Format> Backend for ByteBackend<F> {
     type Leaf = F::Leaf;
     type Snapshot = Option<Vec<u8>>;
     type Output = Vec<u8>;
+    type Flags = ByteFlags;
+    type OutputOpts = WriteOpts;
     const PATH_SEP: &'static str = F::PATH_SEP;
 
-    fn merge_keys(args: &RunArgs) -> MergeKeys {
-        MergeKeys::parse(&args.merge_key, Self::PATH_SEP)
+    fn array_opts(args: &RunArgs<ByteFlags>) -> (ArrayStrategy, MergeKeys) {
+        let flags = &args.flags;
+        let merge_keys = MergeKeys::parse(&flags.merge_key, Self::PATH_SEP);
+        (flags.array_strategy, merge_keys)
     }
 
     /// Read through a symlinked TARGET, so under `--follow-symlinks` this is the
     /// file the write resolves to and re-reads before its rename.
-    fn snapshot(args: &RunArgs) -> Result<Option<Vec<u8>>, Error> {
+    fn snapshot(args: &RunArgs<ByteFlags>) -> Result<Option<Vec<u8>>, Error> {
         read_bytes(&args.target).map_err(|source| Error::read(&args.target, source))
     }
 
@@ -903,16 +901,16 @@ impl<F: Format> Backend for ByteBackend<F> {
     }
 
     fn read_target(
-        args: &RunArgs,
+        args: &RunArgs<ByteFlags>,
         snapshot: &Option<Vec<u8>>,
     ) -> Result<Option<Node<F::Leaf>>, Error> {
         parse_file::<F>(&args.target, snapshot.as_deref())
     }
 
-    fn write_opts(args: &RunArgs, snapshot: &Option<Vec<u8>>) -> WriteOpts {
+    fn write_opts(args: &RunArgs<ByteFlags>, snapshot: &Option<Vec<u8>>) -> WriteOpts {
         F::resolve_write_opts(
             snapshot.as_deref().unwrap_or_default(),
-            requested_write_opts(args),
+            args.flags.write_opts,
         )
     }
 
@@ -944,12 +942,12 @@ impl<F: Format> Backend for ByteBackend<F> {
         }
     }
 
-    fn read(_args: &RunArgs, path: &Path) -> Result<Option<Node<F::Leaf>>, Error> {
+    fn read(_args: &RunArgs<ByteFlags>, path: &Path) -> Result<Option<Node<F::Leaf>>, Error> {
         read_file::<F>(path)
     }
 
     fn prepare(
-        _args: &RunArgs,
+        _args: &RunArgs<ByteFlags>,
         opts: WriteOpts,
         snapshot: &Option<Vec<u8>>,
         target: &Node<F::Leaf>,
@@ -968,14 +966,14 @@ impl<F: Format> Backend for ByteBackend<F> {
     }
 
     fn apply(
-        args: &RunArgs,
+        args: &RunArgs<ByteFlags>,
         snapshot: &Option<Vec<u8>>,
         _target: &Node<F::Leaf>,
         _result: &Node<F::Leaf>,
         _base: Option<&Node<F::Leaf>>,
         output: &Vec<u8>,
     ) -> Result<WriteOutcome, Error> {
-        let resolved = symlink::write_path(&args.target, args.symlinks)?;
+        let resolved = symlink::write_path(&args.target, args.flags.symlinks)?;
         let written = resolved.as_deref().unwrap_or(&args.target);
         let outcome =
             crate::write::write_atomic(written, output, snapshot.as_deref()).map_err(|source| {
@@ -1003,15 +1001,21 @@ impl<F: Format> Backend for ByteBackend<F> {
         Ok(outcome)
     }
 
-    fn write_stdout(output: &Vec<u8>) -> Result<(), Error> {
+    /// Surfaces write failures (ENOSPC/EIO/BrokenPipe/...): a discarded error means
+    /// `config-graft ... --stdout > file` could truncate the file yet still exit 0.
+    fn write_stdout(args: &RunArgs<ByteFlags>, output: &Vec<u8>) -> Result<bool, Error> {
+        if !args.flags.stdout {
+            return Ok(false);
+        }
         // Flush too, so a deferred buffer error isn't lost.
         let mut out = std::io::stdout();
         out.write_all(output).map_err(Error::StdoutWrite)?;
-        out.flush().map_err(Error::StdoutWrite)
+        out.flush().map_err(Error::StdoutWrite)?;
+        Ok(true)
     }
 
-    fn preflight_write(args: &RunArgs) -> Result<(), Error> {
-        symlink::write_path(&args.target, args.symlinks).map(|_| ())
+    fn preflight_write(args: &RunArgs<ByteFlags>) -> Result<(), Error> {
+        symlink::write_path(&args.target, args.flags.symlinks).map(|_| ())
     }
 }
 
@@ -1024,6 +1028,8 @@ impl Backend for Directory {
     // the write; that read/apply window is a SPEC section 10 trade-off.
     type Snapshot = ();
     type Output = ();
+    type Flags = DirFlags;
+    type OutputOpts = ();
     const PATH_SEP: &'static str = "/";
 
     fn error_desired_absent(path: PathBuf) -> Error {
@@ -1041,22 +1047,27 @@ impl Backend for Directory {
         Error::NotDirectory(path)
     }
 
-    fn read(args: &RunArgs, path: &Path) -> Result<Option<Node<FsLeaf>>, Error> {
+    fn read(args: &RunArgs<DirFlags>, path: &Path) -> Result<Option<Node<FsLeaf>>, Error> {
         // A tree is walked, not parsed, so nothing can be rewritten on the way in.
-        directory::read_tree(path, args.manage_root, args.dir_policy())
+        directory::read_tree(path, args.flags.manage_root, args.flags.policy)
     }
 
-    fn snapshot(_args: &RunArgs) -> Result<(), Error> {
+    fn snapshot(_args: &RunArgs<DirFlags>) -> Result<(), Error> {
         Ok(())
     }
 
-    fn read_target(args: &RunArgs, _snapshot: &()) -> Result<Option<Node<FsLeaf>>, Error> {
+    fn read_target(
+        args: &RunArgs<DirFlags>,
+        _snapshot: &(),
+    ) -> Result<Option<Node<FsLeaf>>, Error> {
         Self::read(args, &args.target)
     }
 
+    fn write_opts(_args: &RunArgs<DirFlags>, _snapshot: &()) {}
+
     fn prepare(
-        args: &RunArgs,
-        _opts: WriteOpts,
+        args: &RunArgs<DirFlags>,
+        _opts: (),
         _snapshot: &(),
         target: &Node<FsLeaf>,
         result: &Node<FsLeaf>,
@@ -1070,19 +1081,15 @@ impl Backend for Directory {
     }
 
     fn apply(
-        args: &RunArgs,
+        args: &RunArgs<DirFlags>,
         _snapshot: &(),
         target: &Node<FsLeaf>,
         result: &Node<FsLeaf>,
         base: Option<&Node<FsLeaf>>,
         _output: &(),
     ) -> Result<WriteOutcome, Error> {
-        directory::apply_tree(&args.target, Some(target), result, base, args.dir_policy())
+        directory::apply_tree(&args.target, Some(target), result, base, args.flags.policy)
             .map(|_| WriteOutcome::Written(None))
-    }
-
-    fn write_stdout(_output: &()) -> Result<(), Error> {
-        unreachable!("the directory subcommand has no --stdout flag")
     }
 }
 
@@ -1173,11 +1180,11 @@ mod tests {
 
         use super::super::{Backend, ByteBackend, Prepared};
         use crate::error::{Error, Outcome};
-        use crate::format::{Json, Normalization, PlistFormat, WriteOpts};
-        use crate::reconcile::MergeKeys;
+        use crate::format::{Json, Normalization, WriteOpts};
+        use crate::reconcile::{ArrayStrategy, MergeKeys};
         use crate::value::Node;
         use crate::write::WriteOutcome;
-        use crate::{Cli, Command, RunArgs};
+        use crate::{ByteFlags, Cli, Command, RunArgs};
 
         type JsonBackend = ByteBackend<Json>;
         type Leaf = <JsonBackend as Backend>::Leaf;
@@ -1208,10 +1215,12 @@ mod tests {
             type Leaf = Leaf;
             type Snapshot = Snapshot;
             type Output = Vec<u8>;
+            type Flags = ByteFlags;
+            type OutputOpts = WriteOpts;
             const PATH_SEP: &'static str = JsonBackend::PATH_SEP;
 
-            fn merge_keys(args: &RunArgs) -> MergeKeys {
-                JsonBackend::merge_keys(args)
+            fn array_opts(args: &RunArgs<ByteFlags>) -> (ArrayStrategy, MergeKeys) {
+                JsonBackend::array_opts(args)
             }
 
             fn error_desired_absent(path: PathBuf) -> Error {
@@ -1226,11 +1235,11 @@ mod tests {
                 JsonBackend::error_target_not_mapping(path)
             }
 
-            fn read(args: &RunArgs, path: &Path) -> Result<Option<Node<Leaf>>, Error> {
+            fn read(args: &RunArgs<ByteFlags>, path: &Path) -> Result<Option<Node<Leaf>>, Error> {
                 JsonBackend::read(args, path)
             }
 
-            fn snapshot(args: &RunArgs) -> Result<Snapshot, Error> {
+            fn snapshot(args: &RunArgs<ByteFlags>) -> Result<Snapshot, Error> {
                 SNAPSHOTS.set(SNAPSHOTS.get() + 1);
                 JsonBackend::snapshot(args)
             }
@@ -1240,13 +1249,13 @@ mod tests {
             }
 
             fn read_target(
-                args: &RunArgs,
+                args: &RunArgs<ByteFlags>,
                 snapshot: &Snapshot,
             ) -> Result<Option<Node<Leaf>>, Error> {
                 JsonBackend::read_target(args, snapshot)
             }
 
-            fn write_opts(args: &RunArgs, snapshot: &Snapshot) -> WriteOpts {
+            fn write_opts(args: &RunArgs<ByteFlags>, snapshot: &Snapshot) -> WriteOpts {
                 JsonBackend::write_opts(args, snapshot)
             }
 
@@ -1258,7 +1267,7 @@ mod tests {
             }
 
             fn prepare(
-                args: &RunArgs,
+                args: &RunArgs<ByteFlags>,
                 opts: WriteOpts,
                 snapshot: &Snapshot,
                 target: &Node<Leaf>,
@@ -1268,7 +1277,7 @@ mod tests {
             }
 
             fn apply(
-                args: &RunArgs,
+                args: &RunArgs<ByteFlags>,
                 snapshot: &Snapshot,
                 target: &Node<Leaf>,
                 result: &Node<Leaf>,
@@ -1295,11 +1304,11 @@ mod tests {
                 JsonBackend::apply(args, snapshot, target, result, base, output)
             }
 
-            fn write_stdout(output: &Vec<u8>) -> Result<(), Error> {
-                JsonBackend::write_stdout(output)
+            fn write_stdout(args: &RunArgs<ByteFlags>, output: &Vec<u8>) -> Result<bool, Error> {
+                JsonBackend::write_stdout(args, output)
             }
 
-            fn preflight_write(args: &RunArgs) -> Result<(), Error> {
+            fn preflight_write(args: &RunArgs<ByteFlags>) -> Result<(), Error> {
                 JsonBackend::preflight_write(args)
             }
         }
@@ -1345,7 +1354,7 @@ mod tests {
             let Command::Json(json) = Cli::parse_from::<_, std::ffi::OsString>(argv).command else {
                 unreachable!("parsed as the json subcommand")
             };
-            let args = RunArgs::from_byte(json.byte, json.indent, PlistFormat::default());
+            let args = RunArgs::json(json);
             AppSavesDuringWrite::run(&args)
         }
 
