@@ -9,10 +9,17 @@
 # still points at the previous generation (the symlink swap is activation's last
 # step on both platforms), so the prior snapshot is reachable at
 # `/run/current-system/<snapshot>`. Absent on the first switch (or for a newly added
-# entry) -> no pruning. Plist entries may set `cfprefsdDomain` to reconcile through
-# `cfprefsd` instead of editing the file, addressed by path as the system-wide
-# domain under /Library/Preferences (`systemDomain`); a build-time assertion
-# requires a Darwin host.
+# entry) -> no pruning.
+#
+# NixOS also activates at every boot, before `/run/current-system` exists, and need
+# not boot the generation last activated, so there (`snapshotsInEtc`) the snapshots
+# also go into the etc tree, which /etc/static names for the last activated
+# generation until this activation's `etc` step repoints it; see `activationScript`
+# and nixos.nix. nix-darwin's boot does not run this script.
+#
+# Plist entries may set `cfprefsdDomain` to reconcile through `cfprefsd` instead of
+# editing the file, addressed by path as the system-wide domain under
+# /Library/Preferences (`systemDomain`); a build-time assertion requires Darwin.
 let
   configGraftLib = import ./.;
   inherit (configGraftLib) formats;
@@ -31,6 +38,7 @@ in
   defaultPackage,
   activationWiring,
   restartUser ? null,
+  snapshotsInEtc ? false,
 }:
 let
   managedOption =
@@ -162,21 +170,39 @@ let
     }) active
   ) activeByFormat;
 
-  # Links one DESIRED into the toplevel at its snapshot path.
+  # Links one DESIRED into `$out` at its snapshot path.
   linkSnapshot = desired: snapshotRel: ''
     mkdir -p "$(dirname "$out"/${lib.escapeShellArg snapshotRel})"
     ln -s ${desired} "$out"/${lib.escapeShellArg snapshotRel}
   '';
 
-  # The previous generation's toplevel during activation: the `/run/current-system`
-  # link is swapped to the new one only as activation's last step.
-  prevGenRoot = "/run/current-system";
+  # Every snapshot, linked under `$out/config-graft`: into the toplevel, and on
+  # NixOS into the etc tree as well.
+  snapshotLinks =
+    lib.concatMapStrings (e: linkSnapshot e.desired e.snapshotRel) entries
+    + lib.concatMapStrings (
+      e:
+      linkSnapshot (configGraftLib.directoryDesired {
+        inherit pkgs;
+        inherit (e) entry;
+      }) e.snapshotRel
+    ) directoryEntries;
 
-  # Sets `_prev` to the previous generation's snapshot of an entry, the BASE, or
-  # empty when it has none.
+  # Always holds `config-graft`, even with no entries: an empty one still marks a
+  # generation activated with no entries, so the next one's new entries start from
+  # an empty BASE rather than falling through to their own snapshot.
+  snapshotTree = pkgs.runCommand "config-graft-snapshots" { } ''
+    mkdir -p "$out"/config-graft
+    ${snapshotLinks}
+  '';
+
+  # Sets `_prev` to an entry's snapshot under `_prevRoot`, the BASE, or empty when
+  # that root has no snapshot for it.
   prevSnapshot = snapshotRel: ''
-    _prev=${lib.escapeShellArg "${prevGenRoot}/${snapshotRel}"}
-    [[ -e "$_prev" ]] || _prev=""
+    _prev=""
+    if [[ -n "$_prevRoot" && -e "$_prevRoot"/${lib.escapeShellArg snapshotRel} ]]; then
+      _prev="$_prevRoot"/${lib.escapeShellArg snapshotRel}
+    fi
   '';
 
   # A single activation script for all managed system files. The system activation
@@ -188,8 +214,26 @@ let
   # the failure: the ERR trap records it, every entry still runs, and the script
   # exits non-zero at the end. A failure the body handles in a condition (a skipped
   # entry, a `||`-guarded probe) never trips the trap.
+  #
+  # BASE comes from the first root that applies: the last activated generation's
+  # etc tree (`$2`, when it holds `config-graft`), the previous toplevel at
+  # `/run/current-system`, the system profile, then the generation being activated
+  # (`$1`). nix-darwin passes neither argument, so it reads `/run/current-system`
+  # alone: its `etc` step repoints /etc/static before this script runs, and a failed
+  # switch must leave BASE where it was for the retry.
   activationScript = pkgs.writeShellScript "config-graft-activation" (
     ''
+      _activatedRoot=''${1-}
+      _etcStatic=''${2-}
+      if [[ -n "$_etcStatic" && -e "$_etcStatic"/config-graft ]]; then
+        _prevRoot=$_etcStatic
+      elif [[ -e /run/current-system ]]; then
+        _prevRoot=/run/current-system
+      elif [[ -n "$_activatedRoot" && -e /nix/var/nix/profiles/system ]]; then
+        _prevRoot=/nix/var/nix/profiles/system
+      else
+        _prevRoot=$_activatedRoot
+      fi
       _failed=0
       trap '_failed=1' ERR
 
@@ -254,91 +298,93 @@ in
       };
     };
 
-  config = lib.mkIf (entries != [ ] || directoryEntries != [ ]) {
-    # Embed each DESIRED into the toplevel closure at its snapshot path (a directory
-    # DESIRED is a symlink to its store tree, which config-graft follows as BASE).
-    system.systemBuilderCommands =
-      lib.concatMapStrings (e: linkSnapshot e.desired e.snapshotRel) entries
-      + lib.concatMapStrings (
-        e:
-        linkSnapshot (configGraftLib.directoryDesired {
-          inherit pkgs;
-          inherit (e) entry;
-        }) e.snapshotRel
-      ) directoryEntries;
+  config = lib.mkMerge [
+    # Outside the condition below, which runs `isActive` on every entry: an entry
+    # whose `source` or `settings` reads `environment.etc` would otherwise recurse
+    # into itself while `environment.etc`'s names are worked out.
+    {
+      environment.etc = lib.mkIf snapshotsInEtc {
+        config-graft.source = "${snapshotTree}/config-graft";
+      };
+    }
+    (lib.mkIf (entries != [ ] || directoryEntries != [ ]) {
+      # Embed each DESIRED into the toplevel closure at its snapshot path (a
+      # directory DESIRED is a symlink to its store tree, followed as BASE).
+      system.systemBuilderCommands = snapshotLinks;
 
-    # Each wrapper places the activation script its own way (see `activationWiring`).
-    system.activationScripts = activationWiring activationScript;
+      # Each wrapper places the activation script its own way (`activationWiring`).
+      system.activationScripts = activationWiring activationScript;
 
-    assertions =
-      lib.concatMap (
-        { format, active }:
-        configGraftLib.mkAssertions {
-          inherit
-            lib
-            pkgs
-            format
-            active
-            ;
-          parent = "environment";
-        }
-      ) activeByFormat
-      ++ lib.concatMap (
-        { format, active }:
-        configGraftLib.mkRestartAssertions {
+      assertions =
+        lib.concatMap (
+          { format, active }:
+          configGraftLib.mkAssertions {
+            inherit
+              lib
+              pkgs
+              format
+              active
+              ;
+            parent = "environment";
+          }
+        ) activeByFormat
+        ++ lib.concatMap (
+          { format, active }:
+          configGraftLib.mkRestartAssertions {
+            inherit lib pkgs restartUser;
+            parent = "environment";
+            inherit (format) optionName;
+            entries = active;
+            needsUser = true;
+          }
+        ) activeByFormat
+        ++ configGraftLib.mkRestartAssertions {
           inherit lib pkgs restartUser;
           parent = "environment";
-          inherit (format) optionName;
-          entries = active;
+          optionName = "managedDirectory";
+          entries = config.environment.managedDirectory;
           needsUser = true;
         }
-      ) activeByFormat
-      ++ configGraftLib.mkRestartAssertions {
-        inherit lib pkgs restartUser;
-        parent = "environment";
-        optionName = "managedDirectory";
-        entries = config.environment.managedDirectory;
-        needsUser = true;
-      }
-      ++ configGraftLib.mkSnapshotAssertions {
-        inherit lib;
-        entries = map (e: {
-          inherit (e) option name;
-          snapshot = e.snapshotRel;
-        }) (entries ++ directoryEntries);
-      }
-      ++ map (e: {
-        assertion = lib.hasPrefix "/" e.entry.target;
-        message = ''
-          ${e.option}."${e.name}".target is `${e.entry.target}`, which is not an
-          absolute path. A system entry's target is used as given; start it with `/`.
-        '';
-      }) ((builtins.filter (e: (e.entry.cfprefsdDomain or null) == null) entries) ++ directoryEntries)
-      ++ map (e: {
-        assertion = !(lib.hasInfix "/" e.entry.cfprefsdDomain) || lib.hasPrefix "/" e.entry.cfprefsdDomain;
-        message = ''
-          ${e.option}."${e.name}".cfprefsdDomain is `${e.entry.cfprefsdDomain}`, a path
-          that is not absolute. A system domain holding a `/` is used as a path, as
-          given; start it with `/`, or give a bare id such as `com.example.app`.
-        '';
-      }) (builtins.filter (e: (e.entry.cfprefsdDomain or null) != null) entries)
-      ++ (
-        # config-graft reconciles a mutable file/tree in place; `environment.etc`
-        # symlinks an immutable store path into /etc. Reject a target that is also an
-        # etc entry (byte formats and directories alike).
-        let
-          etcTargets = map (e: "/etc/${e.target}") (lib.attrValues config.environment.etc);
-          managedTargets = map (e: e.entry.target) (entries ++ directoryEntries);
-        in
-        map (target: {
-          assertion = !(lib.elem target etcTargets);
+        ++ configGraftLib.mkSnapshotAssertions {
+          inherit lib;
+          entries = map (e: {
+            inherit (e) option name;
+            snapshot = e.snapshotRel;
+          }) (entries ++ directoryEntries);
+        }
+        ++ map (e: {
+          assertion = lib.hasPrefix "/" e.entry.target;
           message = ''
-            `environment.etc` and a config-graft `managed<Format>`/`managedDirectory`
-            entry both manage `${target}`. `environment.etc` creates an immutable store
-            symlink, while config-graft reconciles a mutable path in place; declare it
-            in one.
+            ${e.option}."${e.name}".target is `${e.entry.target}`, which is not an
+            absolute path. A system entry's target is used as given; start it with `/`.
           '';
-        }) managedTargets
-      );
-  };
+        }) ((builtins.filter (e: (e.entry.cfprefsdDomain or null) == null) entries) ++ directoryEntries)
+        ++ map (e: {
+          assertion = !(lib.hasInfix "/" e.entry.cfprefsdDomain) || lib.hasPrefix "/" e.entry.cfprefsdDomain;
+          message = ''
+            ${e.option}."${e.name}".cfprefsdDomain is `${e.entry.cfprefsdDomain}`, a path
+            that is not absolute. A system domain holding a `/` is used as a path, as
+            given; start it with `/`, or give a bare id such as `com.example.app`.
+          '';
+        }) (builtins.filter (e: (e.entry.cfprefsdDomain or null) != null) entries)
+        ++ (
+          # config-graft reconciles a mutable file/tree in place; `environment.etc`
+          # symlinks an immutable store path into /etc. Reject a target that is
+          # also an etc entry (byte formats and directories alike).
+          let
+            etcTargets = map (e: "/etc/${e.target}") (lib.attrValues config.environment.etc);
+            managedTargets = map (e: e.entry.target) (entries ++ directoryEntries);
+          in
+          map (target: {
+            assertion = !(lib.elem target etcTargets);
+            message = ''
+              `environment.etc` and a config-graft `managed<Format>`/`managedDirectory`
+              entry both manage `${target}`. `environment.etc` creates an immutable store
+              symlink, while config-graft reconciles a mutable path in place; declare it
+              in one.
+            '';
+          }) managedTargets
+        );
+    })
+  ];
 }

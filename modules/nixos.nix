@@ -2,8 +2,13 @@
 # and writes to itself, via `environment.managed{Json,Plist,Yaml,Toml}`. The system
 # module is shared (./lib/system.nix); this file only wires activation the NixOS
 # way, a named `config-graft` activation script run via the activation topological
-# sort. The flake applies it with `self` so the default package is this
-# flake's own build, so no overlay or `PATH` entry is needed.
+# sort. The flake applies it with `self` so the default package is this flake's own
+# build, so no overlay or `PATH` entry is needed.
+#
+# The snippets share the activate script's shell, so `config-graft-etc-static`,
+# which `etc` waits for, records where /etc/static points before `etc` repoints it
+# at this generation, and the reconcile reads that as its BASE root. Under an
+# overlay /etc there is no /etc/static and the record stays empty.
 { self }:
 {
   config,
@@ -14,10 +19,18 @@
 import ./lib/system.nix {
   inherit config lib pkgs;
   defaultPackage = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+  snapshotsInEtc = true;
   activationWiring = script: {
+    config-graft-etc-static.text = ''
+      _configGraftEtcStatic=""
+      if [[ -e /etc/static ]]; then
+        _configGraftEtcStatic=$(readlink -f /etc/static)
+      fi
+    '';
+    etc.deps = [ "config-graft-etc-static" ];
     config-graft = {
       deps = [ "etc" ];
-      text = "${script}";
+      text = ''${script} "$systemConfig" "$_configGraftEtcStatic"'';
     };
   };
 }
