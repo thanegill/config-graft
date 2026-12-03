@@ -291,10 +291,10 @@ impl Leaf for FsLeaf {
 
 /// Recursively read the directory at `path` into a `Node<FsLeaf>`.
 ///
-/// - Missing `path` (or a dangling symlink at the root) ⇒ `Ok(None)`.
-/// - `path` exists but is not a directory ⇒ `Err(NotDirectory)`.
-/// - A FIFO/socket/device anywhere in the tree ⇒ `Err(UnsupportedFileType)`; a
-///   non-UTF-8 filename ⇒ `Err(NonUtf8Name)`.
+/// - Missing `path` (or a dangling symlink at the root) => `Ok(None)`.
+/// - `path` exists but is not a directory => `Err(NotDirectory)`.
+/// - A FIFO/socket/device anywhere in the tree => `Err(UnsupportedFileType)`; a
+///   non-UTF-8 filename => `Err(NonUtf8Name)`.
 ///
 /// The root follows a symlink (so a symlinked directory works as a target), but
 /// symlinks *inside* the tree are never followed -- they become `Symlink` leaves.
@@ -636,7 +636,7 @@ pub fn apply_tree(
 
 /// Whether `cur` (a directory subtree read from disk) holds any leaf that is not
 /// present in `base` -- i.e. content that was never under management. Used to refuse
-/// deleting an app-populated directory on a directory → file type change. A
+/// deleting an app-populated directory on a directory -> file type change. A
 /// directory's own attributes count as a leaf path too (`DIR_ATTRS_KEY`), so an
 /// app-created *empty* subdirectory also counts as unmanaged content -- mirroring
 /// the reserved-key leaf that `Node::leaf_paths` would have seen.
@@ -931,9 +931,10 @@ fn write_node(
     }
 }
 
-/// For a directory → file/symlink type change: remove the subtree so the leaf can
-/// take its place, but refuse rather than delete a directory holding app-created
-/// content (entries never in BASE), which the preservation guarantee protects.
+/// For a directory -> file/symlink type change: remove the subtree so the leaf
+/// can take its place, but refuse rather than delete a directory holding
+/// app-created content (entries never in BASE), which the preservation guarantee
+/// protects.
 fn clear_dir_for_leaf(
     path: &Path,
     cur: &FsTree,
@@ -971,7 +972,7 @@ fn write_file(
     // Attributes go on the temp file, before the rename, so a failure to set any
     // of them leaves nothing on disk.
     attrs.apply(tmp.path(), policy)?;
-    // Carry the existing target's *out-of-scope* xattrs onto the temp (SPEC §8:
+    // Carry the existing target's *out-of-scope* xattrs onto the temp (SPEC 5b:
     // attributes outside the active scope are left exactly as they are). `attrs`
     // holds only in-scope xattrs and the fresh temp starts with none, so without
     // this a content rewrite under `--xattrs safe`/`none` would silently drop them.

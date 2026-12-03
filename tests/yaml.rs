@@ -1041,7 +1041,7 @@ fn canonical_first_apply_then_preserves_user_comments() {
     let (target, desired) = (fx.target(), fx.desired());
     fs::write(&desired, "a: 1\n").unwrap();
 
-    // First apply: target absent → canonical output.
+    // First apply: target absent, so canonical output.
     assert!(
         run(&["yaml", target.to_str().unwrap(), desired.to_str().unwrap()])
             .status

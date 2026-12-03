@@ -392,7 +392,7 @@ fn gts_order(
     // Steps 3-4: merged immediate-successor edges. An immediate edge from one
     // branch is dropped iff BASE ordered that pair transitively but the *other*
     // branch transitively reversed/deleted it:
-    //   Em = (E1 \ (Eb+ \ E2+)) ∪ (E2 \ (Eb+ \ E1+))
+    //   Em = (E1 \ (Eb+ \ E2+)) union (E2 \ (Eb+ \ E1+))
     // A row may repeat an edge until the rows are sorted and deduped below.
     let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
     for w in target_seq.windows(2) {

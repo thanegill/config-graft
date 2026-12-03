@@ -120,8 +120,8 @@ let
     fi
   '';
 
-  # Active directory entries (all of them — `source` is required), each with its
-  # snapshot path and reconcile script.
+  # Active directory entries (all of them -- `source` is required), each with
+  # its snapshot path and reconcile script.
   directoryEntries = lib.mapAttrs (
     name: entry:
     let
