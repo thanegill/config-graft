@@ -330,14 +330,31 @@ in
       }
       # config-graft reconciles a mutable file/tree in place; `home.file` symlinks an
       # immutable store path. The same path can't be both, so reject the overlap
-      # (byte formats and directories alike).
-      ++ map (path: {
-        assertion = !(config.home.file ? ${path});
-        message = ''
-          `home.file."${path}"` and a config-graft `managed<Format>`/`managedDirectory`
-          entry both manage `${path}`. `home.file` creates an immutable store symlink,
-          while config-graft reconciles a mutable path in place; declare it in one.
-        '';
-      }) managedTargets;
+      # (byte formats and directories alike). A `home.file` entry links to its
+      # `target`, not its name, and only while enabled.
+      ++ (
+        let
+          homeFilesByTarget = lib.groupBy (name: config.home.file.${name}.target) (
+            lib.attrNames (lib.filterAttrs (_: file: file.enable) config.home.file)
+          );
+        in
+        map (
+          path:
+          let
+            homeFiles = homeFilesByTarget.${path} or [ ];
+            homeFileAttrs = lib.concatMapStringsSep ", " (
+              name: "`home.file.${lib.strings.escapeNixIdentifier name}`"
+            ) homeFiles;
+          in
+          {
+            assertion = homeFiles == [ ];
+            message = ''
+              ${homeFileAttrs} and a config-graft `managed<Format>`/`managedDirectory`
+              entry both manage `${path}`. `home.file` creates an immutable store symlink,
+              while config-graft reconciles a mutable path in place; declare it in one.
+            '';
+          }
+        ) managedTargets
+      );
   };
 }
