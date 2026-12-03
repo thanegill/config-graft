@@ -474,7 +474,8 @@ fn carried_over(target: &Represented, result: &Represented) -> Carried {
 
 /// Refuse a value XML cannot carry when this run introduces it; report one the
 /// file already held, since passing it through still writes a file only macOS can
-/// read.
+/// read. A UID is refused wherever it came from: an XML plist has no way to spell
+/// one, so no XML target can already hold it.
 ///
 /// `carried` must be empty unless the target is itself XML -- rewriting a binary
 /// plist as XML writes every byte anew, so nothing in it counts as already
@@ -532,6 +533,11 @@ fn check_xml_representable(
             }
         }
         Node::Leaf(PlistLeaf::String(text)) => judge(text, false, path, kept)?,
+        Node::Leaf(PlistLeaf::Uid(_)) => {
+            return Err(Error::PlistUidInXml {
+                path: path.render(Plist::PATH_SEP),
+            })
+        }
         Node::Leaf(_) => {}
     }
     Ok(())
