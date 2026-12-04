@@ -535,14 +535,25 @@ fn normalization_warnings<L: Leaf>(rewritten: &[Normalized<L>], source: Source) 
 /// every source of them looks the same to a reader.
 ///
 /// Printed in one piece, since stderr is unbuffered, and before returning, so
-/// each warning still reaches stderr before anything the run writes after it.
+/// each warning still reaches stderr before anything the run writes after it. A
+/// stderr nobody reads (a closed pipe) loses the warnings, never the run.
 pub(crate) fn emit<L: Leaf>(warnings: &[Warning<L>], sep: &str) {
     use std::fmt::Write as _;
     let mut text = String::new();
     for w in warnings {
         writeln!(text, "config-graft: warning: {}", w.render(sep)).expect("writing to a String");
     }
-    eprint!("{text}");
+    let _ = std::io::stderr().write_all(text.as_bytes());
+}
+
+/// Print `--diff`'s listing to stdout. A failed write is the run's error, as a
+/// failed `--stdout` is: a caller reading the listing would otherwise take a
+/// truncated one for the whole change.
+fn print_diff(listing: &str) -> Result<(), Error> {
+    let mut out = std::io::stdout().lock();
+    out.write_all(listing.as_bytes())
+        .and_then(|()| out.flush())
+        .map_err(Error::StdoutWrite)
 }
 
 /// A reconciled result prepared for the output phase: the backend's
@@ -777,12 +788,32 @@ pub(crate) trait Backend {
             None => Vec::new(),
         };
 
-        // Empty/missing/unreadable BASE disables pruning (first run).
-        let mut base = args
-            .base
-            .as_deref()
-            .and_then(|p| Self::read(args, p).ok().flatten())
-            .filter(Node::is_map);
+        // A missing or empty BASE is a first run. One that is there but unusable
+        // disables pruning too, but says so: otherwise a corrupt snapshot looks
+        // exactly like a first run, and a dropped key is silently never pruned.
+        let mut base = None;
+        if let Some(path) = args.base.as_deref() {
+            let unusable = match Self::read(args, path) {
+                Ok(None) => None,
+                Ok(Some(node)) if node.is_map() => {
+                    base = Some(node);
+                    None
+                }
+                Ok(Some(_)) => Some(Self::error_target_not_mapping(path.to_path_buf())),
+                Err(error) => Some(error),
+            };
+            if let Some(error) = unusable {
+                emit::<Self::Leaf>(
+                    &[Warning {
+                        path: DiagnosticPath::new(),
+                        kind: WarningKind::BaseUnusable {
+                            reason: error.what_is_wrong(),
+                        },
+                    }],
+                    Self::PATH_SEP,
+                );
+            }
+        }
         // BASE must be normalized too, or a floored TARGET never equals it and a
         // managed key can never be pruned. BASE is never written, so a failure here
         // leaves it as read rather than failing the run.
@@ -838,21 +869,27 @@ pub(crate) trait Backend {
         // so it should still show what the run would do to a target the writer then
         // turns out to be unable to represent.
         if args.diff {
-            print!("{}", before.diff(&result, Self::PATH_SEP));
+            print_diff(&before.diff(&result, Self::PATH_SEP))?;
         }
 
         let Prepared { output, changed } =
             Self::prepare(args, write_opts, &snapshot, before, &result)?;
 
-        if args.check {
-            if !changed {
-                return Ok(Pass::Done(Outcome::Applied));
-            }
-            Self::preflight_write(args)?;
-            return Ok(Pass::Done(Outcome::WouldChange));
-        }
+        // `--stdout` writes nothing to TARGET, so a refusal of that write has
+        // nothing to predict; under `--check` it still prints the result.
+        let pending = if args.check && changed {
+            Outcome::WouldChange
+        } else {
+            Outcome::Applied
+        };
         if Self::write_stdout(args, &output)? {
-            return Ok(Pass::Done(Outcome::Applied));
+            return Ok(Pass::Done(pending));
+        }
+        if args.check {
+            if changed {
+                Self::preflight_write(args)?;
+            }
+            return Ok(Pass::Done(pending));
         }
         if changed {
             let written = Self::apply(args, &snapshot, &target, &result, base.as_ref(), &output)?;

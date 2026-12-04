@@ -1277,3 +1277,30 @@ fn help_shows_the_xattrs_default() {
         .expect("--xattrs is in directory -h");
     assert!(line.contains("[default: all]"), "got: {line}");
 }
+
+#[test]
+fn a_base_that_is_not_a_directory_disables_pruning_and_says_so() {
+    let fx = Fixture::tree();
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
+    write(&target.join("dropped.txt"), "managed");
+    write(&desired.join("kept.txt"), "managed");
+    write(&base, "a file, not a tree");
+
+    let out = graft(&[
+        "--no-owner",
+        target.to_str().unwrap(),
+        desired.to_str().unwrap(),
+        base.to_str().unwrap(),
+    ]);
+
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(read(&target.join("dropped.txt")), "managed");
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        format!(
+            "config-graft: warning: BASE cannot be used, so this run reconciles without \
+             it and prunes nothing: not a directory: {}\n",
+            base.display()
+        )
+    );
+}

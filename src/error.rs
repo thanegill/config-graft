@@ -31,7 +31,7 @@ pub enum Error {
         path: PathBuf,
         source: std::io::Error,
     },
-    /// Writing the reconciled output to stdout (`--stdout`) failed.
+    /// Writing to stdout (`--stdout` or `--diff`) failed.
     StdoutWrite(std::io::Error),
     /// A file exists at `path` but does not parse as its format, or parses as
     /// something that is not this format's mapping type. Distinct from "absent":
@@ -131,6 +131,30 @@ impl Error {
             source,
         }
     }
+
+    /// What is wrong with the file this error is about, without the refusal an
+    /// unreadable or non-mapping TARGET gets: the reason a BASE, which is never
+    /// written, was set aside, and the start of that refusal.
+    pub(crate) fn what_is_wrong(&self) -> String {
+        match self {
+            Error::Unreadable {
+                path,
+                kind,
+                failure,
+            } => fmt::from_fn(|f| {
+                write!(f, "{} ", path.display())?;
+                write_reason(f, *kind, failure, "exists but ")
+            })
+            .to_string(),
+            Error::TargetNotMapping { path, kind } => format!(
+                "{} is valid {} but its root is not {}",
+                path.display(),
+                kind.name(),
+                kind.mapping_name()
+            ),
+            other => other.to_string(),
+        }
+    }
 }
 
 const YAML_UNSAFE: &str = "cannot safely edit this YAML while preserving comments \
@@ -188,18 +212,12 @@ impl fmt::Display for Error {
             ),
             Error::Read { path, source } => write!(f, "reading {}: {source}", path.display()),
             Error::StdoutWrite(e) => write!(f, "writing to stdout: {e}"),
-            Error::Unreadable {
-                path,
-                kind,
-                failure,
-            } => {
-                write!(f, "{} ", path.display())?;
-                write_reason(f, *kind, failure, "exists but ")?;
-                f.write_str(
-                    "; refusing to treat it as empty, which would replace it with \
-                     DESIRED. Fix or remove the file.",
-                )
-            }
+            Error::Unreadable { .. } => write!(
+                f,
+                "{}; refusing to treat it as empty, which would replace it with \
+                 DESIRED. Fix or remove the file.",
+                self.what_is_wrong()
+            ),
             Error::DesiredAbsent { path, kind } => write!(
                 f,
                 "DESIRED at {} does not exist or is empty, so there is no {} to \
@@ -216,13 +234,10 @@ impl fmt::Display for Error {
                 write_reason(f, *kind, failure, "")?;
                 f.write_str("; nothing was written.")
             }
-            Error::TargetNotMapping { path, kind } => write!(
+            Error::TargetNotMapping { .. } => write!(
                 f,
-                "{} is valid {} but its root is not {}; refusing, because there is \
-                 nothing to merge the managed keys into.",
-                path.display(),
-                kind.name(),
-                kind.mapping_name()
+                "{}; refusing, because there is nothing to merge the managed keys into.",
+                self.what_is_wrong()
             ),
             Error::PlistSerialize(e) => write!(f, "serializing plist: {e}"),
             Error::PlistXmlUnrepresentable {
