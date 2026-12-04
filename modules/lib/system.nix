@@ -105,6 +105,7 @@ let
       inherit lib pkgs;
       parent = "environment";
       defaultPackage = config.environment.managed.package;
+      noOwnerDefault = false;
       targetOption = lib.mkOption {
         type = lib.types.str;
         example = "/etc/app";

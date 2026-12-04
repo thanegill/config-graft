@@ -121,6 +121,7 @@ let
       defaultPackage = pkgs.hello;
       format = {
         name = "plist";
+        generator = "plist";
         fileExtension = "plist";
         settingsExample = { };
       };
@@ -135,6 +136,7 @@ let
       defaultPackage = pkgs.hello;
       targetOption = lib.mkOption { type = lib.types.str; };
       sourceDescription = "test";
+      noOwnerDefault = false;
     };
 
   # The documented default of an entry's `package` option, as the manual renders it.
@@ -1178,6 +1180,34 @@ let
         echo "spaced source ok" > $out
       '';
 
+  # A YAML entry at its default `format`: strings that are numbers in YAML 1.2,
+  # which config-graft reads, must reach the target as strings, as values and as
+  # keys. The first apply writes them, the next run finds nothing to change, and
+  # what was written matches a target holding them quoted by hand.
+  yamlDefaultDesired =
+    (hmConfig {
+      managedYaml."app.yaml".settings = {
+        a = "1e3";
+        b = "0o17";
+        c = "-.5";
+        d = "+.inf";
+        "1e3" = "key";
+        "0o17" = "octal";
+        "+.inf" = "infinity";
+      };
+    }).home.file.".local/state/home-manager/managed-yaml/app.yaml".source;
+
+  yamlDefaultRun = pkgs.runCommand "config-graft-module-yaml-default" { } ''
+    graft() { ${lib.getExe package} yaml "$@"; }
+    fail() { echo "$1"; cat ${yamlDefaultDesired}; exit 1; }
+    graft target.yaml ${yamlDefaultDesired} "" || fail "the first apply failed on:"
+    graft --check --diff target.yaml ${yamlDefaultDesired} ${yamlDefaultDesired} \
+      || fail "the next run would change what the first wrote, from:"
+    printf 'a: "1e3"\nb: "0o17"\nc: "-.5"\nd: "+.inf"\n"1e3": key\n"0o17": octal\n"+.inf": infinity\n' > expected.yaml
+    graft --check --diff expected.yaml target.yaml "" || fail "numbers were written, from:"
+    echo "YAML 1.2 default ok" > $out
+  '';
+
   # An entry with `settings = null` (or a directory entry with `source = null`),
   # through the live reconcile script, against files the builder makes. BASE is
   # `PREV`, the previous generation's snapshot; each case runs under both shells,
@@ -1913,7 +1943,7 @@ let
         && lib.hasInfix "--xattrs safe" script;
     }
     {
-      name = "managedDirectory omits every flag at its defaults";
+      name = "managedDirectory omits every flag when all are off";
       expected = false;
       actual =
         let
@@ -2068,6 +2098,22 @@ let
       name = "a system managedDirectory entry documents its package default as the module's";
       expected = "config.environment.managed.package";
       actual = packageDefaultText (directoryEntryType "environment");
+    }
+    {
+      # A non-root activation can't chown files to root, a store tree's owner.
+      name = "managedDirectory.noOwner defaults to true under home-manager and false on a system";
+      expected = {
+        home = true;
+        system = false;
+      };
+      actual = {
+        home =
+          (hmConfig { managedDirectory.tree.source = pkgs.emptyDirectory; })
+          .home.managedDirectory.tree.noOwner;
+        system =
+          (systemConfig { managedDirectory."/srv/tree".source = pkgs.emptyDirectory; })
+          .environment.managedDirectory."/srv/tree".noOwner;
+      };
     }
     {
       name = "an entry without whileRunning.skip looks for no process";
@@ -2254,5 +2300,6 @@ pkgs.runCommand "config-graft-module-tests" { } ''
   cat ${bootBaseRun} >> $out
   cat ${spacedNameRun} >> $out
   cat ${spacedSourceRun} >> $out
+  cat ${yamlDefaultRun} >> $out
   cat ${removeRuns} >> $out
 ''

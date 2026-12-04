@@ -2,8 +2,9 @@
 # functions with no per-platform dispatch: each module writes its own
 # `options`/`config` linearly and calls these for the entry submodule, the DESIRED
 # store path, the reconcile script, and the build-time assertions. Every format is
-# uniform, serialized by its `pkgs.formats.<name>` generator (`format.name` is the
-# format name, e.g. "json"; the entry's `format` option is that generator).
+# uniform, serialized by the `pkgs.formats` generator its descriptor names
+# (`format.generator`; `format.name` is the format name, e.g. "json"); the entry's
+# `format` option defaults to that generator.
 let
   # An entry's attribute name may be a path (e.g. ".config/app/config.json"). Its
   # snapshot is named by systemd's path escaping: `/` becomes `-`, and a literal
@@ -574,8 +575,8 @@ in
 
             format = mkOption {
               type = types.raw;
-              default = pkgs.formats.${format.name} { };
-              defaultText = literalExpression "pkgs.formats.${format.name} { }";
+              default = pkgs.formats.${format.generator} { };
+              defaultText = literalExpression "pkgs.formats.${format.generator} { }";
               description = ''
                 A `pkgs.formats`-style generator (providing `type` and `generate`)
                 used to build {option}`settings`. Override to use a validating format.
@@ -750,6 +751,8 @@ in
   # directory tree given as `source`, so the `directory` subcommand gets its own entry
   # type with the directory-specific reconcile flags. Every declared entry is
   # active (`source` is required), so there is no `settings != {}` liveness test.
+  # The caller supplies `noOwner`'s default, since only it knows whether its
+  # activation runs as root.
   directoryEntryType =
     {
       lib,
@@ -758,6 +761,7 @@ in
       defaultPackage,
       targetOption,
       sourceDescription,
+      noOwnerDefault,
     }:
     let
       inherit (lib) mkOption types literalExpression;
@@ -816,11 +820,13 @@ in
 
             noOwner = mkOption {
               type = types.bool;
-              default = false;
+              default = noOwnerDefault;
               description = ''
                 Don't reconcile file/directory ownership, uid/gid (`--no-owner`). A
-                store-built {option}`source` is owned by the build user (root), which a
-                non-root (home-manager) activation can't chown to, so set this there.
+                store-built {option}`source` is owned by root, which a non-root
+                activation can't chown to, so this defaults to `true` under
+                home-manager and to `false` under NixOS and nix-darwin, which
+                activate as root.
               '';
             };
 

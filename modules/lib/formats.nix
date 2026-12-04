@@ -1,13 +1,18 @@
 # Per-format descriptors, keyed by the format name. The key is also the
-# `pkgs.formats.<name>` generator and the config-graft subcommand name, so
-# every format is uniform: `settings` is serialized by a `pkgs.formats` generator
-# (plist included, via `pkgs.formats.plist`). Consumers add the key back as `name`.
+# config-graft subcommand name. `settings` is serialized by the `pkgs.formats`
+# generator named by `generator` (plist included, via `pkgs.formats.plist`).
+# Consumers add the key back as `name`.
+#
+# YAML's is `yaml_1_2`, not `yaml`: config-graft reads YAML 1.2, and nixpkgs'
+# `yaml` writes 1.1, which leaves strings such as `1e3` or `0o17` unquoted, so they
+# would reach the target as numbers.
 #
 # `emptyDocument` is the DESIRED of an entry whose `settings` is null. It is a
 # literal rather than the generator's output, so such an entry does not build its
 # format's generator (remarshal, for TOML).
 {
   json = {
+    generator = "json";
     fileExtension = "json";
     emptyDocument = "{}";
     optionName = "managedJson";
@@ -17,6 +22,7 @@
     };
   };
   yaml = {
+    generator = "yaml_1_2";
     fileExtension = "yaml";
     emptyDocument = "{}\n";
     optionName = "managedYaml";
@@ -26,6 +32,7 @@
     };
   };
   toml = {
+    generator = "toml";
     fileExtension = "toml";
     emptyDocument = "";
     optionName = "managedToml";
@@ -35,6 +42,7 @@
     };
   };
   plist = {
+    generator = "plist";
     fileExtension = "plist";
     emptyDocument = ''
       <?xml version="1.0" encoding="UTF-8"?>
