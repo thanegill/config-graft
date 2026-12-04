@@ -31,6 +31,7 @@ use indexmap::IndexMap;
 use sha2::{Digest as _, Sha256};
 
 use crate::error::Error;
+use crate::mode::{mode_of, SPECIAL_BITS};
 use crate::reconcile::ManagedPath;
 use crate::render::write_separated;
 use crate::value::{Leaf, Node};
@@ -827,13 +828,24 @@ impl<'a> EntryAccess<'a> {
         Ok(())
     }
 
-    /// Put back the mode [`EntryAccess::lift`] lifted owner-write from, if it did.
+    /// Put back the mode [`EntryAccess::lift`] lifted owner-write from, if it did,
+    /// refusing a special bit the system did not keep: lifting owner-write already
+    /// drops setgid from a directory whose group the caller is not in.
     fn restore(&mut self) -> Result<(), Error> {
+        self.restore_with(chmod)
+    }
+
+    /// [`EntryAccess::restore`], setting the mode with `chmod`: a stand-in can drop
+    /// a special bit, which only a non-member group makes chmod(2) do.
+    fn restore_with(
+        &mut self,
+        chmod: impl FnOnce(&Path, u32) -> io::Result<u32>,
+    ) -> Result<(), Error> {
         if let AccessState::Lifted(mode) =
             std::mem::replace(&mut self.state, AccessState::NothingToRestore)
         {
-            fs::set_permissions(self.dir, fs::Permissions::from_mode(mode))
-                .map_err(|e| Error::write(self.dir, e))?;
+            let kept = chmod(self.dir, mode).map_err(|e| Error::write(self.dir, e))?;
+            refuse_dropped_special_bits(self.dir, mode, kept)?;
         }
         Ok(())
     }
@@ -909,7 +921,7 @@ fn apply_dir(
     match want_attrs {
         Some(want_attrs) if cur_dir.and_then(|(a, _)| a) != Some(want_attrs) => {
             access.lift()?;
-            want_attrs.apply(dir, policy)?;
+            want_attrs.apply(dir, dir, policy, &[])?;
             access.dismiss();
             changed = true;
         }
@@ -1059,9 +1071,6 @@ fn write_file(
     tmp.as_file()
         .sync_all()
         .map_err(|e| Error::write(dest, e))?;
-    // Attributes go on the temp file, before the rename, so a failure to set any
-    // of them leaves nothing on disk.
-    attrs.apply(tmp.path(), policy)?;
     // Carry the existing target's *out-of-scope* xattrs onto the temp (SPEC 5b:
     // attributes outside the active scope are left exactly as they are). `attrs`
     // holds only in-scope xattrs and the fresh temp starts with none, so without
@@ -1074,30 +1083,61 @@ fn write_file(
     // `dest` is a symlink being replaced by this file we read the *link's* own
     // xattrs, not the link target's -- the `xattr` crate's `list`/`get` are the
     // no-follow variants (`llistxattr`/`lgetxattr`), matching that intent.
+    let mut carried = Vec::new();
     if fs::symlink_metadata(dest).is_ok() {
-        let names = xattr::list(dest).unwrap_or_default();
-        for name in names {
+        for name in xattr::list(dest).unwrap_or_default() {
             let Some(name) = name.to_str() else { continue };
             if policy.xattrs.in_scope(name) {
                 continue;
             }
             if let Ok(Some(value)) = xattr::get(dest, name) {
-                xattr::set(tmp.path(), name, &value).map_err(|e| Error::write(dest, e))?;
+                carried.push((name.to_owned(), value));
             }
         }
     }
+    // Attributes go on the temp file, before the rename, so a failure to set any
+    // of them leaves nothing on disk.
+    attrs.apply(tmp.path(), dest, policy, &carried)?;
     tmp.persist(dest).map_err(|e| Error::write(dest, e.error))?;
     Ok(())
 }
 
 impl FsAttrs {
     /// Apply these attributes (mode/owner/xattrs) to `path` -- a file or a directory --
-    /// honoring `policy`. Extended attributes first (setting the in-scope desired ones
-    /// and removing in-scope ones on disk that DESIRED omits, so they converge), then
-    /// ownership, then mode last (chown(2) clears the setuid/setgid bits, so mode must
-    /// follow it). Any failure is propagated so the caller refuses rather than landing
-    /// a half-attributed entry.
-    fn apply(&self, path: &Path, policy: AttrPolicy) -> Result<(), Error> {
+    /// honoring `policy`, plus `carried`, out-of-scope xattrs to set as they are.
+    ///
+    /// Ownership first: chown(2) clears setuid/setgid and, on Linux, strips
+    /// `security.capability`. Then extended attributes: the in-scope desired ones are
+    /// set, in-scope ones on disk that DESIRED omits are removed so they converge, and
+    /// `carried` is set. Mode last: setting an xattr needs write access, which a
+    /// read-only mode (`0444`) takes away. Any failure is propagated so the caller
+    /// refuses rather than landing a half-attributed entry. Errors name `entry`, the
+    /// tree entry `path` stands for: a file's attributes go on its temp file, whose
+    /// random name means nothing.
+    fn apply(
+        &self,
+        path: &Path,
+        entry: &Path,
+        policy: AttrPolicy,
+        carried: &[(String, Vec<u8>)],
+    ) -> Result<(), Error> {
+        // Ownership only with `--owner`, and only for a uid/gid that actually differs
+        // from what `path` already has -- a fresh temp file is owned by the caller, so
+        // a self-owned tree needs no chown (avoiding a gratuitous chown that can EPERM
+        // on a non-member group).
+        if policy.owner {
+            let uid = self.num(entry, "uid", 10)?;
+            let gid = self.num(entry, "gid", 10)?;
+            let cur = fs::metadata(path).ok();
+            let cur_uid = cur.as_ref().map(MetadataExt::uid);
+            let cur_gid = cur.as_ref().map(MetadataExt::gid);
+            let want_uid = uid.filter(|&u| Some(u) != cur_uid);
+            let want_gid = gid.filter(|&g| Some(g) != cur_gid);
+            if want_uid.is_some() || want_gid.is_some() {
+                chown(path, want_uid, want_gid).map_err(|e| Error::write(entry, e))?;
+            }
+        }
+
         if policy.xattrs != XattrScope::None {
             let desired: HashSet<&str> = self
                 .keys()
@@ -1108,7 +1148,7 @@ impl FsAttrs {
             for name in xattr::list(path).unwrap_or_default() {
                 let Some(name) = name.to_str() else { continue };
                 if policy.xattrs.in_scope(name) && !desired.contains(name) {
-                    xattr::remove(path, name).map_err(|e| Error::write(path, e))?;
+                    xattr::remove(path, name).map_err(|e| Error::write(entry, e))?;
                 }
             }
             for (key, value) in self.iter() {
@@ -1116,31 +1156,17 @@ impl FsAttrs {
                     continue;
                 };
                 if policy.xattrs.in_scope(name) {
-                    xattr::set(path, name, value).map_err(|e| Error::write(path, e))?;
+                    xattr::set(path, name, value).map_err(|e| Error::write(entry, e))?;
                 }
             }
         }
-
-        // Ownership only with `--owner`, and only for a uid/gid that actually differs
-        // from what `path` already has -- a fresh temp file is owned by the caller, so
-        // a self-owned tree needs no chown (avoiding a gratuitous chown that can EPERM
-        // on a non-member group).
-        if policy.owner {
-            let uid = self.num(path, "uid", 10)?;
-            let gid = self.num(path, "gid", 10)?;
-            let cur = fs::metadata(path).ok();
-            let cur_uid = cur.as_ref().map(MetadataExt::uid);
-            let cur_gid = cur.as_ref().map(MetadataExt::gid);
-            let want_uid = uid.filter(|&u| Some(u) != cur_uid);
-            let want_gid = gid.filter(|&g| Some(g) != cur_gid);
-            if want_uid.is_some() || want_gid.is_some() {
-                chown(path, want_uid, want_gid).map_err(|e| Error::write(path, e))?;
-            }
+        for (name, value) in carried {
+            xattr::set(path, name, value).map_err(|e| Error::write(entry, e))?;
         }
 
-        if let Some(mode) = self.num(path, "mode", 8)? {
-            fs::set_permissions(path, fs::Permissions::from_mode(mode))
-                .map_err(|e| Error::write(path, e))?;
+        if let Some(mode) = self.num(entry, "mode", 8)? {
+            let kept = chmod(path, mode).map_err(|e| Error::write(entry, e))?;
+            refuse_dropped_special_bits(entry, mode, kept)?;
         }
         Ok(())
     }
@@ -1161,6 +1187,33 @@ impl FsAttrs {
                 }),
         }
     }
+}
+
+/// Set `mode` on `path` and return the mode the system kept. chmod(2) can leave
+/// out a special bit it was asked for, so only a mode holding one is read back.
+fn chmod(path: &Path, mode: u32) -> io::Result<u32> {
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
+    if mode & SPECIAL_BITS == 0 {
+        return Ok(mode);
+    }
+    fs::metadata(path).map(|metadata| mode_of(&metadata))
+}
+
+/// Refuse a mode whose setuid, setgid or sticky bit the system did not keep.
+/// chmod(2) drops setgid without an error when the entry's group is one the caller
+/// is not in. A file is then never written; a directory, whose mode is set in
+/// place, has already lost the bit, and the refusal is what reports it.
+/// The byte formats detect the same drop through [`crate::mode`], but write the file
+/// and warn: there the mode is carried over from TARGET, not part of what is managed.
+fn refuse_dropped_special_bits(entry: &Path, wanted: u32, kept: u32) -> Result<(), Error> {
+    if wanted & !kept & SPECIAL_BITS == 0 {
+        return Ok(());
+    }
+    Err(Error::ModeNotKept {
+        path: entry.to_path_buf(),
+        wanted,
+        kept,
+    })
 }
 
 /// Filesystem operations local to the directory backend, expressed as methods on
@@ -1218,27 +1271,11 @@ impl PathExt for Path {
     fn atomic_symlink(&self, target: &Path) -> io::Result<()> {
         let dir = crate::write::dest_dir(self);
         fs::create_dir_all(&dir)?;
-        let base = self
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        // symlink(2) fails with AlreadyExists rather than clobbering, so a counter
-        // finds a free temp name without needing randomness.
-        for n in 0u32.. {
-            let tmp = dir.join(format!("{TEMP_PREFIX}{base}.{n}"));
-            match symlink(target, &tmp) {
-                Ok(()) => {
-                    if let Err(e) = fs::rename(&tmp, self) {
-                        let _ = fs::remove_file(&tmp);
-                        return Err(e);
-                    }
-                    return Ok(());
-                }
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(e),
-            }
-        }
-        unreachable!()
+        tempfile::Builder::new()
+            .prefix(TEMP_PREFIX)
+            .make_in(&dir, |tmp| symlink(target, tmp))?
+            .persist(self)
+            .map_err(|e| e.error)
     }
 }
 
@@ -1419,6 +1456,125 @@ mod tests {
             }
             other => panic!("expected InvalidAttribute, got {other:?}"),
         }
+    }
+
+    /// A tree of one file `f`, materialized under `src`, with `attrs` in place of
+    /// the attributes it has on disk.
+    fn file_with_attrs(src: &Path, attrs: FsAttrs) -> Node<FsLeaf> {
+        let mut want = tree(src, &[("f", "x", 0o644)]);
+        let Node::Map(entries) = &mut want else {
+            unreachable!("a tree's root is a map")
+        };
+        let Some(Node::Leaf(FsLeaf::File { attrs: on_disk, .. })) = entries.get_mut("f") else {
+            unreachable!("`f` was written as a file")
+        };
+        *on_disk = attrs;
+        want
+    }
+
+    #[test]
+    fn attribute_errors_name_the_entry_not_its_temp_file() {
+        let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let root = dst.path().join("out");
+
+        let want = file_with_attrs(src.path(), attrs(&[("mode", "not-octal")]));
+        match apply_tree(&root, None, &want, None, POLICY) {
+            Err(Error::InvalidAttribute { path, .. }) => assert_eq!(path, root.join("f")),
+            other => panic!("expected InvalidAttribute, got {other:?}"),
+        }
+
+        if fs::metadata(src.path()).unwrap().uid() == 0 {
+            eprintln!("skipping the chown half: running as root, which may chown");
+            return;
+        }
+        let owned_by_root = attrs(&[("mode", "644"), ("uid", "0"), ("gid", "0")]);
+        let want = file_with_attrs(src.path(), owned_by_root);
+        match apply_tree(&root, None, &want, None, POLICY) {
+            Err(Error::Write { path, .. }) => assert_eq!(path, root.join("f")),
+            other => panic!("expected the chown to fail, got {other:?}"),
+        }
+        assert!(!root.join("f").exists());
+    }
+
+    #[test]
+    fn a_dropped_special_bit_is_refused_naming_the_entry() {
+        let entry = Path::new("/t/g");
+        for wanted in [0o4755, 0o2755, 0o1755, 0o6755] {
+            assert!(refuse_dropped_special_bits(entry, wanted, wanted).is_ok());
+        }
+        assert!(refuse_dropped_special_bits(entry, 0o755, 0o2755).is_ok());
+        for wanted in [0o4755, 0o2755, 0o1755] {
+            assert!(matches!(
+                refuse_dropped_special_bits(entry, wanted, 0o755),
+                Err(Error::ModeNotKept { path, wanted: w, kept: 0o755 })
+                    if path == entry && w == wanted
+            ));
+        }
+        assert_eq!(
+            refuse_dropped_special_bits(entry, 0o6755, 0o4755)
+                .unwrap_err()
+                .to_string(),
+            "/t/g: the system kept mode 4755 instead of 6755, dropping setgid, as it \
+             does for a group this user is not in; refusing, since this user cannot \
+             give it that mode"
+        );
+        assert_eq!(
+            refuse_dropped_special_bits(entry, 0o4755, 0o755)
+                .unwrap_err()
+                .to_string(),
+            "/t/g: the system kept mode 0755 instead of 4755, dropping setuid; refusing, \
+             since this user cannot give it that mode"
+        );
+    }
+
+    #[test]
+    fn a_special_bit_dropped_when_a_directory_mode_is_put_back_is_refused() {
+        fn drops_setgid(path: &Path, mode: u32) -> io::Result<u32> {
+            chmod(path, mode & !0o2000)
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let lifted_from = |mode| EntryAccess {
+            dir: dir.path(),
+            state: AccessState::Lifted(mode),
+        };
+
+        match lifted_from(0o2755).restore_with(drops_setgid) {
+            Err(Error::ModeNotKept { path, wanted, kept }) => {
+                assert_eq!((path.as_path(), wanted, kept), (dir.path(), 0o2755, 0o755));
+            }
+            other => panic!("expected ModeNotKept, got {other:?}"),
+        }
+        assert!(lifted_from(0o755).restore_with(drops_setgid).is_ok());
+        assert!(lifted_from(0o700).restore().is_ok());
+        assert_eq!(dir_mode(dir.path()), 0o700);
+    }
+
+    #[test]
+    fn setgid_the_system_drops_is_refused() {
+        let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let probe = dst.path().join("probe");
+        fs::write(&probe, "").unwrap();
+        // A sandbox may refuse setgid outright (EPERM), which the apply already
+        // reports as an error; only a silent drop exercises the read-back.
+        let dropped = fs::set_permissions(&probe, fs::Permissions::from_mode(0o2755)).is_ok()
+            && fs::metadata(&probe).unwrap().mode() & 0o2000 == 0;
+        fs::remove_file(&probe).unwrap();
+        if !dropped {
+            eprintln!("skipping setgid_the_system_drops_is_refused: setgid is not dropped here");
+            return;
+        }
+        let root = dst.path().join("out");
+        let want = file_with_attrs(src.path(), attrs(&[("mode", "2755")]));
+        let no_owner = AttrPolicy {
+            owner: false,
+            xattrs: XattrScope::All,
+        };
+
+        match apply_tree(&root, None, &want, None, no_owner) {
+            Err(Error::ModeNotKept { path, .. }) => assert_eq!(path, root.join("f")),
+            other => panic!("expected ModeNotKept, got {other:?}"),
+        }
+        assert!(names_in(&root).is_empty(), "{:?}", names_in(&root));
     }
 
     #[test]
@@ -1617,6 +1773,61 @@ mod tests {
     }
 
     #[test]
+    fn a_file_is_given_another_group_the_user_belongs_to() {
+        let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let root = dst.path().join("out");
+        fs::create_dir(&root).unwrap();
+        let probe = root.join("probe");
+        fs::write(&probe, "").unwrap();
+        let as_created = fs::metadata(&probe).unwrap();
+        // A non-root user can chgrp only to a group they are in, and `id -G` can
+        // list groups a user namespace leaves unmapped, so each one is tried.
+        let other_group = std::process::Command::new("id")
+            .arg("-G")
+            .output()
+            .ok()
+            .and_then(|out| String::from_utf8(out.stdout).ok())
+            .and_then(|groups| {
+                groups
+                    .split_whitespace()
+                    .filter_map(|gid| gid.parse::<u32>().ok())
+                    .filter(|&gid| gid != as_created.gid())
+                    .find(|&gid| chown(&probe, None, Some(gid)).is_ok())
+            });
+        let xattrs_supported = xattr::set(&probe, "user.cg", b"v").is_ok();
+        fs::remove_file(&probe).unwrap();
+        let Some(gid) = other_group.filter(|_| xattrs_supported) else {
+            eprintln!(
+                "skipping a_file_is_given_another_group_the_user_belongs_to: no second \
+                 group, or no xattrs"
+            );
+            return;
+        };
+        let (uid, gid_text) = (as_created.uid().to_string(), gid.to_string());
+        // Read-only and carrying an xattr, so the chgrp, the xattr and the mode
+        // all have to land in an order that lets each one through.
+        let want = file_with_attrs(
+            src.path(),
+            attrs(&[
+                ("mode", "444"),
+                ("uid", &uid),
+                ("gid", &gid_text),
+                ("xattr:user.cg", "v"),
+            ]),
+        );
+
+        apply_tree(&root, None, &want, None, POLICY).unwrap();
+
+        let written = fs::metadata(root.join("f")).unwrap();
+        assert_eq!((written.uid(), written.gid()), (as_created.uid(), gid));
+        assert_eq!(dir_mode(&root.join("f")), 0o444);
+        assert_eq!(
+            xattr::get(root.join("f"), "user.cg").unwrap().as_deref(),
+            Some(b"v".as_slice())
+        );
+    }
+
+    #[test]
     fn read_attrs_honors_owner_policy() {
         let src = tempfile::tempdir().unwrap();
         let f = src.path().join("f");
@@ -1668,34 +1879,43 @@ mod tests {
         // Under `--xattrs none` every xattr is out of scope, so config-graft must
         // leave the file's existing xattrs untouched even when it rewrites the
         // contents (a fresh temp + rename must not drop them). `user.*` is settable
-        // unprivileged, so this exercises the out-of-scope path portably.
+        // unprivileged, so this exercises the out-of-scope path portably. A
+        // read-only DESIRED mode, as a Nix store file has, must not stop the carry.
         const NONE: AttrPolicy = AttrPolicy {
             owner: true,
             xattrs: XattrScope::None,
         };
-        let src = tempfile::tempdir().unwrap();
-        fs::write(src.path().join("f.txt"), "new").unwrap();
-        let want = read_tree(src.path(), false, NONE).unwrap().unwrap();
+        for mode in [0o644, 0o444] {
+            let src = tempfile::tempdir().unwrap();
+            let new = src.path().join("f.txt");
+            fs::write(&new, "new").unwrap();
+            fs::set_permissions(&new, fs::Permissions::from_mode(mode)).unwrap();
+            let want = read_tree(src.path(), false, NONE).unwrap().unwrap();
 
-        let dst = tempfile::tempdir().unwrap();
-        let root = dst.path().join("out");
-        fs::create_dir(&root).unwrap();
-        fs::write(root.join("f.txt"), "old").unwrap();
-        if xattr::set(root.join("f.txt"), "user.keep", b"v").is_err() {
-            eprintln!("skipping out_of_scope_xattr_survives_content_rewrite: xattrs unsupported");
-            return;
+            let dst = tempfile::tempdir().unwrap();
+            let root = dst.path().join("out");
+            fs::create_dir(&root).unwrap();
+            fs::write(root.join("f.txt"), "old").unwrap();
+            if xattr::set(root.join("f.txt"), "user.keep", b"v").is_err() {
+                eprintln!(
+                    "skipping out_of_scope_xattr_survives_content_rewrite: xattrs unsupported"
+                );
+                return;
+            }
+
+            // The content differs, so `apply` rewrites the file through a fresh temp.
+            apply_tree(&root, None, &want, None, NONE).unwrap();
+            assert_eq!(fs::read_to_string(root.join("f.txt")).unwrap(), "new");
+            assert_eq!(dir_mode(&root.join("f.txt")), mode);
+            // The out-of-scope xattr rode across the rewrite rather than being dropped.
+            assert_eq!(
+                xattr::get(root.join("f.txt"), "user.keep")
+                    .unwrap()
+                    .as_deref(),
+                Some(b"v".as_slice()),
+                "mode {mode:o}"
+            );
         }
-
-        // The content differs, so `apply` rewrites the file through a fresh temp.
-        apply_tree(&root, None, &want, None, NONE).unwrap();
-        assert_eq!(fs::read_to_string(root.join("f.txt")).unwrap(), "new");
-        // The out-of-scope xattr rode across the rewrite rather than being dropped.
-        assert_eq!(
-            xattr::get(root.join("f.txt"), "user.keep")
-                .unwrap()
-                .as_deref(),
-            Some(b"v".as_slice())
-        );
     }
 
     #[test]

@@ -12,9 +12,9 @@ use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 const SETUID: u32 = 0o4000;
-const SETGID: u32 = 0o2000;
+pub(crate) const SETGID: u32 = 0o2000;
 const STICKY: u32 = 0o1000;
-const SPECIAL_BITS: u32 = SETUID | SETGID | STICKY;
+pub(crate) const SPECIAL_BITS: u32 = SETUID | SETGID | STICKY;
 const GROUP_EXEC: u32 = 0o010;
 /// Everything `chmod` sets: the permission bits plus setuid, setgid and sticky.
 const MODE_BITS: u32 = 0o7777;

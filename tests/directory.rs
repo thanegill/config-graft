@@ -317,6 +317,26 @@ fn dangling_symlink_is_allowed() {
 }
 
 #[test]
+fn symlink_with_a_name_near_the_length_limit_is_written() {
+    let fx = Fixture::tree();
+    let (target, desired) = (fx.target(), fx.desired());
+    fs::create_dir_all(&target).unwrap();
+    fs::create_dir_all(&desired).unwrap();
+    let name = "l".repeat(250);
+    symlink("/new/target", desired.join(&name)).unwrap();
+    symlink("/old/target", target.join(&name)).unwrap();
+
+    let out = graft(&[target.to_str().unwrap(), desired.to_str().unwrap()]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        fs::read_link(target.join(&name)).unwrap(),
+        Path::new("/new/target")
+    );
+    let entries: Vec<_> = fs::read_dir(&target).unwrap().flatten().collect();
+    assert_eq!(entries.len(), 1, "{entries:?}");
+}
+
+#[test]
 fn symlink_to_dir_is_not_followed() {
     let fx = Fixture::tree();
     let (target, desired) = (fx.target(), fx.desired());

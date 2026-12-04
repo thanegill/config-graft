@@ -25,7 +25,8 @@ A file's and a directory's mode, owner (uid/gid) and extended attributes are par
 
 - `--no-owner` leaves uid/gid alone.
 - `--xattrs safe` skips privileged and system namespaces; `--xattrs none` ignores extended attributes. Attributes out of scope are neither read nor removed.
-- An attribute that can't be set (no privilege to `chown`, say, or an xattr the filesystem rejects) refuses the run with nothing written, rather than leaving a half-applied file.
+- An attribute that can't be set (no privilege to `chown`, say, or an xattr the filesystem rejects) refuses the run rather than leaving a half-applied file. A file it was for is left as it was; a directory's own attributes are set in place, so the directory can keep those set before the failure. Entries the run wrote before it stay written (see [Trade-offs](#trade-offs)); re-run once the cause is fixed.
+- A setuid, setgid or sticky bit the system drops without an error refuses the run too, naming the entry. `chmod` drops setgid when the entry's group is one you aren't in, and the entry would then never match DESIRED. That includes a read-only directory whose mode is put back after config-graft changed its entries. Only a run that writes notices; `--check` shows the entry as changed on every run.
 - A DESIRED tree owned by another user, such as a root-owned Nix store path, needs privilege to apply. Run as that owner, or pass `--no-owner`.
 - The root directory you point at is left alone by default. `--manage-root` reconciles its own attributes too.
 
@@ -52,7 +53,7 @@ Only managed files are read. Any other TARGET file is the app's and is never ope
 
 These are deliberate. [SPEC §10](../SPEC.md#10-known-trade-offs) has the full list.
 
-- **Not one transaction.** A crash mid-apply leaves a partial tree in which every file is consistent; re-running completes it.
+- **Not one transaction.** A crash mid-apply, or a refusal partway through it, leaves a partial tree in which every file is consistent; re-running completes it.
 - **Hardlinks are not preserved.** A rewritten file gets a new inode, and other names linked to the old one keep the old content.
 - **Not safe against concurrent writers.** The tree is read, reconciled, then applied, so a change made between the read and the write can be lost. Point config-graft at a tree no other process is changing.
 - **Which name pairs are refused depends on TARGET's filesystem.** A tree holding `Foo` and `foo` is fine on a case-sensitive Linux filesystem and refused on a default macOS one.

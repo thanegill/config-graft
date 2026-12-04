@@ -3,6 +3,7 @@
 
 use crate::format::plist::CurrentBytes;
 use crate::format::{Format, FormatKind, ParseFailure, Yaml, MAX_DEPTH};
+use crate::mode::{special_bit_names, SETGID};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -86,6 +87,14 @@ pub enum Error {
     /// A directory-mode file attribute (mode/uid/gid) held a value that could not
     /// be parsed back to a number.
     InvalidAttribute { path: PathBuf, key: String },
+    /// A directory-mode entry's mode was set, but the system kept a different one:
+    /// chmod(2) silently drops setgid for a group the caller is not in. Refused so
+    /// the lost bit is reported rather than passed over.
+    ModeNotKept {
+        path: PathBuf,
+        wanted: u32,
+        kept: u32,
+    },
     /// DESIRED declares a path as a file/symlink, but the target directory there
     /// holds entries never under management -- replacing it would delete them, so
     /// the run is refused.
@@ -287,6 +296,19 @@ impl fmt::Display for Error {
             Error::NotDirectory(p) => write!(f, "not a directory: {}", p.display()),
             Error::InvalidAttribute { path, key } => {
                 write!(f, "invalid {key} attribute value for {}", path.display())
+            }
+            Error::ModeNotKept { path, wanted, kept } => {
+                let dropped = wanted & !kept;
+                write!(
+                    f,
+                    "{}: the system kept mode {kept:04o} instead of {wanted:04o}, dropping {}",
+                    path.display(),
+                    special_bit_names(dropped)
+                )?;
+                if dropped & SETGID != 0 {
+                    f.write_str(", as it does for a group this user is not in")?;
+                }
+                f.write_str("; refusing, since this user cannot give it that mode")
             }
             Error::MissingDesiredDirectory(p) => {
                 write!(f, "DESIRED directory does not exist: {}", p.display())
