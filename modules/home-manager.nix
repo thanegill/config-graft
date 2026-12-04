@@ -31,6 +31,23 @@ let
     plist = "Library/Preferences/com.example.app.plist";
   };
 
+  # An entry's `target`, relative to $HOME as `home.file` takes it: an absolute path
+  # under the home directory loses that prefix, so it names the same file as its
+  # relative form, in the overlap guard too. One outside $HOME stays absolute, and
+  # an assertion refuses it.
+  targetOption =
+    { example, description }:
+    lib.mkOption {
+      type = lib.types.str;
+      inherit example;
+      apply = lib.removePrefix "${config.home.homeDirectory}/";
+      description = ''
+        ${description}, relative to the home directory. An absolute path under the
+        home directory is taken relative to it, as in `home.file`; one outside it
+        fails evaluation.
+      '';
+    };
+
   managedOption =
     format:
     lib.mkOption {
@@ -52,10 +69,9 @@ let
           ;
         parent = "home";
         defaultPackage = config.home.managed.package;
-        targetOption = lib.mkOption {
-          type = lib.types.str;
+        targetOption = targetOption {
           example = homeTargetExample.${format.name};
-          description = "Path of the managed ${format.name} file, relative to the home directory.";
+          description = "Path of the managed ${format.name} file";
         };
         cfprefsdDescription = ''
           macOS preference domain backing this plist (e.g. `com.example.app` for
@@ -92,10 +108,9 @@ let
       inherit lib pkgs;
       parent = "home";
       defaultPackage = config.home.managed.package;
-      targetOption = lib.mkOption {
-        type = lib.types.str;
+      targetOption = targetOption {
         example = ".config/app";
-        description = "Path of the managed directory, relative to the home directory.";
+        description = "Path of the managed directory";
       };
       sourceDescription = ''
         The directory tree reconciled into {option}`target` (a path, or a derivation
@@ -229,6 +244,24 @@ let
   managedTargets =
     lib.concatMap (x: lib.mapAttrsToList (_: entry: entry.target) x.active) byFormat
     ++ lib.mapAttrsToList (_: entry: entry.target) config.home.managedDirectory;
+
+  # Every active entry as `{ option, name, entry }`, split by what it reconciles:
+  # its `target`, or a `cfprefsdDomain`, which ignores the target.
+  activeEntries =
+    lib.concatMap (
+      x:
+      lib.mapAttrsToList (name: entry: {
+        option = "home.${x.format.optionName}";
+        inherit name entry;
+      }) x.active
+    ) byFormat
+    ++ lib.mapAttrsToList (name: entry: {
+      option = "home.managedDirectory";
+      inherit name entry;
+    }) config.home.managedDirectory;
+  isDomainEntry = e: (e.entry.cfprefsdDomain or null) != null;
+  targetEntries = builtins.filter (e: !isDomainEntry e) activeEntries;
+  domainEntries = builtins.filter isDomainEntry activeEntries;
 in
 {
   options.home =
@@ -327,6 +360,24 @@ in
             inherit name;
             snapshot = e.snapshotRel;
           }) directoryEntries;
+      }
+      ++ map (e: {
+        assertion = !(lib.hasPrefix "/" e.entry.target);
+        message = ''
+          ${e.option}."${e.name}".target is `${e.entry.target}`, outside the home
+          directory `${config.home.homeDirectory}`. A home-manager entry's target is
+          relative to it; manage a file elsewhere from the NixOS or nix-darwin module.
+        '';
+      }) targetEntries
+      ++ configGraftLib.mkSharedTargetAssertions {
+        inherit lib;
+        what = "target";
+        entries = map (e: e // { target = e.entry.target; }) targetEntries;
+      }
+      ++ configGraftLib.mkSharedTargetAssertions {
+        inherit lib;
+        what = "cfprefsd domain";
+        entries = map (e: e // { target = e.entry.cfprefsdDomain; }) domainEntries;
       }
       # config-graft reconciles a mutable file/tree in place; `home.file` symlinks an
       # immutable store path. The same path can't be both, so reject the overlap

@@ -54,6 +54,19 @@ let
     { pkgs, entry }:
     if entry.source != null then entry.source else pkgs.emptyDirectory;
 
+  # The type of `source`: a path literal, which interpolation copies into the store,
+  # or a string already inside the store (a derivation, or a file within one). An
+  # absolute string outside the store names a live file: the system snapshot would
+  # link it, so BASE would always equal DESIRED and nothing dropped would be pruned.
+  sourceType =
+    lib:
+    lib.types.nullOr (
+      lib.types.either lib.types.pathInStore (lib.types.addCheck lib.types.path builtins.isPath)
+      // {
+        description = "path literal or path in the Nix store";
+      }
+    );
+
   # `whileRunning`, the same on every entry type.
   whileRunningOption =
     lib:
@@ -397,6 +410,29 @@ in
       '';
     }) (builtins.groupBy (e: e.snapshot) entries);
 
+  # Build-time guard against two entries reconciling one target (or one cfprefsd
+  # domain), in one format or across formats. Each reconciles against its own BASE,
+  # so a key both set flips on every activation, a key moved between them is pruned
+  # by one and re-added by the other, and two formats can't both parse one file.
+  # Targets are compared as written, so `a` and `./a` are not caught. `entries` is a
+  # list of `{ option, name, target }`, `option` the full option path; `what` names
+  # the target in the message.
+  mkSharedTargetAssertions =
+    {
+      lib,
+      what,
+      entries,
+    }:
+    lib.mapAttrsToList (target: sharing: {
+      assertion = builtins.length sharing < 2;
+      message = ''
+        ${lib.concatMapStringsSep " and " (e: "${e.option}.\"${e.name}\"") sharing}
+        reconcile the same ${what} `${target}`, each against its own BASE: a key
+        both set flips on every activation, and a key moved between them is pruned
+        by one and re-added by the other. Set the keys in one entry.
+      '';
+    }) (builtins.groupBy (e: e.target) entries);
+
   # Whether a byte-format entry does anything: one with `settings = {}` and no
   # `source` is inert. `settings = null` is active: it removes what was applied.
   isActive = entry: entry.settings != { } || entry.source != null;
@@ -517,7 +553,7 @@ in
             };
 
             source = mkOption {
-              type = types.nullOr types.path;
+              type = sourceType lib;
               default = null;
               example = literalExpression "./managed.${format.fileExtension}";
               description = ''
@@ -527,6 +563,12 @@ in
                 a derivation). Mutually exclusive with {option}`settings`; setting
                 either one makes the entry active. To remove what a `source` entry
                 applied, drop {option}`source` and set {option}`settings` to `null`.
+
+                It must be a path literal (`./file`) or a path inside the Nix store.
+                A string naming a path outside the store is refused, since BASE and
+                DESIRED would then not come from one build. A store symlink pointing
+                out of the store, such as home-manager's `mkOutOfStoreSymlink` makes,
+                has the same problem and is not caught.
               '';
             };
 
@@ -649,7 +691,7 @@ in
       domainScript = ''
         _domain=${lib.escapeShellArg entry.cfprefsdDomain}
         _i "${verb} managed plist domain %s" "$_domain"
-        _desired=${desired}
+        _desired=${lib.escapeShellArg "${desired}"}
       ''
       + (
         if removing then
@@ -665,7 +707,7 @@ in
       );
 
       graft = ''
-        run ${lib.getExe entry.package} ${format.name} "$_target" ${desired} "$_prev"${
+        run ${lib.getExe entry.package} ${format.name} "$_target" ${lib.escapeShellArg "${desired}"} "$_prev"${
           lib.concatMapStrings (flag: " ${flag}") (fileWriteFlags {
             inherit lib format entry;
           })
@@ -740,9 +782,15 @@ in
             };
 
             source = mkOption {
-              type = types.nullOr types.path;
+              type = sourceType lib;
               example = literalExpression "./dotfiles";
               description = sourceDescription + ''
+
+                It must be a path literal (`./dir`) or a path inside the Nix store.
+                A string naming a path outside the store is refused, since BASE and
+                DESIRED would then not come from one build. A store symlink pointing
+                out of the store, such as home-manager's `mkOutOfStoreSymlink` makes,
+                has the same problem and is not caught.
 
                 `null` removes what this entry last applied: the target is
                 reconciled against an empty tree, so every file still matching what
@@ -819,9 +867,7 @@ in
         ++ directoryPolicyFlags { inherit lib entry; }
       );
       graft = ''
-        run ${lib.getExe entry.package} directory ${flags} "$_target" ${
-          directoryDesired { inherit pkgs entry; }
-        } "$_prev"
+        run ${lib.getExe entry.package} directory ${flags} "$_target" ${lib.escapeShellArg "${directoryDesired { inherit pkgs entry; }}"} "$_prev"
       '';
     in
     guardRunning {

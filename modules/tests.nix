@@ -161,6 +161,18 @@ let
 
   resolvedBinary = overrides: (resolvedEntry "home" overrides).binary;
 
+  # Whether an entry of `type` takes `source` as its value, or its type refuses it.
+  sourceAccepted =
+    type: source:
+    (builtins.tryEval
+      (lib.evalModules {
+        modules = [
+          { options.entries = lib.mkOption { inherit type; }; }
+          { entries.probe.source = source; }
+        ];
+      }).config.entries.probe.source
+    ).success;
+
   # The DESIRED derivation for one entry, as a path so two can be compared without
   # building either.
   desiredDrv =
@@ -426,7 +438,7 @@ let
         settings.a = 1;
         followSymlinks = true;
       };
-      managedDirectory.tree.source = "/source";
+      managedDirectory.tree.source = pkgs.emptyDirectory;
     }).home.activation;
 
   # The messages of the assertions that fail for a configuration.
@@ -1114,6 +1126,58 @@ let
         echo "spaced entry name ok" > $out
       '';
 
+  # A `source` inside the store whose path holds a space: every place the generated
+  # shell names it must quote it, or the path splits into two words.
+  spacedSource = pkgs.writeTextDir "my config/app.json" ''{"a": 1}'';
+  spacedSourceFile = "${spacedSource}/my config/app.json";
+  spacedSourceTree = "${spacedSource}/my config";
+
+  spacedSourceSystem = systemConfig {
+    managedJson."/etc/app.json".source = spacedSourceFile;
+    managedDirectory."/srv/tree".source = spacedSourceTree;
+  };
+
+  spacedSourceRun =
+    pkgs.runCommand "config-graft-module-spaced-source" { nativeBuildInputs = [ pkgs.jq ]; }
+      ''
+        run() { "$@"; }
+        _i() { :; }
+        _prev=""
+        ${common.mkEntryReconcileScript {
+          inherit lib pkgs;
+          format.name = "json";
+          entry = entry {
+            inherit package;
+            source = spacedSourceFile;
+          };
+          desired = spacedSourceFile;
+          target = "file.json";
+        }}
+        [ "$(jq -c . file.json)" = '{"a":1}' ] || { echo "the file entry was not reconciled"; exit 1; }
+        ${common.mkDirectoryReconcileScript {
+          inherit lib pkgs;
+          entry = {
+            inherit package;
+            source = spacedSourceTree;
+            manageRoot = false;
+            noOwner = true;
+            xattrs = "none";
+            whileRunning = whileRunning { };
+          };
+          target = "tree";
+        }}
+        [ "$(jq -c . tree/app.json)" = '{"a":1}' ] || { echo "the directory entry was not reconciled"; exit 1; }
+        (
+          out=$PWD/toplevel
+          mkdir -p "$out"
+          ${spacedSourceSystem.system.systemBuilderCommands}
+        )
+        [ "$(jq -c . toplevel/config-graft/managed-json/etc-app.json)" = '{"a":1}' ] \
+          && [ "$(jq -c . toplevel/config-graft/managed-directory/srv-tree/app.json)" = '{"a":1}' ] \
+          || { echo "the system snapshots were not linked"; ls -lR toplevel; exit 1; }
+        echo "spaced source ok" > $out
+      '';
+
   # An entry with `settings = null` (or a directory entry with `source = null`),
   # through the live reconcile script, against files the builder makes. BASE is
   # `PREV`, the previous generation's snapshot; each case runs under both shells,
@@ -1477,7 +1541,7 @@ let
             managedJson."own.json".settings.a = 1;
             managedJson."idle.json".settings = { };
             file."idle.json".text = "{}";
-            managedDirectory.tree.source = "/source";
+            managedDirectory.tree.source = pkgs.emptyDirectory;
             file.moved = {
               target = "moved.json";
               text = "{}";
@@ -1507,7 +1571,111 @@ let
             managedJson."/etc/own.json".settings.a = 1;
             managedJson."/etc/idle.json".settings = { };
             etc.idle.target = "idle.json";
-            managedDirectory."/etc/tree".source = "/source";
+            managedDirectory."/etc/tree".source = pkgs.emptyDirectory;
+          });
+        };
+    }
+    {
+      name = "a home-manager target under $HOME is taken relative to it, and one outside is refused";
+      expected = {
+        target = true;
+        overlap = [ "`home.file.\".config/abs.json\"`" ];
+        outside = [
+          "home.managedDirectory.\"/srv/tree\""
+          "home.managedJson.\"/etc/app.json\""
+        ];
+      };
+      actual =
+        let
+          home = hmConfig {
+            managedJson."/home/probe/.config/abs.json".settings.a = 1;
+            file.".config/abs.json".text = "{}";
+            managedJson."/etc/app.json".settings.a = 1;
+            managedDirectory."/srv/tree".source = pkgs.emptyDirectory;
+            managedPlist."/Library/Preferences/com.example.app.plist" = {
+              cfprefsdDomain = "com.example.app";
+              settings.a = 1;
+            };
+          };
+          failed = failedAssertions home;
+        in
+        {
+          target = lib.hasInfix "_target=/home/probe/.config/abs.json\n" home.home.activation.managedJson.data;
+          overlap = map (message: builtins.head (lib.splitString " and a config-graft" message)) (
+            builtins.filter (lib.hasInfix "both manage") failed
+          );
+          outside = lib.sort lib.lessThan (
+            map (message: builtins.head (lib.splitString ".target is" message)) (
+              builtins.filter (lib.hasInfix "outside the home") failed
+            )
+          );
+        };
+    }
+    {
+      name = "two entries with one target or cfprefsd domain are refused, across formats";
+      expected = {
+        home = [
+          "home.managedJson.\"app.json\" and home.managedYaml.\"moved\" reconcile the same target `app.json`"
+          "home.managedJson.\"tree\" and home.managedDirectory.\"tree\" reconcile the same target `tree`"
+          "home.managedPlist.\"a.plist\" and home.managedPlist.\"b.plist\" reconcile the same cfprefsd domain `com.example.app`"
+        ];
+        system = [
+          "environment.managedJson.\"/etc/app.json\" and environment.managedToml.\"/etc/other.toml\" reconcile the same target `/etc/app.json`"
+          "environment.managedPlist.\"/Library/Preferences/a.plist\" and environment.managedPlist.\"/Library/Preferences/b.plist\" reconcile the same cfprefsd domain `/Library/Preferences/com.example.app`"
+        ];
+      };
+      actual =
+        let
+          shared =
+            config:
+            lib.sort lib.lessThan (
+              map (
+                message: builtins.head (lib.splitString "," (builtins.replaceStrings [ "\n" ] [ " " ] message))
+              ) (builtins.filter (lib.hasInfix "reconcile the same") (failedAssertions config))
+            );
+        in
+        {
+          home = shared (hmConfig {
+            managedJson."app.json".settings.a = 1;
+            managedYaml.moved = {
+              target = "/home/probe/app.json";
+              settings.a = 1;
+            };
+            managedJson.tree.settings.a = 1;
+            managedDirectory.tree.source = pkgs.emptyDirectory;
+            managedJson."own.json".settings.a = 1;
+            managedToml.idle = {
+              target = "app.json";
+              settings = { };
+            };
+            managedPlist."a.plist" = {
+              cfprefsdDomain = "com.example.app";
+              settings.a = 1;
+            };
+            managedPlist."b.plist" = {
+              cfprefsdDomain = "com.example.app";
+              settings.a = 1;
+            };
+            managedPlist."c.plist" = {
+              cfprefsdDomain = "com.example.other";
+              settings.a = 1;
+            };
+          });
+          system = shared (systemConfig {
+            managedJson."/etc/app.json".settings.a = 1;
+            managedToml."/etc/other.toml" = {
+              target = "/etc/app.json";
+              settings.a = 1;
+            };
+            managedJson."/etc/own.json".settings.a = 1;
+            managedPlist."/Library/Preferences/a.plist" = {
+              cfprefsdDomain = "com.example.app";
+              settings.a = 1;
+            };
+            managedPlist."/Library/Preferences/b.plist" = {
+              cfprefsdDomain = "/Library/Preferences/com.example.app";
+              settings.a = 1;
+            };
           });
         };
     }
@@ -1544,8 +1712,8 @@ let
         (builtins.length (
           builtins.filter (lib.hasInfix "share\nthe snapshot path") (
             failedAssertions (systemConfig {
-              managedDirectory."/srv/tree".source = "/source";
-              managedDirectory."/srv//tree".source = "/source";
+              managedDirectory."/srv/tree".source = pkgs.emptyDirectory;
+              managedDirectory."/srv//tree".source = pkgs.emptyDirectory;
             })
           )
         ))
@@ -1567,7 +1735,7 @@ let
         builtins.filter (lib.hasInfix ".target is `") (
           failedAssertions (systemConfig {
             managedJson."etc/app.json".settings.a = 1;
-            managedDirectory."srv/tree".source = "/source";
+            managedDirectory."srv/tree".source = pkgs.emptyDirectory;
             managedJson."/etc/ok.json".settings.a = 1;
             managedPlist."com.example.app" = {
               cfprefsdDomain = "com.example.app";
@@ -1619,6 +1787,51 @@ let
           cfprefsdDomain = "com.example.app";
         };
       });
+    }
+    {
+      # A path literal outside the store is what a non-flake configuration passes;
+      # interpolating it copies it in, so the type must take it.
+      name = "a source outside the store is refused, and a path literal or store path is not";
+      expected = {
+        file = [
+          true
+          true
+          true
+          false
+        ];
+        directory = [
+          true
+          true
+          true
+          false
+        ];
+      };
+      actual =
+        let
+          candidates = [
+            /home/me/app.json
+            spacedSource
+            spacedSourceFile
+            "/home/me/My Configs/app.json"
+          ];
+        in
+        {
+          file = map (sourceAccepted (plistEntryType "home")) candidates;
+          directory = map (sourceAccepted (directoryEntryType "environment")) candidates;
+        };
+    }
+    {
+      name = "a cfprefsd entry quotes a source path holding a space";
+      expected = true;
+      actual = lib.hasInfix (builtins.unsafeDiscardStringContext "_desired='${spacedSourceFile}'") (
+        common.mkEntryReconcileScript {
+          inherit lib pkgs;
+          format.name = "plist";
+          entry = entry { cfprefsdDomain = "com.example.app"; };
+          desired = spacedSourceFile;
+          target = "/target.plist";
+        }
+      );
     }
     {
       name = "settings and source together are rejected";
@@ -2040,5 +2253,6 @@ pkgs.runCommand "config-graft-module-tests" { } ''
   cat ${failingSystemRun} >> $out
   cat ${bootBaseRun} >> $out
   cat ${spacedNameRun} >> $out
+  cat ${spacedSourceRun} >> $out
   cat ${removeRuns} >> $out
 ''
