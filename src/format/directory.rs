@@ -171,7 +171,9 @@ impl XattrScope {
 /// a file's *identity* -- to compare it for pruning and change detection -- plus a
 /// summary for `--diff`; it never needs the bytes themselves, which are streamed
 /// straight from `source` to the destination when a file is actually written. So
-/// the whole tree costs O(number of files), not O(total bytes).
+/// the whole tree costs O(number of files), not O(total bytes). A TARGET file that
+/// neither DESIRED nor BASE has an entry for is never opened at all (see
+/// [`read_target_tree`]), so its handle has no digest.
 ///
 /// File metadata lives in a generic, filesystem-agnostic [`BTreeMap`] of
 /// `attribute name -> raw value` rather than a fixed set of fields, so new
@@ -191,8 +193,11 @@ pub enum FsLeaf {
         /// part of identity.
         source: PathBuf,
         len: u64,
-        /// SHA-256 of the contents, computed by streaming at read time.
-        digest: Digest,
+        /// SHA-256 of the contents, computed by streaming at read time; `None` for
+        /// a TARGET file outside DESIRED and BASE, which is never opened. Nothing
+        /// compares such a file with another file's contents: the reconcile passes
+        /// it through as it was read, so it meets only itself.
+        digest: Option<Digest>,
         /// Filesystem-agnostic metadata (see the type docs for well-known keys).
         attrs: FsAttrs,
     },
@@ -305,6 +310,86 @@ pub fn read_tree(
     manage_root: bool,
     policy: AttrPolicy,
 ) -> Result<Option<Node<FsLeaf>>, Error> {
+    read_root(path, manage_root, policy, Digests::All)
+}
+
+/// Read TARGET like [`read_tree`], opening only the files DESIRED or BASE has an
+/// entry for (`managed`, relative to `path`, from [`entry_paths`]). Every other
+/// file is the app's: the reconcile passes it through untouched, so its contents
+/// are never needed, and an app file this user can't read (a `0000` lock file, a
+/// root-owned file left by `sudo`) doesn't stop the run. An unreadable file that
+/// is managed still refuses it.
+pub fn read_target_tree(
+    path: &Path,
+    manage_root: bool,
+    policy: AttrPolicy,
+    managed: &HashSet<PathBuf>,
+) -> Result<Option<Node<FsLeaf>>, Error> {
+    read_root(
+        path,
+        manage_root,
+        policy,
+        Digests::Only {
+            root: path,
+            managed,
+        },
+    )
+}
+
+/// Every entry under `root`, as paths relative to it, without following symlinks
+/// below it. Best-effort: an entry that can't be listed is left out, so a TARGET
+/// file at its path isn't opened and compares unequal to the entry there: kept
+/// rather than pruned, or rewritten from DESIRED.
+pub fn entry_paths(root: &Path) -> HashSet<PathBuf> {
+    fn walk(root: &Path, dir: &Path, depth: usize, paths: &mut HashSet<PathBuf>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if let Ok(relative) = path.strip_prefix(root) {
+                paths.insert(relative.to_path_buf());
+            }
+            let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
+            if is_dir && depth < MAX_TREE_DEPTH {
+                walk(root, &path, depth + 1, paths);
+            }
+        }
+    }
+    let mut paths = HashSet::new();
+    walk(root, root, 0, &mut paths);
+    paths
+}
+
+/// Which files a tree read opens to digest.
+#[derive(Clone, Copy)]
+enum Digests<'a> {
+    All,
+    /// Only those at `managed`'s paths, relative to `root`.
+    Only {
+        root: &'a Path,
+        managed: &'a HashSet<PathBuf>,
+    },
+}
+
+impl Digests<'_> {
+    fn of(self, file: &Path) -> Result<Option<Digest>, Error> {
+        let wanted = match self {
+            Digests::All => true,
+            Digests::Only { root, managed } => file
+                .strip_prefix(root)
+                .is_ok_and(|relative| managed.contains(relative)),
+        };
+        wanted.then(|| file.hash_file()).transpose()
+    }
+}
+
+fn read_root(
+    path: &Path,
+    manage_root: bool,
+    policy: AttrPolicy,
+    digests: Digests,
+) -> Result<Option<Node<FsLeaf>>, Error> {
     match fs::metadata(path) {
         Ok(m) if m.is_dir() => {
             // The root directory's *own* attributes are reconciled only with
@@ -316,7 +401,7 @@ pub fn read_tree(
             } else {
                 FsAttrs::default()
             };
-            Ok(Some(read_dir(path, meta, policy, 0)?))
+            Ok(Some(read_dir(path, meta, policy, digests, 0)?))
         }
         Ok(_) => Err(Error::NotDirectory(path.to_path_buf())),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -429,6 +514,7 @@ fn read_dir(
     dir: &Path,
     meta: FsAttrs,
     policy: AttrPolicy,
+    digests: Digests,
     depth: usize,
 ) -> Result<Node<FsLeaf>, Error> {
     if depth > MAX_TREE_DEPTH {
@@ -463,13 +549,18 @@ fn read_dir(
         );
     }
     for (name, path) in children {
-        map.insert(name, read_node(&path, policy, depth)?);
+        map.insert(name, read_node(&path, policy, digests, depth)?);
     }
     Ok(Node::Map(map))
 }
 
 /// Classify one tree entry (not following symlinks).
-fn read_node(path: &Path, policy: AttrPolicy, depth: usize) -> Result<Node<FsLeaf>, Error> {
+fn read_node(
+    path: &Path,
+    policy: AttrPolicy,
+    digests: Digests,
+    depth: usize,
+) -> Result<Node<FsLeaf>, Error> {
     let meta = fs::symlink_metadata(path).map_err(|e| Error::read(path, e))?;
     let ft = meta.file_type();
     if ft.is_symlink() {
@@ -477,12 +568,13 @@ fn read_node(path: &Path, policy: AttrPolicy, depth: usize) -> Result<Node<FsLea
         Ok(Node::Leaf(FsLeaf::Symlink { target }))
     } else if ft.is_dir() {
         // A nested directory carries its own attributes (unlike the root).
-        read_dir(path, FsAttrs::read(path, &meta, policy), policy, depth + 1)
+        let attrs = FsAttrs::read(path, &meta, policy);
+        read_dir(path, attrs, policy, digests, depth + 1)
     } else if ft.is_file() {
         Ok(Node::Leaf(FsLeaf::File {
             source: path.to_path_buf(),
             len: meta.len(),
-            digest: path.hash_file()?,
+            digest: digests.of(path)?,
             attrs: FsAttrs::read(path, &meta, policy),
         }))
     } else {
@@ -556,7 +648,7 @@ enum FsTree<'a> {
     File {
         source: &'a Path,
         len: u64,
-        digest: &'a Digest,
+        digest: &'a Option<Digest>,
         attrs: &'a FsAttrs,
     },
     Symlink {
@@ -1210,7 +1302,7 @@ mod tests {
     fn leaf(source: &str, contents: &str, attrs: FsAttrs) -> FsLeaf {
         let mut hasher = Sha256::new();
         hasher.update(contents.as_bytes());
-        let digest = hasher.finalize().into();
+        let digest = Some(hasher.finalize().into());
         FsLeaf::File {
             source: PathBuf::from(source),
             len: contents.len() as u64,
@@ -1368,6 +1460,32 @@ mod tests {
                 .map(|name| (name.to_string(), Node::Leaf(leaf("/x", "x", attrs(&[])))))
                 .collect(),
         )
+    }
+
+    #[test]
+    fn a_target_read_opens_only_the_files_desired_or_base_names() {
+        let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        tree(src.path(), &[("d/managed", "m", 0o644)]);
+        let root = dst.path().join("out");
+        tree(&root, &[("d/managed", "m", 0o644), ("d/app", "a", 0o644)]);
+        let managed = entry_paths(src.path());
+        assert_eq!(
+            managed,
+            HashSet::from([PathBuf::from("d"), PathBuf::from("d/managed")])
+        );
+
+        let spelled_with_a_slash = dst.path().join("out/");
+        for target in [&root, &spelled_with_a_slash] {
+            let read = read_target_tree(target, false, POLICY, &managed)
+                .unwrap()
+                .unwrap();
+            let digest = |name: &str| match &read.as_map().unwrap()["d"].as_map().unwrap()[name] {
+                Node::Leaf(FsLeaf::File { digest, .. }) => *digest,
+                other => panic!("expected a file, got {other:?}"),
+            };
+            assert!(digest("managed").is_some(), "{target:?}");
+            assert_eq!(digest("app"), None, "{target:?}");
+        }
     }
 
     #[test]

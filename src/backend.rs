@@ -1093,7 +1093,13 @@ impl Backend for Directory {
         args: &RunArgs<DirFlags>,
         _snapshot: &(),
     ) -> Result<Option<Node<FsLeaf>>, Error> {
-        Self::read(args, &args.target)
+        let mut managed = directory::entry_paths(&args.desired);
+        // BASE's contents decide only what is pruned.
+        if let Some(base) = args.base.as_ref().filter(|_| !args.no_prune) {
+            managed.extend(directory::entry_paths(base));
+        }
+        let (manage_root, policy) = (args.flags.manage_root, args.flags.policy);
+        directory::read_target_tree(&args.target, manage_root, policy, &managed)
     }
 
     fn write_opts(_args: &RunArgs<DirFlags>, _snapshot: &()) {}
