@@ -915,7 +915,7 @@ impl<F: Format> Backend for ByteBackend<F> {
     const PATH_SEP: &'static str = F::PATH_SEP;
 
     fn merge_keys(args: &RunArgs<ByteFlags>) -> MergeKeys {
-        MergeKeys::parse(&args.flags.merge_key, Self::PATH_SEP)
+        args.flags.merge_keys.clone()
     }
 
     /// Read through a symlinked TARGET, so under `--follow-symlinks` this is the

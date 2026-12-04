@@ -1339,7 +1339,7 @@ fn a_first_apply_keeps_every_string_a_string() {
         STRINGS_THAT_LOOK_LIKE_OTHER_TYPES,
         &[],
         "+ day = \"2001-01-01\"\n+ flag = \"y\"\n+ limit = \"+.inf\"\n+ mode = \"0o644\"\n\
-         + on = \"a\u{2028}b\"\n",
+         + on = \"a\\u2028b\"\n",
     );
     assert_eq!(
         String::from_utf8(written).unwrap(),

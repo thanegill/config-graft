@@ -285,19 +285,37 @@ impl<L: Leaf> Node<L> {
 /// `serde_json`'s compact form; values JSON has no spelling for get a readable
 /// token instead: plist's `<date ...>` / `<data N bytes>` / `<uid N>`, TOML's
 /// `<datetime ...>`, and `inf` / `nan` for a non-finite float.
+///
+/// Every value a warning or `--diff` shows goes through here, so the characters
+/// `escape_debug` escapes but JSON quoting leaves raw (a C1 control, a bidi
+/// override) are escaped here too, the JSON way, as in a selector's value, and so
+/// is one in a token no JSON quoting touched, such as a directory symlink's target.
 impl<L: Leaf> fmt::Display for Node<L> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let token = fmt::from_fn(|f| self.write_token(f)).to_string();
+        f.write_str(&escape_debug_json(&token))
+    }
+}
+
+impl<L: Leaf> Node<L> {
+    /// The token [`Node`]'s `Display` escapes.
+    fn write_token(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Node::Map(m) => {
                 f.write_str("{")?;
                 write_separated(f, m, ",", |(key, value)| {
-                    fmt::from_fn(move |f| write!(f, "{}:{value}", quote(key)))
+                    fmt::from_fn(move |f| {
+                        write!(f, "{}:", quote(key))?;
+                        value.write_token(f)
+                    })
                 })?;
                 f.write_str("}")
             }
             Node::Array(a) => {
                 f.write_str("[")?;
-                write_separated(f, a, ",", |element| element)?;
+                write_separated(f, a, ",", |element| {
+                    fmt::from_fn(move |f| element.write_token(f))
+                })?;
                 f.write_str("]")
             }
             Node::Leaf(l) => write!(f, "{l}"),
@@ -395,6 +413,16 @@ mod tests {
     fn path_render_escapes_a_delete_byte_in_a_quoted_key() {
         let delete = format!("[{}", char::from(0x7f_u8));
         assert_eq!(keys(&["x", &delete]).render("."), r#"x."[\u007f""#);
+    }
+
+    #[test]
+    fn a_value_escapes_what_json_quoting_leaves_raw() {
+        let (csi, rlo) = (
+            char::from_u32(0x9b).unwrap(),
+            char::from_u32(0x202e).unwrap(),
+        );
+        let node = json(&format!(r#"{{"k{rlo}":["{csi}2J{rlo}", 1]}}"#));
+        assert_eq!(node.to_string(), r#"{"k\u202e":["\u009b2J\u202e",1]}"#);
     }
 
     #[test]

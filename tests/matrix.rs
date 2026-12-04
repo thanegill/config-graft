@@ -854,7 +854,12 @@ fn usage_errors_exit_two_and_write_nothing() {
             vec![name, "--base", base, target, desired, base],
             vec![name, "--array-strategy", "merge", target, desired],
             vec![name, "--array-strategy", "replace", target, desired],
+            vec![name, "--merge-key", "xs=", target, desired],
+            vec![name, "--merge-key", ",", target, desired],
+            vec![name, "--merge-key", "=id", target, desired],
         ];
+        let empty_key = format!("{}=id", format.sep());
+        refused.push(vec![name, "--merge-key", &empty_key, target, desired]);
         if !matches!(format, Format::Json) {
             refused.push([&[name][..], &indent, &[target, desired]].concat());
         }

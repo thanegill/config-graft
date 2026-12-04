@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::process;
 
 use clap::builder::{OsStringValueParser, TypedValueParser};
+use clap::error::ErrorKind;
 use clap::{Args, CommandFactory, Parser, Subcommand};
 
 mod backend;
@@ -20,7 +21,8 @@ mod warning;
 mod write;
 use backend::{Backend, ByteBackend, Directory};
 use format::directory::{AttrPolicy, XattrScope};
-use format::{Indent, Json, Plist, PlistFormat, Toml, WriteOpts, Yaml};
+use format::{Format, Indent, Json, Plist, PlistFormat, Toml, WriteOpts, Yaml};
+use reconcile::MergeKeys;
 use symlink::SymlinkPolicy;
 
 /// Three-way reconcile for app-owned JSON, plist, YAML, and TOML files, or a
@@ -153,8 +155,9 @@ pub(crate) struct ByteArgs {
     /// applies to any array of objects; PATH=FIELD applies only to the array at
     /// PATH, its full path from the document root with segments joined by a dot (a
     /// colon for plist), each key written unquoted. A PATH that names no array in
-    /// TARGET, DESIRED or BASE is reported on stderr. Repeatable, e.g. --merge-key
-    /// name --merge-key spec.containers=name.
+    /// TARGET, DESIRED or BASE is reported on stderr; one with no FIELD, or an empty
+    /// key in PATH, is a usage error. Repeatable, e.g. --merge-key name --merge-key
+    /// spec.containers=name.
     #[arg(long = "merge-key", value_name = "[PATH=]FIELD")]
     merge_key: Vec<String>,
 }
@@ -231,7 +234,7 @@ pub(crate) struct RunArgs<F> {
 pub(crate) struct ByteFlags {
     stdout: bool,
     symlinks: SymlinkPolicy,
-    merge_key: Vec<String>,
+    merge_keys: MergeKeys,
     /// As the flags ask; `--plist-format follow` is settled per pass.
     write_opts: WriteOpts,
 }
@@ -268,7 +271,19 @@ impl<F> RunArgs<F> {
 impl RunArgs<ByteFlags> {
     /// A byte-format subcommand's run. `write_opts` holds the format-specific
     /// output flags, defaulted for a format that has none.
-    fn byte(byte: ByteArgs, write_opts: WriteOpts) -> RunArgs<ByteFlags> {
+    ///
+    /// Exits with a usage error (2), as clap does for a value it cannot parse, when
+    /// a `--merge-key` is malformed. That is checked here rather than by a value
+    /// parser because whether a scope's PATH is well formed depends on the format's
+    /// separator, and every byte format shares the flag.
+    fn byte<F: Format>(byte: ByteArgs, write_opts: WriteOpts) -> RunArgs<ByteFlags> {
+        let merge_keys = MergeKeys::parse(&byte.merge_key, F::PATH_SEP).unwrap_or_else(|reason| {
+            let message = format!(
+                "invalid value for '--merge-key <[PATH=]FIELD>': {reason}\n\n\
+                 For more information, try '--help'.\n"
+            );
+            clap::Error::raw(ErrorKind::ValueValidation, message).exit()
+        });
         let flags = ByteFlags {
             stdout: byte.stdout,
             symlinks: if byte.follow_symlinks {
@@ -276,7 +291,7 @@ impl RunArgs<ByteFlags> {
             } else {
                 SymlinkPolicy::Refuse
             },
-            merge_key: byte.merge_key,
+            merge_keys,
             write_opts,
         };
         RunArgs::from_common(byte.target, byte.desired, byte.common, flags)
@@ -288,7 +303,7 @@ impl RunArgs<ByteFlags> {
             indent: args.indent,
             ..WriteOpts::default()
         };
-        RunArgs::byte(args.byte, write_opts)
+        RunArgs::byte::<Json>(args.byte, write_opts)
     }
 
     /// The `plist` subcommand's run, with its `--plist-format`.
@@ -297,7 +312,7 @@ impl RunArgs<ByteFlags> {
             plist_format: args.plist_format,
             ..WriteOpts::default()
         };
-        RunArgs::byte(args.byte, write_opts)
+        RunArgs::byte::<Plist>(args.byte, write_opts)
     }
 }
 
@@ -328,8 +343,12 @@ pub fn main() -> process::ExitCode {
     // the format's leaf type, so each format is its own monomorphization of `run`.
     let result = match cli.command {
         Command::Json(a) => ByteBackend::<Json>::run(&RunArgs::json(a)),
-        Command::Yaml(a) => ByteBackend::<Yaml>::run(&RunArgs::byte(a, WriteOpts::default())),
-        Command::Toml(a) => ByteBackend::<Toml>::run(&RunArgs::byte(a, WriteOpts::default())),
+        Command::Yaml(a) => {
+            ByteBackend::<Yaml>::run(&RunArgs::byte::<Yaml>(a, WriteOpts::default()))
+        }
+        Command::Toml(a) => {
+            ByteBackend::<Toml>::run(&RunArgs::byte::<Toml>(a, WriteOpts::default()))
+        }
         Command::Plist(a) => ByteBackend::<Plist>::run(&RunArgs::plist(a)),
         Command::Directory(a) => Directory::run(&RunArgs::dir(a)),
     };
