@@ -75,7 +75,7 @@ fn ordered_merge<L: Leaf>(
 ) -> (Vec<Node<L>>, Vec<Warning<L>>) {
     match keys {
         Some(keys) => keyed_merge(target, desired, base, opts, keys),
-        None => value_merge(target, desired, base),
+        None => value_merge(target, desired, base, opts.prune),
     }
 }
 
@@ -86,8 +86,9 @@ fn value_merge<L: Leaf>(
     target: &[Node<L>],
     desired: &[Node<L>],
     base: &[Node<L>],
+    prune: bool,
 ) -> (Vec<Node<L>>, Vec<Warning<L>>) {
-    let verts = membership_merge(target, desired, base);
+    let verts = membership_merge(target, desired, base, prune);
     let vertex_of: HashMap<&Node<L>, usize> =
         verts.iter().enumerate().map(|(i, &v)| (v, i)).collect();
     let id_of = |e: &Node<L>| vertex_of.get(e).copied();
@@ -99,11 +100,12 @@ fn value_merge<L: Leaf>(
 }
 
 /// Key-identity merge: elements are matched by the first present `keys` field.
-/// Survivors are the membership set of *keys*; each survivor's value is the
-/// three-way merge of the matched objects (or the lone side's object when present
-/// on only one branch). A conflict *inside* a merged record is surfaced too, with
-/// a `[field=value]` element selector prepended to its path so it locates down to
-/// the record (e.g. `[name="web"].tags`).
+/// Survivors are the membership set of *keys*, except that a record DESIRED dropped
+/// is pruned only while TARGET's still equals BASE's, as one value; each survivor's
+/// value is the three-way merge of the matched objects (or the lone side's object
+/// when present on only one branch). A conflict *inside* a merged record is surfaced
+/// too, with a `[field=value]` element selector prepended to its path so it locates
+/// down to the record (e.g. `[name="web"].tags`).
 fn keyed_merge<'a, L: Leaf>(
     target: &'a [Node<L>],
     desired: &'a [Node<L>],
@@ -127,7 +129,8 @@ fn keyed_merge<'a, L: Leaf>(
         }
     }
 
-    // Survivor keys, in membership order (the `membership_merge` rule, on keys).
+    // Survivor keys, in membership order: the `membership_merge` rule on keys,
+    // except that a dropped record the app edited survives.
     let mut survivors: Vec<Ident<'a, L>> = Vec::new();
     let mut survive = |k: Ident<'a, L>, records: &mut KeyedRecords<'a, L>| {
         if records.survivor_index.is_none() {
@@ -138,8 +141,8 @@ fn keyed_merge<'a, L: Leaf>(
     for e in target {
         let k = key(e).expect("gated: every target element is keyed");
         let records = by_key.get_mut(&k).expect("every target key was noted");
-        let dropped_from_desired = records.base.is_some() && records.desired.is_none();
-        if !dropped_from_desired {
+        let pruned = opts.prune && records.desired.is_none() && records.base == records.target;
+        if !pruned {
             survive(k, records);
         }
     }
@@ -659,13 +662,15 @@ fn all_keyed<L: Leaf>(seq: &[Node<L>], keys: &[String]) -> bool {
 /// order). An element survives iff it is present in TARGET or DESIRED and was
 /// deleted on *neither* branch relative to BASE: a BASE element dropped from
 /// DESIRED is pruned, a BASE element the user removed from TARGET stays removed,
-/// and an insertion on either side is kept. Survivors are emitted in TARGET order,
-/// then DESIRED-only insertions appended. Membership is by value equality, so
-/// duplicate values collapse (an ordered set, not a bag).
+/// and an insertion on either side is kept. Without `prune` nothing TARGET holds is
+/// dropped. Survivors are emitted in TARGET order, then DESIRED-only insertions
+/// appended. Membership is by value equality, so duplicate values collapse (an
+/// ordered set, not a bag).
 fn membership_merge<'a, L: Leaf>(
     target: &'a [Node<L>],
     desired: &'a [Node<L>],
     base: &[Node<L>],
+    prune: bool,
 ) -> Vec<&'a Node<L>> {
     let in_base: HashSet<&Node<L>> = base.iter().collect();
     let in_target: HashSet<&Node<L>> = target.iter().collect();
@@ -673,10 +678,10 @@ fn membership_merge<'a, L: Leaf>(
 
     let mut kept: HashSet<&Node<L>> = HashSet::new();
     let mut out: Vec<&Node<L>> = Vec::new();
-    // TARGET order first: keep each element unless it is a BASE element that
-    // DESIRED dropped (a managed deletion).
+    // TARGET order first: keep each element unless pruning and it is a BASE element
+    // that DESIRED dropped (a managed deletion).
     for e in target {
-        let dropped_from_desired = in_base.contains(e) && !in_desired.contains(e);
+        let dropped_from_desired = prune && in_base.contains(e) && !in_desired.contains(e);
         if !dropped_from_desired && kept.insert(e) {
             out.push(e);
         }

@@ -15,7 +15,7 @@ The exact rules are in [SPEC §5](../SPEC.md#5-merge--type-semantics).
 For each element, by value:
 
 - an element is kept if TARGET or DESIRED has it and neither side deleted it since BASE;
-- an element in BASE that DESIRED dropped is pruned, and one the user deleted from TARGET stays deleted;
+- an element in BASE that DESIRED dropped is pruned (unless `--no-prune`), and one the user deleted from TARGET stays deleted;
 - a reordering on either side is preserved.
 
 With no BASE, every element counts as new, so the result holds every element of both sides and nothing is pruned.
@@ -57,5 +57,7 @@ Forms of `--merge-key`, which can be repeated:
 - `--merge-key servers=name` applies only to the array at that path. The path runs from the document root (or, inside a matched record, from that record), with segments joined by `.` (or `:` for plist), so `--merge-key spec.containers=name` and `--merge-key spec.template.containers=name` can differ. Write each key in the path unquoted, even one a warning prints quoted (`x.[b]`, not `x."[b]"`); a scoped key whose path names no array in any input is reported on stderr.
 
 Keying engages only when a key resolves and every element on both sides is an object carrying it; otherwise the merge falls back to matching by value. Two records with the same key in one input collapse to the first, with a warning.
+
+A record you drop from DESIRED is pruned as one value, and only if TARGET's copy still equals BASE's. If the app has changed or added a field in it since, the whole record is kept, your fields included.
 
 A warning about an array inside a matched record names it with a selector, such as `servers[name="web"].tags`.

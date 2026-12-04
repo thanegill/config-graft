@@ -401,6 +401,18 @@ fn no_prune_keeps_a_key_dropped_from_desired() {
 }
 
 #[test]
+fn no_prune_keeps_array_elements_and_records_dropped_from_desired() {
+    let target = json!({"l": [1, 2, 3], "s": [{"n": "a", "v": 1}, {"n": "b", "v": 2}]});
+    writes(
+        &target,
+        &json!({"l": [1, 3], "s": [{"n": "b", "v": 2}]}),
+        Some(&target),
+        &["--no-prune", "--merge-key", "n"],
+        &target,
+    );
+}
+
+#[test]
 fn without_a_base_nothing_is_pruned() {
     writes(
         &json!({"a": 1, "b": 2}),
@@ -550,6 +562,17 @@ fn a_merge_key_matches_records_by_field() {
         Some(&json!({"s": [{"n": "a", "v": 1}, {"n": "b", "v": 2}, {"n": "c"}]})),
         &["--merge-key", "n"],
         &json!({"s": [{"n": "a", "v": 3, "up": true}, {"n": "c"}, {"n": "app", "v": 9}]}),
+    );
+}
+
+#[test]
+fn a_merge_key_record_dropped_from_desired_is_kept_once_the_app_edited_it() {
+    writes(
+        &json!({"s": [{"n": "a", "v": 1}, {"n": "b", "v": 5}]}),
+        &json!({"s": [{"n": "a", "v": 1}]}),
+        Some(&json!({"s": [{"n": "a", "v": 1}, {"n": "b", "v": 2}]})),
+        &["--merge-key", "n"],
+        &json!({"s": [{"n": "a", "v": 1}, {"n": "b", "v": 5}]}),
     );
 }
 

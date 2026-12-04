@@ -38,7 +38,7 @@ config-graft <FORMAT> [OPTIONS] --base <BASE> <TARGET> <DESIRED>
 ### Options
 
 - `--base <PATH>` — alternative to the positional BASE. Giving both is a usage error (exit 2), even when one of them is empty.
-- `--no-prune` — deep-merge only; never delete keys (ignore BASE for removals).
+- `--no-prune` — deep-merge only; never delete keys, array elements or keyed records (ignore BASE for removals). An element the user removed from TARGET still stays removed.
 - `--stdout` — write the result to stdout; do not modify TARGET. With `--check` it still prints the result, and the exit code says whether TARGET would change. Byte-format subcommands only (a tree has no single byte stream, so the `directory` subcommand does not expose it).
 - `--follow-symlinks` — when TARGET is a symlink, write the file it resolves to (§8). Reading always follows the link; this governs only the write. Byte-format subcommands only (directory mode has its own symlink semantics, §5b).
 - `--diff` — print a human-readable, leaf-level diff of the changes; an empty object counts as a leaf in this listing (not for prune), so one added or removed shows as `{}`. Key-paths use the format's separator: `.` for JSON/YAML/TOML, `:` for plist (PlistBuddy) — same as the array conflict warning, except that `--diff` labels quote only an empty key (`""`); they never carry a selector, so a key holding `[` is shown as written.
@@ -76,7 +76,7 @@ Keys in `target` that were never in `base` or `desired` are always preserved.
 
 - **Objects** — merged recursively (the only container that merges).
 - **Arrays** — always merged *three-way* against BASE (there is no other array behavior). Algorithm: Schwagerl, Uhrig & Westfechtel, *Sci. Comput. Program.* 113 (2015), [doi:10.1016/j.scico.2015.02.010](https://doi.org/10.1016/j.scico.2015.02.010).
-    - **Membership.** An element survives iff it is present in TARGET or DESIRED and was deleted on **neither** branch relative to BASE: a BASE element dropped from DESIRED is pruned, a BASE element the user removed from TARGET stays removed, and an insertion on either side is kept. Membership is by deep equality and duplicate values collapse, so it is an ordered set, not a bag: a side that holds one value twice loses the repeat, and is **warned** about on stderr (see *Diagnostics* below).
+    - **Membership.** An element survives iff it is present in TARGET or DESIRED and was deleted on **neither** branch relative to BASE: a BASE element dropped from DESIRED is pruned (unless `--no-prune`), a BASE element the user removed from TARGET stays removed, and an insertion on either side is kept. Membership is by deep equality and duplicate values collapse, so it is an ordered set, not a bag: a side that holds one value twice loses the repeat, and is **warned** about on stderr (see *Diagnostics* below).
     - **Ordering.** Survivors are ordered *move-aware* by a generalized topological sort (GTS): a relative order that BASE and a branch agree on is preserved even when an element was moved. Every non-deterministic choice takes a fixed tie-break (earliest position in TARGET, then DESIRED, then insertion order), so output is deterministic and idempotent.
     - **Conflicts.** A contradictory cross-over move (each side reorders the other's pair, forming a cycle) is a **conflict**. It is broken consistently with one input rather than by inventing a new order: the result is still produced deterministically (TARGET order preferred), but a warning naming the array's path (format-separated: `.`, or `:` for plist) and the elements involved is printed to stderr so the reorder isn't applied silently. Conflicts are diagnostic only; they do **not** change the exit code.
     - **No BASE.** Every element is an insertion, so membership is the union of both sides (by deep equality, duplicates collapsed) and nothing is pruned.
@@ -84,7 +84,7 @@ Keys in `target` that were never in `base` or `desired` are always preserved.
     - **Keyed matching.** `--merge-key` instead identifies object-array elements by a field, so a record whose non-key field changes is *merged in place* (its fields reconciled three-way, like top-level object keys) rather than seen as a delete+insert (a duplicate).
       - `FIELD` (or `f1,f2`: candidates, first present wins) applies to any object-array. `PATH=FIELD` scopes it to the array whose full path from the document root equals `PATH` (segments joined by the format separator: `.`, or `:` for plist), so same-named arrays at different depths (`spec.containers` vs `spec.template.containers`) can take different rules.
       - Because arrays are atomic in this path model, a scope path addresses within one array-free subtree. A matched keyed record is reconciled as its own subtree, so a path is anchored at the document root or the nearest enclosing keyed record.
-      - Keying engages only when a key resolves and **every** element of both sides is an object carrying one; otherwise value matching. Membership (prune/keep) and move-aware ordering then run on the keys. Duplicate keys within one side collapse (first wins), warned about on stderr like a duplicate value.
+      - Keying engages only when a key resolves and **every** element of both sides is an object carrying one; otherwise value matching. Membership (prune/keep) and move-aware ordering then run on the keys, except that a record DESIRED dropped is pruned as one value, only while TARGET's record still deep-equals BASE's (§6): a record the app edited is kept whole. Duplicate keys within one side collapse (first wins), warned about on stderr like a duplicate value.
       - A conflict *inside* a merged record (a contradictory reorder of one of its nested arrays) is surfaced too: its path carries a `[field=value]` element selector attached to the array key, e.g. `servers[name="web"].tags` (`servers[name="web"]:tags` for plist).
     - Objects in an array with no key are matched by whole value. An element the app edited is a new value, so where DESIRED changed the same element (or there is no BASE yet) the app's copy and DESIRED's are both kept; where only the app edited it, BASE's copy counts as deleted on TARGET's side and only the app's remains.
 
@@ -223,6 +223,8 @@ A managed key is removed **only** when:
 - TARGET still holds exactly the BASE value (deep-equal).
 
 If the user/app changed the value, it is left intact. With no BASE, nothing is ever pruned.
+
+A `--merge-key` record dropped from an array is held to the same condition, but as one value, as an element matched by value is, not leaf by leaf: it is removed only while TARGET's record deep-equals BASE's, so one the app added or changed a field in is kept whole, managed fields included (§5).
 
 ## 7. File handling & robustness
 
