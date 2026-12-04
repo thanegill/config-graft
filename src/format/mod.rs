@@ -52,6 +52,23 @@ pub enum FormatKind {
 /// issue #48).
 pub(crate) const MAX_DEPTH: usize = 512;
 
+/// How much a document may grow by the copies its parser makes of the values it
+/// shares (a YAML anchor and its aliases, a binary plist object referenced
+/// again), in estimated bytes. A copied container costs [`EXPANDED_VALUE_COST`]
+/// for each value in it, itself included, plus their string or data payloads:
+/// about a million values copied. A re-used scalar costs only its payload,
+/// because copying scalars grows memory only in proportion to the file, and
+/// growing it exponentially takes a shared container. A format whose parser
+/// copies shared values bounds this before parsing, so a few hundred bytes of
+/// nested aliases cannot expand until memory runs out. A value that is not
+/// shared is not copied and does not count, so a file that shares nothing takes
+/// memory in proportion to its size and is never refused for it.
+pub(crate) const MAX_EXPANDED_BYTES: u64 = 256 << 20;
+
+/// What each value in a copied container costs toward [`MAX_EXPANDED_BYTES`]
+/// besides its payload.
+pub(crate) const EXPANDED_VALUE_COST: u64 = 256;
+
 impl FormatKind {
     /// The format's name, for diagnostics.
     pub fn name(self) -> &'static str {
@@ -256,6 +273,8 @@ pub enum ParseFailure {
     Syntax(String),
     /// Nested deeper than [`MAX_DEPTH`] containers.
     TooDeep,
+    /// Would grow past [`MAX_EXPANDED_BYTES`] once its shared values are copied out.
+    TooLarge,
     /// Well-formed, but holding something config-graft cannot reconcile, named
     /// as a noun phrase ("a tagged value").
     Unsupported(&'static str),
