@@ -5,6 +5,9 @@ edition = "2021"
 rust-version = "1.93"
 publish = false
 
+[lints]
+workspace = true
+
 [dependencies]
 config-graft = { path = ".." }
 clap = "4"

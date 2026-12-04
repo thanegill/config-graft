@@ -131,7 +131,7 @@ impl Json {
         match value {
             Value::Object(o) => {
                 let mut map = IndexMap::with_capacity(o.len());
-                for entry in o.iter() {
+                for entry in o {
                     // A duplicate key keeps the last occurrence, as every JSON
                     // reader config-graft can be pointed at does.
                     map.insert(entry.key.to_string(), Json::decode(&entry.value));

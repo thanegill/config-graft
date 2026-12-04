@@ -583,7 +583,9 @@ fn target_keys_keep_their_order_and_new_keys_follow_in_desired_order() {
         let case = Case::new(
             format,
             Some(&json!({"c": 1, "b": 2, "t": {"z": 1, "y": 2}})),
-            &json!({"a": 3, "b": 4, "t": {"x": 3, "w": 4}, "d": 5}),
+            // New keys out of alphabetical order at both levels, so a writer that
+            // sorted what it appends would fail.
+            &json!({"q": 3, "b": 4, "t": {"x": 3, "w": 4}, "a": 5}),
             None,
         );
         case.applies(&[]);
@@ -591,14 +593,14 @@ fn target_keys_keep_their_order_and_new_keys_follow_in_desired_order() {
         // TOML keeps `[t]` in place too, but a `[table]` section always follows
         // the plain keys, so the new plain keys go before it.
         let top = match format {
-            Format::Toml => ["c", "b", "a", "d", "t"],
-            _ => ["c", "b", "t", "a", "d"],
+            Format::Toml => ["c", "b", "q", "a", "t"],
+            _ => ["c", "b", "t", "q", "a"],
         };
         assert_eq!(keys(&written), top, "{format:?}");
         assert_eq!(keys(&written["t"]), ["z", "y", "x", "w"], "{format:?}");
         assert_eq!(
             written,
-            json!({"c": 1, "b": 4, "t": {"z": 1, "y": 2, "x": 3, "w": 4}, "a": 3, "d": 5}),
+            json!({"c": 1, "b": 4, "t": {"z": 1, "y": 2, "x": 3, "w": 4}, "q": 3, "a": 5}),
             "{format:?}"
         );
     }
@@ -737,28 +739,37 @@ fn a_rewrite_keeps_the_target_mode() {
 
 #[test]
 fn a_duplicate_in_a_target_array_warns_without_failing() {
-    for format in FORMATS {
-        let case = Case::new(
-            format,
-            Some(&json!({"l": [1, 1]})),
-            &json!({"l": [2]}),
-            None,
-        );
-        for (flags, code) in [(&["--check"][..], 3), (&["--stdout"], 0), (&[], 0)] {
-            let out = case.run(flags);
-            assert_eq!(
-                out.status.code(),
-                Some(code),
-                "{format:?} {flags:?}: {out:?}"
+    // A string is named quoted, as `--diff` shows it, in every format.
+    for (repeated, added, named) in [(json!(1), json!(2), "1"), (json!("x"), json!("y"), "\"x\"")] {
+        for format in FORMATS {
+            let case = Case::new(
+                format,
+                Some(&json!({"l": [repeated, repeated]})),
+                &json!({"l": [added]}),
+                None,
             );
+            for (flags, code) in [(&["--check"][..], 3), (&["--stdout"], 0), (&[], 0)] {
+                let out = case.run(flags);
+                assert_eq!(
+                    out.status.code(),
+                    Some(code),
+                    "{format:?} {flags:?}: {out:?}"
+                );
+                assert_eq!(
+                    String::from_utf8(out.stderr).unwrap(),
+                    format!(
+                        "config-graft: warning: array `l` in TARGET holds {named} 2 times; \
+                         array membership is a set, so one is in the result\n"
+                    ),
+                    "{format:?} {flags:?}"
+                );
+            }
             assert_eq!(
-                String::from_utf8(out.stderr).unwrap(),
-                "config-graft: warning: array `l` in TARGET holds 1 2 times; array membership \
-                 is a set, so one is in the result\n",
-                "{format:?} {flags:?}"
+                case.written(),
+                json!({"l": [repeated, added]}),
+                "{format:?}"
             );
         }
-        assert_eq!(case.written(), json!({"l": [1, 2]}), "{format:?}");
     }
 }
 
