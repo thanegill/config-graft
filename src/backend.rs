@@ -1115,6 +1115,8 @@ impl Backend for Directory {
         base: Option<&Node<FsLeaf>>,
     ) -> Result<Prepared<()>, Error> {
         directory::refuse_aliased_names(&args.target, target, result)?;
+        // `--no-prune` removes nothing on BASE's word, a type change included.
+        let base = base.filter(|_| !args.no_prune);
         directory::refuse_replacing_app_dirs(&args.target, target, result, base)?;
         // A tree has no byte form; change detection is a structural node compare.
         Ok(Prepared {

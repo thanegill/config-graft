@@ -95,9 +95,9 @@ pub enum Error {
         wanted: u32,
         kept: u32,
     },
-    /// DESIRED declares a path as a file/symlink, but the target directory there
-    /// holds entries never under management -- replacing it would delete them, so
-    /// the run is refused.
+    /// DESIRED declares a path as a file/symlink, but replacing the target directory
+    /// there would delete content not under management: entries BASE doesn't list,
+    /// or under `--no-prune` the directory itself. The run is refused.
     AppDirWouldBeDeleted(PathBuf),
     /// A `directory` DESIRED path does not exist.
     MissingDesiredDirectory(PathBuf),
@@ -352,9 +352,10 @@ impl fmt::Display for Error {
             ),
             Error::AppDirWouldBeDeleted(p) => write!(
                 f,
-                "refusing to replace directory {} with a file or symlink: it holds \
-                 entries not under management (they would be deleted); remove it by hand \
-                 to proceed",
+                "refusing to replace directory {} with a file or symlink: that would \
+                 delete content config-graft doesn't manage here (entries BASE doesn't \
+                 list, or under --no-prune the directory itself); remove it by hand to \
+                 proceed",
                 p.display()
             ),
         }

@@ -106,6 +106,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **directory:** a symlink whose name is longer than about 235 bytes is written instead of failing with "File name too long": its temp name no longer embeds the entry's name.
 - **directory docs:** an attribute that can't be set no longer reads as refusing with nothing written. It leaves a file it was for untouched (a directory can keep the attributes set before the failure), but entries the run already wrote stay written, since the apply is not one transaction.
 - **directory:** replacing a directory that holds app-created entries with a file or symlink is refused before anything is written, and `--check` refuses too. The refusal used to come partway through the apply, after earlier entries were already written, while `--check` reported a plain pending change.
+- **directory:** under `--no-prune`, replacing a directory with a file or symlink is always refused, even an empty one, as `--no-prune` deletes nothing on BASE's word. BASE used to let such a run delete the entries it listed.
 - **An XML plist with comments before `<?xml` is recognized as XML** ([#44](https://github.com/thanegill/config-graft/issues/44)), so values the app wrote pass through.
 - **The plist refusal says whether the target was binary or not recognized as XML**, since only one is fixed by dropping `--plist-format xml`.
 - **A deeply nested JSON or plist file is refused instead of crashing**; the depth limit rises from 128 to 512 containers.

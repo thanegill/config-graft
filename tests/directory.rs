@@ -276,6 +276,43 @@ fn refuses_file_over_a_dir_holding_an_unreadable_app_file() {
 }
 
 #[test]
+fn no_prune_refuses_file_over_a_managed_only_dir() {
+    let fx = Fixture::tree();
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
+    write(&target.join("p/inner.txt"), "was a dir");
+    write(&base.join("p/inner.txt"), "was a dir");
+    write(&desired.join("p"), "now a file");
+    let paths = [
+        target.to_str().unwrap(),
+        desired.to_str().unwrap(),
+        base.to_str().unwrap(),
+    ];
+
+    let refuses = || {
+        for mode in [&["--no-prune", "--check"][..], &["--no-prune"]] {
+            let out = graft(&[mode, &paths[..]].concat());
+            assert_eq!(out.status.code(), Some(1), "{out:?}");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(stderr.contains("refusing to replace directory"), "{stderr}");
+        }
+    };
+
+    refuses();
+    assert_eq!(read(&target.join("p/inner.txt")), "was a dir");
+
+    // Even an empty directory BASE lists: removing it is still a deletion.
+    fs::create_dir(target.join("e")).unwrap();
+    fs::create_dir(base.join("e")).unwrap();
+    fs::remove_file(target.join("p/inner.txt")).unwrap();
+    fs::remove_dir(target.join("p")).unwrap();
+    fs::remove_dir_all(base.join("p")).unwrap();
+    fs::remove_file(desired.join("p")).unwrap();
+    write(&desired.join("e"), "now a file");
+    refuses();
+    assert!(target.join("e").is_dir());
+}
+
+#[test]
 fn allows_file_over_managed_only_dir() {
     let fx = Fixture::tree();
     let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
