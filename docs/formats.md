@@ -32,7 +32,7 @@ On a retry, a later pass that finds TARGET missing or empty, after an earlier pa
 
 Reads accept XML and binary plists. By default (`--plist-format follow`) the output keeps the encoding the target already has: binary stays binary, XML stays XML, and a target that is absent, empty or neither is written as XML. `--plist-format xml` or `--plist-format binary` forces one. An existing binary Preferences file therefore stays binary, and none of the XML limits below apply to it.
 
-`Date`, `Data` and `Uid` values round-trip unchanged, except for the XML date floor below. plist has no `null`.
+`Date`, `Data` and `Uid` values round-trip unchanged, except for the XML date floor below. The XML writer config-graft uses has no way to write a `Uid` (NSKeyedArchiver data is where one turns up), so an XML run holding one is refused (exit 1) and names the key; `--plist-format binary` keeps it. plist has no `null`.
 
 ### Dates in an XML run
 
@@ -57,7 +57,7 @@ A target counts as XML however its prologue opens: comments and processing instr
 
 A date outside the years 0 to 9999 is refused in an XML run. A binary write has none of the XML limits on this page.
 
-A document nested deeper than 512 containers is refused, in either encoding.
+A document nested deeper than 512 containers is refused, in either encoding. So is a binary plist whose shared objects, copied into every place that refers to them, would add more than 256 MiB: a 134-byte file can otherwise reach gigabytes. Only the copies count, and a copied string or number counts only its own bytes, so a large file that shares nothing is never refused, and a record file is not refused for the keys it repeats.
 
 ## YAML
 

@@ -2,7 +2,7 @@
 //! magic exit codes.
 
 use crate::format::plist::CurrentBytes;
-use crate::format::{Format, FormatKind, ParseFailure, Yaml, MAX_DEPTH};
+use crate::format::{Format, FormatKind, ParseFailure, Yaml, MAX_DEPTH, MAX_EXPANDED_BYTES};
 use crate::mode::{special_bit_names, SETGID};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -65,6 +65,8 @@ pub enum Error {
         /// What the target held, so the refusal can say why nothing carried over.
         current: CurrentBytes,
     },
+    /// A UID at `path`, which only a binary plist can hold, in a run writing XML.
+    PlistUidInXml { path: String },
     /// A date at `path` is so far from the epoch that flooring it overflows, so
     /// the XML this run would write cannot hold it. Unreachable through the plist
     /// parsers; refused rather than emitted as the fractional date an XML parser
@@ -189,6 +191,12 @@ fn write_reason(
             f,
             "{exists}nests deeper than the {MAX_DEPTH} levels config-graft reads"
         ),
+        ParseFailure::TooLarge => write!(
+            f,
+            "{exists}expands past the {} MiB config-graft reads once each value it \
+             shares is copied into every place that uses it",
+            MAX_EXPANDED_BYTES >> 20
+        ),
         ParseFailure::Unsupported(what) => write!(
             f,
             "is valid {name} but config-graft cannot reconcile {what}"
@@ -278,6 +286,12 @@ impl fmt::Display for Error {
                     CurrentBytes::Absent | CurrentBytes::Xml => Ok(()),
                 }
             }
+            Error::PlistUidInXml { path } => write!(
+                f,
+                "`{path}` holds a UID, which an XML plist cannot represent, so this run \
+                 cannot write XML; pass --plist-format binary (or set `binary = true`) \
+                 to keep it"
+            ),
             Error::PlistDateOutOfRange { path } => write!(
                 f,
                 "the date at `{path}` falls outside the years an XML plist can \
