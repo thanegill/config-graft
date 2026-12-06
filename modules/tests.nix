@@ -6,13 +6,13 @@
 #
 # Almost everything here is a pure evaluation of `lib/common.nix`, so the assertions
 # read as plain expected/actual. `binaryTargetRun`, `homeFileMigrationRun`,
-# `domainRuns`, `runningRuns`, `restartRuns`, `failingSystemRun` and `bootBaseRun`
-# are the exceptions: they run the generated script, with the real binary, against
-# files the builder makes, and `patternRuns` runs it against a logging `pgrep`
-# alone. `hmActivation` evaluates the home-manager module itself, with
-# home-manager's own pieces stubbed, `failingSystemRun` the system module itself,
-# `bootBaseRun` the NixOS module, and `nixosActivateScript` the NixOS module inside
-# a real NixOS evaluation.
+# `mergeKeyRun`, `domainRuns`, `runningRuns`, `restartRuns`, `failingSystemRun` and
+# `bootBaseRun` are the exceptions: they run the generated script, with the real
+# binary, against files the builder makes, and `patternRuns` runs it against a
+# logging `pgrep` alone. `hmActivation` evaluates the home-manager module itself,
+# with home-manager's own pieces stubbed, `failingSystemRun` the system module
+# itself, `bootBaseRun` the NixOS module, and `nixosActivateScript` the NixOS module
+# inside a real NixOS evaluation.
 {
   lib,
   pkgs,
@@ -34,6 +34,7 @@ let
       cfprefsdDomain = null;
       binary = false;
       followSymlinks = false;
+      mergeKeys = [ ];
     }
     // overrides
     // {
@@ -439,6 +440,7 @@ let
       managedJson.probe = {
         settings.a = 1;
         followSymlinks = true;
+        mergeKeys = [ "name" ];
       };
       managedDirectory.tree.source = pkgs.emptyDirectory;
     }).home.activation;
@@ -488,6 +490,42 @@ let
       grep -q '"a": 1' target.json \
         || { echo "the managed key was not written"; exit 1; }
       echo ok > $out
+    '';
+
+  # `mergeKeys` through the live reconcile script and the real binary: a record
+  # DESIRED and the app both changed is merged into one, which value matching
+  # would keep twice. The scope's path holds a space, so it reaches the binary as
+  # one word only if the module quotes it, and the field starts with `-`, so it
+  # reads as a value only when joined to its flag by `=`.
+  mergeKeyRun =
+    let
+      reconcile = common.mkEntryReconcileScript {
+        inherit lib pkgs;
+        format = {
+          name = "json";
+        };
+        entry = entry {
+          inherit package;
+          format = pkgs.formats.json { };
+          mergeKeys = [
+            "-id"
+            "my servers=-id"
+          ];
+        };
+        desired = pkgs.writeText "desired.json" ''{"my servers":[{"-id":"a","port":2}]}'';
+        target = "target.json";
+      };
+    in
+    pkgs.runCommand "config-graft-module-merge-keys" { nativeBuildInputs = [ pkgs.jq ]; } ''
+      run() { "$@"; }
+      _i() { :; }
+      printf '%s' '{"my servers":[{"-id":"a","port":1}]}' > base.json
+      printf '%s' '{"my servers":[{"-id":"a","port":1,"app":true}]}' > target.json
+      _prev=base.json
+      ${reconcile}
+      jq -e '."my servers" == [{"-id":"a","port":2,"app":true}]' target.json > /dev/null \
+        || { echo "the record was not merged by its key:"; cat target.json; exit 1; }
+      echo "mergeKeys ok" > $out
     '';
 
   # `whileRunning.skip` on each kind of entry, against a stub `pgrep` answering
@@ -1999,6 +2037,42 @@ let
       });
     }
     {
+      name = "file path passes each `mergeKeys` spec as its own `--merge-key=`";
+      expected = true;
+      actual = lib.hasInfix " --merge-key=-id --merge-key='my servers=name'" (script {
+        mergeKeys = [
+          "-id"
+          "my servers=name"
+        ];
+      });
+    }
+    {
+      # The domain's arrays merge in the scratch file, by the same keys.
+      name = "cfprefsd path passes `mergeKeys` too";
+      expected = true;
+      actual = lib.hasInfix " --plist-format binary --merge-key=name;" (script {
+        cfprefsdDomain = "com.example.app";
+        mergeKeys = [ "name" ];
+      });
+    }
+    {
+      name = "no `--merge-key` by default";
+      expected = false;
+      actual = lib.hasInfix "--merge-key" (script { });
+    }
+    {
+      name = "`mergeKeys` defaults to empty";
+      expected = [ ];
+      actual = (resolvedEntry "home" { settings.a = 1; }).mergeKeys;
+    }
+    {
+      # Through the real module and a non-plist entry, so the option cannot move
+      # into the plist-only block unnoticed.
+      name = "a home-manager managedJson entry maps `mergeKeys` to the flag";
+      expected = true;
+      actual = lib.hasInfix " --merge-key=name" hmActivation.managedJson.data;
+    }
+    {
       name = "`followSymlinks` defaults to false";
       expected = false;
       actual = (resolvedEntry "home" { settings.a = 1; }).followSymlinks;
@@ -2295,6 +2369,7 @@ pkgs.runCommand "config-graft-module-tests" { } ''
   cat ${runningRuns} >> $out
   cat ${patternRuns} >> $out
   cat ${homeFileMigrationRun} >> $out
+  cat ${mergeKeyRun} >> $out
   cat ${restartRuns} >> $out
   cat ${failingSystemRun} >> $out
   cat ${bootBaseRun} >> $out

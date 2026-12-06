@@ -7,6 +7,9 @@
 # `yaml` writes 1.1, which leaves strings such as `1e3` or `0o17` unquoted, so they
 # would reach the target as numbers.
 #
+# `pathSeparator` joins a `mergeKeys` scope's path segments, as config-graft's
+# `--merge-key PATH=FIELD` reads them for that format.
+#
 # `emptyDocument` is the DESIRED of an entry whose `settings` is null. It is a
 # literal rather than the generator's output, so such an entry does not build its
 # format's generator (remarshal, for TOML).
@@ -16,6 +19,7 @@
     fileExtension = "json";
     emptyDocument = "{}";
     optionName = "managedJson";
+    pathSeparator = ".";
     settingsExample = {
       theme = "dark";
       editor.fontSize = 14;
@@ -26,6 +30,7 @@
     fileExtension = "yaml";
     emptyDocument = "{}\n";
     optionName = "managedYaml";
+    pathSeparator = ".";
     settingsExample = {
       theme = "dark";
       plugins = [ "git" ];
@@ -36,6 +41,7 @@
     fileExtension = "toml";
     emptyDocument = "";
     optionName = "managedToml";
+    pathSeparator = ".";
     settingsExample = {
       theme = "dark";
       editor.font_size = 14;
@@ -52,6 +58,7 @@
       </plist>
     '';
     optionName = "managedPlist";
+    pathSeparator = ":";
     settingsExample = {
       NSGlobalDomain.AppleShowAllExtensions = true;
       recentItems = [
