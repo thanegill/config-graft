@@ -11,7 +11,7 @@
 # binary, against files the builder makes, and `patternRuns` runs it against a
 # logging `pgrep` alone. `hmActivation` evaluates the home-manager module itself,
 # with home-manager's own pieces stubbed, `failingSystemRun` the system module
-# itself, `bootBaseRun` the NixOS module, and `nixosActivateScript` the NixOS module
+# itself, `bootBaseRun` the NixOS module, and `realNixosConfig` the NixOS module
 # inside a real NixOS evaluation.
 {
   lib,
@@ -1010,11 +1010,10 @@ let
       echo "boot BASE ok" > $out
     '';
 
-  # The NixOS module inside a real NixOS evaluation, with a classic and an overlay
-  # /etc: the activate script records /etc/static before `etc` repoints it, and
-  # reconciles after. Only evaluated, never built.
-  nixosActivateScript =
-    overlay:
+  # The NixOS module inside a real NixOS evaluation with `module`. Only evaluated,
+  # never built.
+  realNixosConfig =
+    module:
     (import "${pkgs.path}/nixos/lib/eval-config.nix" {
       system = "x86_64-linux";
       modules = [
@@ -1026,15 +1025,21 @@ let
             fsType = "ext4";
           };
           system.stateVersion = "25.11";
-          environment.managedJson."/etc/app.json".settings.a = 1;
         }
-        (lib.mkIf overlay {
-          system.etc.overlay.enable = true;
-          boot.initrd.systemd.enable = true;
-          systemd.sysusers.enable = true;
-        })
+        module
       ];
-    }).config.system.activationScripts.script;
+    }).config;
+
+  # The activate script with a classic and an overlay /etc: it records
+  # /etc/static before `etc` repoints it, and reconciles after.
+  nixosActivateScript =
+    overlay:
+    (realNixosConfig {
+      environment.managedJson."/etc/app.json".settings.a = 1;
+      system.etc.overlay.enable = lib.mkIf overlay true;
+      boot.initrd.systemd.enable = lib.mkIf overlay true;
+      systemd.sysusers.enable = lib.mkIf overlay true;
+    }).system.activationScripts.script;
 
   # The script before and after the headline activation-script.nix gives `etc`.
   splitAtEtc =
