@@ -609,9 +609,8 @@ fn yaml_corpus() {
             ("built", "self", "unchanged", 1),
             ("built", "target", "refused: TooDeep", 3),
             ("built", "target", "unchanged", 1),
-            ("schemastore", "self", "refused: UnsafeEdit", 1),
             ("schemastore", "self", "unchanged", 589),
-            ("schemastore", "self", "wrote, warned", 4),
+            ("schemastore", "self", "wrote, warned", 5),
             ("schemastore", "target", "refused: NotMapping", 7),
             (
                 "schemastore",
