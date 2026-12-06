@@ -17,6 +17,7 @@ use std::path::Path;
 use std::str::FromStr;
 
 use crate::error::Error;
+use crate::reconcile::MergeKeys;
 use crate::render::escape_debug;
 use crate::value::{Leaf, Node};
 use crate::warning::{DiagnosticPath, Step, Warning};
@@ -156,6 +157,19 @@ pub trait Format {
         _opts: WriteOpts,
     ) -> Result<Option<Normalization<Self::Leaf>>, Error> {
         Ok(None)
+    }
+    /// Settle, across TARGET, DESIRED and BASE, a shape the format's syntax leaves
+    /// open in any one document, before anything compares them. Runs after
+    /// [`Format::normalize_for_run`] and on its output only, so a format that
+    /// unifies must not also normalize: `--diff` and change detection would see the
+    /// TARGET as read, in its own shape. Default: every input's shape is its own.
+    fn unify(
+        _merge_keys: &MergeKeys,
+        _target: &mut Node<Self::Leaf>,
+        _desired: &mut Node<Self::Leaf>,
+        _base: Option<&mut Node<Self::Leaf>>,
+    ) -> Result<(), Error> {
+        Ok(())
     }
     /// Serialize `node` to bytes, so plist can write binary. `current` is the
     /// target's existing on-disk bytes, which YAML and TOML edit in place to keep
