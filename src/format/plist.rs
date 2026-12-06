@@ -131,10 +131,10 @@ fn nests_within_limit(value: &plist::Value) -> bool {
         // sitting exactly on the cap is still within it.
         match value {
             plist::Value::Dictionary(d) if depth <= MAX_DEPTH => {
-                pending.extend(d.values().map(|v| (v, depth + 1)))
+                pending.extend(d.values().map(|v| (v, depth + 1)));
             }
             plist::Value::Array(a) if depth <= MAX_DEPTH => {
-                pending.extend(a.iter().map(|v| (v, depth + 1)))
+                pending.extend(a.iter().map(|v| (v, depth + 1)));
             }
             plist::Value::Dictionary(_) | plist::Value::Array(_) => return false,
             _ => {}
@@ -805,6 +805,22 @@ mod tests {
         // so reaching this assertion at all is the thing being tested.
         assert!(matches!(
             Plist::parse(deep_xml(50_000).as_bytes()),
+            Err(ParseFailure::TooDeep)
+        ));
+    }
+
+    #[test]
+    fn nesting_through_arrays_is_capped_at_the_container_count_too() {
+        let deep_arrays = |depth: usize| {
+            format!(
+                "<plist version=\"1.0\"><dict><key>a</key>{}<true/>{}</dict></plist>",
+                "<array>".repeat(depth),
+                "</array>".repeat(depth)
+            )
+        };
+        assert!(Plist::parse(deep_arrays(MAX_DEPTH - 1).as_bytes()).is_ok());
+        assert!(matches!(
+            Plist::parse(deep_arrays(MAX_DEPTH).as_bytes()),
             Err(ParseFailure::TooDeep)
         ));
     }

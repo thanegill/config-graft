@@ -20,7 +20,7 @@ mod warning;
 mod write;
 use backend::{Backend, ByteBackend, Directory};
 use format::directory::{AttrPolicy, XattrScope};
-use format::{Indent, Json, Plist, PlistFormat, Toml, WriteOpts, Yaml};
+use format::{FormatKind, Indent, Json, Plist, PlistFormat, Toml, WriteOpts, Yaml};
 use symlink::SymlinkPolicy;
 
 /// Three-way reconcile for app-owned JSON, plist, YAML, and TOML files, or a
@@ -54,6 +54,7 @@ enum Command {
     /// TARGET, DESIRED and BASE are JSON files with an object at the root. The output
     /// is pretty-printed, and numbers keep their source spelling while comparing by
     /// value.
+    #[command(mut_args(byte_help(FormatKind::Json)))]
     Json(JsonArgs),
     /// Reconcile a YAML file, keeping its comments.
     ///
@@ -62,17 +63,20 @@ enum Command {
     /// multi-document files are refused, as is an edit that would change what
     /// an alias resolves to. Aliases to non-empty mappings and sequences can't
     /// be edited inside.
+    #[command(mut_args(byte_help(FormatKind::Yaml)))]
     Yaml(ByteArgs),
     /// Reconcile a TOML file, keeping its comments.
     ///
     /// The file is edited in place, so comments and formatting survive wherever
     /// nothing changes. An edit that can't be made safely is refused.
+    #[command(mut_args(byte_help(FormatKind::Toml)))]
     Toml(ByteArgs),
     /// Reconcile a plist file.
     ///
     /// Reads XML and binary plists, and by default writes the encoding the target
     /// already has. An XML write floors dates to whole seconds and refuses to
     /// introduce a character XML cannot carry.
+    #[command(mut_args(byte_help(FormatKind::Plist)))]
     Plist(PlistArgs),
     /// Reconcile a directory tree rather than a single file.
     ///
@@ -130,8 +134,9 @@ pub(crate) struct ByteArgs {
     /// File to reconcile, in place; created with its parents if missing.
     target: PathBuf,
 
-    /// Managed data to apply: a JSON object, plist dictionary, YAML mapping or TOML
-    /// table.
+    // No doc comment: its help comes from `byte_help`, and the `long_help` a
+    // multi-paragraph doc comment sets would override it on `--help` and in the man
+    // page.
     desired: PathBuf,
 
     #[command(flatten)]
@@ -148,15 +153,38 @@ pub(crate) struct ByteArgs {
     #[arg(long = "follow-symlinks")]
     follow_symlinks: bool,
 
-    /// Identify object-array elements by a field, so the array merge matches keyed
-    /// records (and merges their fields) instead of whole values. FIELD (or f1,f2)
-    /// applies to any array of objects; PATH=FIELD applies only to the array at
-    /// PATH, its full path from the document root with segments joined by a dot (a
-    /// colon for plist), each key written unquoted. A PATH that names no array in
-    /// TARGET, DESIRED or BASE is reported on stderr. Repeatable, e.g. --merge-key
-    /// name --merge-key spec.containers=name.
+    // No doc comment, for the reason `desired` has none.
     #[arg(long = "merge-key", value_name = "[PATH=]FIELD")]
     merge_key: Vec<String>,
+}
+
+/// The help of `<DESIRED>` and `--merge-key` on the byte subcommand for `format`:
+/// DESIRED names only that format's mapping, and the `--merge-key` example joins a
+/// scope's keys with the separator its paths use. Applied with `mut_args`, which
+/// edits each argument in place; `mut_arg` would move it last, behind BASE.
+fn byte_help(format: FormatKind) -> impl FnMut(clap::Arg) -> clap::Arg {
+    move |arg| match arg.get_id().as_str() {
+        "desired" => arg.help(format!("Managed data to apply: {}", format.root_mapping())),
+        "merge_key" => arg.help(merge_key_help(format)),
+        _ => arg,
+    }
+}
+
+/// `--merge-key`'s help on the byte subcommand for `format`.
+fn merge_key_help(format: FormatKind) -> String {
+    let (sep, joined_by) = match format {
+        FormatKind::Plist => (":", "a colon"),
+        FormatKind::Json | FormatKind::Yaml | FormatKind::Toml => (".", "a dot"),
+    };
+    format!(
+        "Identify object-array elements by a field, so the array merge matches keyed \
+         records (and merges their fields) instead of whole values. FIELD (or f1,f2) \
+         applies to any array of objects; PATH=FIELD applies only to the array at PATH, \
+         its full path from the document root (or, inside a matched record, from that \
+         record) with segments joined by {joined_by}, each key written unquoted. A PATH \
+         that names no array in TARGET, DESIRED or BASE is reported on stderr. \
+         Repeatable, e.g. --merge-key name --merge-key spec{sep}containers=name"
+    )
 }
 
 /// JSON: the byte flags plus JSON-only `--indent`.
@@ -352,7 +380,50 @@ mod tests {
     fn command_exposes_one_subcommand_per_format() {
         let cmd = command();
         cmd.clone().debug_assert();
-        let names: Vec<&str> = cmd.get_subcommands().map(|sub| sub.get_name()).collect();
+        let names: Vec<&str> = cmd.get_subcommands().map(clap::Command::get_name).collect();
         assert_eq!(names, ["json", "yaml", "toml", "plist", "directory"]);
+    }
+
+    /// Each byte subcommand's help names only its own format, and its `--merge-key`
+    /// example uses the separator its paths take, on `-h`, `--help` and the man page
+    /// alike: no `long_help` stands in front of it.
+    #[test]
+    fn byte_subcommand_help_speaks_of_its_own_format() {
+        use super::FormatKind;
+        let mut cmd = command();
+        cmd.build();
+        let formats = [
+            FormatKind::Json,
+            FormatKind::Yaml,
+            FormatKind::Toml,
+            FormatKind::Plist,
+        ];
+        let byte_subcommands: Vec<&str> = cmd
+            .get_subcommands()
+            .map(clap::Command::get_name)
+            .filter(|name| !["directory", "help"].contains(name))
+            .collect();
+        assert_eq!(byte_subcommands, ["json", "yaml", "toml", "plist"]);
+        for (name, format) in byte_subcommands.into_iter().zip(formats) {
+            let sub = cmd.find_subcommand(name).unwrap();
+            let help = |id: &str| {
+                let arg = sub.get_arguments().find(|arg| arg.get_id() == id).unwrap();
+                assert!(arg.get_long_help().is_none(), "{name} {id}");
+                arg.get_help()
+                    .unwrap_or_else(|| panic!("{name} {id} has help"))
+                    .to_string()
+            };
+            let desired = help("desired");
+            for other in formats {
+                assert_eq!(
+                    desired.contains(other.root_mapping()),
+                    other.name() == format.name(),
+                    "{name}: {desired}"
+                );
+            }
+            let sep = if name == "plist" { ":" } else { "." };
+            let example = format!("spec{sep}containers=name");
+            assert!(help("merge_key").contains(&example), "{name}");
+        }
     }
 }
