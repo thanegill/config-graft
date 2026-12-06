@@ -105,6 +105,10 @@
           common = import ./modules/lib/common.nix;
           package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
         };
+        corpus = import ./tests/corpus.nix {
+          inherit pkgs;
+          package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+        };
       });
 
       formatter = forAllSystems (pkgs: pkgs.nixfmt);
