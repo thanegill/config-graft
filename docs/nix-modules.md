@@ -7,7 +7,7 @@ For a complete, working `flake.nix` per platform, start with [`examples/`](../ex
 ## What the flake exposes
 
 - `homeManagerModules.default`: `home.managed{Json,Plist,Yaml,Toml}` and `home.managedDirectory`. Targets are relative to `$HOME`: an absolute target under it is taken relative to it, as in `home.file`, and one outside it fails evaluation. The entries run after `linkGeneration`, so an entry moved from `home.file` finds its old store link already removed.
-- `nixosModules.default` and `darwinModules.default`: `environment.managed*` with absolute targets, reconciled during system activation, after `/etc` is set up.
+- `nixosModules.default` and `darwinModules.default`: `environment.managed*` with absolute targets, reconciled during system activation, after `/etc` is set up. On NixOS a file entry can instead be merged in a service's start path ([below](#entries-merged-in-a-services-start-path-nixos)).
 - `overlays.default` (optional): adds the `config-graft` CLI to `pkgs`. The modules don't need it, since they run the flake's own build by store path.
 
 ## Every entry
@@ -16,7 +16,7 @@ For a complete, working `flake.nix` per platform, start with [`examples/`](../ex
 - Two entries that reconcile one target, or one `cfprefsdDomain`, fail the build, even in different formats. Each would reconcile against its own BASE: a key both set flips on every activation, and a key moved between them is pruned by one and re-added by the other. Set the keys in one entry; the module system merges `settings` from several modules into it. Targets are compared as written, so `app.json` and `./app.json` are not caught, and neither is a file entry inside a managed directory, a home-manager domain spelled two ways (`-g` and `NSGlobalDomain`), or a cfprefsd entry beside a file entry on its domain's plist.
 - Each entry's BASE snapshot is named from its name with nixpkgs' `escapeSystemdPath`. Two names that simplify to the same path (once `.`, `//` and a leading or trailing `/` are resolved) fail the build, as does a name that is `.` or holds a `..` that can't be resolved.
 - `package` is the config-graft build for this entry. The default for every entry is `home.managed.package` (or `environment.managed.package`), which defaults to this flake's own build.
-- `source` is a path literal (`./app.json`, which is copied into the store) or a path inside the Nix store, such as a derivation or a file in one. A string naming a path outside the store fails evaluation: on NixOS and nix-darwin the snapshot would link the live file, so nothing dropped from it would ever be pruned, and under home-manager the snapshot would be a copy taken at evaluation while activation read the live file. A store symlink pointing out of the store, such as home-manager's `mkOutOfStoreSymlink` makes, has the same problem and is not caught.
+- `source` is a path literal (`./app.json`, which is copied into the store) or a path inside the Nix store, such as a derivation or a file in one. A string naming a path outside the store fails evaluation: on NixOS and nix-darwin the snapshot would link the live file, so nothing dropped from it would ever be pruned, and under home-manager the snapshot would be a copy taken at evaluation while activation read the live file. A store symlink pointing out of the store, such as home-manager's `mkOutOfStoreSymlink` makes, has the same problem and is not caught. A NixOS entry with `unit` set is the exception: its BASE is a file, not a snapshot, so it may name a runtime path.
 - `whileRunning` handles an app that rewrites its own configuration while it runs, whose write between config-graft's read and its write would otherwise be lost. See below.
 
 ### `whileRunning`
@@ -102,6 +102,34 @@ home.managedJson.".config/app/config.json".settings = {
 A target the first activation creates (a `cfprefsdDomain` entry creates none) is a new file with mode 0644 whatever the umask, owned by the user the activation runs as: root under NixOS and nix-darwin, so a service running as another user can't write it. Missing parent directories get the activation's umask applied: mode 0755 under NixOS and nix-darwin, which set umask 0022, and your own umask under home-manager.
 
 There is no owner or mode option. On NixOS and nix-darwin, which activate as root, a rewrite keeps the owner and mode the file already has, so set them once with `chown` and `chmod` after the first activation. On NixOS a `systemd.tmpfiles` `z` rule can do that, and puts them back at every boot.
+
+## Entries merged in a service's start path (NixOS)
+
+An app that keeps its configuration in memory and rewrites the whole file (Music Assistant and Home Assistant do, on a timer and on shutdown) overwrites a merge made during activation within seconds, and never reads it without a restart. On NixOS, set `unit` to the systemd service that owns the file, and the entry is merged at every start of that service instead, while the app is stopped:
+
+```nix
+environment.managedJson."/var/lib/music-assistant/settings.json" = {
+  unit = "music-assistant";
+  source = config.sops.templates."music-assistant.json".path;
+  unprunedSettings.providers."spotify--abc" = {
+    type = "music";
+    domain = "spotify";
+    instance_id = "spotify--abc";
+  };
+};
+```
+
+- The merge is an `ExecStartPre`, placed before the unit's own, that runs config-graft as the unit's user, a `DynamicUser` included, after systemd has set up its `StateDirectory`. A file the app owns stays its own, with its mode.
+- DESIRED reaches the unit through `LoadCredential`, so `source` may be a root-only file outside the store, such as a sops-nix template; it is never copied into the store. Only a `unit` entry may name such a path.
+- BASE is `baseFile`, by default `.<name>.config-graft-base` beside the target, written as the unit's user (mode 0600) only after the merge succeeds. It holds what DESIRED held, secrets included. Because BASE is the file last applied, not a generation snapshot, a key dropped from a runtime `source` is pruned.
+- A change to a DESIRED in the store changes the unit, so a switch restarts it, as the unit's `restartIfChanged` and `stopIfChanged` say; a switch that changes nothing leaves the running service alone. A runtime `source` is not watched: have its producer restart the unit (sops-nix's `restartUnits`).
+- While the target is missing or empty, on a fresh install before the app has written it, the merge is skipped with a line in the unit's journal and the app creates the file. The next start merges.
+- A failed merge fails the start, and BASE stays as it was.
+- `unprunedSettings` is written at every start but never recorded in BASE, so it is never pruned: for keys the app can't load a record without, such as a provider's identity fields, which pruning the record's other fields must not take with them. It is merged second, after `settings` or `source`, with `--no-prune`. A key set in both `settings` and `unprunedSettings` fails the build; a runtime `source` can't be checked, and there `unprunedSettings` wins at every start. Dropping a record from both leaves it holding only its `unprunedSettings` keys, so the app sees it with its defaults.
+- The unit's sandbox must let its user write the directories holding the target and `baseFile`. `whileRunning` does not apply, and setting `whileRunning.skip` fails the build.
+- Activation skips a `unit` entry, and it has no snapshot in the generation.
+
+nix-darwin and home-manager have no `unit`: launchd has no start hook that runs as the job's user before the program, so those entries are reconciled in activation as before.
 
 ## plist entries
 

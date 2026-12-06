@@ -9,6 +9,9 @@
 # which `etc` waits for, records where /etc/static points before `etc` repoints it
 # at this generation, and the reconcile reads that as its BASE root. Under an
 # overlay /etc there is no /etc/static and the record stays empty.
+#
+# `unitScoped` adds the `unit` option: such an entry is merged in that systemd
+# unit's start path instead (`systemd.services`), and activation skips it.
 { self }:
 {
   config,
@@ -20,6 +23,7 @@ import ./lib/system.nix {
   inherit config lib pkgs;
   defaultPackage = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
   snapshotsInEtc = true;
+  unitScoped = true;
   activationWiring = script: {
     config-graft-etc-static.text = ''
       _configGraftEtcStatic=""

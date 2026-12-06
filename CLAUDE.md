@@ -85,6 +85,13 @@ Three module files, one per platform: `home-manager.nix` (`home.managed*`), `nix
 
 - **NixOS takes BASE through /etc/static; nix-darwin must not.** NixOS activates at boot where `/run/current-system` doesn't exist, so `lib/system.nix` (with `snapshotsInEtc`) also links the snapshots into the etc tree as `/etc/config-graft`, and `nixos.nix`'s `config-graft-etc-static` snippet records `readlink -f /etc/static` before `etc` repoints it: `etc.deps` must keep naming that snippet, or the record lands after `etc` and names the generation being activated. The reconcile then takes the first root that applies: that etc tree when it has `config-graft`, `/run/current-system`, the system profile, the generation itself. `/etc/config-graft` exists even with no entries (it marks a generation activated with none) and its `environment.etc` definition stays outside the module's `mkIf (entries != [ ] ...)`, which would otherwise recurse through any entry that reads `environment.etc`. nix-darwin's `etc` step repoints /etc/static before `postActivation`, so reading it there would lose the failed-switch retry above.
 
+### `unit` entries (NixOS)
+
+- `system.nix` takes `unitScoped` (only `nixos.nix` passes it): `entryType` then adds `unit`, `baseFile` and `unprunedSettings` and widens `source` to `types.path`, and the module splits `allEntries` into `entries` (activation, snapshots) and `unitEntries`, which get a `systemd.services.<unit>` fragment and nothing in activation or the toplevel. The `systemd` key is added only under `unitScoped`, since nix-darwin has no such option. An out-of-store `source` on an activation entry is refused by assertion there rather than by the type.
+- `mkUnitReconcileScript` (`common.nix`) is the `ExecStartPre`. BASE is a mutable file, the one exception to "BASE lives in the generation", by the user's request for apps that rewrite their whole file: a runtime `source` (a sops template) snapshot would link the live file and never prune. It is replaced only after both grafts succeed, so a failed start retries against the old one. `unprunedSettings` is a second graft with `--no-prune` and no BASE, after the main one; `overlappingKeys` refuses a key in both.
+- A missing or empty target is skipped, never created: config-graft would create it 0644 as the unit's user before the app ever wrote it.
+- `modules/unit-test.nix` (`checks.<linux>.nixos-unit`) is the VM test; its app rewrites its files from memory every second and on stop, like Music Assistant.
+
 ### Recursion trap
 
 `_module.freeformType` punishes config keys that depend on `config` (`pkgs` included). Avoided by construction -- keep both:

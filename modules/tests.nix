@@ -6,10 +6,11 @@
 #
 # Almost everything here is a pure evaluation of `lib/common.nix`, so the assertions
 # read as plain expected/actual. `binaryTargetRun`, `homeFileMigrationRun`,
-# `domainRuns`, `runningRuns`, `restartRuns`, `failingSystemRun` and `bootBaseRun`
-# are the exceptions: they run the generated script, with the real binary, against
-# files the builder makes, and `patternRuns` runs it against a logging `pgrep`
-# alone. `hmActivation` evaluates the home-manager module itself, with
+# `domainRuns`, `runningRuns`, `restartRuns`, `failingSystemRun`, `bootBaseRun` and
+# `unitRun` are the exceptions: they run the generated script, with the real
+# binary, against files the builder makes, and `patternRuns` runs it against a
+# logging `pgrep` alone. A `unit` entry inside systemd is unit-test.nix's, a VM
+# test. `hmActivation` evaluates the home-manager module itself, with
 # home-manager's own pieces stubbed, `failingSystemRun` the system module itself,
 # `bootBaseRun` the NixOS module, and `nixosActivateScript` the NixOS module inside
 # a real NixOS evaluation.
@@ -870,7 +871,22 @@ let
               default = [ ];
             };
             environment.etc = lib.mkOption {
-              type = lib.types.attrsOf lib.types.raw;
+              type = lib.types.attrsOf (
+                lib.types.submodule (
+                  { name, ... }:
+                  {
+                    freeformType = lib.types.attrsOf lib.types.raw;
+                    options.target = lib.mkOption {
+                      type = lib.types.str;
+                      default = name;
+                    };
+                  }
+                )
+              );
+              default = { };
+            };
+            systemd.services = lib.mkOption {
+              type = lib.types.attrsOf lib.types.anything;
               default = { };
             };
           };
@@ -1422,6 +1438,74 @@ let
         echo "settings = null ok" > $out
       '';
 
+  # A NixOS configuration holding the service `app` and the given entries.
+  unitConfig =
+    managedJson:
+    nixosConfig (_: {
+      systemd.services.app.serviceConfig.ExecStart = "/bin/app";
+      environment = { inherit managedJson; };
+    });
+
+  unitEntry = {
+    unit = "app";
+    settings.theme = "dark";
+  };
+
+  # A unit entry's `ExecStartPre` script, run with the real binary and a
+  # credentials directory the builder makes, with the app stopped as the unit
+  # would have it. The target and BASE are relative, so they land in the build
+  # directory. Covers what the VM test (unit-test.nix) cannot isolate as cheaply:
+  # BASE untouched by a failed merge, and an empty target left alone.
+  unitScript = common.mkUnitReconcileScript {
+    inherit lib pkgs;
+    format = {
+      name = "json";
+    };
+    name = "app.json";
+    credential = "desired";
+    unpruned = pkgs.writeText "unpruned.json" ''{"providers": {"p1": {"domain": "demo"}}}'';
+    entry = entry {
+      inherit package;
+      settings.theme = "dark";
+      target = "app.json";
+      baseFile = ".app.json.config-graft-base";
+    };
+  };
+
+  unitRun = pkgs.runCommand "config-graft-module-unit" { nativeBuildInputs = [ pkgs.jq ]; } ''
+    fail() { echo "$1"; cat out; exit 1; }
+    json() { jq -cS . "$1"; }
+    mkdir creds
+    export CREDENTIALS_DIRECTORY=$PWD/creds
+    echo '{"theme": "dark", "providers": {"p1": {"token": "t"}}}' > creds/desired
+
+    ${unitScript} > out 2>&1 || fail "a missing target failed the start"
+    [ ! -e app.json ] && [ ! -e .app.json.config-graft-base ] || fail "a missing target was created"
+    grep -q "app.json does not exist yet" out || fail "a missing target was skipped silently"
+    : > app.json
+    ${unitScript} > out 2>&1 || fail "an empty target failed the start"
+    [ ! -s app.json ] && [ ! -e .app.json.config-graft-base ] || fail "an empty target was written"
+
+    echo '{"theme": "light", "app": 1}' > app.json
+    chmod 640 app.json
+    ${unitScript} > out 2>&1 || fail "the merge failed"
+    [ "$(json app.json)" = '{"app":1,"providers":{"p1":{"domain":"demo","token":"t"}},"theme":"dark"}' ]       || fail "not merged: $(cat app.json)"
+    [ "$(json .app.json.config-graft-base)" = '{"providers":{"p1":{"token":"t"}},"theme":"dark"}' ]       || fail "BASE is not DESIRED alone: $(cat .app.json.config-graft-base)"
+    [ "$(stat -c %a app.json)" = 640 ] || fail "the target lost its mode"
+    [ "$(stat -c %a .app.json.config-graft-base)" = 600 ] || fail "BASE is not private"
+
+    echo '{"theme": "dark"}' > creds/desired
+    ${unitScript} > out 2>&1 || fail "the second merge failed"
+    [ "$(json app.json)" = '{"app":1,"providers":{"p1":{"domain":"demo"}},"theme":"dark"}' ]       || fail "a dropped key was not pruned, or an unpruned one was: $(cat app.json)"
+
+    cp .app.json.config-graft-base base.before
+    echo '{"theme": "light"}' > creds/desired
+    echo 'not json' > app.json
+    ! ${unitScript} > out 2>&1 || fail "a refused merge did not fail the start"
+    cmp -s base.before .app.json.config-graft-base || fail "a failed merge replaced BASE"
+    echo "unit ExecStartPre ok" > $out
+  '';
+
   # A generator distinguishable from the default only by what it emits. Under the
   # old `builtins.toJSON` path the entry's `format` was bypassed, so this produced
   # a derivation identical to the default one -- which is exactly the regression
@@ -1482,6 +1566,145 @@ let
   };
 
   cases = [
+    {
+      name = "a unit entry is merged in its unit's start path, and activation skips it";
+      expected = {
+        activation = false;
+        snapshots = "";
+        preStarts = 2;
+        credentials = [
+          "config-graft-json-${
+            builtins.substring 0 16 (builtins.hashString "sha256" "/srv/b.json")
+          }:/run/secrets/b.json"
+        ];
+        triggers = 1;
+      };
+      actual =
+        let
+          config = unitConfig {
+            "/srv/a.json" = unitEntry;
+            "/srv/b.json" = {
+              unit = "app";
+              source = "/run/secrets/b.json";
+            };
+          };
+          service = config.systemd.services.app;
+        in
+        {
+          activation = config.system.activationScripts ? config-graft;
+          snapshots = config.system.systemBuilderCommands;
+          preStarts = builtins.length service.serviceConfig.ExecStartPre;
+          credentials = builtins.filter (lib.hasInfix "/run/secrets") service.serviceConfig.LoadCredential;
+          triggers = builtins.length service.restartTriggers;
+        };
+    }
+    {
+      name = "a unit entry beside an activation entry leaves only the latter in activation";
+      expected = {
+        activation = true;
+        unitInActivation = false;
+      };
+      actual =
+        let
+          config = unitConfig {
+            "/srv/a.json" = unitEntry;
+            "/etc/b.json".settings.a = 1;
+          };
+        in
+        {
+          activation = config.system.activationScripts ? config-graft;
+          unitInActivation = lib.hasInfix "srv-a.json" config.system.systemBuilderCommands;
+        };
+    }
+    {
+      name = "unit entries' assertions";
+      expected = {
+        accepted = [ ];
+        runtimeSource = true;
+        unprunedWithoutUnit = true;
+        overlap = true;
+        skip = true;
+        missingUnit = true;
+        suffix = true;
+      };
+      actual =
+        let
+          fails = entries: needle: builtins.any (lib.hasInfix needle) (failedAssertions (unitConfig entries));
+        in
+        {
+          accepted = failedAssertions (unitConfig {
+            "/srv/a.json" = unitEntry // {
+              unprunedSettings.providers.p1.domain = "demo";
+              settings.providers.p1.token = "t";
+            };
+          });
+          runtimeSource = fails { "/srv/a.json".source = "/run/secrets/a.json"; } "a path outside";
+          unprunedWithoutUnit = fails {
+            "/srv/a.json" = {
+              settings.a = 1;
+              unprunedSettings.b = 1;
+            };
+          } "unprunedSettings is set without";
+          overlap = fails {
+            "/srv/a.json" = unitEntry // {
+              unprunedSettings.theme = "light";
+            };
+          } "sets theme in both";
+          skip = fails {
+            "/srv/a.json" = unitEntry // {
+              whileRunning.skip = [ "app" ];
+            };
+          } "whileRunning.skip";
+          missingUnit = fails {
+            "/srv/a.json" = unitEntry // {
+              unit = "nope";
+            };
+          } "has no ExecStart";
+          suffix = fails {
+            "/srv/a.json" = unitEntry // {
+              unit = "app.service";
+            };
+          } "without `.service`";
+        };
+    }
+    {
+      name = "nix-darwin and home-manager have no `unit` option";
+      expected = {
+        darwin = false;
+        home = false;
+      };
+      actual = {
+        darwin =
+          (builtins.tryEval (systemConfig { managedJson."/srv/a.json" = unitEntry; }).assertions).success;
+        home = (builtins.tryEval (hmConfig { managedJson."a.json" = unitEntry; }).assertions).success;
+      };
+    }
+    {
+      name = "overlappingKeys descends into shared attribute sets only";
+      expected = [
+        "a.b"
+        "c"
+      ];
+      actual =
+        common.overlappingKeys lib
+          {
+            a = {
+              b = 1;
+              x = 1;
+            };
+            c = [ 1 ];
+            d = 1;
+          }
+          {
+            a = {
+              b = 2;
+              y = 1;
+            };
+            c = {
+              z = 1;
+            };
+          };
+    }
     {
       name = "a null entry stays active and records its empty DESIRED as its snapshot";
       expected = {
@@ -2302,4 +2525,5 @@ pkgs.runCommand "config-graft-module-tests" { } ''
   cat ${spacedSourceRun} >> $out
   cat ${yamlDefaultRun} >> $out
   cat ${removeRuns} >> $out
+  cat ${unitRun} >> $out
 ''

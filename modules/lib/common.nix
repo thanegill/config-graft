@@ -497,6 +497,10 @@ in
   # on every platform except `target` (relative vs absolute), the `cfprefsdDomain`
   # description (per-user vs system) and `package`'s default, which the caller
   # supplies; `parent` (`home` or `environment`) names that default in the docs.
+  # `unitScoped` (NixOS) adds the options of an entry merged in a systemd unit's
+  # start path instead of in activation (`mkUnitReconcileScript`), and widens
+  # `source` to a runtime path, which only such an entry may use (the system
+  # module asserts it).
   entryType =
     {
       lib,
@@ -506,6 +510,7 @@ in
       format,
       targetOption,
       cfprefsdDescription,
+      unitScoped ? false,
     }:
     let
       inherit (lib) mkOption types literalExpression;
@@ -554,7 +559,7 @@ in
             };
 
             source = mkOption {
-              type = sourceType lib;
+              type = if unitScoped then types.nullOr types.path else sourceType lib;
               default = null;
               example = literalExpression "./managed.${format.fileExtension}";
               description = ''
@@ -570,6 +575,15 @@ in
                 DESIRED would then not come from one build. A store symlink pointing
                 out of the store, such as home-manager's `mkOutOfStoreSymlink` makes,
                 has the same problem and is not caught.
+              ''
+              + lib.optionalString unitScoped ''
+
+                An entry with {option}`unit` set may name an absolute path outside
+                the store instead, such as a rendered sops-nix template: it reaches
+                the unit as a credential, so a file only root can read works for
+                any unit user, and its BASE is {option}`baseFile`, not a snapshot.
+                A change to such a file restarts nothing by itself; have its
+                producer restart the unit (sops-nix's `restartUnits`).
               '';
             };
 
@@ -598,6 +612,80 @@ in
                 this set; a former `home.file` or `environment.etc` link is removed
                 by activation before this entry runs.
                 Ignored when the entry reconciles through `cfprefsdDomain`.
+              '';
+            };
+          }
+          // lib.optionalAttrs unitScoped {
+            unit = mkOption {
+              type = types.nullOr types.str;
+              default = null;
+              example = "music-assistant";
+              description = ''
+                The systemd service that owns {option}`target`, without
+                `.service`. When set, the entry is merged at every start of that
+                unit instead of during system activation: an `ExecStartPre` runs
+                config-graft as the unit's own user (its `DynamicUser` too) after
+                its `StateDirectory` is set up and before the app starts, so an
+                app that keeps its configuration in memory and rewrites the whole
+                file cannot overwrite the merge, and reads it when it starts.
+
+                - DESIRED reaches the unit through `LoadCredential`, and BASE is
+                  {option}`baseFile`, replaced only after a successful merge.
+                - A change to a DESIRED in the store changes the unit, so a
+                  switch restarts it (subject to the unit's own
+                  `restartIfChanged` and `stopIfChanged`); a switch that changes
+                  nothing leaves the running unit alone.
+                - While {option}`target` is missing or empty (a fresh install,
+                  before the app has written it) the merge is skipped with a log
+                  line, and the app creates the file; the next start merges.
+                - A failed merge fails the unit's start, and BASE stays as it
+                  was, so the next start retries against it.
+                - The unit's sandbox must let its user write the directories of
+                  {option}`target` and {option}`baseFile`.
+
+                {option}`whileRunning` does not apply: the app is not running
+                while the merge runs.
+              '';
+            };
+
+            baseFile = mkOption {
+              type = types.str;
+              default = "${dirOf config.target}/.${baseNameOf config.target}.config-graft-base";
+              defaultText = literalExpression ''"''${dirOf target}/.''${baseNameOf target}.config-graft-base"'';
+              description = ''
+                With {option}`unit` set, where the last applied DESIRED is kept:
+                the BASE the next start prunes against, written (mode 0600, as
+                the unit's user) only after a merge succeeds. It holds what
+                DESIRED held, secrets from a runtime {option}`source` included,
+                so keep it beside {option}`target`, which holds them too.
+                Ignored without {option}`unit`.
+              '';
+            };
+
+            unprunedSettings = mkOption {
+              type = config.format.type;
+              default = { };
+              example = {
+                providers.spotify--abc = {
+                  domain = "spotify";
+                  instance_id = "spotify--abc";
+                };
+              };
+              description = ''
+                With {option}`unit` set, ${format.name} data written at every start
+                but never recorded in BASE, so it is never pruned: dropping a key
+                here leaves it in {option}`target` as last written. For keys an
+                app cannot load a record without, such as the identity fields of
+                a provider entry, which a prune of the record's other fields must
+                not take with them. Dropping the whole record from both this and
+                {option}`settings` leaves it holding these keys alone, so the app
+                then sees it with its defaults.
+
+                It is merged second, after {option}`settings` or
+                {option}`source`, with `--no-prune` and no BASE. A key must not
+                appear in both; an assertion refuses one that does in
+                {option}`settings` (a runtime {option}`source` is not checked,
+                and there this value wins at every start).
               '';
             };
           }
@@ -745,6 +833,83 @@ in
         body = if isDomain then domainScript else fileScript;
       };
     };
+
+  # The `ExecStartPre` script of a unit-scoped entry (NixOS `unit`). It runs as the
+  # unit's user with the app stopped, reads DESIRED from the credential named
+  # `credential`, and takes BASE from `entry.baseFile`, which it replaces only
+  # after both grafts succeed, so a failed start retries against the old one.
+  # `unpruned` is the store file of `unprunedSettings`, or null; it is merged
+  # second, with `--no-prune` and no BASE, and never reaches `baseFile`.
+  mkUnitReconcileScript =
+    {
+      lib,
+      pkgs,
+      format,
+      entry,
+      name,
+      credential,
+      unpruned,
+    }:
+    let
+      coreutils = "${pkgs.coreutils}/bin";
+      removing = entry.source == null && entry.settings == null;
+      graft =
+        lib.escapeShellArgs [
+          (lib.getExe entry.package)
+          format.name
+        ]
+        + lib.concatMapStrings (flag: " ${flag}") (fileWriteFlags {
+          inherit lib format entry;
+        });
+    in
+    pkgs.writeShellScript "config-graft-unit-${lib.strings.sanitizeDerivationName name}" ''
+      set -euo pipefail
+      umask 077
+      _target=${lib.escapeShellArg entry.target}
+      _base=${lib.escapeShellArg entry.baseFile}
+      _desired="$CREDENTIALS_DIRECTORY"/${lib.escapeShellArg credential}
+      if [[ ! -s "$_target" ]]; then
+        printf 'config-graft: %s does not exist yet or is empty; ${
+          if removing then "nothing to remove" else "the app creates it, and the next start merges"
+        }\n' "$_target"
+        exit 0
+      fi
+      _prev=""
+      if [[ -e "$_base" ]]; then
+        _prev=$_base
+      fi
+      printf 'config-graft: ${
+        if removing then "Removing what was last applied to" else "Reconciling"
+      } %s\n' "$_target"
+      ${graft} "$_target" "$_desired" "$_prev"
+      ${lib.optionalString (unpruned != null) ''
+        ${graft} "$_target" ${lib.escapeShellArg "${unpruned}"} --no-prune
+      ''}
+      _tmp=$(${coreutils}/mktemp "$_base.XXXXXX")
+      ${coreutils}/cat "$_desired" > "$_tmp"
+      ${coreutils}/mv -f "$_tmp" "$_base"
+    '';
+
+  # The key paths `a` and `b` both set, as dotted strings: a key whose value is an
+  # attribute set in both is descended into, and any other key both hold is one
+  # path. A unit entry's `settings` and `unprunedSettings` must have none.
+  overlappingKeys =
+    lib: a: b:
+    let
+      go =
+        prefix: x: y:
+        lib.concatMap (
+          key:
+          let
+            path = prefix ++ [ key ];
+          in
+          if builtins.isAttrs x.${key} && builtins.isAttrs y.${key} then
+            go path x.${key} y.${key}
+          else
+            [ (lib.concatStringsSep "." path) ]
+        ) (builtins.attrNames (builtins.intersectAttrs x y));
+    in
+    if builtins.isAttrs a && builtins.isAttrs b then go [ ] a b else [ ];
 
   # Directory-format entry type. Unlike the byte formats there is no `settings`
   # (freeform data through a `pkgs.formats` generator): the DESIRED is a prebuilt

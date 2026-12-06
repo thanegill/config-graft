@@ -214,6 +214,8 @@ home.managedJson.".config/app/config.json".settings = {
 };
 ```
 
+On NixOS, an entry with `unit` set is merged at every start of that systemd service instead, as its user and while it is stopped, for an app that keeps its configuration in memory and rewrites the whole file ([docs/nix-modules.md](docs/nix-modules.md#entries-merged-in-a-services-start-path-nixos)).
+
 [`examples/`](examples) has a complete `flake.nix` for home-manager, NixOS and nix-darwin.
 
 ## Documentation
