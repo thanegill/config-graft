@@ -643,6 +643,19 @@ pub(crate) trait Backend {
         Ok(None)
     }
 
+    /// Settle, across TARGET, DESIRED and BASE, a shape that one input alone leaves
+    /// open, before anything compares them. Called once per pass, after
+    /// [`Backend::normalize_for_run`]. Default: every input's shape is its own.
+    fn unify(
+        _args: &RunArgs<Self::Flags>,
+        _merge_keys: &MergeKeys,
+        _target: &mut Node<Self::Leaf>,
+        _desired: &mut Node<Self::Leaf>,
+        _base: Option<&mut Node<Self::Leaf>>,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
     /// Prepare the reconciled `result` for the output phase: its [`Backend::Output`]
     /// and whether applying it would change on-disk state. Both come from `snapshot`,
     /// the bytes `target` was parsed from: serializing from a later read could apply
@@ -829,6 +842,13 @@ pub(crate) trait Backend {
             prune: !args.no_prune,
             merge_keys: Self::merge_keys(args),
         };
+        Self::unify(
+            args,
+            &opts.merge_keys,
+            &mut target,
+            &mut desired,
+            base.as_mut(),
+        )?;
         let (result, mut warnings) = reconcile(&target, &desired, base.as_ref(), &opts);
         let inputs = [Some(&target), Some(&desired), base.as_ref()];
         warnings.splice(
@@ -918,6 +938,16 @@ impl<F: Format> Backend for ByteBackend<F> {
 
     fn merge_keys(args: &RunArgs<ByteFlags>) -> MergeKeys {
         args.flags.merge_keys.clone()
+    }
+
+    fn unify(
+        _args: &RunArgs<ByteFlags>,
+        merge_keys: &MergeKeys,
+        target: &mut Node<F::Leaf>,
+        desired: &mut Node<F::Leaf>,
+        base: Option<&mut Node<F::Leaf>>,
+    ) -> Result<(), Error> {
+        F::unify(merge_keys, target, desired, base)
     }
 
     /// Read through a symlinked TARGET, so under `--follow-symlinks` this is the
