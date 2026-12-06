@@ -237,6 +237,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 cargo llvm-cov       # source-based coverage
 nix build            # hermetic build, runs the tests; ./result/bin/config-graft
+nix flake check      # module tests, and the codecs over pinned corpora (tests/corpus.rs)
 man ./result/share/man/man1/config-graft.1.gz
 nix run . -- --help
 ```
