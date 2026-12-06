@@ -2585,6 +2585,114 @@ fn a_date_an_xml_run_floors_is_a_change_to_the_value() {
     assert_eq!(run_with(&["--check"]).status.code(), Some(0));
 }
 
+/// A binary plist `{"a": ...}` whose `...` is `levels` arrays, each one object
+/// that refers `fan` times to the next, the last referring `fan` times to `leaf`,
+/// the bytes of one object: it expands to `fan` to the power `levels` copies of
+/// `leaf`, from a file the size of its parts.
+fn shared_levels(levels: usize, fan: u8, leaf: &[u8]) -> Vec<u8> {
+    assert!(
+        fan < 15 && levels + 3 < 256,
+        "short lengths and one-byte refs only"
+    );
+    let mut bytes = b"bplist00".to_vec();
+    let mut offsets = vec![bytes.len()];
+    bytes.extend([0xd1, 1, 2]); // object 0: {object 1: object 2}
+    offsets.push(bytes.len());
+    bytes.extend([0x51, b'a']);
+    for level in 0..levels {
+        offsets.push(bytes.len());
+        bytes.push(0xa0 | fan);
+        bytes.extend(std::iter::repeat_n(level as u8 + 3, fan.into()));
+    }
+    offsets.push(bytes.len());
+    bytes.extend(leaf);
+    let table_at = bytes.len() as u64;
+    for offset in &offsets {
+        bytes.extend((*offset as u32).to_be_bytes());
+    }
+    bytes.extend([0; 6]);
+    bytes.extend([4, 1]); // four-byte offsets, one-byte references
+    bytes.extend((offsets.len() as u64).to_be_bytes());
+    bytes.extend(0u64.to_be_bytes());
+    bytes.extend(table_at.to_be_bytes());
+    bytes
+}
+
+/// A binary plist data object holding `len` zero bytes.
+fn data_object(len: u16) -> Vec<u8> {
+    let mut object = vec![0x4f, 0x11];
+    object.extend(len.to_be_bytes());
+    object.resize(object.len() + usize::from(len), 0);
+    object
+}
+
+#[test]
+fn a_binary_plist_that_shares_its_way_past_the_limit_is_refused() {
+    let x = [0x51, b'x'];
+    // Ten copies per level: 11,111 values is a file like any other.
+    let modest = shared_levels(4, 10, &x);
+    let value = plist::Value::from_reader(std::io::Cursor::new(&modest)).unwrap();
+    assert_eq!(
+        value.as_dictionary().unwrap()["a"]
+            .as_array()
+            .unwrap()
+            .len(),
+        10
+    );
+    for (name, target_bytes) in [
+        // 1.1 million values from a file of 149 bytes.
+        ("values", shared_levels(6, 10, &x)),
+        // Ten thousand copies of 30 KB of data.
+        ("data", shared_levels(4, 10, &data_object(30_000))),
+    ] {
+        let fx = Fixture::new("plist");
+        let (target, desired) = (fx.target(), fx.desired());
+        fs::write(&target, &target_bytes).unwrap();
+        pdict(vec![("b", pint(1))]).to_file_xml(&desired).unwrap();
+
+        let started = std::time::Instant::now();
+        let err = stderr_of(&["plist", target.to_str().unwrap(), desired.to_str().unwrap()]);
+        assert!(
+            started.elapsed().as_secs() < 10,
+            "{name}: the refusal took that long"
+        );
+        assert_eq!(
+            err,
+            format!(
+                "config-graft: {} exists but expands past the 256 MiB config-graft reads \
+                 once each value it shares is copied into every place that uses it; \
+                 refusing to treat it as empty, which would replace it with DESIRED. Fix \
+                 or remove the file.\n",
+                target.display()
+            ),
+            "{name}"
+        );
+        assert_eq!(fs::read(&target).unwrap(), target_bytes, "{name}");
+    }
+
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
+    fs::write(&target, &modest).unwrap();
+    pdict(vec![("b", pint(1))]).to_file_xml(&desired).unwrap();
+    let out = run(&["plist", target.to_str().unwrap(), desired.to_str().unwrap()]);
+    assert!(out.status.success(), "{out:?}");
+}
+
+#[test]
+fn a_binary_plist_that_refers_to_itself_is_still_refused_as_malformed() {
+    // Object 2 is an array whose one element is object 2.
+    let mut cycle = shared_levels(1, 1, &[0x08]);
+    let array_at = cycle.iter().position(|&b| b == 0xa1).unwrap();
+    cycle[array_at + 1] = 2;
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
+    fs::write(&target, &cycle).unwrap();
+    pdict(vec![("b", pint(1))]).to_file_xml(&desired).unwrap();
+
+    let err = stderr_of(&["plist", target.to_str().unwrap(), desired.to_str().unwrap()]);
+    assert!(err.contains("is not valid plist"), "{err}");
+}
+
 #[test]
 fn an_xml_plist_cut_off_before_its_closing_tag_is_refused_and_not_used_as_base() {
     let fx = Fixture::new("plist");
@@ -2624,4 +2732,34 @@ fn an_xml_plist_cut_off_before_its_closing_tag_is_refused_and_not_used_as_base()
     assert!(out.status.success(), "got: {err}");
     assert!(err.contains("BASE cannot be used"), "got: {err}");
     assert!(err.contains("`</plist>`"), "got: {err}");
+}
+
+#[test]
+fn a_uid_in_an_xml_run_is_refused_naming_its_key_and_the_remedy() {
+    // NSKeyedArchiver data carries UIDs, which only a binary plist can spell; an
+    // absent TARGET is written as XML by default, so a first apply meets this.
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
+    let archived = pdict(vec![(
+        "archive",
+        pdict(vec![("root", plist::Value::Uid(plist::Uid::new(5)))]),
+    )]);
+    archived.to_file_binary(&desired).unwrap();
+    let paths = [target.to_str().unwrap(), desired.to_str().unwrap()];
+
+    for flags in [&[][..], &["--check"]] {
+        let err = stderr_of(&[&["plist"][..], flags, &paths].concat());
+        assert_eq!(
+            err,
+            "config-graft: `archive:root` holds a UID, which an XML plist cannot \
+             represent, so this run cannot write XML; pass --plist-format binary (or \
+             set `binary = true`) to keep it\n",
+            "{flags:?}"
+        );
+        assert!(!target.exists(), "{flags:?}");
+    }
+
+    let out = run(&[&["plist", "--plist-format", "binary"][..], &paths].concat());
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(read_plist(&target), archived);
 }

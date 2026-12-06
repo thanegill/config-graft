@@ -779,6 +779,15 @@ fn plist_corpus() {
             Expect::Valid,
         ));
     }
+    // 10^4 strings stays within the expansion budget and 10^6 passes it; 2^40
+    // is the case the budget exists for, as a reader without it runs out of memory.
+    for (levels, fan) in [(4, 10), (6, 10), (40, 2)] {
+        cases.push(built(
+            &format!("shared-{levels}x{fan}.binary"),
+            shared_binary(levels, fan),
+            Expect::Valid,
+        ));
+    }
     for (encoding, whole) in [("xml", &xml), ("binary", &binary)] {
         for len in 1..whole.len() {
             cases.push(Case {
@@ -792,12 +801,14 @@ fn plist_corpus() {
     let outcomes = exercise(
         &PLIST,
         &cases,
-        &[("built", 12), ("truncated", xml.len() + binary.len() - 2)],
+        &[("built", 15), ("truncated", xml.len() + binary.len() - 2)],
         &[
             ("built", "self", "unchanged", 6),
+            ("built", "self", "wrote, warned", 1),
             ("built", "target", "refused: NotMapping", 2),
             ("built", "target", "refused: TooDeep", 4),
-            ("built", "target", "unchanged", 6),
+            ("built", "target", "refused: TooLarge", 2),
+            ("built", "target", "unchanged", 7),
             ("truncated", "desired", "refused: Syntax", 1917),
             ("truncated", "target", "refused: Syntax", 1917),
         ],
@@ -810,6 +821,10 @@ fn plist_corpus() {
             "deep-50000.xml",
             "deep-50000.binary"
         ]
+    );
+    assert_eq!(
+        files(&outcomes, "built", "target", "refused: TooLarge"),
+        ["shared-6x10.binary", "shared-40x2.binary"]
     );
 }
 
@@ -911,23 +926,50 @@ fn deep_xml(containers: usize) -> Vec<u8> {
     .into_bytes()
 }
 
+fn ref_to(index: usize) -> [u8; 4] {
+    u32::try_from(index).unwrap().to_be_bytes()
+}
+
 /// A root dictionary `{"a": [[...[1]...]]}` holding `containers - 1` arrays, as
-/// a binary plist encoded by hand for the same reason as [`deep_xml`]. Objects:
-/// the root, the key, the arrays, the integer; references and offsets are
-/// 4 bytes wide.
+/// a binary plist encoded by hand for the same reason as [`deep_xml`].
 fn deep_binary(containers: usize) -> Vec<u8> {
     let arrays = containers - 1;
-    let ref_to = |index: usize| u32::try_from(index).unwrap().to_be_bytes();
     let mut objects: Vec<Vec<u8>> = vec![
         [&[0xd1][..], &ref_to(1), &ref_to(2)].concat(),
         vec![0x51, b'a'],
     ];
     objects.extend((0..arrays).map(|i| [&[0xa1][..], &ref_to(3 + i)].concat()));
     objects.push(vec![0x10, 1]);
+    binary_plist(&objects)
+}
 
+/// A root dictionary `{"a": ...}` whose `...` is `levels` arrays, each referring
+/// `fan` times to the next and the last `fan` times to the string `"x"`: a file
+/// of a few hundred bytes that a reader copying every shared object expands to
+/// `fan` to the power `levels` strings.
+fn shared_binary(levels: usize, fan: u8) -> Vec<u8> {
+    assert!(fan < 15, "an array's count fits its marker byte below 15");
+    let mut objects: Vec<Vec<u8>> = vec![
+        [&[0xd1][..], &ref_to(1), &ref_to(2)].concat(),
+        vec![0x51, b'a'],
+    ];
+    objects.extend((0..levels).map(|i| {
+        let mut array = vec![0xa0 | fan];
+        for _ in 0..fan {
+            array.extend(ref_to(3 + i));
+        }
+        array
+    }));
+    objects.push(vec![0x51, b'x']);
+    binary_plist(&objects)
+}
+
+/// `objects`, the first the root, as a binary plist whose references and
+/// offsets are 4 bytes wide.
+fn binary_plist(objects: &[Vec<u8>]) -> Vec<u8> {
     let mut bytes = b"bplist00".to_vec();
     let mut offsets = Vec::new();
-    for object in &objects {
+    for object in objects {
         offsets.extend(ref_to(bytes.len()));
         bytes.extend(object);
     }
