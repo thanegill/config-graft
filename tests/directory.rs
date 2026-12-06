@@ -236,10 +236,80 @@ fn refuses_file_over_app_populated_dir() {
     // The app filled p/ with content never under management (no BASE, not in DESIRED).
     write(&target.join("p/app.txt"), "app data");
     write(&desired.join("p"), "now a file");
+    // Walked before `p`, so a refusal made mid-walk would already have written it.
+    write(&target.join("a.txt"), "old");
+    write(&desired.join("a.txt"), "new");
+    let paths = [target.to_str().unwrap(), desired.to_str().unwrap()];
 
-    let out = graft(&[target.to_str().unwrap(), desired.to_str().unwrap()]);
+    let check = graft(&[&["--check", "--diff"], &paths[..]].concat());
+    assert_eq!(check.status.code(), Some(1), "{check:?}");
+    assert!(String::from_utf8_lossy(&check.stderr).contains("refusing to replace directory"));
+    assert!(String::from_utf8_lossy(&check.stdout).contains("p/app.txt"));
+
+    let out = graft(&paths);
     assert_eq!(out.status.code(), Some(1)); // refused, not rm -rf'd
     assert_eq!(read(&target.join("p/app.txt")), "app data"); // preserved
+    assert_eq!(read(&target.join("a.txt")), "old"); // refused before any write
+}
+
+#[test]
+fn refuses_file_over_a_dir_holding_an_unreadable_app_file() {
+    let fx = Fixture::tree();
+    let (target, desired) = (fx.target(), fx.desired());
+    // The app file is never opened, so the refusal, not a read error, stops the run.
+    if !write_unreadable(&target.join("p/app.lock"), "lock") {
+        eprintln!(
+            "skipping refuses_file_over_a_dir_holding_an_unreadable_app_file: perms not enforced"
+        );
+        return;
+    }
+    write(&desired.join("p"), "now a file");
+    let paths = [target.to_str().unwrap(), desired.to_str().unwrap()];
+
+    for mode in [&["--check"][..], &[]] {
+        let out = graft(&[mode, &paths[..]].concat());
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("refusing to replace directory"), "{stderr}");
+    }
+    assert!(target.join("p/app.lock").exists());
+}
+
+#[test]
+fn no_prune_refuses_file_over_a_managed_only_dir() {
+    let fx = Fixture::tree();
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
+    write(&target.join("p/inner.txt"), "was a dir");
+    write(&base.join("p/inner.txt"), "was a dir");
+    write(&desired.join("p"), "now a file");
+    let paths = [
+        target.to_str().unwrap(),
+        desired.to_str().unwrap(),
+        base.to_str().unwrap(),
+    ];
+
+    let refuses = || {
+        for mode in [&["--no-prune", "--check"][..], &["--no-prune"]] {
+            let out = graft(&[mode, &paths[..]].concat());
+            assert_eq!(out.status.code(), Some(1), "{out:?}");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(stderr.contains("refusing to replace directory"), "{stderr}");
+        }
+    };
+
+    refuses();
+    assert_eq!(read(&target.join("p/inner.txt")), "was a dir");
+
+    // Even an empty directory BASE lists: removing it is still a deletion.
+    fs::create_dir(target.join("e")).unwrap();
+    fs::create_dir(base.join("e")).unwrap();
+    fs::remove_file(target.join("p/inner.txt")).unwrap();
+    fs::remove_dir(target.join("p")).unwrap();
+    fs::remove_dir_all(base.join("p")).unwrap();
+    fs::remove_file(desired.join("p")).unwrap();
+    write(&desired.join("e"), "now a file");
+    refuses();
+    assert!(target.join("e").is_dir());
 }
 
 #[test]
@@ -250,12 +320,15 @@ fn allows_file_over_managed_only_dir() {
     write(&target.join("p/inner.txt"), "was a dir");
     write(&base.join("p/inner.txt"), "was a dir");
     write(&desired.join("p"), "now a file");
-
-    let out = graft(&[
+    let paths = [
         target.to_str().unwrap(),
         desired.to_str().unwrap(),
         base.to_str().unwrap(),
-    ]);
+    ];
+
+    let check = graft(&[&["--check"], &paths[..]].concat());
+    assert_eq!(check.status.code(), Some(3), "{check:?}");
+    let out = graft(&paths);
     assert!(out.status.success(), "{out:?}");
     assert!(target.join("p").is_file());
     assert_eq!(read(&target.join("p")), "now a file");
