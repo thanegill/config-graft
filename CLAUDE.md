@@ -10,7 +10,8 @@ nix develop --command cargo clippy --workspace --all-targets -- -D warnings   # 
 nix develop --command cargo fmt --all -- --check
 nix develop --command cargo mutants --in-diff <(git diff origin/master)   # mutation-test only the code the diff touches
 nix build                            # hermetic; runs the test suite in checkPhase
-nix flake check                      # the module layer (modules/tests.nix) -- cargo covers none of it
+nix flake check                      # the module layer (modules/tests.nix), which cargo covers none of, and the corpus check
+nix build .#checks.<system>.corpus   # tests/corpus.rs over pinned conformance suites + SchemaStore; #[ignore]d in plain cargo test
 nix develop --command cargo xtask man <dir>   # render the man pages (section 1 and 7) into <dir>
 ```
 
@@ -34,6 +35,7 @@ The rationale for most of these lives in the doc comment at the code it governs;
 - **Don't hand-roll a float renderer.** `render_f64` goes through `ryu`; Rust's `{:?}` disagreed with serde_json on 3.6% of `[1e13, 1e16)`. The two tests in `render.rs` cross-check it against serde_json, which formats through `zmij`, so the binary must not depend on `zmij` itself, or the cross-check compares zmij with zmij and passes vacuously. `quote` goes through json-syntax and was checked by hand to escape byte-for-byte like serde_json (control bytes, NUL, DEL, astral-plane characters); no test locks that, so re-check it if you touch `quote`.
 - **YAML/TOML writes edit the original document in place** to keep comments, and refuse rather than corrupt on anything they can't safely edit.
 - **Directory mode's trade-offs are deliberate** (SPEC §10): non-transactional across files, hardlinks not preserved, an I/O error mid-walk failing the whole run, ancestor path components trusted, and an empty declared directory prunable (its attrs are a reserved-key leaf), unlike a JSON `{}` value. The hardlink, mid-walk-EACCES and empty-directory ones are locked by characterization tests (`hardlink_is_broken_on_rewrite`, `eacces_mid_walk_refuses_whole_run`, `empty_declared_dir_is_prunable`); the rest are documented only -- don't "fix" any of them silently.
+- **`tests/corpus.rs` asserts an exact outcome tally** over the suites `tests/corpus.nix` pins, so a reworded refusal message or a refusal that appears or goes away fails it. Update the tally from the summary the failing run prints; to run it under plain cargo, set the `CORPUS_*` variables to those suites and pass `--ignored`.
 - `saphyr` (0.0.x, YAML 1.2) and `json-syntax` are pre-1.0; `Cargo.lock` is pinned for `nix build`.
 
 ## Format codecs
