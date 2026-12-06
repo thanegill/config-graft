@@ -1,6 +1,6 @@
 # config-graft
 
-Three-way reconcile (kubectl-apply-style) for app-owned **JSON / plist / YAML / TOML** config files, plus a **directory-tree** mode (the `directory` subcommand). `SPEC.md` is the source of truth for merge semantics; this file is orientation for working on the code.
+Three-way reconcile (kubectl-apply-style) for app-owned **JSON / plist / YAML / TOML / XML** config files, plus a **directory-tree** mode (the `directory` subcommand). `SPEC.md` is the source of truth for merge semantics; this file is orientation for working on the code.
 
 ## Commands (via the Nix dev shell)
 
@@ -21,7 +21,7 @@ Refactors are expected to be behavior-preserving; `cargo test` plus `nix flake c
 
 The rationale for most of these lives in the doc comment at the code it governs; read that before changing the code.
 
-- **Each format owns its leaf type** (`JsonLeaf`/`YamlLeaf`/`PlistLeaf`/`TomlLeaf`/`FsLeaf`), so encoders are total. Don't reintroduce a single enum mixing formats.
+- **Each format owns its leaf type** (`JsonLeaf`/`YamlLeaf`/`PlistLeaf`/`TomlLeaf`/`XmlLeaf`/`FsLeaf`), so encoders are total. Don't reintroduce a single enum mixing formats.
 - **`Node::Map` carries no side payload.** Per-directory metadata (mode/owner/xattrs) is an ordinary leaf under the reserved empty-string key, so it reconciles through the same machinery as any entry. No `Leaf::LeafMeta`, no directory-specific `Node` impls.
 - Every leaf keeps `Hash` consistent with `Eq` (array set-union dedups through `HashSet`); the float-carrying leaves get both from `CanonicalF64` (`TomlLeaf` hand-writes `Hash`, for `Datetime`). `Node`'s `Hash` is hand-written so a `Map` hashes order-independently, matching `IndexMap`'s `PartialEq`.
 - **All output rendering lives in `src/render.rs`**: the primitives plus `Node`'s `Display`, `Node::diff` and `DiagnosticPath::render`. `--diff` output is asserted byte-for-byte, and one file deciding all of it is what makes a change to it visible. Each format's leaf `Display` stays with its codec; `CanonicalF64` stays in `value.rs` (it serves the `Eq`/`Hash` contract, not output).
@@ -69,6 +69,15 @@ Each codec's mechanics are documented at the code. These are the decisions that 
 ### TOML
 
 The root is always a table, so neither `DesiredNotMapping` nor `TargetNotMapping` can fire for TOML; their `Toml` arms exist only because `FormatKind` matches are total.
+
+### XML (`xml.rs`)
+
+- The mapping is **xmltodict's** (`@attr`, `#text`, a repeated name as a list) because nixpkgs' `pkgs.formats.xml` writes DESIRED with it. `@` and `#` cannot start an XML name, so those keys never collide with a child element.
+- **List-ness and text-vs-map are settled across all three inputs** in `Format::unify`, never per document. Per document, TARGET's two `<device>` elements against DESIRED's one is an array-vs-map type change, which replaces the app's siblings wholesale, and one record each side merges one record's fields into the other. `--list`, and a path below the root where every TARGET and DESIRED element carries the field of the `--merge-key` that applies there (scoped, else global), force a list for the same reason; a key forces none where some element lacks the field, since the engine would not key that list and forcing it duplicates the element. TARGET (only) reads a list name its element lacks as an empty list, the way the writer writes one; read as absent, an emptied list would be re-added from DESIRED on the next run, breaking re-apply idempotence. It does so only outside any list: the engine compares a list's elements whole (value matching, and the keyed prune's `base == target`), so an empty list in a record's TARGET copy alone made the copies differ, duplicating an app's record or never pruning a dropped one. Whitespace text is layout only when it spans lines, and then in every input alike: dropping it from one input and not another made two copies of one Syncthing record differ, so a no-op run duplicated it; dropping one-line whitespace (`<sep> </sep>`) changes an app's value unseen. A scope is counted from the nearest list above it, as the engine counts it; anchoring anywhere else forces a list the engine never keys, which duplicates the record. The shapes are a trie walked alongside the nodes, not a set of full paths: cloned paths made a 0.9 MB file take 1.2 GB. `unify` runs after `normalize_for_run` on its output only, so XML must never normalize.
+- The **internal DTD subset is refused by `scan_prolog` before roxmltree parses**, and `allow_dtd` is on only when the scan found an external-only DOCTYPE. Don't lean on roxmltree's own entity limits instead: they bound depth and reference count but not entity size, and an 11.8 KB file expanded to 508 MB of text through them.
+- **`check_character_references` refuses a character reference to a surrogate or past U+10FFFF**, which roxmltree reads as U+FFFD (`char::from_u32` failing), so a write would replace the app's text. It scans the root element's raw text, skipping comments, CDATA and PIs; that is exact only because an internal DTD subset is refused, so `&#` starts a reference everywhere else. A text node's `range()` covers only its first segment once roxmltree merges text and CDATA, so don't scan per node.
+- Depth is checked on roxmltree's **arena** (it neither parses nor drops recursively) before `decode_element` recurses, with an element counting as two levels because unify may wrap it in a list.
+- Attribute names and values come from the start tag's text (`written_attributes`), not roxmltree's `attributes()`, which leaves out namespace declarations. `attribute_value` is cross-checked against roxmltree in a test; keep that test if you touch either.
 
 ### Directory mode (`directory.rs`)
 

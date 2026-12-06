@@ -83,7 +83,8 @@ impl MergeKeys {
     /// Parse `--merge-key` specs. Each spec is `FIELD` / `f1,f2`
     /// (global candidates) or `PATH=FIELD` / `PATH=f1,f2` (scoped to the array at
     /// `PATH`). `PATH` is the array's full path from the document root, its segments
-    /// joined by the format separator `sep` (`.` for JSON/YAML/TOML, `:` for plist).
+    /// joined by the format separator `sep` (`.` for JSON/YAML/TOML, `:` for plist,
+    /// `/` for XML).
     /// Fields and segments are trimmed, and an empty field in a list is skipped.
     ///
     /// A spec that names no field, or whose `PATH` is empty or has an empty

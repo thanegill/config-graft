@@ -2,8 +2,11 @@
 //! magic exit codes.
 
 use crate::format::plist::CurrentBytes;
-use crate::format::{Format, FormatKind, ParseFailure, Toml, Yaml, MAX_DEPTH, MAX_EXPANDED_BYTES};
+use crate::format::{
+    Format, FormatKind, ParseFailure, Toml, Xml, Yaml, MAX_DEPTH, MAX_EXPANDED_BYTES,
+};
 use crate::mode::{special_bit_names, SETGID};
+use crate::render::escape_debug;
 use crate::warning::DiagnosticPath;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -79,6 +82,12 @@ pub enum Error {
     /// The TOML target can't be written without risking corruption, so the write
     /// was refused.
     TomlUnsafe(Refusal),
+    /// The XML target can't be written without risking corruption, so the write
+    /// was refused.
+    XmlUnsafe(Refusal),
+    /// TARGET's and DESIRED's root elements differ. A document holds one, so the
+    /// result could not be written as XML.
+    XmlRootMismatch { target: String, desired: String },
     /// A directory-mode tree entry is a type we can't reconcile (FIFO, socket,
     /// device, ...).
     UnsupportedFileType(PathBuf),
@@ -326,6 +335,14 @@ impl fmt::Display for Error {
             ),
             Error::YamlUnsafe(refusal) => refusal.write(f, FormatKind::Yaml, Yaml::PATH_SEP),
             Error::TomlUnsafe(refusal) => refusal.write(f, FormatKind::Toml, Toml::PATH_SEP),
+            Error::XmlUnsafe(refusal) => refusal.write(f, FormatKind::Xml, Xml::PATH_SEP),
+            Error::XmlRootMismatch { target, desired } => write!(
+                f,
+                "TARGET's root element is <{}> but DESIRED's is <{}>; an XML document has \
+                 one root element, so there is nothing to merge DESIRED into",
+                escape_debug(target),
+                escape_debug(desired)
+            ),
             Error::UnsupportedFileType(p) => write!(
                 f,
                 "unsupported file type (not a regular file, directory, or symlink): {}",
