@@ -291,7 +291,8 @@ let
   # shell variables the caller sets, so a domain this generation declares and one
   # an earlier generation recorded go through the same guards. `onFailure` is shell
   # code run once, after the scratch file is gone, when the graft or the import
-  # failed; a skip is not a failure.
+  # failed; a skip is not a failure. `flags` is a list of shell words that ends the
+  # graft's command line.
   #
   # Read the live domain through cfprefsd (not the on-disk file, which may be
   # staler than cfprefsd's cache). A domain that does not exist yet exports as an
@@ -306,9 +307,11 @@ let
   # script's ERR trap sees, so `onFailure` is what reports it.
   domainRoundTrip =
     {
+      lib,
       exe,
       commands,
       onFailure,
+      flags,
     }:
     let
       defaults = commands.defaults or "/usr/bin/defaults";
@@ -320,7 +323,9 @@ let
         _iWarn "Skipping plist domain %s: defaults export failed, so it was left untouched" "$_domain"
       elif [[ ! -s "$_live" ]]; then
         _iWarn "Skipping plist domain %s: defaults export wrote nothing, so it was left untouched" "$_domain"
-      elif ! run ${exe} plist "$_live" "$_desired" "$_prev" --plist-format binary; then
+      elif ! run ${exe} plist "$_live" "$_desired" "$_prev" --plist-format binary${
+        lib.concatMapStrings (flag: " ${flag}") flags
+      }; then
         _iWarn "Skipping plist domain %s: config-graft failed, so it was left untouched" "$_domain"
         _roundTripFailed=1
       elif ! run ${defaults} import "$_domain" "$_live"; then
@@ -600,6 +605,26 @@ in
                 Ignored when the entry reconciles through `cfprefsdDomain`.
               '';
             };
+
+            mergeKeys = mkOption {
+              type = types.listOf types.nonEmptyStr;
+              default = [ ];
+              example = [
+                "name"
+                "spec${format.pathSeparator}containers=name"
+              ];
+              description = ''
+                Fields that identify the records of an array of objects, each passed
+                as `--merge-key`, so a record whose other fields change is merged in
+                place rather than kept beside DESIRED's copy. `FIELD` (or `f1,f2`,
+                first present wins) applies to every such array; `PATH=FIELD` only
+                to the array at `PATH`, its full path from the document root (or,
+                inside a matched record, from that record) with segments joined by
+                `${format.pathSeparator}`, each key written unquoted.${
+                  lib.optionalString (format.name == "plist") " A `cfprefsdDomain` entry passes them too."
+                }
+              '';
+            };
           }
           // lib.optionalAttrs (format.name == "plist") {
             # `defaults`/`cfprefsd` are macOS-only; `mkAssertions` guards a Darwin
@@ -680,11 +705,14 @@ in
       label = if isDomain then entry.cfprefsdDomain else target;
       removing = entry.source == null && entry.settings == null;
       verb = if removing then "Removing what was last applied to" else "Reconciling";
+      # `=` keeps a spec that starts with `-` from reading as a flag of its own.
+      mergeKeyFlags = map (spec: "--merge-key=${lib.escapeShellArg spec}") entry.mergeKeys;
 
       roundTrip = domainRoundTrip {
-        inherit commands;
+        inherit lib commands;
         exe = lib.getExe entry.package;
         onFailure = "false";
+        flags = mergeKeyFlags;
       };
 
       # `defaults export` writes an empty dictionary for a domain that does not
@@ -709,9 +737,12 @@ in
 
       graft = ''
         run ${lib.getExe entry.package} ${format.name} "$_target" ${lib.escapeShellArg "${desired}"} "$_prev"${
-          lib.concatMapStrings (flag: " ${flag}") (fileWriteFlags {
-            inherit lib format entry;
-          })
+          lib.concatMapStrings (flag: " ${flag}") (
+            fileWriteFlags {
+              inherit lib format entry;
+            }
+            ++ mergeKeyFlags
+          )
         }
       '';
 
