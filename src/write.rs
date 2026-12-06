@@ -4,7 +4,7 @@
 
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::{fchown, MetadataExt};
+use std::os::unix::fs::{fchown, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use crate::format;
@@ -42,10 +42,11 @@ pub(crate) enum WriteOutcome {
     TargetChanged,
 }
 
-/// Atomic in-place write: temp file in the same dir, fsync, set its owner and mode,
-/// then rename over the target. A new file gets 0644; a rewrite keeps TARGET's
-/// owner and group on a privileged run (a failure to keep them refuses the write)
-/// and gets [`mode::rewritten_mode`], and returns the [`ModeChange`] when the
+/// Atomic in-place write: temp file in the same dir, fsync, then rename over the
+/// target. A new file is created with 0666 less the process umask, as a shell
+/// redirect creates one. A rewrite's temp file gets TARGET's owner and group on a
+/// privileged run (a failure to keep them refuses the write) and the mode that
+/// [`mode::rewritten_mode`] gives it, and the [`ModeChange`] is returned when the
 /// rewrite rule or the system dropped a special bit, for the caller to report.
 ///
 /// Renames only while the target still holds `expected` (`None`: no file), the bytes
@@ -61,7 +62,13 @@ pub(crate) fn write_atomic(
     let dir = dest_dir(path);
     fs::create_dir_all(&dir)?;
 
-    let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
+    let mut builder = tempfile::Builder::new();
+    // Only a new file: a rewrite's temp file holds TARGET's content before its mode
+    // is set, so it must start at tempfile's 0600.
+    if previous.is_none() {
+        builder.permissions(fs::Permissions::from_mode(0o666));
+    }
+    let mut tmp = builder.tempfile_in(&dir)?;
     tmp.write_all(content)?;
     tmp.as_file().sync_all()?;
     let rewrite = match &previous {
@@ -74,13 +81,17 @@ pub(crate) fn write_atomic(
             // Before the mode: chown clears setuid and setgid.
             let written = keep_owner(tmp.as_file(), previous_owner, created)?;
             let writer = Writer::of(previous_owner, written, created);
-            let mode = mode::rewritten_mode(target_metadata.mode(), writer, HOST_SETGID_ON_WRITE);
-            Some((target_metadata.mode(), writer, mode))
+            let requested =
+                mode::rewritten_mode(target_metadata.mode(), writer, HOST_SETGID_ON_WRITE);
+            mode::set_mode(tmp.as_file(), requested)?;
+            let modes = Modes {
+                previous: target_metadata.mode(),
+                requested,
+                actual: mode::mode_of(&tmp.as_file().metadata()?),
+            };
+            Some((modes, writer))
         }
     };
-    let requested = rewrite.map_or(0o644, |(_, _, mode)| mode);
-    mode::set_mode(tmp.as_file(), requested)?;
-    let actual = mode::mode_of(&tmp.as_file().metadata()?);
     let current = format::read_bytes(path).map_err(|e| {
         std::io::Error::new(e.kind(), format!("reading it back before the rename: {e}"))
     })?;
@@ -94,14 +105,7 @@ pub(crate) fn write_atomic(
     // must not turn a successful write into an error.
     let _ = fsync_dir(&dir);
     Ok(WriteOutcome::Written(rewrite.and_then(
-        |(previous, writer, requested)| {
-            let modes = Modes {
-                previous,
-                requested,
-                actual,
-            };
-            ModeChange::between(modes, writer)
-        },
+        |(modes, writer)| ModeChange::between(modes, writer),
     )))
 }
 

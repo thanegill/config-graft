@@ -249,7 +249,7 @@ A `--merge-key` record dropped from an array is held to the same condition, but 
 - **Owner and group:**
   - A privileged run (its temp file is created as root) preserves TARGET's owner and group: the temp file is chowned to them before its mode is set, and a chown that fails refuses the write (exit 1, TARGET untouched).
   - An unprivileged run writes the file as itself. **Known limitation:** the rewritten file therefore takes the writer's group as a new file would -- on Linux its primary group (or a setgid directory's), on macOS the directory's -- even when TARGET had another group the writer belongs to, and as a new owner loses setuid and setgid (below).
-- **Mode:** preserve TARGET's permission bits, and of its setuid/setgid/sticky bits what an in-place write by this user would keep on this platform. Default `0644` for new files.
+- **Mode:** preserve TARGET's permission bits, and of its setuid/setgid/sticky bits what an in-place write by this user would keep on this platform. A new file is created with mode `0666` less the process umask (`0644` under the usual `022`), as a shell redirect creates one; on Linux a directory's default ACL takes the umask's place.
   - A rewrite that leaves the file with a different owner (uid or gid), which only an unprivileged run can, clears setuid and setgid.
   - Otherwise a privileged run (euid 0) keeps all three, and an unprivileged one clears setuid, clears setgid (on Linux only when group-exec is set; on macOS always), and keeps sticky.
   - A mode the system will not set (a sandbox refusing setuid/setgid, or chmod silently dropping setgid for a group the writer is not in) is written without those bits rather than failing.

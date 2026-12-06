@@ -21,7 +21,7 @@ workspace = true
 [dependencies]
 json-syntax = "0.12"
 clap = { version = "4", features = ["derive"] }
-tempfile = "3.4"
+tempfile = "3.10"
 indexmap = "2"
 plist = "1"
 saphyr = "0.0.6"
