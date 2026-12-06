@@ -99,7 +99,7 @@ home.managedJson.".config/app/config.json".settings = {
 };
 ```
 
-A target the first activation creates (a `cfprefsdDomain` entry creates none) is a new file with mode 0644 whatever the umask, owned by the user the activation runs as: root under NixOS and nix-darwin, so a service running as another user can't write it. Missing parent directories get the activation's umask applied: mode 0755 under NixOS and nix-darwin, which set umask 0022, and your own umask under home-manager.
+A target the first activation creates (a `cfprefsdDomain` entry creates none) is a new file owned by the user the activation runs as: root under NixOS and nix-darwin, so a service running as another user can't write it. The new file and any missing parent directories get the activation's umask applied: under NixOS and nix-darwin, which set umask 0022, the file is mode 0644 and the directories 0755. The same holds for home-manager as a NixOS or nix-darwin module, which activates under umask 0022 too; standalone home-manager applies the umask of the shell that runs `home-manager switch`.
 
 There is no owner or mode option. On NixOS and nix-darwin, which activate as root, a rewrite keeps the owner and mode the file already has, so set them once with `chown` and `chmod` after the first activation. On NixOS a `systemd.tmpfiles` `z` rule can do that, and puts them back at every boot.
 

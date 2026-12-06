@@ -5,7 +5,7 @@
 use std::fmt::Write;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::process::Output;
+use std::process::{Command, Output};
 
 use serde_json::{json, Map, Value};
 
@@ -733,6 +733,50 @@ fn a_rewrite_keeps_the_target_mode() {
         case.applies(&[]);
         let mode = fs::metadata(case.fx.target()).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o640, "{format:?}");
+        assert_eq!(case.written(), json!({"a": 2}), "{format:?}");
+    }
+}
+
+/// Run `case` under `umask`, which must succeed without a word on stderr. The umask
+/// is set in a shell around the binary alone: the test process's own is shared by
+/// every test thread.
+fn applies_under_umask(case: &Case, umask: &str) {
+    let (target, desired) = (case.fx.target(), case.fx.desired());
+    let out = Command::new("sh")
+        .args(["-c", &format!("umask {umask} && exec \"$0\" \"$@\"")])
+        .arg(common::BIN)
+        .arg(case.format.subcommand())
+        .args([&target, &desired])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{:?} umask {umask}: {out:?}",
+        case.format
+    );
+    assert!(
+        out.stderr.is_empty(),
+        "{:?} umask {umask}: {out:?}",
+        case.format
+    );
+}
+
+#[test]
+fn a_new_target_takes_the_umask_and_a_rewrite_ignores_it() {
+    let mode_of =
+        |case: &Case| fs::metadata(case.fx.target()).unwrap().permissions().mode() & 0o7777;
+    for format in FORMATS {
+        for (umask, created) in [("077", 0o600), ("022", 0o644), ("002", 0o664)] {
+            let case = Case::new(format, None, &json!({"a": 1}), None);
+            applies_under_umask(&case, umask);
+            assert_eq!(mode_of(&case), created, "{format:?} umask {umask}");
+            assert_eq!(case.written(), json!({"a": 1}), "{format:?}");
+        }
+
+        let case = Case::new(format, Some(&json!({"a": 1})), &json!({"a": 2}), None);
+        fs::set_permissions(case.fx.target(), fs::Permissions::from_mode(0o664)).unwrap();
+        applies_under_umask(&case, "077");
+        assert_eq!(mode_of(&case), 0o664, "{format:?}");
         assert_eq!(case.written(), json!({"a": 2}), "{format:?}");
     }
 }
