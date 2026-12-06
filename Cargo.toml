@@ -36,3 +36,5 @@ ryu = "1"
 serde_json = { version = "1", features = ["preserve_order"] }
 # Only `number`'s differential test, as an arbitrary-precision oracle.
 bigdecimal = "0.4"
+# Only the non-UTF-8 BASE test, for `EILSEQ`.
+libc = "0.2"
