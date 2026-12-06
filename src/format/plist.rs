@@ -143,6 +143,51 @@ fn nests_within_limit(value: &plist::Value) -> bool {
     true
 }
 
+/// Whether a document that opens a `<plist>` element closes it too. Called
+/// only on a document plist's reader accepted. The reader skips that element's
+/// tags at both ends, so a file cut off after its root value, as an app caught
+/// mid-save leaves it, reads as complete; macOS's own parser refuses it as an
+/// unexpected end of file. Text that does not open with `<plist>` (binary,
+/// OpenStep, a bare `<dict>`) has none to close. The reader allows nothing
+/// after the root value but whitespace, comments, processing instructions and
+/// CDATA, so a `</plist>` anywhere is taken as the close: only a hand-written
+/// file hides one in a comment or CDATA section.
+fn closes_its_plist_element(bytes: &[u8]) -> bool {
+    if !opens_with_plist_element(bytes) {
+        return true;
+    }
+    let tag = b"</plist";
+    bytes.windows(tag.len()).enumerate().any(|(at, window)| {
+        window == tag && bytes[at + tag.len()..].trim_ascii_start().starts_with(b">")
+    })
+}
+
+/// Whether the first element in `bytes`, past a byte-order mark, the XML
+/// declaration, a DOCTYPE, comments and processing instructions, is `<plist>`.
+fn opens_with_plist_element(bytes: &[u8]) -> bool {
+    let mut rest = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    loop {
+        rest = rest.trim_ascii_start();
+        let (opener, closer): (&[u8], &[u8]) = if rest.starts_with(b"<!--") {
+            (b"<!--", b"-->")
+        } else if rest.starts_with(b"<?") {
+            (b"<?", b"?>")
+        } else if rest.starts_with(b"<!DOCTYPE") {
+            (b"<!DOCTYPE", b">")
+        } else {
+            break;
+        };
+        let body = &rest[opener.len()..];
+        match body.windows(closer.len()).position(|w| w == closer) {
+            Some(end) => rest = &body[end + closer.len()..],
+            None => return false,
+        }
+    }
+    rest.strip_prefix(b"<plist")
+        .and_then(<[u8]>::first)
+        .is_some_and(|&next| next == b'>' || next == b'/' || next.is_ascii_whitespace())
+}
+
 /// Take a rejected document apart iteratively. Letting it fall out of scope would
 /// run the recursive `Drop` that the depth check just refused to run itself.
 fn dismantle(value: plist::Value) {
@@ -172,6 +217,11 @@ impl Format for Plist {
         if !nests_within_limit(&value) {
             dismantle(value);
             return Err(ParseFailure::TooDeep);
+        }
+        if !closes_its_plist_element(bytes) {
+            return Err(ParseFailure::syntax(
+                "ends before the `</plist>` that closes its `<plist>`",
+            ));
         }
         Plist::decode(&value)
     }
@@ -683,6 +733,65 @@ mod tests {
             "<dict><key>a</key>".repeat(depth),
             "</dict>".repeat(depth)
         )
+    }
+
+    const WHOLE_XML: &str = concat!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+        "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" ",
+        "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n",
+        "<plist version=\"1.0\">\n<dict>\n\t<key>a</key>\n\t<integer>1</integer>\n</dict>\n",
+        "</plist>\n",
+    );
+
+    #[test]
+    fn an_xml_plist_cut_off_before_its_closing_tag_is_refused() {
+        let before_tag = WHOLE_XML.strip_suffix("</plist>\n").unwrap();
+        let commented = before_tag.replacen("?>\n", "?>\n<!-- c -->\n", 1);
+        for cut in [
+            before_tag,
+            before_tag.trim_end(),
+            &commented,
+            "<plist><dict><key>a</key><integer>1</integer></dict>\n",
+            "<plist/>\n<dict><key>a</key><integer>1</integer></dict>\n",
+        ] {
+            assert!(
+                matches!(
+                    Plist::parse(cut.as_bytes()),
+                    Err(ParseFailure::Syntax(detail)) if detail.contains("`</plist>`")
+                ),
+                "{cut:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_file_the_reader_refuses_keeps_the_readers_message() {
+        let trailing_nul = format!("{WHOLE_XML}\0");
+        for malformed in [&WHOLE_XML[..WHOLE_XML.len() - 4], &trailing_nul] {
+            assert!(
+                matches!(
+                    Plist::parse(malformed.as_bytes()),
+                    Err(ParseFailure::Syntax(detail)) if !detail.contains("`</plist>`")
+                ),
+                "{malformed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_closed_or_unwrapped_xml_plist_is_read() {
+        let trailing = format!("{WHOLE_XML}<!-- after -->\n<?pi a <? b?>\n\u{a0}");
+        let spaced = WHOLE_XML.replace("</plist>", "</plist >");
+        for whole in [
+            WHOLE_XML,
+            WHOLE_XML.trim_end(),
+            &trailing,
+            &spaced,
+            "<dict><key>a</key><integer>1</integer></dict>",
+            "{ a = 1; }",
+        ] {
+            assert!(Plist::parse(whole.as_bytes()).is_ok(), "{whole:?}");
+        }
     }
 
     #[test]

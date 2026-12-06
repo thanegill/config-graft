@@ -2584,3 +2584,44 @@ fn a_date_an_xml_run_floors_is_a_change_to_the_value() {
         .contains("<date>1970-01-12T13:46:40Z</date>"));
     assert_eq!(run_with(&["--check"]).status.code(), Some(0));
 }
+
+#[test]
+fn an_xml_plist_cut_off_before_its_closing_tag_is_refused_and_not_used_as_base() {
+    let fx = Fixture::new("plist");
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
+    pdict(vec![("app", pint(1))]).to_file_xml(&target).unwrap();
+    let whole = fs::read_to_string(&target).unwrap();
+    let cut = whole
+        .trim_end()
+        .strip_suffix("</plist>")
+        .unwrap()
+        .to_owned();
+    fs::write(&target, &cut).unwrap();
+    pdict(vec![("managed", pint(2))])
+        .to_file_xml(&desired)
+        .unwrap();
+
+    let err = stderr_of(&["plist", target.to_str().unwrap(), desired.to_str().unwrap()]);
+    assert!(err.contains("`</plist>`"), "got: {err}");
+    assert_eq!(fs::read_to_string(&target).unwrap(), cut);
+
+    fs::remove_file(&target).unwrap();
+    fs::write(&desired, &cut).unwrap();
+    let err = stderr_of(&["plist", target.to_str().unwrap(), desired.to_str().unwrap()]);
+    assert!(err.contains("DESIRED"), "got: {err}");
+    assert!(!target.exists());
+
+    fs::write(&target, &whole).unwrap();
+    fs::write(&desired, &whole).unwrap();
+    fs::write(&base, &cut).unwrap();
+    let out = run(&[
+        "plist",
+        target.to_str().unwrap(),
+        desired.to_str().unwrap(),
+        base.to_str().unwrap(),
+    ]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "got: {err}");
+    assert!(err.contains("BASE cannot be used"), "got: {err}");
+    assert!(err.contains("`</plist>`"), "got: {err}");
+}

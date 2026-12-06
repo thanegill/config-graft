@@ -59,6 +59,8 @@ A date outside the years 0 to 9999 is refused in an XML run. A binary write has 
 
 A document nested deeper than 512 containers is refused, in either encoding.
 
+An XML plist that ends before its closing `</plist>`, as a file cut off mid-save does, is refused, as macOS refuses it, even when every value is there.
+
 ## YAML
 
 YAML 1.2, parsed with [saphyr](https://github.com/saphyr-rs/saphyr).
