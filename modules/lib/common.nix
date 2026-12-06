@@ -396,6 +396,108 @@ let
           _iWarn "Skipping %s: pgrep exited %s looking for %s (whileRunning.skip)" ${label} "$_pgrepStatus" "$_running"
         fi
       '';
+
+  # The element tree an XML entry's `settings` describes, in xmltodict's mapping
+  # (which `pkgs.formats.xml` writes): a `@name` key is an attribute, `#text` the
+  # text beside them, any other `#` key (`#comment`) is not an element, and a list
+  # repeats its element. One record per finding, `path` being the attribute path
+  # from `settings` with list items adding no segment:
+  # - `list`: a non-empty list below the root element. An empty one writes no
+  #   element, and the root is never a list, so neither is passed as `--list`.
+  # - `nested`: a list directly inside a list.
+  # - `markup`: under `@name` or `#text`, a list or an attrset, except `@xmlns`
+  #   holding an attrset of scalars (its namespace prefixes).
+  # xmltodict writes the last two as a Python repr (`<a>[1, 2]</a>`). A store path
+  # or derivation is a leaf: walking a derivation's attributes would not end.
+  xmlShape =
+    lib: settings:
+    let
+      isLeaf = value: !(builtins.isAttrs value) || lib.isStringLike value;
+      isScalar = value: !(builtins.isList value) && isLeaf value;
+      isNotElement = name: lib.hasPrefix "@" name || lib.hasPrefix "#" name;
+      element =
+        path: value:
+        if builtins.isList value then
+          lib.optional (value != [ ] && builtins.length path > 1) {
+            kind = "list";
+            inherit path;
+          }
+          ++ lib.concatMap (
+            item:
+            if builtins.isList item then
+              [
+                {
+                  kind = "nested";
+                  inherit path;
+                }
+              ]
+            else
+              content path item
+          ) value
+        else
+          content path value;
+      content =
+        path: value:
+        lib.optionals (!isLeaf value) (
+          lib.concatLists (
+            lib.mapAttrsToList (
+              name: child:
+              if !(isNotElement name) then
+                element (path ++ [ name ]) child
+              else
+                lib.optional
+                  (
+                    (lib.hasPrefix "@" name || name == "#text")
+                    && (builtins.isList child || !(isLeaf child))
+                    && !(name == "@xmlns" && builtins.isAttrs child && lib.all isScalar (builtins.attrValues child))
+                  )
+                  {
+                    kind = "markup";
+                    path = path ++ [ name ];
+                  }
+            ) value
+          )
+        );
+    in
+    content [ ] settings;
+
+  # Whether `--list` can name `path`: it splits on `/`, refusing an empty name.
+  isListablePath = lib: builtins.all (name: name != "" && !(lib.hasInfix "/" name));
+
+  # The `--list` paths of an XML entry's `settings`: every Nix list below the root
+  # element, so it is a list in the merge even where each input holds it once.
+  xmlListPaths =
+    lib: settings:
+    lib.unique (
+      map (finding: lib.concatStringsSep "/" finding.path) (
+        builtins.filter (finding: finding.kind == "list" && isListablePath lib finding.path) (
+          xmlShape lib settings
+        )
+      )
+    );
+
+  # `settings` with each attribute's bool written `true`/`false` and its null empty,
+  # as element text already is: `pkgs.formats.xml` writes an attribute through
+  # Python's `str`, so `"@enabled" = true` would become `enabled="True"`. `#text`
+  # gets the same, since xmltodict writes a null there as `None`.
+  xmlAttributeValues =
+    lib: value:
+    if builtins.isList value then
+      map (xmlAttributeValues lib) value
+    else if !(builtins.isAttrs value) then
+      value
+    else
+      lib.mapAttrs (
+        name: child:
+        if !(lib.hasPrefix "@" name || name == "#text") then
+          xmlAttributeValues lib child
+        else if builtins.isBool child then
+          lib.boolToString child
+        else if child == null then
+          ""
+        else
+          child
+      ) value;
 in
 {
   inherit snapshotName directoryDesired;
@@ -469,7 +571,8 @@ in
   # that same generator and converts its output to a binary plist with libplist's
   # `plistutil`, so the entry's `format` override still decides how `settings` is
   # serialized. `-s` sorts keys for byte-stable output; key order is irrelevant to
-  # reconcile.
+  # reconcile. An XML entry's `settings` reach its generator through
+  # `xmlAttributeValues`, override or not.
   #
   # The intermediate is XML holding raw bytes that XML 1.0 forbids (the ESC 0x1B
   # separators in `NSUserKeyEquivalents`), which `plistutil` accepts. It exists only
@@ -485,7 +588,9 @@ in
     }:
     let
       storeName = lib.strings.sanitizeDerivationName "managed-${format.name}-${name}";
-      generated = entry.format.generate storeName entry.settings;
+      generated = entry.format.generate storeName (
+        if format.name == "xml" then xmlAttributeValues lib entry.settings else entry.settings
+      );
     in
     if entry.source != null then
       entry.source
@@ -555,6 +660,21 @@ in
                 inactive, and so does removing it: the module forgets it, and every
                 key it last applied stays in {option}`target` until removed by hand
                 or by setting `null` first.
+              ''
+              + lib.optionalString (format.name == "xml") ''
+
+                The document is `{ root = ...; }`. Below it, a `@name` key is an
+                attribute, `#text` is the text of an element that also has
+                attributes, and a list repeats its element. `null` writes an empty
+                element. Each list below the root element is passed as `--list`, so
+                it stays a list in the merge even while it holds one item, and the
+                app's own elements beside it are kept. An attribute's bool is
+                written `true`/`false` and its `null` as empty, as element text is,
+                where `pkgs.formats.xml` alone would write `True`, `False` and
+                `None`. Evaluation fails on what has no XML form: a list directly
+                inside a list; a list or attribute set as an attribute's value or as
+                `#text`, except `@xmlns` holding an attribute set of namespace
+                prefixes; and a list whose path holds an empty name or a `/`.
               '';
             };
 
@@ -622,6 +742,9 @@ in
                 inside a matched record, from that record) with segments joined by
                 `${format.pathSeparator}`, each key written unquoted.${
                   lib.optionalString (format.name == "plist") " A `cfprefsdDomain` entry passes them too."
+                }${
+                  lib.optionalString (format.name == "xml")
+                    " The path starts at the root element, and a field is a child element's name or an `@attribute` (`configuration/folder=@id`)."
                 }
               '';
             };
@@ -707,6 +830,9 @@ in
       verb = if removing then "Removing what was last applied to" else "Reconciling";
       # `=` keeps a spec that starts with `-` from reading as a flag of its own.
       mergeKeyFlags = map (spec: "--merge-key=${lib.escapeShellArg spec}") entry.mergeKeys;
+      listFlags = lib.optionals (format.name == "xml") (
+        map (path: "--list=${lib.escapeShellArg path}") (xmlListPaths lib entry.settings)
+      );
 
       roundTrip = domainRoundTrip {
         inherit lib commands;
@@ -742,6 +868,7 @@ in
               inherit lib format entry;
             }
             ++ mergeKeyFlags
+            ++ listFlags
           )
         }
       '';
@@ -939,7 +1066,8 @@ in
     };
 
   # Build-time guards for one format's active entries: `cfprefsdDomain` drives
-  # macOS-only tooling, and `settings`/`source` are mutually exclusive.
+  # macOS-only tooling, XML `settings` must have an XML form (`xmlShape`), and
+  # `settings`/`source` are mutually exclusive.
   mkAssertions =
     {
       lib,
@@ -1001,6 +1129,37 @@ in
           }
         ]) active
       )
+    )
+    ++ lib.optionals (format.name == "xml") (
+      lib.mapAttrsToList (
+        name: entry:
+        let
+          describe =
+            finding:
+            "settings.${lib.showAttrPath finding.path}: ${
+              {
+                list = "a list whose path holds an empty name or a `/`, which `--list` cannot name";
+                nested = "a list directly inside a list";
+                markup = "a list or an attribute set as an attribute's value or as `#text`";
+              }
+              .${finding.kind}
+            }";
+          unwritable = lib.unique (
+            map describe (
+              builtins.filter (finding: finding.kind != "list" || !(isListablePath lib finding.path)) (
+                xmlShape lib entry.settings
+              )
+            )
+          );
+        in
+        {
+          assertion = unwritable == [ ];
+          message = ''
+            ${parent}.${format.optionName}."${name}" has `settings` with no XML form:
+            ${lib.concatMapStringsSep "\n" (problem: "  - ${problem}") unwritable}
+          '';
+        }
+      ) active
     )
     ++ lib.mapAttrsToList (name: entry: {
       assertion = !(entry.settings != { } && entry.source != null);

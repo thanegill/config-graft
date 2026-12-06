@@ -1,8 +1,8 @@
 # Linear system module for the NixOS and nix-darwin wrappers, which differ only in
 # `activationWiring` (how the reconcile script is placed into activation) and pass
-# their own. Declares `environment.managed{Json,Plist,Yaml,Toml}` and reconciles all
-# managed system files from a single `config-graft-activation` script, so the whole
-# system module reads top to bottom.
+# their own. Declares `environment.managed{Json,Plist,Yaml,Toml,Xml}` and reconciles
+# all managed system files from a single `config-graft-activation` script, so the
+# whole system module reads top to bottom.
 #
 # Snapshot rationale: each generation embeds its DESIRED into the toplevel closure
 # (via `system.systemBuilderCommands`); during activation `/run/current-system`
@@ -29,6 +29,7 @@ let
     yaml = "/etc/app/config.yaml";
     toml = "/etc/app/config.toml";
     plist = "/Library/Preferences/com.example.app.plist";
+    xml = "/etc/app/config.xml";
   };
 in
 {

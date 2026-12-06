@@ -2,7 +2,8 @@
 # generic engine and no per-platform dispatch record: each module writes its own
 # `options`/`config` linearly and pulls the format-agnostic pieces from here.
 #
-# - `formats.nix`   per-format descriptors, keyed by name (JSON / YAML / TOML / plist)
+# - `formats.nix`   per-format descriptors keyed by name (JSON, YAML, TOML, plist,
+#                   XML), each naming its `pkgs.formats` generator
 # - `common.nix`    the entry submodule type, DESIRED store path, reconcile script,
 #                   and assertions (re-exported here; the modules import `./lib`)
 # - `escape-systemd-path.nix`  nixpkgs' `escapeSystemdPath`, which names snapshots

@@ -1,9 +1,9 @@
 # home-manager module: declaratively manage config files an application owns and
-# writes to itself, via `home.managed{Json,Plist,Yaml,Toml}`. Declares the options
-# and wires each format's activation directly (the format descriptors and the
-# shared entry/DESIRED/assertion helpers come from ./lib), so this module reads top
-# to bottom. The flake applies it with `self` so the default package is this flake's
-# own build, so no overlay or `PATH` entry is needed.
+# writes to itself, via `home.managed{Json,Plist,Yaml,Toml,Xml}`. Declares the
+# options and wires each format's activation directly (the format descriptors and
+# the shared entry/DESIRED/assertion helpers come from ./lib), so this module reads
+# top to bottom. The flake applies it with `self` so the default package is this
+# flake's own build, so no overlay or `PATH` entry is needed.
 #
 # Snapshot rationale: config-graft needs the settings we applied *last* time as
 # BASE. We take them from the previous home-manager generation, not mutable state.
@@ -29,6 +29,7 @@ let
     yaml = ".config/app/config.yaml";
     toml = ".config/app/config.toml";
     plist = "Library/Preferences/com.example.app.plist";
+    xml = ".config/app/config.xml";
   };
 
   # An entry's `target`, relative to $HOME as `home.file` takes it: an absolute path
