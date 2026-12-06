@@ -49,6 +49,11 @@ let
     lib.optional (format.name == "plist" && entry.binary) "--plist-format binary"
     ++ lib.optional entry.followSymlinks "--follow-symlinks";
 
+  # A byte-format entry's `mergeKeys`, one flag per spec, for every graft it runs.
+  # `=` keeps a spec that starts with `-` from reading as a flag of its own.
+  mergeKeyFlags =
+    { lib, entry }: map (spec: "--merge-key=${lib.escapeShellArg spec}") entry.mergeKeys;
+
   # A directory entry's DESIRED: its `source` tree, or an empty one when `source`
   # is null. It is also the entry's snapshot, so a later generation prunes nothing.
   directoryDesired =
@@ -502,6 +507,10 @@ in
   # on every platform except `target` (relative vs absolute), the `cfprefsdDomain`
   # description (per-user vs system) and `package`'s default, which the caller
   # supplies; `parent` (`home` or `environment`) names that default in the docs.
+  # `unitScoped` (NixOS) adds the options of an entry tied to a systemd unit
+  # (`systemdService`, `mode`, `createIfMissing`, `baseFile`, `unprunedSettings`),
+  # and widens `source` to a runtime path, which the system module allows only for
+  # an entry merged in the unit's start path (`mkUnitReconcileScript`).
   entryType =
     {
       lib,
@@ -511,6 +520,7 @@ in
       format,
       targetOption,
       cfprefsdDescription,
+      unitScoped ? false,
     }:
     let
       inherit (lib) mkOption types literalExpression;
@@ -559,7 +569,7 @@ in
             };
 
             source = mkOption {
-              type = sourceType lib;
+              type = if unitScoped then types.nullOr types.path else sourceType lib;
               default = null;
               example = literalExpression "./managed.${format.fileExtension}";
               description = ''
@@ -575,6 +585,16 @@ in
                 DESIRED would then not come from one build. A store symlink pointing
                 out of the store, such as home-manager's `mkOutOfStoreSymlink` makes,
                 has the same problem and is not caught.
+              ''
+              + lib.optionalString unitScoped ''
+
+                An entry with {option}`systemdService` set and {option}`mode`
+                `"startPath"` may name an absolute path outside the store instead,
+                such as a rendered sops-nix template. The file reaches the unit as
+                a credential, so one only root can read works for any unit user,
+                and its BASE is {option}`baseFile`, not a snapshot. A change to
+                such a file restarts nothing by itself; have its producer restart
+                the unit (sops-nix's `restartUnits`).
               '';
             };
 
@@ -623,6 +643,119 @@ in
                 `${format.pathSeparator}`, each key written unquoted.${
                   lib.optionalString (format.name == "plist") " A `cfprefsdDomain` entry passes them too."
                 }
+              '';
+            };
+          }
+          // lib.optionalAttrs unitScoped {
+            systemdService = mkOption {
+              type = types.nullOr types.str;
+              default = null;
+              example = "home-assistant";
+              description = ''
+                The systemd service that owns {option}`target`, without
+                `.service`, for an app that keeps its configuration in memory and
+                rewrites the whole file. The entry is then merged only while that
+                unit is stopped, where {option}`mode` says, and a change to a
+                DESIRED in the store restarts the unit, through a systemd drop-in
+                ({file}`<name>.service.d/zz-config-graft.conf`) the module adds.
+                A missing target is left for the app to create unless
+                {option}`createIfMissing` is set, and {option}`whileRunning` does
+                not apply. A name NixOS does not define gets a drop-in for no
+                service, and the build warns. See the module docs for what moving
+                an entry into or out of `"startPath"`, `reloadIfChanged`,
+                `PermissionsStartOnly` or a change of static `User=` does.
+              '';
+            };
+
+            mode = mkOption {
+              type = types.enum [
+                "activation"
+                "startPath"
+              ];
+              default = "activation";
+              example = "startPath";
+              description = ''
+                Where an entry with {option}`systemdService` is merged. Ignored
+                without {option}`systemdService`, and `"startPath"` without it
+                fails the build.
+
+                - `"activation"`: during system activation, as root, with the
+                  previous generation's snapshot as BASE. switch-to-configuration
+                  stops a unit whose DESIRED changed before activation and starts
+                  it after, so the unit must keep `stopIfChanged` and
+                  `restartIfChanged` true and `reloadIfChanged` false (asserted).
+                  While the unit is running, on a switch that changed nothing for
+                  it, the entry is left alone; a boot merges it before the unit
+                  starts. A unit with `DynamicUser`, or a {option}`target` under
+                  the unit's `StateDirectory`, `RuntimeDirectory`,
+                  `CacheDirectory` or `LogsDirectory`, fails the build: systemd
+                  sets those up for the unit at its start.
+                - `"startPath"`: at every start of the unit. An `ExecStartPre`,
+                  after the unit's own `preStart`, runs config-graft as the unit's
+                  user, with DESIRED from `LoadCredential` and {option}`baseFile`
+                  as BASE, which it replaces only after a merge succeeds. A failed
+                  merge fails the start. A {option}`source` outside the store
+                  needs this mode.
+              '';
+            };
+
+            createIfMissing = mkOption {
+              type = types.bool;
+              default = config.systemdService == null;
+              defaultText = literalExpression "systemdService == null";
+              description = ''
+                Whether a missing or empty {option}`target` is created from
+                DESIRED. When false the merge is skipped, with a log line, and the
+                app creates the file: an entry with {option}`systemdService`
+                merges at the next start of the unit (`"startPath"`), or at the
+                next activation that finds the unit stopped (`"activation"`: a
+                switch that changes the entry's DESIRED, or a boot); an entry
+                without it, at the next activation. Use it for a file only the app
+                may create, such as Home Assistant's {file}`.storage` files. In
+                `"activation"` a file created here is created by root.
+              '';
+            };
+
+            baseFile = mkOption {
+              type = types.str;
+              default = "${dirOf config.target}/.${baseNameOf config.target}.config-graft-base";
+              defaultText = literalExpression ''"''${dirOf target}/.''${baseNameOf target}.config-graft-base"'';
+              description = ''
+                For an entry merged in its {option}`systemdService`'s start path
+                ({option}`mode` `"startPath"`), where the last applied DESIRED is
+                kept: the BASE the next start prunes against, written (mode 0600,
+                as the unit's user) only after a merge succeeds. It holds what
+                DESIRED held, secrets from a runtime {option}`source` included, so
+                keep it beside {option}`target`, which holds them too. Removing
+                the entry, or switching it to `"activation"`, leaves it there, to
+                delete by hand. Ignored otherwise.
+              '';
+            };
+
+            unprunedSettings = mkOption {
+              type = config.format.type;
+              default = { };
+              example = {
+                providers."spotify--abc" = {
+                  domain = "spotify";
+                  instance_id = "spotify--abc";
+                };
+              };
+              description = ''
+                With {option}`systemdService` set, ${format.name} data written at
+                every merge but never recorded in BASE, so it is never pruned:
+                dropping a key here leaves it in {option}`target` as last written.
+                For keys an app cannot load a record without, such as the identity
+                fields of a provider entry, which a prune of the record's other
+                fields must not take with them. Dropping the whole record from both
+                this and {option}`settings` leaves it holding these keys alone, so
+                the app then sees it with its defaults.
+
+                It is merged second, after {option}`settings` or
+                {option}`source`, with `--no-prune` and no BASE. A key must not
+                appear in both; an assertion refuses one that does in
+                {option}`settings` (a runtime {option}`source` is not checked,
+                and there this value wins at every start).
               '';
             };
           }
@@ -698,6 +831,7 @@ in
       target,
       commands ? { },
       restartUser ? null,
+      unpruned ? null,
     }:
     let
       defaults = commands.defaults or "/usr/bin/defaults";
@@ -705,14 +839,12 @@ in
       label = if isDomain then entry.cfprefsdDomain else target;
       removing = entry.source == null && entry.settings == null;
       verb = if removing then "Removing what was last applied to" else "Reconciling";
-      # `=` keeps a spec that starts with `-` from reading as a flag of its own.
-      mergeKeyFlags = map (spec: "--merge-key=${lib.escapeShellArg spec}") entry.mergeKeys;
 
       roundTrip = domainRoundTrip {
         inherit lib commands;
         exe = lib.getExe entry.package;
         onFailure = "false";
-        flags = mergeKeyFlags;
+        flags = mergeKeyFlags { inherit lib entry; };
       };
 
       # `defaults export` writes an empty dictionary for a domain that does not
@@ -735,18 +867,24 @@ in
           roundTrip
       );
 
-      graft = ''
-        run ${lib.getExe entry.package} ${format.name} "$_target" ${lib.escapeShellArg "${desired}"} "$_prev"${
-          lib.concatMapStrings (flag: " ${flag}") (
-            fileWriteFlags {
-              inherit lib format entry;
-            }
-            ++ mergeKeyFlags
-          )
+      writeFlags = lib.concatMapStrings (flag: " ${flag}") (
+        fileWriteFlags {
+          inherit lib format entry;
         }
+        ++ mergeKeyFlags { inherit lib entry; }
+      );
+
+      # `unpruned` (NixOS `unprunedSettings`) goes second, never against BASE.
+      graft = ''
+        run ${lib.getExe entry.package} ${format.name} "$_target" ${lib.escapeShellArg "${desired}"} "$_prev"${writeFlags}
+      ''
+      + lib.optionalString (unpruned != null) ''
+        run ${lib.getExe entry.package} ${format.name} "$_target" ${lib.escapeShellArg "${unpruned}"} --no-prune${writeFlags}
       '';
 
-      # A missing or empty TARGET is a first apply, writing the empty document.
+      # A missing or empty TARGET is a first apply, writing the empty document,
+      # unless the entry removes or leaves the file for its app to create
+      # (NixOS `createIfMissing`).
       fileScript = ''
         _target=${lib.escapeShellArg target}
         _i "${verb} managed ${format.name} file %s" "$_target"
@@ -756,6 +894,14 @@ in
           ''
             if [[ ! -s "$_target" ]]; then
               _i "Nothing to remove from %s: it does not exist or is empty" "$_target"
+            else
+            ${graft}
+            fi
+          ''
+        else if !(entry.createIfMissing or true) then
+          ''
+            if [[ ! -s "$_target" ]]; then
+              _i "Leaving %s for its app to create: it does not exist yet or is empty" "$_target"
             else
             ${graft}
             fi
@@ -776,6 +922,91 @@ in
         body = if isDomain then domainScript else fileScript;
       };
     };
+
+  # The `ExecStartPre` script of a unit-scoped entry (NixOS `systemdService`). It
+  # runs as the unit's user with the app stopped, reads DESIRED from the
+  # credential named `credential`, and takes BASE from `entry.baseFile`, which it
+  # replaces only after both grafts succeed, so a failed start retries against
+  # the old one. `unpruned` is the store file of `unprunedSettings`, or null; it
+  # is merged second, with `--no-prune` and no BASE, and never reaches
+  # `baseFile`. A missing or empty target is skipped unless
+  # `entry.createIfMissing` is set.
+  mkUnitReconcileScript =
+    {
+      lib,
+      pkgs,
+      format,
+      entry,
+      name,
+      credential,
+      unpruned,
+    }:
+    let
+      coreutils = "${pkgs.coreutils}/bin";
+      removing = entry.source == null && entry.settings == null;
+      graft =
+        lib.escapeShellArgs [
+          (lib.getExe entry.package)
+          format.name
+        ]
+        + lib.concatMapStrings (flag: " ${flag}") (
+          fileWriteFlags {
+            inherit lib format entry;
+          }
+          ++ mergeKeyFlags { inherit lib entry; }
+        );
+    in
+    pkgs.writeShellScript "config-graft-unit-${lib.strings.sanitizeDerivationName name}" ''
+      set -euo pipefail
+      umask 077
+      _target=${lib.escapeShellArg entry.target}
+      _base=${lib.escapeShellArg entry.baseFile}
+      _desired="$CREDENTIALS_DIRECTORY"/${lib.escapeShellArg credential}
+      ${lib.optionalString (removing || !entry.createIfMissing) ''
+        if [[ ! -s "$_target" ]]; then
+          printf 'config-graft: %s does not exist yet or is empty; ${
+            if removing then "nothing to remove" else "the app creates it, and the next start merges"
+          }\n' "$_target"
+          exit 0
+        fi
+      ''}
+      _prev=""
+      if [[ -e "$_base" ]]; then
+        _prev=$_base
+      fi
+      printf 'config-graft: ${
+        if removing then "Removing what was last applied to" else "Reconciling"
+      } %s\n' "$_target"
+      ${graft} "$_target" "$_desired" "$_prev"
+      ${lib.optionalString (unpruned != null) ''
+        ${graft} "$_target" ${lib.escapeShellArg "${unpruned}"} --no-prune
+      ''}
+      _tmp=$(${coreutils}/mktemp "$_base.XXXXXX")
+      trap '${coreutils}/rm -f "$_tmp"' EXIT
+      ${coreutils}/cat "$_desired" > "$_tmp"
+      ${coreutils}/mv -fT "$_tmp" "$_base"
+    '';
+
+  # The key paths `a` and `b` both set, as dotted strings: a key whose value is an
+  # attribute set in both is descended into, and any other key both hold is one
+  # path. A unit entry's `settings` and `unprunedSettings` must have none.
+  overlappingKeys =
+    lib: a: b:
+    let
+      go =
+        prefix: x: y:
+        lib.concatMap (
+          key:
+          let
+            path = prefix ++ [ key ];
+          in
+          if builtins.isAttrs x.${key} && builtins.isAttrs y.${key} then
+            go path x.${key} y.${key}
+          else
+            [ (lib.concatStringsSep "." path) ]
+        ) (builtins.attrNames (builtins.intersectAttrs x y));
+    in
+    if builtins.isAttrs a && builtins.isAttrs b then go [ ] a b else [ ];
 
   # Directory-format entry type. Unlike the byte formats there is no `settings`
   # (freeform data through a `pkgs.formats` generator): the DESIRED is a prebuilt
