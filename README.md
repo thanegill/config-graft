@@ -2,7 +2,7 @@
 
 > **AI Disclosure:** This project falls under [Level 5: Bots coded, human understands completely](https://www.visidata.org/blog/2026/ai/). Exact model used varies by commit and is in the commit message. This is disclosed as useful context for anyone depending on, auditing, or forking this code, not because I think it lowers the bar on the quality. Reach out or report bugs the way you would for any other project.
 
-Three-way reconcile/merge for **JSON, plist, YAML, and TOML files** or a **directory tree**.
+Three-way reconcile/merge for **JSON, plist, YAML, TOML, and XML files** or a **directory tree**.
 
 It deep-merges a *managed subset* (DESIRED) into a file the application also writes to (TARGET), while:
 
@@ -21,7 +21,7 @@ RESULT  {"b":5,"appOnly":true,"c":3}
 ## Usage
 
 ```sh
-config-graft <FORMAT> <TARGET> <DESIRED> [BASE]   # FORMAT: json | yaml | toml | plist | directory
+config-graft <FORMAT> <TARGET> <DESIRED> [BASE]   # FORMAT: json | yaml | toml | plist | xml | directory
 
 config-graft json config.json desired.json .state/last-applied.json
 config-graft json --check config.json desired.json base.json    # exit 3 if it would change
@@ -34,11 +34,12 @@ config-graft plist --plist-format binary app.plist desired.plist  # force a bina
 
 config-graft yaml config.yaml desired.yaml                  # YAML, keeping comments
 config-graft toml config.toml desired.toml                  # TOML, keeping comments
+config-graft xml --merge-key configuration/folder=@id config.xml desired.xml  # XML, records keyed by an attribute
 
 config-graft directory dest/ desired/                       # reconcile a directory tree
 ```
 
-The format is a required **subcommand** (`json`, `yaml`, `toml`, `plist`, or `directory`); each subcommand exposes only the flags that apply to it, so an unsupported flag/format pairing is a usage error rather than a runtime one. `config-graft <format> --help` lists them. Exit codes: 0 success, 1 error, 2 usage error, 3 change pending under `--check`.
+The format is a required **subcommand** (`json`, `yaml`, `toml`, `plist`, `xml`, or `directory`); each subcommand exposes only the flags that apply to it, so an unsupported flag/format pairing is a usage error rather than a runtime one. `config-graft <format> --help` lists them. Exit codes: 0 success, 1 error, 2 usage error, 3 change pending under `--check`.
 
 Arrays are always merged three-way against BASE; [`docs/arrays.md`](docs/arrays.md) covers how, and `--merge-key` for lists of records.
 
@@ -218,7 +219,7 @@ home.managedJson.".config/app/config.json".settings = {
 
 ## Documentation
 
-- [`docs/formats.md`](docs/formats.md): how each format reads and writes, including JSON number spelling, plist encodings and dates, and YAML/TOML in-place edits.
+- [`docs/formats.md`](docs/formats.md): how each format reads and writes, including JSON number spelling, plist encodings and dates, YAML/TOML in-place edits, and how XML maps onto keys.
 - [`docs/arrays.md`](docs/arrays.md): the three-way array merge, and `--merge-key` for lists of records.
 - [`docs/directory.md`](docs/directory.md): reconciling a directory tree, with metadata.
 - [`docs/nix-modules.md`](docs/nix-modules.md): every module option, including `cfprefsdDomain` for macOS preferences.

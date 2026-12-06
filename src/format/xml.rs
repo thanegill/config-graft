@@ -1,0 +1,1736 @@
+//! XML codec and leaf type (via `roxmltree`).
+//!
+//! A document maps onto [`Node`] the way `xmltodict` and nixpkgs'
+//! `pkgs.formats.xml` write it: the root element is the one key of the root map,
+//! an element with attributes or child elements is a map whose attributes are
+//! `@name` keys and whose text, beside attributes, is `#text`, a text-only
+//! element is a leaf, and a name repeated among siblings is an array of them.
+//! Neither `@` nor `#` can start an XML name, so none of those keys can collide
+//! with a child element's. Names are kept as written, prefix included, and a
+//! namespace declaration is an attribute like any other.
+//!
+//! Whether a name is a list, and whether an element is text or a map, can only be
+//! told from the documents that hold it, so [`Xml::unify`] settles both across
+//! TARGET, DESIRED and BASE before they are reconciled.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt;
+
+use indexmap::IndexMap;
+
+use super::{Format, FormatKind, ParseFailure, WriteOpts, MAX_DEPTH};
+use crate::error::{Error, Refusal};
+use crate::reconcile::{ManagedPath, MergeKeys};
+use crate::render::quote;
+use crate::value::{Leaf, Node};
+use crate::warning::{DiagnosticPath, Step, Warning, WarningKind};
+
+/// XML codec.
+pub struct Xml;
+
+/// An attribute value or an element's text. XML has no types without a schema,
+/// so every value is the string the file holds.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct XmlLeaf(pub String);
+
+impl fmt::Display for XmlLeaf {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&quote(&self.0))
+    }
+}
+
+impl Leaf for XmlLeaf {}
+
+/// The key an element's text takes beside its attributes.
+const TEXT_KEY: &str = "#text";
+
+/// The prefix an attribute's name takes as a key.
+const ATTRIBUTE_PREFIX: char = '@';
+
+/// How deep elements may nest. Each element can sit in a list, which is a
+/// container of its own, so an element counts as two of [`MAX_DEPTH`]'s levels.
+const MAX_ELEMENT_DEPTH: usize = MAX_DEPTH / 2;
+
+/// What a document whose root element is `plist` is: one for the `plist`
+/// subcommand, whose `<key>` and value siblings pair up by position, which a
+/// mapping by element name would tear apart.
+const PLIST: &str = "a plist (use the plist subcommand)";
+
+impl Format for Xml {
+    type Leaf = XmlLeaf;
+    const KIND: FormatKind = FormatKind::Xml;
+    const PATH_SEP: &'static str = "/";
+
+    fn parse(bytes: &[u8]) -> Result<Node<XmlLeaf>, ParseFailure> {
+        let text =
+            std::str::from_utf8(bytes).map_err(|error| ParseFailure::not_utf8(bytes, error))?;
+        let text = text.strip_prefix(super::BYTE_ORDER_MARK).unwrap_or(text);
+        // An empty document is the empty mapping, as TOML's is: XML has no
+        // document without a root element, and a DESIRED that manages nothing
+        // needs one.
+        if text.chars().all(is_xml_space) {
+            return Ok(Node::empty_map());
+        }
+        let has_doctype = scan_prolog(text)?;
+        let options = roxmltree::ParsingOptions {
+            allow_dtd: has_doctype,
+            ..roxmltree::ParsingOptions::default()
+        };
+        let document = roxmltree::Document::parse_with_options(text, options).map_err(syntax)?;
+        let root = document.root_element();
+        check_depth(root)?;
+        check_character_references(&document, root)?;
+        let name = written_name(text, root);
+        if name == "plist" {
+            return Err(ParseFailure::Unsupported(PLIST));
+        }
+        let mut map = IndexMap::with_capacity(1);
+        map.insert(name.to_owned(), decode_element(text, root)?);
+        Ok(Node::Map(map))
+    }
+
+    fn unify(
+        merge_keys: &MergeKeys,
+        lists: &[ManagedPath],
+        target: &mut Node<XmlLeaf>,
+        desired: &mut Node<XmlLeaf>,
+        base: Option<&mut Node<XmlLeaf>>,
+    ) -> Result<Vec<Warning<XmlLeaf>>, Error> {
+        if let (Some(target_root), Some(desired_root)) = (root_name(target), root_name(desired)) {
+            if target_root != desired_root {
+                return Err(Error::XmlRootMismatch {
+                    target: target_root.to_owned(),
+                    desired: desired_root.to_owned(),
+                });
+            }
+        }
+        let mut document = Shape::default();
+        // BASE shapes the paths, but only TARGET and DESIRED decide whether a
+        // merge key can key a list, as the merge decides it from those two.
+        let fields: Vec<&str> = merge_keys
+            .global
+            .iter()
+            .chain(merge_keys.scoped.values().flatten())
+            .map(String::as_str)
+            .collect();
+        document.observe(target, Some(&fields), Input::Target);
+        document.observe(desired, Some(&fields), Input::Desired);
+        if let Some(base) = base.as_deref() {
+            document.observe(base, None, Input::Base);
+        }
+        // Below the root element only: a document holds one, so it is never a list.
+        let mut rules = ListRules {
+            merge_keys,
+            fields: &fields,
+            lists,
+            unkeyed_scopes: BTreeMap::new(),
+        };
+        for (name, root) in &mut document.children {
+            let path: ManagedPath = std::iter::once(name.clone()).collect();
+            root.force_lists(&mut rules, &mut path.clone(), &mut path.clone(), true);
+        }
+        let unkeyed_scopes = rules
+            .unkeyed_scopes
+            .into_iter()
+            .map(|(scope, fields)| Warning {
+                path: DiagnosticPath::new(),
+                kind: WarningKind::UnkeyedScope { scope, fields },
+            });
+        let warnings = lists
+            .iter()
+            .filter(|path| path.len() < 2 || document.at(path).is_none())
+            .map(|path| Warning {
+                path: DiagnosticPath::new(),
+                kind: WarningKind::UnusedList {
+                    path: path.join(Self::PATH_SEP),
+                    names_root: path.len() == 1 && document.children.contains_key(&path[0]),
+                },
+            })
+            .chain(unkeyed_scopes)
+            .collect();
+        document.reshape(target, Role::Target, false);
+        for node in [desired].into_iter().chain(base) {
+            document.reshape(node, Role::Declared, false);
+        }
+        Ok(warnings)
+    }
+
+    fn serialize(node: &Node<XmlLeaf>, current: &[u8], _opts: WriteOpts) -> Result<Vec<u8>, Error> {
+        let current = std::str::from_utf8(current).unwrap_or("");
+        let (bom, current) = match current.strip_prefix(super::BYTE_ORDER_MARK) {
+            Some(rest) => (super::BYTE_ORDER_MARK, rest),
+            None => ("", current),
+        };
+        let existing = existing_document(current);
+        // A document needs a root element, so a result that pruned away the one
+        // TARGET had keeps it, emptied; with none to keep, the file is left empty.
+        let kept_root;
+        let node = match (node.as_map(), &existing) {
+            (Some(map), Some(existing)) if map.is_empty() => {
+                kept_root = Node::Map(IndexMap::from([(
+                    existing.root.to_owned(),
+                    Node::Leaf(XmlLeaf(String::new())),
+                )]));
+                &kept_root
+            }
+            _ => node,
+        };
+        let mut out = String::from(bom);
+        let roots = node.as_map().map(IndexMap::len).unwrap_or_default();
+        if roots > 1 {
+            return Err(Error::XmlUnsafe(Refusal::because(
+                "the result has more than one root element",
+            )));
+        }
+        if let Some((name, element)) = node.as_map().and_then(IndexMap::first) {
+            out.push_str(existing.as_ref().map_or(DECLARATION, |e| e.prolog));
+            write_element(&mut out, name, element, 0, &mut DiagnosticPath::new())?;
+        }
+        let written = Xml::parse(out.as_bytes()).map_err(|_| {
+            Error::XmlUnsafe(Refusal::because("the written document would not parse"))
+        })?;
+        if let Some(at) = canonical(&written).first_difference(&canonical(node)) {
+            return Err(Error::XmlUnsafe(
+                Refusal::because("the written document would read back differently").at(at),
+            ));
+        }
+        Ok(out.into_bytes())
+    }
+}
+
+/// The declaration a document config-graft writes from nothing opens with.
+const DECLARATION: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
+
+/// Whitespace as XML defines it: space, tab, line feed and carriage return.
+fn is_xml_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\r')
+}
+
+/// A `roxmltree` error as a syntax failure at its line and column.
+fn syntax(error: roxmltree::Error) -> ParseFailure {
+    if let roxmltree::Error::UnknownNamespace(..) = error {
+        return ParseFailure::Unsupported("a namespace prefix the document does not declare");
+    }
+    let pos = error.pos();
+    let message = error.to_string();
+    let message = message
+        .strip_suffix(&format!(" at {pos}"))
+        .unwrap_or(&message);
+    ParseFailure::syntax_at_line(pos.row as usize, pos.col as usize, message)
+}
+
+/// Refuses what the prolog holds that config-graft does not read, before the
+/// parser sees it, and says whether there is a DOCTYPE.
+///
+/// An internal DTD subset is refused: it is the only place an entity can be
+/// declared, and an entity is how a small file expands into a large one. A
+/// DOCTYPE naming only an external DTD is kept and never fetched, so the parser
+/// knows only XML's own five entities and refuses any other reference. A
+/// declared encoding other than UTF-8 is refused, since the bytes are read as
+/// UTF-8 whatever the declaration says.
+///
+/// Anything malformed is passed over here and refused by the parser.
+fn scan_prolog(text: &str) -> Result<bool, ParseFailure> {
+    let mut rest = text;
+    loop {
+        rest = rest.trim_start_matches(is_xml_space);
+        if let Some(after) = rest.strip_prefix("<?") {
+            let Some(end) = after.find("?>") else {
+                return Ok(false);
+            };
+            let instruction = &after[..end];
+            if let Some(declaration) = instruction.strip_prefix("xml") {
+                if declaration.starts_with(is_xml_space) {
+                    check_encoding(declaration)?;
+                }
+            }
+            rest = &after[end + 2..];
+        } else if let Some(after) = rest.strip_prefix("<!--") {
+            let Some(end) = after.find("-->") else {
+                return Ok(false);
+            };
+            rest = &after[end + 3..];
+        } else if let Some(after) = rest.strip_prefix("<!DOCTYPE") {
+            let (name, has_subset) = scan_doctype(after);
+            if name == "plist" {
+                return Err(ParseFailure::Unsupported(PLIST));
+            }
+            if has_subset {
+                return Err(ParseFailure::Unsupported("an internal DTD subset"));
+            }
+            return Ok(true);
+        } else {
+            return Ok(false);
+        }
+    }
+}
+
+/// Refuses an XML declaration's `encoding` unless it is UTF-8. The declaration
+/// is read a pseudo-attribute at a time, so a quoted value cannot pass for one.
+fn check_encoding(declaration: &str) -> Result<(), ParseFailure> {
+    let mut rest = declaration;
+    loop {
+        rest = rest.trim_start_matches(is_xml_space);
+        let Some((name, after)) = rest.split_once('=') else {
+            return Ok(());
+        };
+        let after = after.trim_start_matches(is_xml_space);
+        let Some(quote) = after.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
+            return Ok(());
+        };
+        let Some((value, after)) = after[1..].split_once(quote) else {
+            return Ok(());
+        };
+        if name.trim_end_matches(is_xml_space) == "encoding" && !value.eq_ignore_ascii_case("UTF-8")
+        {
+            return Err(ParseFailure::Unsupported(
+                "a document declared in an encoding other than UTF-8",
+            ));
+        }
+        rest = after;
+    }
+}
+
+/// A DOCTYPE's name, and whether it opens an internal subset, from the text
+/// after `<!DOCTYPE`. A `[` inside a quoted system or public literal is not one.
+fn scan_doctype(after: &str) -> (&str, bool) {
+    let body = after.trim_start_matches(is_xml_space);
+    let name_end = body
+        .find(|c: char| is_xml_space(c) || c == '[' || c == '>')
+        .unwrap_or(body.len());
+    let mut quote = None;
+    for c in body[name_end..].chars() {
+        match (quote, c) {
+            (Some(open), _) if c == open => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '[') => return (&body[..name_end], true),
+            (None, '>') => break,
+            (None, _) => {}
+        }
+    }
+    (&body[..name_end], false)
+}
+
+/// Refuses a character reference to what is not an XML character. The parser
+/// reads one to a surrogate, or past U+10FFFF, as U+FFFD, which a write would
+/// then put in the file in its place. With no internal DTD subset only XML's
+/// five entities exist, and an attribute value cannot hold `<`, so within the
+/// root element every `&#` outside a comment, CDATA section or processing
+/// instruction starts a character reference.
+fn check_character_references(
+    document: &roxmltree::Document<'_>,
+    root: roxmltree::Node<'_, '_>,
+) -> Result<(), ParseFailure> {
+    let text = document.input_text();
+    let element = root.range();
+    let mut at = element.start;
+    while let Some(found) = text[at..element.end].find(['<', '&']) {
+        at += found;
+        let rest = &text[at..element.end];
+        let skipped = [("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>")]
+            .into_iter()
+            .find(|(open, _)| rest.starts_with(open));
+        if let Some((open, close)) = skipped {
+            at += rest[open.len()..]
+                .find(close)
+                .map_or(rest.len(), |offset| open.len() + offset + close.len());
+            continue;
+        }
+        if let Some(reference) = rest.strip_prefix("&#") {
+            let number = reference
+                .split_once(';')
+                .map_or(reference, |(number, _)| number);
+            let code = match number.strip_prefix('x') {
+                Some(hex) => u32::from_str_radix(hex, 16).ok(),
+                None => number.parse().ok(),
+            };
+            if !code.is_some_and(is_xml_char) {
+                let pos = document.text_pos_at(at);
+                return Err(ParseFailure::syntax_at_line(
+                    pos.row as usize,
+                    pos.col as usize,
+                    format!("&#{number}; is not a character XML allows"),
+                ));
+            }
+        }
+        at += 1;
+    }
+    Ok(())
+}
+
+/// XML 1.0's `Char`.
+fn is_xml_char(code: u32) -> bool {
+    matches!(
+        code,
+        0x9 | 0xA | 0xD | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF
+    )
+}
+
+/// Refuses elements nested deeper than [`MAX_ELEMENT_DEPTH`], before anything
+/// recurses over them. The parser builds an arena rather than a tree of boxes,
+/// so neither it nor dropping its document recurses.
+fn check_depth(root: roxmltree::Node<'_, '_>) -> Result<(), ParseFailure> {
+    let mut stack = vec![(root, 1)];
+    while let Some((node, depth)) = stack.pop() {
+        if depth > MAX_ELEMENT_DEPTH {
+            return Err(ParseFailure::TooDeep);
+        }
+        stack.extend(
+            node.children()
+                .filter(roxmltree::Node::is_element)
+                .map(|child| (child, depth + 1)),
+        );
+    }
+    Ok(())
+}
+
+/// An element's name as its start tag spells it, prefix included.
+fn written_name<'input>(text: &'input str, element: roxmltree::Node<'_, 'input>) -> &'input str {
+    let tag = &text[element.range().start + 1..];
+    let end = tag
+        .find(|c: char| is_xml_space(c) || c == '/' || c == '>')
+        .unwrap_or(tag.len());
+    &tag[..end]
+}
+
+/// An element's attributes in the order its start tag gives them, namespace
+/// declarations included, each name as written and each value as XML reads it.
+/// The parser has already accepted the tag, so this only takes it apart.
+fn written_attributes<'input>(
+    text: &'input str,
+    element: roxmltree::Node<'_, 'input>,
+) -> Result<Vec<(&'input str, String)>, ParseFailure> {
+    let unreadable = || ParseFailure::syntax("a start tag config-graft could not take apart");
+    let name = written_name(text, element);
+    let mut rest = &text[element.range().start + 1 + name.len()..];
+    let mut attributes = Vec::new();
+    loop {
+        rest = rest.trim_start_matches(is_xml_space);
+        if rest.starts_with(['/', '>']) {
+            return Ok(attributes);
+        }
+        let (name, after) = rest.split_once('=').ok_or_else(unreadable)?;
+        let after = after.trim_start_matches(is_xml_space);
+        let quote = after
+            .chars()
+            .next()
+            .filter(|c| matches!(c, '"' | '\''))
+            .ok_or_else(unreadable)?;
+        let (raw, after) = after[1..].split_once(quote).ok_or_else(unreadable)?;
+        attributes.push((
+            name.trim_end_matches(is_xml_space),
+            attribute_value(raw).ok_or_else(unreadable)?,
+        ));
+        rest = after;
+    }
+}
+
+/// An attribute value as XML reads it: every line break, tab and newline a
+/// space (a CRLF one space), and every reference resolved, a character
+/// reference to a whitespace character included as that character.
+fn attribute_value(raw: &str) -> Option<String> {
+    let mut value = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(c) = rest.chars().next() {
+        rest = &rest[c.len_utf8()..];
+        match c {
+            '\r' => {
+                rest = rest.strip_prefix('\n').unwrap_or(rest);
+                value.push(' ');
+            }
+            '\n' | '\t' => value.push(' '),
+            '&' => {
+                let (reference, after) = rest.split_once(';')?;
+                value.push(resolve_reference(reference)?);
+                rest = after;
+            }
+            c => value.push(c),
+        }
+    }
+    Some(value)
+}
+
+/// The character a reference between `&` and `;` stands for: one of XML's five
+/// predefined entities, or a character reference.
+fn resolve_reference(reference: &str) -> Option<char> {
+    match reference {
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "amp" => Some('&'),
+        "apos" => Some('\''),
+        "quot" => Some('"'),
+        _ => {
+            let number = reference.strip_prefix('#')?;
+            let code = match number.strip_prefix('x') {
+                Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+                None => number.parse().ok()?,
+            };
+            char::from_u32(code)
+        }
+    }
+}
+
+/// An element as a node: a leaf when it has only text, a map otherwise.
+fn decode_element(
+    text: &str,
+    element: roxmltree::Node<'_, '_>,
+) -> Result<Node<XmlLeaf>, ParseFailure> {
+    let attributes = written_attributes(text, element)?;
+    let mut children: IndexMap<&str, Vec<Node<XmlLeaf>>> = IndexMap::new();
+    let mut content = String::new();
+    for child in element.children() {
+        if child.is_element() {
+            children
+                .entry(written_name(text, child))
+                .or_default()
+                .push(decode_element(text, child)?);
+        } else if child.is_text() {
+            content.push_str(child.text().unwrap_or_default());
+        }
+    }
+    if children.is_empty() && attributes.is_empty() {
+        return Ok(Node::Leaf(XmlLeaf(content)));
+    }
+    if !children.is_empty() && !content.chars().all(is_xml_space) {
+        return Err(ParseFailure::Unsupported(
+            "text beside child elements (mixed content)",
+        ));
+    }
+    let mut map = IndexMap::with_capacity(attributes.len() + children.len() + 1);
+    for (name, value) in attributes {
+        map.insert(
+            format!("{ATTRIBUTE_PREFIX}{name}"),
+            Node::Leaf(XmlLeaf(value)),
+        );
+    }
+    if children.is_empty() && !content.is_empty() {
+        map.insert(TEXT_KEY.to_owned(), Node::Leaf(XmlLeaf(content)));
+    }
+    for (name, elements) in children {
+        let node = match <[_; 1]>::try_from(elements) {
+            Ok([element]) => element,
+            Err(elements) => Node::Array(elements),
+        };
+        map.insert(name.to_owned(), node);
+    }
+    Ok(Node::Map(map))
+}
+
+/// The root element's name: a document's one key, if it has one.
+fn root_name(document: &Node<XmlLeaf>) -> Option<&str> {
+    document
+        .as_map()
+        .and_then(|map| map.keys().next())
+        .map(String::as_str)
+}
+
+/// Whether `key` names an attribute or an element's text rather than a child
+/// element, which is never a list or a map.
+fn is_value_key(key: &str) -> bool {
+    key.starts_with(ATTRIBUTE_PREFIX) || key == TEXT_KEY
+}
+
+/// What the inputs together say about one element path, an array's elements
+/// sharing their array's path, and about the paths below it.
+#[derive(Default)]
+struct Shape {
+    /// A list: repeated in some input, or made one by `--list` or a
+    /// `--merge-key`.
+    listed: bool,
+    /// Some input holds an element with attributes or children here.
+    mapped: bool,
+    /// Which `--merge-key` fields TARGET's and DESIRED's elements here carry,
+    /// one entry per distinct combination, each a flag per field in the order
+    /// `Xml::unify` lists them.
+    carried: HashSet<Box<[bool]>>,
+    /// DESIRED holds an element here.
+    in_desired: bool,
+    /// BASE holds an element here.
+    in_base: bool,
+    /// The child elements any input holds, by name.
+    children: HashMap<String, Shape>,
+}
+
+impl Shape {
+    fn observe(&mut self, node: &Node<XmlLeaf>, fields: Option<&[&str]>, input: Input) {
+        let Node::Map(map) = node else {
+            return;
+        };
+        for (key, value) in map {
+            if is_value_key(key) {
+                continue;
+            }
+            let child = self.children.entry(key.clone()).or_default();
+            match value {
+                Node::Array(elements) => {
+                    child.listed = true;
+                    for element in elements {
+                        child.observe_element(element, fields, input);
+                    }
+                }
+                element => child.observe_element(element, fields, input),
+            }
+        }
+    }
+
+    /// Notes `element`, one held at this path, and what is below it. With no
+    /// `fields`, as for BASE, it says nothing about keying.
+    fn observe_element(&mut self, element: &Node<XmlLeaf>, fields: Option<&[&str]>, input: Input) {
+        match input {
+            Input::Target => {}
+            Input::Desired => self.in_desired = true,
+            Input::Base => self.in_base = true,
+        }
+        if let Some(fields) = fields {
+            let carried = fields
+                .iter()
+                .map(|field| element.as_map().is_some_and(|map| map.contains_key(*field)))
+                .collect();
+            self.carried.insert(carried);
+        }
+        if element.is_map() {
+            self.mapped = true;
+            self.observe(element, fields, input);
+        }
+    }
+
+    /// Whether the merge would key a list here by `candidates`: every element
+    /// TARGET and DESIRED hold carries one of them. `fields` is the order the
+    /// flags in `carried` follow.
+    fn keyed_by(&self, candidates: &[String], fields: &[&str]) -> bool {
+        let wanted: Vec<usize> = fields
+            .iter()
+            .enumerate()
+            .filter(|(_, field)| candidates.iter().any(|candidate| candidate == *field))
+            .map(|(i, _)| i)
+            .collect();
+        !wanted.is_empty()
+            && !self.carried.is_empty()
+            && self
+                .carried
+                .iter()
+                .all(|carried| wanted.iter().any(|&i| carried[i]))
+    }
+
+    /// Marks as a list each child path `--list` names, from the root, and each
+    /// where the merge would key a list: every element there carries one of the
+    /// fields of the scoped `--merge-key` naming it, from the root or from the
+    /// nearest list above it, or of the global one where no scope does. The merge
+    /// reconciles a matched record as a document of its own, so a scope inside one
+    /// starts at the record, as the engine reads it. `from_root` and `relative` are
+    /// this element's path both ways. A scope that leaves a lone element unkeyed
+    /// is noted in `rules` to be reported, where the merge reaches it at all:
+    /// `merged_inside` says whether the merge recurses into these elements, as it
+    /// does from the root and into a keyed list's records.
+    fn force_lists(
+        &mut self,
+        rules: &mut ListRules<'_>,
+        from_root: &mut ManagedPath,
+        relative: &mut ManagedPath,
+        merged_inside: bool,
+    ) {
+        for (key, child) in &mut self.children {
+            from_root.push(key.clone());
+            relative.push(key.clone());
+            let scoped = rules.merge_keys.scoped.get(relative);
+            let candidates = scoped.unwrap_or(&rules.merge_keys.global);
+            let keyed = child.keyed_by(candidates, rules.fields);
+            if keyed || rules.lists.contains(from_root) {
+                child.listed = true;
+            }
+            // Only a lone element the merge would reach is merged field by field;
+            // a list, or one inside a list compared whole, is not.
+            if scoped.is_some() && merged_inside && !child.listed && !child.carried.is_empty() {
+                if let Some((_, given)) = rules
+                    .merge_keys
+                    .scopes_as_given
+                    .iter()
+                    .find(|(path, _)| path == relative)
+                {
+                    rules
+                        .unkeyed_scopes
+                        .insert(given.clone(), candidates.join(","));
+                }
+            }
+            if child.listed {
+                child.force_lists(rules, from_root, &mut ManagedPath::new(), keyed);
+            } else {
+                child.force_lists(rules, from_root, relative, merged_inside);
+            }
+            relative.pop();
+            from_root.pop();
+        }
+    }
+
+    /// The shape at `path` below this one, if any input holds an element there.
+    fn at(&self, path: &[String]) -> Option<&Shape> {
+        path.iter()
+            .try_fold(self, |shape, key| shape.children.get(key))
+    }
+
+    /// Wraps a single element where the path is a list, and gives an element the
+    /// form a map takes where some input holds a map there.
+    fn reshape(&self, node: &mut Node<XmlLeaf>, role: Role, in_list: bool) {
+        let Node::Map(map) = node else {
+            return;
+        };
+        for (key, value) in map.iter_mut() {
+            if is_value_key(key) {
+                continue;
+            }
+            let Some(child) = self.children.get(key) else {
+                continue;
+            };
+            if child.listed && !matches!(value, Node::Array(_)) {
+                let element = std::mem::replace(value, Node::Array(Vec::new()));
+                *value = Node::Array(vec![element]);
+            }
+            match value {
+                Node::Array(elements) => {
+                    for element in elements {
+                        child.reshape_element(element, role, true);
+                    }
+                }
+                element => child.reshape_element(element, role, in_list),
+            }
+        }
+        if role == Role::Target && !in_list {
+            for (name, child) in &self.children {
+                if child.listed && child.in_desired && child.in_base && !map.contains_key(name) {
+                    map.insert(name.clone(), Node::Array(Vec::new()));
+                }
+            }
+        }
+    }
+
+    /// Lifts text to `#text` where another input holds a map. Where one holds
+    /// child elements, whitespace across lines is the layout of an element
+    /// written empty that way (`<plugins>` and `</plugins>` on two lines), as it
+    /// is beside children, and is dropped, in every input alike: dropped from
+    /// one and kept in another, two copies of one record would differ, and a
+    /// list would keep both. Whitespace on one line (`<sep> </sep>`) is a value.
+    fn reshape_element(&self, element: &mut Node<XmlLeaf>, role: Role, in_list: bool) {
+        if self.mapped {
+            let has_children = !self.children.is_empty();
+            match element {
+                Node::Leaf(XmlLeaf(text)) => {
+                    let text = std::mem::take(text);
+                    let mut map = IndexMap::new();
+                    let layout = text.is_empty() || has_children && is_line_layout(&text);
+                    if !layout {
+                        map.insert(TEXT_KEY.to_owned(), Node::Leaf(XmlLeaf(text)));
+                    }
+                    *element = Node::Map(map);
+                }
+                Node::Map(map)
+                    if has_children
+                        && matches!(map.get(TEXT_KEY), Some(Node::Leaf(XmlLeaf(text))) if is_line_layout(text)) =>
+                {
+                    map.shift_remove(TEXT_KEY);
+                }
+                _ => {}
+            }
+        }
+        self.reshape(element, role, in_list);
+    }
+}
+
+/// What decides which paths [`Shape::force_lists`] makes lists, and the scopes
+/// it found an element at that carries none of their fields.
+struct ListRules<'a> {
+    merge_keys: &'a MergeKeys,
+    /// Every `--merge-key` field, in the order `Shape::carried` follows.
+    fields: &'a [&'a str],
+    /// The `--list` paths.
+    lists: &'a [ManagedPath],
+    /// Scopes, as the user wrote them, that some element they name lacks the
+    /// field of, so the merge will not key them, with those fields.
+    unkeyed_scopes: BTreeMap<String, String>,
+}
+
+/// Which input [`Shape::observe`] is noting.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Input {
+    Target,
+    Desired,
+    Base,
+}
+
+/// Which input [`Shape::reshape`] is shaping.
+///
+/// TARGET's element that holds no element of a name DESIRED and BASE both hold
+/// as a list holds an empty list of it, which is how the writer writes one. Read
+/// as absent, a list the merge emptied would be added back from DESIRED on the
+/// next run. Only there does an empty list merge differently from no list: where
+/// DESIRED lacks the name, one would only keep its element from being pruned
+/// when emptied, and where BASE lacks it, merging it with DESIRED gives DESIRED.
+/// DESIRED's and BASE's are left absent: an empty list there would manage, and
+/// prune, a list they never named. Only outside any list, though: the merge
+/// compares a list's elements whole, so a record of TARGET's given a list its
+/// copies in DESIRED and BASE lack would differ from them, be kept beside
+/// DESIRED's and never be pruned. Inside a record, the run after one that
+/// empties a list adds DESIRED's elements back, and the run after that changes
+/// nothing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Target,
+    Declared,
+}
+
+/// Whether `text` is whitespace that spans lines: an element written empty across
+/// lines, as beside child elements, rather than a value.
+fn is_line_layout(text: &str) -> bool {
+    text.contains(['\n', '\r']) && text.chars().all(is_xml_space)
+}
+
+/// Whether `text` is an element's text of only whitespace, which beside child
+/// elements is layout rather than a value.
+fn is_layout(text: Option<&Node<XmlLeaf>>) -> bool {
+    matches!(text, Some(Node::Leaf(XmlLeaf(text))) if text.chars().all(is_xml_space))
+}
+
+/// Whether `value` is a list the merge left empty. XML has no way to write one:
+/// it is no element at all.
+fn is_empty_list(value: &Node<XmlLeaf>) -> bool {
+    matches!(value, Node::Array(elements) if elements.is_empty())
+}
+
+/// Whether `key` holds one or more child elements.
+fn is_child(key: &str, value: &Node<XmlLeaf>) -> bool {
+    !is_value_key(key) && !is_empty_list(value)
+}
+
+/// `node` with the shapes [`Xml::unify`] and the merge can give it undone: a
+/// one-element list is its element, an empty list is gone, a map holding only
+/// text, or nothing, is that text, and whitespace beside child elements is gone.
+/// Two documents that write the same XML are equal in this form.
+fn canonical(node: &Node<XmlLeaf>) -> Node<XmlLeaf> {
+    match node {
+        Node::Array(elements) if elements.len() == 1 => canonical(&elements[0]),
+        Node::Array(elements) => Node::Array(elements.iter().map(canonical).collect()),
+        Node::Map(map) => {
+            let has_children = map.iter().any(|(key, value)| is_child(key, value));
+            let kept: IndexMap<String, Node<XmlLeaf>> = map
+                .iter()
+                .filter(|(_, value)| !is_empty_list(value))
+                .filter(|(key, value)| {
+                    !(has_children && *key == TEXT_KEY && is_layout(Some(value)))
+                })
+                .map(|(key, value)| (key.clone(), canonical(value)))
+                .collect();
+            match kept.get(TEXT_KEY) {
+                _ if kept.is_empty() => Node::Leaf(XmlLeaf(String::new())),
+                Some(text) if kept.len() == 1 => text.clone(),
+                _ => Node::Map(kept),
+            }
+        }
+        Node::Leaf(leaf) => Node::Leaf(leaf.clone()),
+    }
+}
+
+/// What a write keeps of the document it replaces: everything ahead of the root
+/// element (the declaration, a DOCTYPE, comments), and the root's name.
+struct Existing<'input> {
+    prolog: &'input str,
+    root: &'input str,
+}
+
+fn existing_document(text: &str) -> Option<Existing<'_>> {
+    if text.chars().all(is_xml_space) {
+        return None;
+    }
+    let options = roxmltree::ParsingOptions {
+        allow_dtd: scan_prolog(text).ok()?,
+        ..roxmltree::ParsingOptions::default()
+    };
+    let document = roxmltree::Document::parse_with_options(text, options).ok()?;
+    let root = document.root_element();
+    Some(Existing {
+        prolog: &text[..root.range().start],
+        root: written_name(text, root),
+    })
+}
+
+/// Writes `node` as the element `name`, or as one element per item of a list,
+/// indented two spaces a level.
+fn write_element(
+    out: &mut String,
+    name: &str,
+    node: &Node<XmlLeaf>,
+    depth: usize,
+    path: &mut DiagnosticPath,
+) -> Result<(), Error> {
+    let refuse =
+        |why, path: &DiagnosticPath| Error::XmlUnsafe(Refusal::because(why).at(path.clone()));
+    let elements = match node {
+        Node::Array(elements) => elements.as_slice(),
+        element => std::slice::from_ref(element),
+    };
+    path.push(Step::Key(name.to_owned()));
+    for element in elements {
+        match element {
+            Node::Array(_) => {
+                return Err(refuse(
+                    "a list directly inside a list has no XML form",
+                    path,
+                ));
+            }
+            Node::Leaf(XmlLeaf(text)) => {
+                indent(out, depth);
+                out.push('<');
+                out.push_str(name);
+                if text.is_empty() {
+                    out.push_str("/>\n");
+                } else {
+                    out.push('>');
+                    escape_text(out, text);
+                    out.push_str("</");
+                    out.push_str(name);
+                    out.push_str(">\n");
+                }
+            }
+            Node::Map(map) => {
+                indent(out, depth);
+                out.push('<');
+                out.push_str(name);
+                let mut text = "";
+                let mut has_children = false;
+                for (key, value) in map {
+                    if let Some(attribute) = key.strip_prefix(ATTRIBUTE_PREFIX) {
+                        let Node::Leaf(XmlLeaf(value)) = value else {
+                            path.push(Step::Key(key.clone()));
+                            return Err(refuse("an attribute holds a list or an element", path));
+                        };
+                        out.push(' ');
+                        out.push_str(attribute);
+                        out.push_str("=\"");
+                        escape_attribute(out, value);
+                        out.push('"');
+                    } else if key == TEXT_KEY {
+                        let Node::Leaf(XmlLeaf(value)) = value else {
+                            path.push(Step::Key(key.clone()));
+                            return Err(refuse(
+                                "an element's text holds a list or an element",
+                                path,
+                            ));
+                        };
+                        text = value;
+                    } else if !is_empty_list(value) {
+                        has_children = true;
+                    }
+                }
+                if has_children && !text.chars().all(is_xml_space) {
+                    return Err(refuse(
+                        "the element would hold text beside child elements (mixed content)",
+                        path,
+                    ));
+                }
+                if has_children {
+                    out.push_str(">\n");
+                    for (key, value) in map.iter().filter(|(key, value)| is_child(key, value)) {
+                        write_element(out, key, value, depth + 1, path)?;
+                    }
+                    indent(out, depth);
+                    out.push_str("</");
+                    out.push_str(name);
+                    out.push_str(">\n");
+                } else if text.is_empty() {
+                    out.push_str("/>\n");
+                } else {
+                    out.push('>');
+                    escape_text(out, text);
+                    out.push_str("</");
+                    out.push_str(name);
+                    out.push_str(">\n");
+                }
+            }
+        }
+    }
+    path.pop();
+    Ok(())
+}
+
+fn indent(out: &mut String, depth: usize) {
+    for _ in 0..depth {
+        out.push_str("  ");
+    }
+}
+
+/// Element text, escaped so it reads back as `text`: a carriage return as a
+/// reference, which XML's line-end normalization leaves alone.
+fn escape_text(out: &mut String, text: &str) {
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '\r' => out.push_str("&#13;"),
+            c if needs_reference(c) => push_reference(out, c),
+            c => out.push(c),
+        }
+    }
+}
+
+/// An attribute value, escaped so it reads back as `value`: a tab, line feed or
+/// carriage return as a reference, which attribute-value normalization leaves
+/// alone.
+fn escape_attribute(out: &mut String, value: &str) {
+    for c in value.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '"' => out.push_str("&quot;"),
+            '\t' => out.push_str("&#9;"),
+            '\n' => out.push_str("&#10;"),
+            '\r' => out.push_str("&#13;"),
+            c if needs_reference(c) => push_reference(out, c),
+            c => out.push(c),
+        }
+    }
+}
+
+/// Whether `c` is written as a character reference wherever it appears: XML 1.1
+/// forbids the C1 controls raw and reads U+0085 and U+2028 as line ends, and the
+/// reference reads back as `c` under either version.
+fn needs_reference(c: char) -> bool {
+    matches!(c, '\u{7f}'..='\u{9f}' | '\u{2028}')
+}
+
+fn push_reference(out: &mut String, c: char) {
+    use std::fmt::Write as _;
+    let _ = write!(out, "&#x{:X};", u32::from(c));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::format::BYTE_ORDER_MARK;
+
+    fn parse(text: &str) -> Node<XmlLeaf> {
+        Xml::parse(text.as_bytes()).unwrap_or_else(|failure| panic!("{text}: {failure:?}"))
+    }
+
+    fn refused(text: &str) -> ParseFailure {
+        Xml::parse(text.as_bytes()).expect_err(text)
+    }
+
+    fn leaf(text: &str) -> Node<XmlLeaf> {
+        Node::Leaf(XmlLeaf(text.to_owned()))
+    }
+
+    fn map<const N: usize>(entries: [(&str, Node<XmlLeaf>); N]) -> Node<XmlLeaf> {
+        Node::Map(
+            entries
+                .map(|(k, v)| (k.to_owned(), v))
+                .into_iter()
+                .collect(),
+        )
+    }
+
+    fn written(node: &Node<XmlLeaf>, current: &str) -> String {
+        String::from_utf8(Xml::serialize(node, current.as_bytes(), WriteOpts::default()).unwrap())
+            .unwrap()
+    }
+
+    fn child<'a>(node: &'a Node<XmlLeaf>, path: &[&str]) -> &'a Node<XmlLeaf> {
+        path.iter()
+            .fold(node, |node, key| &node.as_map().unwrap()[*key])
+    }
+
+    #[test]
+    fn an_element_maps_to_attributes_text_and_children() {
+        assert_eq!(
+            parse(
+                "<?xml version='1.0'?>\n<c v=\"1\" xmlns:p='urn:p'>\n  <a>x</a>\n  <b/>\n  \
+                 <m unit=\"%\">1</m>\n  <a>y</a>\n  <p:q></p:q>\n</c>\n"
+            ),
+            map([(
+                "c",
+                map([
+                    ("@v", leaf("1")),
+                    ("@xmlns:p", leaf("urn:p")),
+                    ("a", Node::Array(vec![leaf("x"), leaf("y")])),
+                    ("b", leaf("")),
+                    ("m", map([("@unit", leaf("%")), ("#text", leaf("1"))])),
+                    ("p:q", leaf("")),
+                ])
+            )])
+        );
+    }
+
+    #[test]
+    fn text_is_read_as_xml_reads_it() {
+        assert_eq!(
+            parse("<r><t> a &amp; <![CDATA[<b>]]><!-- c -->d\r\ne </t></r>"),
+            map([("r", map([("t", leaf(" a & <b>d\ne "))]))])
+        );
+        assert_eq!(parse("<r>  </r>"), map([("r", leaf("  "))]));
+    }
+
+    #[test]
+    fn attribute_values_are_read_as_the_parser_reads_them() {
+        let astral = char::from_u32(0x1F600).unwrap();
+        let values = [
+            "plain".to_owned(),
+            "a\tb\nc\r\nd\re".to_owned(),
+            "&lt;&gt;&amp;&apos;&quot;".to_owned(),
+            "&#9;&#10;&#13;&#x20AC;&#65;".to_owned(),
+            "  spaced  ".to_owned(),
+            String::new(),
+            format!("caf{} {astral}", char::from_u32(0xE9).unwrap()),
+        ];
+        for raw in values {
+            let text = format!("<r a=\"{raw}\"/>");
+            let document = roxmltree::Document::parse(&text).unwrap();
+            let expected = document.root_element().attribute("a").unwrap();
+            assert_eq!(attribute_value(&raw).as_deref(), Some(expected), "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn an_empty_document_is_the_empty_mapping() {
+        assert_eq!(parse(""), Node::empty_map());
+        assert_eq!(parse(" \n\t"), Node::empty_map());
+        assert_eq!(parse(BYTE_ORDER_MARK), Node::empty_map());
+    }
+
+    #[test]
+    fn what_config_graft_does_not_read_is_refused() {
+        let unsupported = |text: &str| match refused(text) {
+            ParseFailure::Unsupported(what) => what,
+            other => panic!("{text}: {other:?}"),
+        };
+        assert_eq!(
+            unsupported("<r>a<b/></r>"),
+            "text beside child elements (mixed content)"
+        );
+        assert_eq!(
+            unsupported("<!DOCTYPE r [<!ENTITY e 'x'>]><r>&e;</r>"),
+            "an internal DTD subset"
+        );
+        assert_eq!(
+            unsupported("<!DOCTYPE r [ ]><r/>"),
+            "an internal DTD subset"
+        );
+        assert_eq!(
+            unsupported("<?xml version='1.0' encoding='ISO-8859-1'?><r/>"),
+            "a document declared in an encoding other than UTF-8"
+        );
+        assert_eq!(unsupported("<plist version=\"1.0\"><dict/></plist>"), PLIST);
+        assert_eq!(
+            unsupported(
+                "<!-- c --><!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
+                 \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\"><dict/>"
+            ),
+            PLIST
+        );
+    }
+
+    #[test]
+    fn an_external_doctype_is_read_and_never_fetched() {
+        let fontconfig = "<?xml version=\"1.0\"?>\n<!DOCTYPE fontconfig SYSTEM \
+                          \"urn:fontconfig:fonts.dtd\">\n<fontconfig><dir>~/f</dir></fontconfig>";
+        assert_eq!(
+            parse(fontconfig),
+            map([("fontconfig", map([("dir", leaf("~/f"))]))])
+        );
+        assert_eq!(
+            parse("<!DOCTYPE r SYSTEM \"a[b\"><r/>"),
+            map([("r", leaf(""))])
+        );
+        assert!(matches!(
+            refused("<!DOCTYPE r SYSTEM \"http://127.0.0.1:1/x.dtd\"><r>&e;</r>"),
+            ParseFailure::Syntax(_)
+        ));
+    }
+
+    #[test]
+    fn utf8_in_any_case_and_xml_1_1_are_read() {
+        for declaration in [
+            "<?xml version='1.0' encoding='utf-8'?>",
+            "<?xml version=\"1.0\" encoding = \"UTF-8\" ?>",
+            "<?xml version=\"1.1\"?>",
+        ] {
+            assert_eq!(parse(&format!("{declaration}<r/>")), map([("r", leaf(""))]));
+        }
+    }
+
+    #[test]
+    fn nesting_is_capped_before_anything_recurses() {
+        let nested = |depth: usize| format!("{}{}", "<a>".repeat(depth), "</a>".repeat(depth));
+        assert!(Xml::parse(nested(MAX_ELEMENT_DEPTH).as_bytes()).is_ok());
+        assert!(matches!(
+            refused(&nested(MAX_ELEMENT_DEPTH + 1)),
+            ParseFailure::TooDeep
+        ));
+        assert!(matches!(refused(&nested(200_000)), ParseFailure::TooDeep));
+    }
+
+    #[test]
+    fn an_undeclared_namespace_prefix_is_refused_by_name() {
+        assert!(matches!(
+            refused("<r><c xsi:nil='true'/></r>"),
+            ParseFailure::Unsupported("a namespace prefix the document does not declare")
+        ));
+    }
+
+    #[test]
+    fn a_character_reference_to_what_is_not_a_character_is_refused() {
+        for (text, at, reference) in [
+            ("<r>&#xd802;&#xdc02;</r>", "line 1, column 4", "&#xd802;"),
+            ("<r>\n  <k>&#55296;</k></r>", "line 2, column 6", "&#55296;"),
+            ("<r>&#x110000;</r>", "line 1, column 4", "&#x110000;"),
+            ("<r k='a&#xdfff;'/>", "line 1, column 8", "&#xdfff;"),
+        ] {
+            let ParseFailure::Syntax(detail) = refused(text) else {
+                panic!("{text} was not refused as malformed");
+            };
+            assert_eq!(
+                detail,
+                format!("{at}: {reference} is not a character XML allows"),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_character_reference_is_read_only_where_it_is_one() {
+        for text in [
+            "<r><!-- &#xd800; --><k>&#x9;&#x10FFFF;&#xFFFD;</k></r>",
+            "<r><![CDATA[&#xd800;]]></r>",
+            "<r><?pi &#xd800;?></r>",
+            "<r><!--&#--></r>",
+            "<r><![CDATA[&#]]></r>",
+            "<r><?pi &#?></r>",
+        ] {
+            assert!(Xml::parse(text.as_bytes()).is_ok(), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_syntax_error_names_its_line_and_column() {
+        let ParseFailure::Syntax(detail) = refused("<r>\n  <k></r>") else {
+            panic!("expected a syntax failure");
+        };
+        assert_eq!(
+            detail,
+            "line 2, column 6: expected \\'k\\' tag, not \\'r\\'"
+        );
+    }
+
+    fn unified(
+        target: &str,
+        desired: &str,
+        base: Option<&str>,
+        merge_keys: &[&str],
+        lists: &[&str],
+    ) -> [Node<XmlLeaf>; 3] {
+        let specs: Vec<String> = merge_keys.iter().map(|s| (*s).to_owned()).collect();
+        let lists: Vec<ManagedPath> = lists
+            .iter()
+            .map(|path| path.split('/').map(String::from).collect())
+            .collect();
+        let (mut target, mut desired) = (parse(target), parse(desired));
+        let mut base = base.map(parse);
+        Xml::unify(
+            &MergeKeys::parse(&specs, "/").unwrap(),
+            &lists,
+            &mut target,
+            &mut desired,
+            base.as_mut(),
+        )
+        .unwrap();
+        [target, desired, base.unwrap_or_else(Node::empty_map)]
+    }
+
+    #[test]
+    fn a_name_repeated_in_any_input_is_a_list_in_all_of_them() {
+        let [target, desired, base] = unified(
+            "<r><d id='1'/></r>",
+            "<r><d id='2'/><d id='3'/></r>",
+            Some("<r><d id='1'/></r>"),
+            &[],
+            &[],
+        );
+        let one = |id: &str| map([("@id", leaf(id))]);
+        assert_eq!(
+            target,
+            map([("r", map([("d", Node::Array(vec![one("1")]))]))])
+        );
+        assert_eq!(
+            desired,
+            map([("r", map([("d", Node::Array(vec![one("2"), one("3")]))]))])
+        );
+        assert_eq!(
+            base,
+            map([("r", map([("d", Node::Array(vec![one("1")]))]))])
+        );
+    }
+
+    #[test]
+    fn a_list_inside_a_record_is_unified_across_records() {
+        let [target, desired, _] = unified(
+            "<r><f id='a'><d>1</d><d>2</d></f><f id='b'/></r>",
+            "<r><f id='a'><d>3</d></f></r>",
+            None,
+            &[],
+            &[],
+        );
+        let Node::Array(records) = child(&desired, &["r", "f"]) else {
+            panic!("f is not a list: {desired:?}");
+        };
+        assert_eq!(child(&records[0], &["d"]), &Node::Array(vec![leaf("3")]));
+        let Node::Array(records) = child(&target, &["r", "f"]) else {
+            panic!("f is not a list: {target:?}");
+        };
+        assert_eq!(records[1], map([("@id", leaf("b"))]));
+    }
+
+    #[test]
+    fn a_merge_key_or_a_list_flag_makes_a_single_element_a_list() {
+        let as_list = |merge_keys: &[&str], lists: &[&str]| {
+            let [target, desired, _] = unified(
+                "<s><servers><server><id>a</id></server></servers></s>",
+                "<s><servers><server><id>b</id></server></servers></s>",
+                None,
+                merge_keys,
+                lists,
+            );
+            [target, desired].map(|document| {
+                matches!(
+                    child(&document, &["s", "servers", "server"]),
+                    Node::Array(_)
+                )
+            })
+        };
+        assert_eq!(as_list(&[], &[]), [false, false]);
+        assert_eq!(as_list(&["s/servers/server=id"], &[]), [true, true]);
+        assert_eq!(as_list(&["id"], &[]), [true, true]);
+        assert_eq!(as_list(&["name"], &[]), [false, false]);
+        assert_eq!(as_list(&[], &["s/servers/server"]), [true, true]);
+        assert_eq!(as_list(&[], &["servers/server"]), [false, false]);
+    }
+
+    #[test]
+    fn a_scope_inside_a_list_anchors_at_its_records() {
+        let [target, _, _] = unified(
+            "<r><f id='a'><d id='1'/></f><f id='b'><d id='1'/></f></r>",
+            "<r/>",
+            None,
+            &["d=@id"],
+            &[],
+        );
+        let Node::Array(records) = child(&target, &["r", "f"]) else {
+            panic!("f is not a list");
+        };
+        for record in records {
+            assert!(matches!(child(record, &["d"]), Node::Array(_)));
+        }
+    }
+
+    #[test]
+    fn text_is_lifted_where_another_input_has_attributes() {
+        let [target, desired, _] = unified(
+            "<o><m unit='%'>1</m><e/></o>",
+            "<o><m>2</m><e><x/></e></o>",
+            None,
+            &[],
+            &[],
+        );
+        assert_eq!(
+            target,
+            map([(
+                "o",
+                map([
+                    ("m", map([("@unit", leaf("%")), ("#text", leaf("1"))])),
+                    ("e", map([])),
+                ])
+            )])
+        );
+        assert_eq!(
+            desired,
+            map([(
+                "o",
+                map([
+                    ("m", map([("#text", leaf("2"))])),
+                    ("e", map([("x", leaf(""))])),
+                ])
+            )])
+        );
+    }
+
+    #[test]
+    fn different_root_elements_are_refused() {
+        let error = Xml::unify(
+            &MergeKeys::default(),
+            &[],
+            &mut parse("<a/>"),
+            &mut parse("<b/>"),
+            None,
+        )
+        .err()
+        .expect("different roots are refused");
+        assert!(matches!(error, Error::XmlRootMismatch { .. }), "{error}");
+        assert!(Xml::unify(
+            &MergeKeys::default(),
+            &[],
+            &mut parse("<a/>"),
+            &mut parse(""),
+            Some(&mut parse("<b/>")),
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn a_first_apply_writes_a_declaration_and_two_space_indents() {
+        let node = parse("<r a='1 &amp; &quot;2&quot;'><k>x &lt; y</k><e/><l>1</l><l>2</l></r>");
+        assert_eq!(
+            written(&node, ""),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<r a=\"1 &amp; &quot;2&quot;\">\n  \
+             <k>x &lt; y</k>\n  <e/>\n  <l>1</l>\n  <l>2</l>\n</r>\n"
+        );
+    }
+
+    #[test]
+    fn a_write_keeps_the_prolog_and_byte_order_mark() {
+        let current =
+            format!("{BYTE_ORDER_MARK}<!-- app --><!DOCTYPE r SYSTEM \"r.dtd\">\n<r><old/></r>");
+        assert_eq!(
+            written(&parse("<r><new/></r>"), &current),
+            format!(
+                "{BYTE_ORDER_MARK}<!-- app --><!DOCTYPE r SYSTEM \"r.dtd\">\n<r>\n  <new/>\n</r>\n"
+            )
+        );
+        assert_eq!(written(&parse("<r/>"), "<r/>"), "<r/>\n");
+    }
+
+    #[test]
+    fn values_that_normalization_would_change_round_trip() {
+        let node = map([(
+            "r",
+            map([
+                ("@a", leaf("tab\tline\ncr\r end")),
+                ("#text", leaf("cr\r and ]]> end")),
+            ]),
+        )]);
+        let text = written(&node, "");
+        assert_eq!(canonical(&parse(&text)), canonical(&node), "{text}");
+    }
+
+    #[test]
+    fn a_result_with_no_root_keeps_targets_root_emptied() {
+        assert_eq!(
+            written(
+                &Node::empty_map(),
+                "<?xml version=\"1.0\"?>\n<cfg><a>1</a></cfg>\n"
+            ),
+            "<?xml version=\"1.0\"?>\n<cfg/>\n"
+        );
+        assert_eq!(written(&Node::empty_map(), ""), "");
+    }
+
+    #[test]
+    fn a_result_xml_cannot_hold_is_refused() {
+        let refusal = |node: &Node<XmlLeaf>| match Xml::serialize(node, b"", WriteOpts::default())
+            .unwrap_err()
+        {
+            Error::XmlUnsafe(refusal) => refusal.why,
+            other => panic!("{other}"),
+        };
+        assert_eq!(
+            refusal(&map([("r", map([("#text", leaf("t")), ("c", leaf(""))]))])),
+            "the element would hold text beside child elements (mixed content)"
+        );
+        assert_eq!(
+            refusal(&map([("a", leaf("")), ("b", leaf(""))])),
+            "the result has more than one root element"
+        );
+        assert_eq!(
+            refusal(&map([("r", map([("@a", map([]))]))])),
+            "an attribute holds a list or an element"
+        );
+        assert_eq!(
+            refusal(&map([(
+                "r",
+                map([("l", Node::Array(vec![Node::Array(vec![])]))])
+            )])),
+            "a list directly inside a list has no XML form"
+        );
+    }
+
+    #[test]
+    fn a_scope_counts_from_the_nearest_list_above_it() {
+        let lists_at = |merge_keys: &[&str]| {
+            let [target, _, _] = unified(
+                "<r><f id='a'><g k='1'><d id='1'/></g></f></r>",
+                "<r/>",
+                None,
+                merge_keys,
+                &[],
+            );
+            let f = child(&target, &["r", "f"]);
+            let g = match f {
+                Node::Array(records) => child(&records[0], &["g"]),
+                record => child(record, &["g"]),
+            };
+            let d = match g {
+                Node::Array(records) => child(&records[0], &["d"]),
+                record => child(record, &["d"]),
+            };
+            [f, g, d].map(|node| matches!(node, Node::Array(_)))
+        };
+        assert_eq!(lists_at(&["r/f=@id", "g=@k", "d=@id"]), [true, true, true]);
+        assert_eq!(lists_at(&["r/f=@id", "g/d=@id"]), [true, false, true]);
+        assert_eq!(
+            lists_at(&["r/f=@id", "g=@k", "g/d=@id"]),
+            [true, true, false]
+        );
+        assert_eq!(lists_at(&["r/f=@id", "r/f/g=@k"]), [true, false, false]);
+        assert_eq!(lists_at(&["r/f/g=@k"]), [false, true, false]);
+        assert_eq!(lists_at(&["f=@id"]), [false, false, false]);
+    }
+
+    #[test]
+    fn a_list_path_runs_from_the_root_through_a_list() {
+        let [target, _, _] = unified(
+            "<r><f id='a'><d/></f><f id='b'/></r>",
+            "<r/>",
+            None,
+            &[],
+            &["r/f/d"],
+        );
+        let Node::Array(records) = child(&target, &["r", "f"]) else {
+            panic!("f is not a list");
+        };
+        assert_eq!(child(&records[0], &["d"]), &Node::Array(vec![leaf("")]));
+    }
+
+    #[test]
+    fn a_list_path_that_names_no_element_is_reported() {
+        let unused = |lists: &[&str]| {
+            let lists: Vec<ManagedPath> = lists
+                .iter()
+                .map(|path| path.split('/').map(String::from).collect())
+                .collect();
+            let Ok(warnings) = Xml::unify(
+                &MergeKeys::default(),
+                &lists,
+                &mut parse("<r><a><b/></a></r>"),
+                &mut parse("<r/>"),
+                None,
+            ) else {
+                panic!("same root elements are unified");
+            };
+            warnings
+                .into_iter()
+                .map(|warning| match warning.kind {
+                    WarningKind::UnusedList { path, .. } => path,
+                    _ => panic!("not an unused --list warning"),
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(unused(&["r/a", "r/a/b"]), Vec::<String>::new());
+        assert_eq!(
+            unused(&["a", "r", "r/b", "r/a/c"]),
+            ["a", "r", "r/b", "r/a/c"]
+        );
+    }
+
+    #[test]
+    fn whitespace_across_lines_beside_another_inputs_children_is_layout() {
+        let [target, desired, base] = unified(
+            "<r><p><x/></p><m a='1'><y/></m></r>",
+            "<r><p>\n  </p><m a='1'>\n</m></r>",
+            Some("<r><p>\r\n</p></r>"),
+            &[],
+            &[],
+        );
+        assert_eq!(child(&desired, &["r", "p"]), &map([]));
+        assert_eq!(child(&desired, &["r", "m"]), &map([("@a", leaf("1"))]));
+        assert_eq!(child(&base, &["r", "p"]), &map([]));
+        assert_eq!(child(&target, &["r", "p"]), &map([("x", leaf(""))]));
+        let [_, desired, _] = unified("<r><p><x/></p></r>", "<r><p> x </p></r>", None, &[], &[]);
+        assert_eq!(child(&desired, &["r", "p"]), &map([("#text", leaf(" x "))]));
+        let [_, desired, _] = unified(
+            "<r><m><y/></m><n a='2'/></r>",
+            "<r><m a='1'> x </m><n a='1'> </n></r>",
+            None,
+            &[],
+            &[],
+        );
+        assert_eq!(
+            child(&desired, &["r", "m"]),
+            &map([("@a", leaf("1")), ("#text", leaf(" x "))])
+        );
+        assert_eq!(
+            child(&desired, &["r", "n"]),
+            &map([("@a", leaf("1")), ("#text", leaf(" "))])
+        );
+    }
+
+    #[test]
+    fn targets_element_without_a_list_desired_and_base_hold_holds_an_empty_one() {
+        let held_by = |desired: &str, base: &str| {
+            let [target, _, _] = unified("<r><p><k>x</k></p></r>", desired, Some(base), &[], &[]);
+            child(&target, &["r", "p"]).clone()
+        };
+        let both = "<r><p><c>1</c><c>2</c></p></r>";
+        assert_eq!(
+            held_by(both, both),
+            map([("k", leaf("x")), ("c", Node::Array(vec![]))])
+        );
+        let [target, _, _] = unified(
+            "<r><f n='1'><c>1</c><c>2</c></f><f n='2'/></r>",
+            "<r><f n='1'><c>1</c><c>2</c></f><f n='2'/></r>",
+            Some("<r><f n='1'><c>1</c><c>2</c></f></r>"),
+            &[],
+            &[],
+        );
+        let Node::Array(records) = child(&target, &["r", "f"]) else {
+            panic!("f is not a list");
+        };
+        assert_eq!(records[1], map([("@n", leaf("2"))]));
+        assert_eq!(held_by("<r><p/></r>", both), map([("k", leaf("x"))]));
+        assert_eq!(held_by(both, "<r><p/></r>"), map([("k", leaf("x"))]));
+        let [_, desired, base] = unified(
+            "<r><p><k>x</k></p></r>",
+            "<r><p><k>y</k></p></r>",
+            Some(both),
+            &[],
+            &[],
+        );
+        assert!(!child(&desired, &["r", "p"])
+            .as_map()
+            .unwrap()
+            .contains_key("c"));
+        assert_eq!(
+            child(&base, &["r", "p"]).as_map().unwrap()["c"],
+            Node::Array(vec![leaf("1"), leaf("2")])
+        );
+    }
+
+    #[test]
+    fn whitespace_is_read_alike_in_every_input() {
+        let records = "<r><i n='a'><s> </s></i><i n='b'><s><x/></s></i><p>\n</p></r>";
+        let [target, desired, base] =
+            unified(records, records, Some("<r><p><z/></p></r>"), &[], &[]);
+        for document in [&target, &desired] {
+            let Node::Array(items) = child(document, &["r", "i"]) else {
+                panic!("i is not a list");
+            };
+            assert_eq!(child(&items[0], &["s"]), &map([("#text", leaf(" "))]));
+            assert_eq!(child(document, &["r", "p"]), &map([]));
+        }
+        assert_eq!(target, desired);
+        assert_eq!(child(&base, &["r", "p"]), &map([("z", leaf(""))]));
+    }
+
+    #[test]
+    fn canonical_undoes_only_what_xml_cannot_tell_apart() {
+        let pairs = [
+            (Node::Array(vec![leaf("x")]), leaf("x")),
+            (map([]), leaf("")),
+            (map([("#text", leaf("x"))]), leaf("x")),
+            (
+                map([("#text", leaf("\n  ")), ("c", leaf(""))]),
+                map([("c", leaf(""))]),
+            ),
+            (map([("c", Node::Array(vec![]))]), leaf("")),
+            (
+                map([("@a", leaf("1")), ("c", Node::Array(vec![]))]),
+                map([("@a", leaf("1"))]),
+            ),
+        ];
+        for (shaped, plain) in pairs {
+            assert_eq!(canonical(&shaped), canonical(&plain), "{shaped:?}");
+        }
+        let distinct = [
+            (Node::Array(vec![leaf("x"), leaf("x")]), leaf("x")),
+            (map([("#text", leaf("x")), ("@a", leaf("1"))]), leaf("x")),
+            (map([("#text", leaf(" "))]), leaf("")),
+            (
+                map([("#text", leaf(" y ")), ("c", leaf(""))]),
+                map([("c", leaf(""))]),
+            ),
+            (map([("@a", leaf(""))]), leaf("")),
+        ];
+        for (left, right) in distinct {
+            assert_ne!(canonical(&left), canonical(&right), "{left:?}");
+        }
+    }
+
+    #[test]
+    fn a_write_holding_one_element_lists_and_lifted_text_is_accepted() {
+        let node = map([(
+            "r",
+            map([
+                ("l", Node::Array(vec![map([("#text", leaf("1"))])])),
+                ("e", map([])),
+                ("p", map([("#text", leaf("\n")), ("c", leaf(""))])),
+            ]),
+        )]);
+        assert_eq!(
+            written(&node, ""),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<r>\n  <l>1</l>\n  <e/>\n  <p>\n    \
+             <c/>\n  </p>\n</r>\n"
+        );
+    }
+
+    #[test]
+    fn characters_xml_1_1_reads_differently_are_written_as_references() {
+        let text = format!(
+            "a{}b{}c{}d",
+            char::from_u32(0x85).unwrap(),
+            char::from_u32(0x2028).unwrap(),
+            char::from_u32(0x7f).unwrap()
+        );
+        let node = map([("r", map([("@a", leaf(&text)), ("#text", leaf(&text))]))]);
+        let out = written(&node, "<?xml version=\"1.1\"?><r/>");
+        assert_eq!(
+            out,
+            "<?xml version=\"1.1\"?><r a=\"a&#x85;b&#x2028;c&#x7F;d\">a&#x85;b&#x2028;c&#x7F;d</r>\n"
+        );
+    }
+
+    #[test]
+    fn a_doctype_is_scanned_for_its_name_and_subset() {
+        assert_eq!(scan_doctype(" r SYSTEM \"r.dtd\">"), ("r", false));
+        assert_eq!(scan_doctype(" r[<!ENTITY e 'x'>]>"), ("r", true));
+        assert_eq!(scan_doctype(" plist>"), ("plist", false));
+        assert_eq!(scan_doctype(" r SYSTEM \"a[b\" [ ]>"), ("r", true));
+        assert_eq!(scan_doctype(" r PUBLIC 'p\"[' \"s\">"), ("r", false));
+        assert_eq!(scan_doctype(" r SYSTEM \"x\"> [ "), ("r", false));
+    }
+
+    #[test]
+    fn only_the_declarations_own_encoding_is_read() {
+        assert!(matches!(
+            refused("<?xml version=\"1.0encoding='UTF-8'\" encoding=\"ISO-8859-1\"?><r/>"),
+            ParseFailure::Unsupported(_)
+        ));
+        assert!(check_encoding(" version='1.0' encoding = 'utf-8' standalone='yes'").is_ok());
+        assert!(check_encoding(" version='1.0'").is_ok());
+    }
+
+    #[test]
+    fn a_global_merge_key_makes_every_element_carrying_it_a_list_below_the_root() {
+        let [target, desired, _] = unified(
+            "<r id='root'><folder id='app'><device id='d'/></folder><o/></r>",
+            "<r id='root'><folder id='mine'/><o><x name='n'/></o></r>",
+            None,
+            &["@id,@name"],
+            &[],
+        );
+        let is_list = |node: &Node<XmlLeaf>| matches!(node, Node::Array(_));
+        assert!(!is_list(child(&target, &["r"])));
+        assert!(is_list(child(&target, &["r", "folder"])));
+        assert!(is_list(child(&desired, &["r", "folder"])));
+        let Node::Array(folders) = child(&target, &["r", "folder"]) else {
+            panic!("folder is not a list");
+        };
+        assert!(is_list(child(&folders[0], &["device"])));
+        assert!(!is_list(child(&desired, &["r", "o"])));
+        assert!(is_list(child(&desired, &["r", "o", "x"])));
+    }
+}

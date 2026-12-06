@@ -1,17 +1,18 @@
 # Formats
 
-config-graft reads and writes JSON, plist, YAML and TOML. The subcommand picks the format (`config-graft json|plist|yaml|toml ...`), and that one format governs TARGET, DESIRED, BASE and the output. There is no extension inference and no conversion between formats. For a directory tree, see [directory.md](directory.md).
+config-graft reads and writes JSON, plist, YAML, TOML and XML. The subcommand picks the format (`config-graft json|plist|yaml|toml|xml ...`), and that one format governs TARGET, DESIRED, BASE and the output. There is no extension inference and no conversion between formats. For a directory tree, see [directory.md](directory.md).
 
 What differs between the formats is how they write:
 
 - **JSON** and **plist** rewrite the whole file in a canonical layout. Comments and formatting are not kept. A file whose value already matches the result is left alone in whatever layout it has (compact JSON, an Apple-written plist), so a run that changes nothing never reformats it; forcing the other plist encoding with `--plist-format` does rewrite it, and so does any change to an OpenStep plist, which is then written in the run's encoding (XML unless `--plist-format binary`).
+- **XML** also rewrites the whole file, two spaces a level, keeping everything ahead of the root element (the declaration, a DOCTYPE, comments there) as it was. Comments inside the root element are not kept. A file whose value already matches the result is left alone.
 - **YAML** and **TOML** edit the existing text in place, so comments, blank lines and formatting survive on everything config-graft doesn't change. They refuse an edit they can't make safely, and say why and, where they can, at which key.
 
 In every format, keys keep TARGET's order and keys new to it are appended in DESIRED's order; in TOML, `[table]` sections always follow the plain keys, so a new plain key goes before them. `--indent` is JSON-only, and passing it to another subcommand is a usage error (exit 2). The sign of a zero counts in every format, so `-0.0` and `0.0` are different values.
 
-All four refuse (exit 1, file untouched) a TARGET that exists but does not parse or isn't a mapping, rather than treating it as empty and writing DESIRED over the app's keys. An empty or missing TARGET is a first apply (but see the retry case below). The exact rules are in [SPEC §5a](../SPEC.md#5a-formats) and [§7](../SPEC.md#7-file-handling--robustness).
+All five refuse (exit 1, file untouched) a TARGET that exists but does not parse or isn't a mapping, rather than treating it as empty and writing DESIRED over the app's keys. An empty or missing TARGET is a first apply (but see the retry case below). The exact rules are in [SPEC §5a](../SPEC.md#5a-formats) and [§7](../SPEC.md#7-file-handling--robustness).
 
-A JSON, plist, YAML or TOML write replaces TARGET with a new file (written beside it, then renamed over it), with the owner, group and permission bits [SPEC §8](../SPEC.md#8-atomicity--formatting) describes. Anything else attached to the old file is not carried over: its own extended attributes and ACLs are dropped, and another hardlink to it keeps the old content. A run that changes nothing leaves the file alone.
+A JSON, plist, YAML, TOML or XML write replaces TARGET with a new file (written beside it, then renamed over it), with the owner, group and permission bits [SPEC §8](../SPEC.md#8-atomicity--formatting) describes. Anything else attached to the old file is not carried over: its own extended attributes and ACLs are dropped, and another hardlink to it keeps the old content. A run that changes nothing leaves the file alone.
 
 A TARGET that is a symlink is read through the link, but writing to it is refused (exit 1), since replacing the link would leave the file it points at unchanged. Pass `--follow-symlinks` to write the file the link resolves to instead. The refusal comes only when there is something to write: an unchanged result exits 0, `--check` refuses (exit 1, not 3) when a change is pending, and `--stdout` never refuses, even with `--check`, which then prints the result and exits 3 when a change is pending. With the flag, a dangling link whose directory doesn't exist exits 1 rather than creating it. See [SPEC §8](../SPEC.md#8-atomicity--formatting).
 
@@ -88,6 +89,32 @@ Parsed and edited with [toml_edit](https://github.com/toml-rs/toml).
 - Date-times round-trip unchanged. TOML has no `null`.
 - Comments are not moved when their key moves. A dotted or implicit table that the result empties is rewritten as an explicit `[table]` header.
 
+## XML
+
+Parsed with [roxmltree](https://github.com/RazrFalcon/roxmltree). A document maps onto keys and values the way `xmltodict` and nixpkgs' `pkgs.formats.xml` write it:
+
+```xml
+<configuration version="37">
+  <folder id="a" path="/sync"/>
+  <folder id="b" path="/photos"/>
+  <options><minDiskFree unit="%">1</minDiskFree><relays>true</relays></options>
+</configuration>
+```
+
+is `configuration` holding `@version`, a list of two `folder` elements each holding `@id` and `@path`, and `options`, which holds `minDiskFree` (`@unit` and `#text`) and `relays` (the value `"true"`).
+
+- The root element is the document's one key. TARGET's and DESIRED's root elements must have the same name, or the run is refused (exit 1).
+- An attribute is a key named `@` and its name, and an element's text is `#text` beside its attributes. A text-only element is a plain value, and an empty one (`<a/>` or `<a></a>`) is the empty string. Every value is a string: `8080` and `08080` differ.
+- Where one input gives an element attributes or children and another only text, the text is read as `#text`, so a DESIRED `<minDiskFree>2</minDiskFree>` changes the text and keeps the app's `unit`. An element written empty across two lines (`<plugins>` and `</plugins>`) takes children: whitespace spanning lines where any input has children at that path is layout rather than text, in every input, so a DESIRED `<plugins/>` cannot empty one the app filled either. Whitespace on one line (`<sep> </sep>`) is text.
+- A name repeated among siblings is a list. One input repeating it makes it a list in all three, so a TARGET with two `device` elements and a DESIRED with one merge as lists rather than one replacing the other. `--list PATH` makes the element at PATH a list even where every input holds it once (the path starts with the root element's name, and one that names nothing is reported). So does a `--merge-key`, at every path below the root where every element TARGET and DESIRED hold carries its field (a scoped one at its own path, a global one elsewhere), so a single record is not merged field by field into another. A path where some element lacks the field, in any record, is not keyed, as for JSON, and stays merged field by field; `--list` makes such a path a list outright. Records are usually keyed by an attribute or a child element: `--merge-key @id`, `--merge-key configuration/folder=@id`, `--merge-key settings/servers/server=id`.
+- Paths join names with `/`, as in `configuration/options/minDiskFree/#text`, and keep a name's prefix as written (`x:Key`). A namespace declaration is an attribute like any other, and names are not resolved to their namespace.
+- The order of differently named siblings is not part of the value: a rewrite groups each name's elements together, at the first one's place.
+- CDATA is read as text and written escaped. Comments and processing instructions are not values.
+- Refused (exit 1, file untouched): a namespace prefix the document never declares (the parser requires namespace well-formedness), text beside child elements (mixed content), an internal DTD subset (`<!DOCTYPE x [...]>`, the only place an entity can be declared), a declared encoding other than UTF-8, and a plist, which the `plist` subcommand reconciles. A DOCTYPE that names only an external DTD, as fontconfig's does, is kept and never fetched, and a reference to any entity but XML's own five is refused as invalid XML, as is a character reference to a surrogate (`&#xd800;`) or past U+10FFFF, which the parser would otherwise read as U+FFFD.
+- An empty file is an empty document, so a DESIRED that manages nothing can be one. A result left with no root element keeps TARGET's, emptied.
+- Elements nested deeper than 256 are refused, each counting as two of the 512 containers the other formats allow, since it may sit in a list.
+- Every write is checked to read back as the intended result before it lands.
+
 ## Warnings
 
-Whenever a run changes something beyond the managed edits, or a flag applies to nothing, config-graft prints a `config-graft: warning:` line on stderr, usually naming the path (`.`-separated, or `:` for plist), which can step into an array element or a keyed record, as in `servers[name="web"].tags`. Warnings never change the exit code, and `--check` and `--stdout` print them too, except two that name the file instead of a key path (a dropped setuid, setgid or sticky bit, and a TARGET that changed, or was found emptied, before the write), which only a run that writes reports. A BASE that is there but cannot be used is reported too, naming the file, in every mode: the run then prunes nothing. See [SPEC §5 Diagnostics](../SPEC.md#diagnostics) for the full list.
+Whenever a run changes something beyond the managed edits, or a flag applies to nothing, config-graft prints a `config-graft: warning:` line on stderr, usually naming the path (`.`-separated, `:` for plist, `/` for XML), which can step into an array element or a keyed record, as in `servers[name="web"].tags`. Warnings never change the exit code, and `--check` and `--stdout` print them too, except two that name the file instead of a key path (a dropped setuid, setgid or sticky bit, and a TARGET that changed, or was found emptied, before the write), which only a run that writes reports. A BASE that is there but cannot be used is reported too, naming the file, in every mode: the run then prunes nothing. See [SPEC §5 Diagnostics](../SPEC.md#diagnostics) for the full list.
