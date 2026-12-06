@@ -209,12 +209,22 @@ fn a_structural_change_under_a_tagged_key_is_written_at_the_line_indent() {
 }
 
 #[test]
-fn a_tab_before_a_flow_entry_is_not_counted_as_indent() {
+fn a_value_replaced_on_a_tab_indented_flow_line_keeps_the_tab() {
     yaml_golden(
         "x: {\n  \ta: 1,\n  \tb: {c: 1}\n}\n",
         "x:\n  b: 5\n",
         None,
-        "x: {\n  \ta: 1,\n  b: 5\n}\n",
+        "x: {\n  \ta: 1,\n  \tb: 5\n}\n",
+    );
+}
+
+#[test]
+fn a_tab_before_a_re_rendered_block_entry_is_not_counted_as_indent() {
+    yaml_golden(
+        "x:\n  \tb: [1]\n",
+        "x: {b: [1, 2]}\n",
+        None,
+        "x:\n  b:\n    - 1\n    - 2\n",
     );
 }
 
@@ -235,6 +245,242 @@ fn a_key_added_to_a_flow_value_goes_inside_it() {
         "x:\n  b: two words\n",
         None,
         "# top\nx: {a: 1, b: two words, }  # keep\ny: 2\n",
+    );
+}
+
+#[test]
+fn a_sequence_changed_in_a_flow_mapping_is_written_in_flow_form() {
+    yaml_golden(
+        "p: {a: [1]}  # keep\nz: 1\n",
+        "p:\n  a: [1, 2]\n",
+        None,
+        "p: {a: [1, 2]}  # keep\nz: 1\n",
+    );
+    yaml_golden(
+        "p: {a: [1]}\n",
+        "p: {a: [1, 2], b: 3}\n",
+        None,
+        "p: {a: [1, 2], b: 3}\n",
+    );
+    yaml_golden(
+        "{a: [1], b: 2}\n",
+        "a: [1, 2]\n",
+        None,
+        "{a: [1, 2], b: 2}\n",
+    );
+    yaml_golden(
+        "p: {a: {b: [1]}}\n",
+        "p: {a: {b: [1, 2]}}\n",
+        None,
+        "p: {a: {b: [1, 2]}}\n",
+    );
+    yaml_golden(
+        "p: {a: [{id: 1}]}\n",
+        "p: {a: [{id: 1}, {id: 2, m: [x]}]}\n",
+        None,
+        "p: {a: [{id: 1}, {id: 2, m: [x]}]}\n",
+    );
+    yaml_golden(
+        "{\"p\":{\"a\":[1],\"b\":2}}\n",
+        "p: {a: [1, {c: s}]}\n",
+        None,
+        "{\"p\":{\"a\":[1,{\"c\":\"s\"}],\"b\":2}}\n",
+    );
+}
+
+#[test]
+fn a_sequence_in_a_flow_mapping_loses_and_gains_elements() {
+    yaml_golden(
+        "p: {a: [1, 2, 3], b: 2}\n",
+        "p: {a: [1, 3]}\n",
+        Some("p: {a: [1, 2, 3]}\n"),
+        "p: {a: [1, 3], b: 2}\n",
+    );
+    yaml_golden(
+        "p: {a: [1], b: 2}\n",
+        "p: {a: []}\n",
+        Some("p: {a: [1]}\n"),
+        "p: {a: [], b: 2}\n",
+    );
+    yaml_golden(
+        "p: {a: [], b: 2}\n",
+        "p: {a: [1]}\n",
+        None,
+        "p: {a: [1], b: 2}\n",
+    );
+    yaml_golden(
+        "p: {a: [ ], b: 2}\n",
+        "p: {a: [1]}\n",
+        None,
+        "p: {a: [1], b: 2}\n",
+    );
+}
+
+#[test]
+fn a_sequence_in_a_flow_mapping_keeps_its_mappings_trailing_commas() {
+    yaml_golden(
+        "p: {a: [1, ], b: 2, }\n",
+        "p: {a: [1, 2]}\n",
+        None,
+        "p: {a: [1, 2], b: 2, }\n",
+    );
+    yaml_golden(
+        "p: {b: 2, a: [1 ,\t], }\n",
+        "p: {a: [1, 2]}\n",
+        None,
+        "p: {b: 2, a: [1, 2], }\n",
+    );
+}
+
+#[test]
+fn a_sequence_in_a_flow_mapping_quotes_strings_that_would_be_retyped() {
+    yaml_golden(
+        "p: {a: [x]}\n",
+        "p: {a: [x, two words, 'yes', 'NO', '1:30', '0o17', 'a,b', '[q]', 'k: v', '#h', '']}\n",
+        None,
+        "p: {a: [x, two words, \"yes\", \"NO\", \"1:30\", \"0o17\", \"a,b\", \"[q]\", \"k: v\", \"#h\", \"\"]}\n",
+    );
+    yaml_golden(
+        "{\"a\": [\"x\"]}\n",
+        "a: [x, two words, 'yes', null]\n",
+        None,
+        "{\"a\": [\"x\", \"two words\", \"yes\", null]}\n",
+    );
+}
+
+#[test]
+fn a_value_in_a_flow_mapping_changes_type_in_flow_form() {
+    yaml_golden(
+        "p: {a: 1, b: 2}\n",
+        "p: {a: [1]}\n",
+        None,
+        "p: {a: [1], b: 2}\n",
+    );
+    yaml_golden(
+        "p: {a: [1], b: 2}\n",
+        "p: {a: 1}\n",
+        None,
+        "p: {a: 1, b: 2}\n",
+    );
+    yaml_golden(
+        "p: {a: 1, b: 2}\n",
+        "p: {a: {x: 1}}\n",
+        None,
+        "p: {a: {x: 1}, b: 2}\n",
+    );
+    yaml_golden(
+        "p: {a: {x: 1}, b: 2}\n",
+        "p: {a: 5}\n",
+        None,
+        "p: {a: 5, b: 2}\n",
+    );
+    yaml_golden(
+        "p: {a: {x: 1, }, b: 2}\n",
+        "p: {a: [1]}\n",
+        None,
+        "p: {a: [1], b: 2}\n",
+    );
+    yaml_golden(
+        "p: {a: {x: 1}, b: 2}\n",
+        "p: {a: {}}\n",
+        Some("p: {a: {x: 1}}\n"),
+        "p: {a: {}, b: 2}\n",
+    );
+}
+
+#[test]
+fn a_flow_value_closed_on_a_later_line_is_replaced_through_its_bracket() {
+    for (target, expected) in [
+        ("p: {a: {x: 1,\n  }, b: 2}\n", "p: {a: [1], b: 2}\n"),
+        ("p: {a: {x: 1\n  }, b: 2}\n", "p: {a: [1], b: 2}\n"),
+        ("p: {a: {x: 1, # c\n  }, b: 2}\n", "p: {a: [1], b: 2}\n"),
+        ("p: {a: [x\n  ], b: 2}\n", "p: {a: [x, 1], b: 2}\n"),
+    ] {
+        yaml_golden(target, "p: {a: [1]}\n", None, expected);
+    }
+    yaml_golden(
+        "{\n  \"a\": {\n    \"x\": 1,\n  },\n  \"b\": 2\n}\n",
+        "a: {}\n",
+        Some("a: {x: 1}\n"),
+        "{\n  \"a\": {},\n  \"b\": 2\n}\n",
+    );
+}
+
+#[test]
+fn a_sequence_in_a_multi_line_flow_mapping_is_rewritten_on_one_line() {
+    yaml_golden(
+        "p: {\n  a: [\n    1, # one\n    2\n  ],\n  b: 2\n}\n",
+        "p: {a: [1, 2, 3]}\n",
+        None,
+        "p: {\n  a: [1, 2, 3],\n  b: 2\n}\n",
+    );
+    yaml_golden(
+        "{\n  \"a\": [\n    1\n  ],\n  \"b\": 2\n}\n",
+        "a: [1, 2]\n",
+        None,
+        "{\n  \"a\": [1, 2],\n  \"b\": 2\n}\n",
+    );
+    yaml_golden(
+        "p: {\r\n  a: [1],\r\n  b: 2\r\n}\r\n",
+        "p: {a: [1, 2]}\n",
+        None,
+        "p: {\r\n  a: [1, 2],\r\n  b: 2\r\n}\r\n",
+    );
+}
+
+#[test]
+fn a_sequence_in_a_flow_mapping_keeps_its_anchor_and_drops_its_tag() {
+    yaml_golden(
+        "p: {a: &x [1], b: 2}\n",
+        "p: {a: [1, 2]}\n",
+        None,
+        "p: {a: &x [1, 2], b: 2}\n",
+    );
+    yaml_golden(
+        "p: {a: !!seq [1], b: 2}\n",
+        "p: {a: [1, 2]}\n",
+        None,
+        "p: {a: [1, 2], b: 2}\n",
+    );
+}
+
+#[test]
+fn an_alias_in_a_flow_mapping_is_replaced_by_the_changed_sequence() {
+    yaml_golden(
+        "x: &y [1]\np: {a: *y, b: 2}\n",
+        "p: {a: [1, 2]}\n",
+        None,
+        "x: &y [1]\np: {a: [1, 2], b: 2}\n",
+    );
+    yaml_golden(
+        "x: &e {}\np: {a: *e}\n",
+        "p: {a: [1]}\n",
+        None,
+        "x: &e {}\np: {a: [1]}\n",
+    );
+}
+
+#[test]
+fn a_sequence_change_in_a_flow_mapping_that_an_alias_sees_is_refused() {
+    let err = yaml_refuses("p: {a: &x [1], b: *x}\n", "p: {a: [1, 2]}\n");
+    assert!(
+        err.contains(" at `p.b`: the edited text does not read back as the result"),
+        "{err}"
+    );
+    let err = yaml_refuses("p: {a: [&e 1], b: *e}\n", "p: {a: [1, 2]}\n");
+    assert!(err.contains(DANGLING_ALIAS), "{err}");
+}
+
+#[test]
+fn a_sequence_change_beside_a_prune_on_one_flow_line_is_refused() {
+    let err = yaml_refuses_with_base(
+        "p: {a: [1], b: 2}\n",
+        "p: {a: [1, 2]}\n",
+        Some("p: {a: [1], b: 2}\n"),
+    );
+    assert!(
+        err.contains("an entry shares a line with another entry this run rewrites"),
+        "{err}"
     );
 }
 

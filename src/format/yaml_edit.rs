@@ -492,16 +492,33 @@ fn past_indented_comments(src: &str, offsets: &ByteOffsets, key_start: usize, en
     }
 }
 
-/// Byte offset of the closing `}` of `node`, a mapping, when it is a flow
-/// mapping whose `}` follows its span on the same line, or `None`. saphyr ends a
-/// flow mapping's span at its `}`, or at a trailing comma, which spaces or tabs
-/// may then separate from the `}`.
-fn flow_mapping_close(node: &MarkedYaml, src: &str, offsets: &ByteOffsets) -> Option<usize> {
+/// Byte offset of the closing bracket of `node`, a mapping or sequence, when it
+/// is written in flow form, or `None`. saphyr ends a flow collection's span at
+/// its bracket, or a flow mapping's at a trailing comma, which whitespace, line
+/// breaks and comments may then separate from the bracket. An alias to a
+/// collection opens with its `*`, not a bracket, and its span can end at the
+/// bracket of the collection holding it.
+fn closing_bracket(node: &MarkedYaml, src: &str, offsets: &ByteOffsets) -> Option<usize> {
+    let (open, close) = match node.data {
+        YamlData::Mapping(_) => ('{', '}'),
+        YamlData::Sequence(_) => ('[', ']'),
+        _ => return None,
+    };
+    if !src[offsets.of(node.span.start)?..].starts_with(open) {
+        return None;
+    }
     let rest = &src[offsets.of(node.span.end)?..];
     let rest = rest.strip_prefix(',').map_or(rest, |after_comma| {
-        after_comma.trim_start_matches([' ', '\t'])
+        let mut after_comma = after_comma.trim_start();
+        while after_comma.starts_with('#') {
+            after_comma = after_comma
+                .split_once('\n')
+                .map_or("", |(_, next)| next)
+                .trim_start();
+        }
+        after_comma
     });
-    rest.starts_with('}').then(|| src.len() - rest.len())
+    rest.starts_with(close).then(|| src.len() - rest.len())
 }
 
 /// Whether `node` is a mapping written in flow form, `{...}`.
@@ -685,6 +702,9 @@ struct Walk {
 /// edits. Recurses into mappings non-empty on both sides. A mapping the result
 /// empties or fills is re-rendered whole: deleting its last entry would leave
 /// `key:`, which reads as null, and an empty `{}` has no entry to add after.
+/// In a flow mapping, where a block entry would not parse, any other changed
+/// value is written in flow form over the slot a scalar would take, run on to
+/// the closing bracket when the old value is a flow collection.
 ///
 /// `walk.line_edit_starts` holds where every removal or re-render made so far
 /// starts. Each runs from its line's start past its key, so two that start
@@ -710,7 +730,7 @@ fn diff_map(
         by_key.entry(&entry.key).or_insert(entry);
     }
     let find = |key: &str| by_key.get(key).copied();
-    let flow_close = flow_mapping_close(node, src, offsets);
+    let flow_close = closing_bracket(node, src, offsets);
     let mut close_rewritten = false;
     let missing = |key: &str, path: &DiagnosticPath| {
         refuse_at("the key has no entry in the target's text", path, key)
@@ -757,13 +777,15 @@ fn diff_map(
                 diff_map(tc, rc, entry.value, src, offsets, walk)?;
                 walk.path.pop();
             }
+            (_, _, Some(slot)) if is_flow_mapping(node, src, offsets) => {
+                let end =
+                    closing_bracket(entry.value, src, offsets).map_or(slot.end, |close| close + 1);
+                let value = FlowStyle::of(&entries, src).value(rv);
+                walk.edits.push(ScalarSlot { end, ..slot }.holding(&value));
+            }
             (Node::Leaf(_), Node::Leaf(_), Some(slot)) => {
-                let value = if is_flow_mapping(node, src, offsets) {
-                    FlowStyle::of(&entries, src).value(rv)
-                } else {
-                    emit_fragment(&YamlCodec::encode(rv))
-                };
-                walk.edits.push(slot.holding(&value));
+                walk.edits
+                    .push(slot.holding(&emit_fragment(&YamlCodec::encode(rv))));
             }
             _ => {
                 // A structural change (to/from a block): re-render the whole entry.
@@ -795,8 +817,8 @@ fn diff_map(
     })?;
     let at = last.end_with_comments;
     // A flow mapping closed on a later line takes a block line, which reads
-    // back after a trailing comma. So does one whose bracket a removal or
-    // re-render above takes: no braces are left to add inside.
+    // back after a trailing comma. So does one whose bracket a removal above
+    // takes: no braces are left to add inside.
     let edit = match flow_close {
         Some(close) if close < at && !close_rewritten => {
             flow_addition(&entries, close, &added, rmap, src)
