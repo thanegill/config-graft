@@ -6,9 +6,10 @@
 //! 1. No input crashes the process. Every run ends in a result or a refusal, and
 //!    a file the parser accepts is refused only by a documented limit (the depth
 //!    cap, a non-mapping root, a YAML construct config-graft does not reconcile,
-//!    a YAML integer past 64 bits). No suite nests deep enough to reach the
-//!    pre-parse depth scans, so each test adds well-formed documents at, just
-//!    past and far past the cap.
+//!    a YAML integer past 64 bits, YAML aliases past the expansion budget). No
+//!    suite nests deep enough to reach the pre-parse depth scans, or shares
+//!    enough to reach the expansion budget, so each test adds well-formed
+//!    documents on both sides of them.
 //! 2. A file that does not parse is never treated as empty: as TARGET, with a
 //!    one-key DESIRED that such a reading would write over it, the run exits 1
 //!    with the file untouched; as DESIRED it writes nothing. The exception is a
@@ -77,6 +78,8 @@ enum Refusal {
     /// DESIRED is absent or blank.
     Absent,
     TooDeep,
+    /// Its shared values would be copied past the expansion budget.
+    TooLarge,
     NotMapping,
     Unsupported(String),
     IntegerOutOfRange,
@@ -88,6 +91,8 @@ impl Refusal {
     fn classify(stderr: &str) -> Refusal {
         if stderr.contains("levels config-graft reads") {
             Refusal::TooDeep
+        } else if stderr.contains("once each value it shares is copied") {
+            Refusal::TooLarge
         } else if stderr.contains("but its root is not") || stderr.contains("DESIRED must be") {
             Refusal::NotMapping
         } else if let Some((_, what)) = stderr.split_once("config-graft cannot reconcile ") {
@@ -110,6 +115,7 @@ impl Refusal {
         matches!(
             self,
             Refusal::TooDeep
+                | Refusal::TooLarge
                 | Refusal::NotMapping
                 | Refusal::Unsupported(_)
                 | Refusal::IntegerOutOfRange
@@ -596,19 +602,34 @@ fn yaml_corpus() {
         aliased.into_bytes(),
         Expect::Valid,
     ));
+    // Each line after the first is ten aliases to the line before, so the last
+    // of `levels` such lines expands to 10^(levels + 1) values: four lines stay
+    // inside the budget, five go past it. As its own DESIRED the smaller one is
+    // rewritten with a warning, since its sequences repeat a value and an array
+    // is a set.
+    for (name, levels) in [("aliases-within-the-budget", 4), ("alias-bomb", 5)] {
+        let mut text = String::from("l0: &l0 [x, x, x, x, x, x, x, x, x, x]\n");
+        for level in 1..=levels {
+            let aliases = vec![format!("*l{}", level - 1); 10].join(", ");
+            text.push_str(&format!("l{level}: &l{level} [{aliases}]\n"));
+        }
+        cases.push(built(name, text.into_bytes(), Expect::Valid));
+    }
     let outcomes = exercise(
         &YAML,
         &cases,
         &[
-            ("built", 4),
+            ("built", 6),
             ("schemastore", 606),
             ("yaml-test-suite error", 94),
             ("yaml-test-suite valid", 308),
         ],
         &[
             ("built", "self", "unchanged", 1),
+            ("built", "self", "wrote, warned", 1),
             ("built", "target", "refused: TooDeep", 3),
-            ("built", "target", "unchanged", 1),
+            ("built", "target", "refused: TooLarge", 1),
+            ("built", "target", "unchanged", 2),
             ("schemastore", "self", "unchanged", 589),
             ("schemastore", "self", "wrote, warned", 5),
             ("schemastore", "target", "refused: NotMapping", 7),
@@ -653,6 +674,14 @@ fn yaml_corpus() {
     assert_eq!(
         files(&outcomes, "built", "target", "refused: TooDeep"),
         ["deep-513", "deep-100000", "alias-past-the-cap"]
+    );
+    assert_eq!(
+        files(&outcomes, "built", "target", "refused: TooLarge"),
+        ["alias-bomb"]
+    );
+    assert_eq!(
+        files(&outcomes, "built", "self", "wrote, warned"),
+        ["aliases-within-the-budget"]
     );
 }
 
