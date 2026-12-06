@@ -312,12 +312,14 @@ fn a_non_utf8_base_path_is_accepted_like_target() {
     let (target, desired) = (fx.target(), fx.desired());
     let base = fx.dir().join(OsStr::from_bytes(b"base-\xff.json"));
     fs::write(&desired, r#"{"a":1}"#).unwrap();
-    // APFS refuses a name that is not UTF-8, so on macOS the BASE stays absent and
-    // only its acceptance is checked; on Linux it must also be read.
-    let base_written = fs::write(&base, r#"{"a":1,"b":2}"#).is_ok();
-    if cfg!(target_os = "linux") {
-        assert!(base_written, "could not create the non-UTF-8 BASE");
-    }
+    // A filesystem that refuses a name that is not UTF-8 (APFS, ZFS with utf8only=on)
+    // says EILSEQ: the BASE then stays absent and only its acceptance is checked.
+    // Where the name is taken, the BASE must also be read.
+    let base_written = match fs::write(&base, r#"{"a":1,"b":2}"#) {
+        Ok(()) => true,
+        Err(e) if e.raw_os_error() == Some(libc::EILSEQ) => false,
+        Err(e) => panic!("could not create the non-UTF-8 BASE: {e}"),
+    };
     let want = if base_written {
         serde_json::json!({"a":1})
     } else {
