@@ -57,8 +57,8 @@ let
       ''
       + lib.optionalString unitScoped ''
 
-        An entry with {option}`unit` set is merged at every start of that systemd
-        unit instead, as its user, while the app is stopped.
+        An entry with {option}`unit` set is merged only while that systemd unit
+        is stopped, and a change to it restarts the unit.
       '';
       type = configGraftLib.entryType {
         inherit
@@ -150,10 +150,13 @@ let
 
   # The active entries of every format, flattened, each carrying its snapshot path
   # and DESIRED. Values only; never used to build config *keys*. `entries` are
-  # reconciled in activation, `unitEntries` (NixOS `unit`) in their unit.
+  # reconciled in activation, `unitEntries` (NixOS `unit`, start path) in their
+  # unit. An entry with only `unprunedSettings` is active too.
   activeByFormat = map (format: {
     inherit format;
-    active = lib.filterAttrs (_: configGraftLib.isActive) config.environment.${format.optionName};
+    active = lib.filterAttrs (
+      _: entry: configGraftLib.isActive entry || (entry.unprunedSettings or { }) != { }
+    ) config.environment.${format.optionName};
   }) formats;
 
   allEntries = lib.concatMap (
@@ -176,15 +179,99 @@ let
           entry
           ;
       };
+      unpruned =
+        if (entry.unprunedSettings or { }) == { } then
+          null
+        else
+          entry.format.generate (lib.strings.sanitizeDerivationName "managed-${format.name}-${name}-unpruned") entry.unprunedSettings;
     }) active
   ) activeByFormat;
 
   unitOf = e: e.entry.unit or null;
-  entries = builtins.filter (e: unitOf e == null) allEntries;
 
   # Whether a `source` comes from a build, as `sourceType` requires of an entry
   # that takes BASE from a generation snapshot.
   sourceInStore = source: builtins.isPath source || lib.types.pathInStore.check source;
+
+  serviceOf = unit: config.systemd.services.${unit} or { };
+
+  # The directories systemd creates for a unit at its start (and, for
+  # `RuntimeDirectory`, removes at its stop), each under its fixed root; a
+  # `DynamicUser` unit's state, cache and logs live under `private/` behind a link.
+  unitDirectories =
+    serviceConfig:
+    lib.concatMap
+      (
+        { key, root }:
+        map (dir: "${root}/${dir}") (
+          builtins.filter (dir: dir != "") (
+            map (spec: builtins.head (lib.splitString ":" spec)) (
+              lib.concatMap (lib.splitString " ") (lib.toList (serviceConfig.${key} or [ ]))
+            )
+          )
+        )
+      )
+      [
+        {
+          key = "StateDirectory";
+          root = "/var/lib";
+        }
+        {
+          key = "StateDirectory";
+          root = "/var/lib/private";
+        }
+        {
+          key = "RuntimeDirectory";
+          root = "/run";
+        }
+        {
+          key = "CacheDirectory";
+          root = "/var/cache";
+        }
+        {
+          key = "CacheDirectory";
+          root = "/var/cache/private";
+        }
+        {
+          key = "LogsDirectory";
+          root = "/var/log";
+        }
+        {
+          key = "LogsDirectory";
+          root = "/var/log/private";
+        }
+        {
+          key = "ConfigurationDirectory";
+          root = "/etc";
+        }
+      ];
+
+  # Whether a `unit` entry is merged in the unit's start path rather than in
+  # activation: activation can't do it when DESIRED is a runtime file (no
+  # snapshot can stand for it), when the unit has a `DynamicUser` (no user to own
+  # what activation writes), or when the target lives in a directory systemd
+  # creates for the unit at start (absent on a first install, before the unit has
+  # ever run).
+  inStartPath =
+    e:
+    let
+      serviceConfig = (serviceOf (unitOf e)).serviceConfig or { };
+      dynamicUser = serviceConfig.DynamicUser or false;
+    in
+    unitOf e != null
+    && (
+      !(e.entry.source == null || sourceInStore e.entry.source)
+      || builtins.elem dynamicUser [
+        true
+        "yes"
+        "true"
+        "on"
+        "1"
+      ]
+      || builtins.any (dir: lib.hasPrefix "${dir}/" e.entry.target) (unitDirectories serviceConfig)
+    );
+
+  entries = builtins.filter (e: !(inStartPath e)) allEntries;
 
   unitEntries = map (
     e:
@@ -192,40 +279,55 @@ let
       credential = "config-graft-${e.format.name}-${
         builtins.substring 0 16 (builtins.hashString "sha256" e.name)
       }";
-      unpruned =
-        if e.entry.unprunedSettings == { } then
-          null
-        else
-          e.entry.format.generate (lib.strings.sanitizeDerivationName "managed-${e.format.name}-${e.name}-unpruned") e.entry.unprunedSettings;
     in
     e
     // {
-      inherit credential unpruned;
+      inherit credential;
       script = configGraftLib.mkUnitReconcileScript {
-        inherit
-          lib
-          pkgs
-          credential
+        inherit lib pkgs credential;
+        inherit (e)
+          format
+          entry
+          name
           unpruned
           ;
-        inherit (e) format entry name;
       };
     }
-  ) (builtins.filter (e: unitOf e != null) allEntries);
+  ) (builtins.filter inStartPath allEntries);
 
-  # One fragment per unit, merged into its `systemd.services` entry. A store
-  # DESIRED is in `LoadCredential`, so a change to it changes the unit and a switch
-  # restarts it; the restart trigger says so outright. A runtime one is not
-  # watched: its producer restarts the unit.
-  unitServices = lib.mapAttrs (_: unitEntriesOfUnit: {
-    serviceConfig.ExecStartPre = lib.mkBefore (map (e: "${e.script}") unitEntriesOfUnit);
-    serviceConfig.LoadCredential = map (e: "${e.credential}:${e.desired}") unitEntriesOfUnit;
-    restartTriggers = lib.concatMap (
-      e:
-      lib.optional (e.entry.source == null || sourceInStore e.entry.source) e.desired
-      ++ lib.optional (e.unpruned != null) e.unpruned
-    ) unitEntriesOfUnit;
-  }) (builtins.groupBy unitOf unitEntries);
+  # The units named by any declared entry's `unit`, read without `isActive`, which
+  # forces `settings`: the names of `systemd.services` must not depend on it, or
+  # an entry whose settings read `config.systemd.services` recurses.
+  declaredUnits = lib.unique (
+    lib.concatMap (
+      format:
+      builtins.filter (unit: unit != null) (
+        map (entry: entry.unit or null) (lib.attrValues config.environment.${format.optionName})
+      )
+    ) formats
+  );
+
+  # One fragment per declared unit, merged into its `systemd.services` entry. A
+  # store DESIRED is a restart trigger, so a settings change restarts the unit: a
+  # start-path entry merges as it starts, and an activation entry merges while
+  # switch-to-configuration has it stopped. A runtime one is not watched; its
+  # producer restarts the unit. The merge runs after the unit's own `preStart`,
+  # on what that left.
+  unitServices = lib.genAttrs declaredUnits (
+    unit:
+    let
+      startPathEntries = builtins.filter (e: unitOf e == unit) unitEntries;
+    in
+    {
+      serviceConfig.ExecStartPre = lib.mkAfter (map (e: "${e.script}") startPathEntries);
+      serviceConfig.LoadCredential = map (e: "${e.credential}:${e.desired}") startPathEntries;
+      restartTriggers = lib.concatMap (
+        e:
+        lib.optional (e.entry.source == null || sourceInStore e.entry.source) e.desired
+        ++ lib.optional (e.unpruned != null) e.unpruned
+      ) (builtins.filter (e: unitOf e == unit) allEntries);
+    }
+  );
 
   # Links one DESIRED into `$out` at its snapshot path.
   linkSnapshot = desired: snapshotRel: ''
@@ -312,17 +414,34 @@ let
     ''
     + lib.concatMapStringsSep "\n" (
       e:
+      let
+        reconcile = configGraftLib.mkEntryReconcileScript {
+          inherit lib pkgs restartUser;
+          inherit (e) format desired unpruned;
+          entry =
+            if e.entry.cfprefsdDomain or null != null then
+              e.entry // { cfprefsdDomain = configGraftLib.systemDomain e.entry.cfprefsdDomain; }
+            else
+              e.entry;
+          target = e.entry.target;
+        };
+      in
       prevSnapshot e.snapshotRel
-      + configGraftLib.mkEntryReconcileScript {
-        inherit lib pkgs restartUser;
-        inherit (e) format desired;
-        entry =
-          if e.entry.cfprefsdDomain or null != null then
-            e.entry // { cfprefsdDomain = configGraftLib.systemDomain e.entry.cfprefsdDomain; }
-          else
-            e.entry;
-        target = e.entry.target;
-      }
+      + (
+        if unitOf e == null then
+          reconcile
+        else
+          # switch-to-configuration stops a unit whose settings changed before
+          # activation, and boot activates before any unit starts; a unit still
+          # running had no change, and merging under it would be overwritten.
+          ''
+            if ${config.systemd.package}/bin/systemctl is-active --quiet ${lib.escapeShellArg "${unitOf e}.service"}; then
+              _i "Leaving %s alone: %s is running and its settings did not change" ${lib.escapeShellArg e.entry.target} ${lib.escapeShellArg (unitOf e)}
+            else
+            ${reconcile}
+            fi
+          ''
+      )
     ) entries
     + lib.concatMapStringsSep "\n" (e: prevSnapshot e.snapshotRel + e.script) directoryEntries
     + ''
@@ -471,16 +590,14 @@ in
           ++ map (e: {
             assertion = (e.entry.unprunedSettings or { }) == { };
             message = ''
-              ${e.option}."${e.name}".unprunedSettings is set without `unit`; it is
-              merged only in a unit's start path. Set `unit`, or move the keys to
-              `settings`.
+              ${e.option}."${e.name}".unprunedSettings is set without `unit`. Set
+              `unit`, or move the keys to `settings`.
             '';
-          }) entries
+          }) (builtins.filter (e: unitOf e == null) allEntries)
           ++ lib.concatMap (
             e:
             let
               overlap = configGraftLib.overlappingKeys lib e.entry.settings e.entry.unprunedSettings;
-              service = config.systemd.services.${e.entry.unit} or { };
             in
             [
               {
@@ -488,21 +605,6 @@ in
                 message = ''
                   ${e.option}."${e.name}".unit is `${e.entry.unit}`; name the service
                   without `.service`.
-                '';
-              }
-              {
-                assertion = (service.serviceConfig or { }) ? ExecStart;
-                message = ''
-                  ${e.option}."${e.name}".unit is `${e.entry.unit}`, but
-                  systemd.services."${e.entry.unit}" has no ExecStart: name a service
-                  that exists in this configuration.
-                '';
-              }
-              {
-                assertion = lib.hasPrefix "/" e.entry.baseFile;
-                message = ''
-                  ${e.option}."${e.name}".baseFile is `${e.entry.baseFile}`, which is
-                  not an absolute path.
                 '';
               }
               {
@@ -523,11 +625,56 @@ in
                 '';
               }
             ]
-          ) unitEntries;
+          ) (builtins.filter (e: unitOf e != null) allEntries)
+          # An activation entry is merged while switch-to-configuration has the
+          # unit stopped, which takes all three; a reload or a restart after
+          # activation would let the app's save on stop overwrite the merge.
+          ++ map (
+            e:
+            let
+              service = serviceOf (unitOf e);
+            in
+            {
+              assertion =
+                (service.stopIfChanged or true)
+                && (service.restartIfChanged or true)
+                && !(service.reloadIfChanged or false);
+              message = ''
+                ${e.option}."${e.name}" is merged during activation, while
+                switch-to-configuration has `${unitOf e}` stopped, which needs
+                systemd.services."${unitOf e}" to keep stopIfChanged and
+                restartIfChanged true and reloadIfChanged false. Otherwise the unit
+                is restarted after activation, or reloaded, and the app's own save
+                overwrites the merge.
+              '';
+            }
+          ) (builtins.filter (e: unitOf e != null) entries)
+          ++ map (e: {
+            assertion = lib.hasPrefix "/" e.entry.baseFile;
+            message = ''
+              ${e.option}."${e.name}".baseFile is `${e.entry.baseFile}`, which is
+              not an absolute path.
+            '';
+          }) unitEntries
+          ++ lib.mapAttrsToList (baseFile: sharing: {
+            assertion = builtins.length sharing < 2;
+            message = ''
+              ${lib.concatMapStringsSep " and " (e: "${e.option}.\"${e.name}\"") sharing}
+              share the baseFile `${baseFile}`, so each would prune against the
+              other's DESIRED. Give each its own.
+            '';
+          }) (builtins.groupBy (e: e.entry.baseFile) unitEntries)
+          ++ map (e: {
+            assertion = !(builtins.elem e.entry.baseFile (map (other: other.entry.target) allEntries));
+            message = ''
+              ${e.option}."${e.name}".baseFile is `${e.entry.baseFile}`, the target of
+              a managed entry. Give it a path of its own.
+            '';
+          }) unitEntries;
       })
     ]
     ++ lib.optional unitScoped {
-      # NixOS only: a `unit` entry's merge runs in that unit's start path.
+      # NixOS only: the restart trigger, and a start-path entry's merge.
       systemd.services = unitServices;
     }
   );

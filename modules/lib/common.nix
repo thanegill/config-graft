@@ -579,10 +579,11 @@ in
               + lib.optionalString unitScoped ''
 
                 An entry with {option}`unit` set may name an absolute path outside
-                the store instead, such as a rendered sops-nix template: it reaches
-                the unit as a credential, so a file only root can read works for
-                any unit user, and its BASE is {option}`baseFile`, not a snapshot.
-                A change to such a file restarts nothing by itself; have its
+                the store instead, such as a rendered sops-nix template. It is
+                then merged in the unit's start path: the file reaches the unit
+                as a credential, so one only root can read works for any unit
+                user, and its BASE is {option}`baseFile`, not a snapshot. A
+                change to such a file restarts nothing by itself; have its
                 producer restart the unit (sops-nix's `restartUnits`).
               '';
             };
@@ -622,29 +623,33 @@ in
               example = "music-assistant";
               description = ''
                 The systemd service that owns {option}`target`, without
-                `.service`. When set, the entry is merged at every start of that
-                unit instead of during system activation: an `ExecStartPre` runs
-                config-graft as the unit's own user (its `DynamicUser` too) after
-                its `StateDirectory` is set up and before the app starts, so an
-                app that keeps its configuration in memory and rewrites the whole
-                file cannot overwrite the merge, and reads it when it starts.
+                `.service`, for an app that keeps its configuration in memory and
+                rewrites the whole file. The entry is then merged only while that
+                unit is stopped, and a change to its DESIRED restarts the unit, in
+                one of two ways, chosen per entry:
 
-                - DESIRED reaches the unit through `LoadCredential`, and BASE is
-                  {option}`baseFile`, replaced only after a successful merge.
-                - A change to a DESIRED in the store changes the unit, so a
-                  switch restarts it (subject to the unit's own
-                  `restartIfChanged` and `stopIfChanged`); a switch that changes
-                  nothing leaves the running unit alone.
-                - While {option}`target` is missing or empty (a fresh install,
-                  before the app has written it) the merge is skipped with a log
-                  line, and the app creates the file; the next start merges.
-                - A failed merge fails the unit's start, and BASE stays as it
-                  was, so the next start retries against it.
-                - The unit's sandbox must let its user write the directories of
-                  {option}`target` and {option}`baseFile`.
+                - In activation, with the generation snapshot as BASE, by default.
+                  switch-to-configuration stops a unit whose settings changed
+                  before activation and starts it after, so the unit must keep
+                  `stopIfChanged` and `restartIfChanged` true and
+                  `reloadIfChanged` false (asserted). While the unit is running
+                  (a switch that changed nothing for it) the entry is left alone.
+                - In the unit's start path, when activation can't do it: a
+                  {option}`source` outside the store (a sops-nix template), a
+                  unit with `DynamicUser`, or a {option}`target` inside one of
+                  the directories systemd creates for the unit at start
+                  (`StateDirectory`, `RuntimeDirectory`, `CacheDirectory`,
+                  `LogsDirectory`, `ConfigurationDirectory`). An `ExecStartPre`,
+                  after the unit's own `preStart`, runs config-graft as the
+                  unit's user, with DESIRED from `LoadCredential` and
+                  {option}`baseFile` as BASE, replaced only after a merge
+                  succeeds. A missing or empty {option}`target` is skipped, and
+                  the app creates it; the next start merges. A failed merge fails
+                  the start.
 
-                {option}`whileRunning` does not apply: the app is not running
-                while the merge runs.
+                {option}`whileRunning` does not apply. See the module docs for
+                what changing modes, `PermissionsStartOnly` or a static `User=`
+                change does.
               '';
             };
 
@@ -653,12 +658,13 @@ in
               default = "${dirOf config.target}/.${baseNameOf config.target}.config-graft-base";
               defaultText = literalExpression ''"''${dirOf target}/.''${baseNameOf target}.config-graft-base"'';
               description = ''
-                With {option}`unit` set, where the last applied DESIRED is kept:
-                the BASE the next start prunes against, written (mode 0600, as
-                the unit's user) only after a merge succeeds. It holds what
-                DESIRED held, secrets from a runtime {option}`source` included,
-                so keep it beside {option}`target`, which holds them too.
-                Ignored without {option}`unit`.
+                For an entry merged in its {option}`unit`'s start path, where the
+                last applied DESIRED is kept: the BASE the next start prunes
+                against, written (mode 0600, as the unit's user) only after a
+                merge succeeds. It holds what DESIRED held, secrets from a
+                runtime {option}`source` included, so keep it beside
+                {option}`target`, which holds them too; removing the entry
+                leaves it there, to delete by hand. Ignored otherwise.
               '';
             };
 
@@ -666,13 +672,13 @@ in
               type = config.format.type;
               default = { };
               example = {
-                providers.spotify--abc = {
+                providers."spotify--abc" = {
                   domain = "spotify";
                   instance_id = "spotify--abc";
                 };
               };
               description = ''
-                With {option}`unit` set, ${format.name} data written at every start
+                With {option}`unit` set, ${format.name} data written at every merge
                 but never recorded in BASE, so it is never pruned: dropping a key
                 here leaves it in {option}`target` as last written. For keys an
                 app cannot load a record without, such as the identity fields of
@@ -761,6 +767,7 @@ in
       target,
       commands ? { },
       restartUser ? null,
+      unpruned ? null,
     }:
     let
       defaults = commands.defaults or "/usr/bin/defaults";
@@ -795,12 +802,16 @@ in
           roundTrip
       );
 
+      writeFlags = lib.concatMapStrings (flag: " ${flag}") (fileWriteFlags {
+        inherit lib format entry;
+      });
+
+      # `unpruned` (NixOS `unprunedSettings`) goes second, never against BASE.
       graft = ''
-        run ${lib.getExe entry.package} ${format.name} "$_target" ${lib.escapeShellArg "${desired}"} "$_prev"${
-          lib.concatMapStrings (flag: " ${flag}") (fileWriteFlags {
-            inherit lib format entry;
-          })
-        }
+        run ${lib.getExe entry.package} ${format.name} "$_target" ${lib.escapeShellArg "${desired}"} "$_prev"${writeFlags}
+      ''
+      + lib.optionalString (unpruned != null) ''
+        run ${lib.getExe entry.package} ${format.name} "$_target" ${lib.escapeShellArg "${unpruned}"} --no-prune${writeFlags}
       '';
 
       # A missing or empty TARGET is a first apply, writing the empty document.
@@ -886,6 +897,7 @@ in
         ${graft} "$_target" ${lib.escapeShellArg "${unpruned}"} --no-prune
       ''}
       _tmp=$(${coreutils}/mktemp "$_base.XXXXXX")
+      trap '${coreutils}/rm -f "$_tmp"' EXIT
       ${coreutils}/cat "$_desired" > "$_tmp"
       ${coreutils}/mv -f "$_tmp" "$_base"
     '';
