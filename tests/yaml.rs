@@ -875,17 +875,25 @@ fn refuses_non_string_key_target() {
 fn refuses_when_an_edit_would_desync_an_alias() {
     // Changing an anchored value would change the aliased copy too; the
     // round-trip backstop catches the mismatch and refuses.
-    for (target, desired) in [
-        ("base: &b\n  x: 1\nuse: *b\n", "base:\n  x: 2\n"),
-        ("a: &x 1\nb: *x\n", "a: 5\n"),
+    for (target, desired, at) in [
+        ("base: &b\n  x: 1\nuse: *b\n", "base:\n  x: 2\n", "use.x"),
+        ("a: &x 1\nb: *x\n", "a: 5\n", "b"),
     ] {
         let err = yaml_refuses(target, desired);
-        assert!(
-            err.contains("cannot safely edit this YAML"),
-            "{target:?}: {err}"
+        assert_eq!(
+            err,
+            format!(
+                "config-graft: cannot safely edit this YAML at `{at}`: the edited text \
+                 does not read back as the result, as when an edit changes a node an alias \
+                 still refers to; aborting rather than risk corrupting the file\n"
+            ),
+            "{target:?}"
         );
     }
 }
+
+const DANGLING_ALIAS: &str = "cannot safely edit this YAML: the edited text does not parse, \
+    as when an edit removes or re-renders an anchored node an alias still refers to;";
 
 #[test]
 fn refuses_to_prune_an_anchored_node_an_alias_still_uses() {
@@ -894,10 +902,7 @@ fn refuses_to_prune_an_anchored_node_an_alias_still_uses() {
         ("a: &x\n  p: 1\nb: *x\n", "b:\n  p: 1\n"),
     ] {
         let err = yaml_refuses_with_base(target, desired, Some(target));
-        assert!(
-            err.contains("cannot safely edit this YAML"),
-            "{target:?}: {err}"
-        );
+        assert!(err.contains(DANGLING_ALIAS), "{target:?}: {err}");
     }
 }
 
@@ -1193,7 +1198,12 @@ fn an_empty_mapping_left_by_a_prune_is_filled_again() {
 #[test]
 fn a_prune_that_empties_a_file_broken_by_bare_crs_is_refused() {
     let err = yaml_refuses_with_base("# keep me\r# and me\ra: 1\r", "{}\n", Some("a: 1\n"));
-    assert!(err.contains("cannot safely edit this YAML"), "got: {err}");
+    assert!(
+        err.contains(
+            "cannot safely edit this YAML: pruning every key of a file with bare carriage returns"
+        ),
+        "got: {err}"
+    );
 }
 
 #[test]
@@ -1210,7 +1220,7 @@ fn whitespace_only_desired_is_still_absent() {
 #[test]
 fn a_prune_that_leaves_a_dangling_alias_is_still_refused() {
     let err = yaml_refuses_with_base("a: &x 1\nb: *x\n", "{}\n", Some("a: 1\n"));
-    assert!(err.contains("cannot safely edit this YAML"), "got: {err}");
+    assert!(err.contains(DANGLING_ALIAS), "got: {err}");
 }
 
 #[test]

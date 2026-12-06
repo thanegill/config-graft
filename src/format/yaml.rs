@@ -11,7 +11,7 @@ use indexmap::IndexMap;
 use saphyr::LoadableYamlNode;
 
 use super::{is_blank, Format, FormatKind, ParseFailure, WriteOpts, MAX_DEPTH};
-use crate::error::Error;
+use crate::error::{Error, Refusal};
 use crate::render::{quote, render_f64};
 use crate::value::{CanonicalF64, Leaf, Node};
 use crate::warning::{DiagnosticPath, Step};
@@ -273,10 +273,15 @@ fn write_canonical(node: &Node<YamlLeaf>) -> Result<String, Error> {
 
 /// `text`, if it parses back to exactly `node`.
 fn reads_back_as(text: String, node: &Node<YamlLeaf>) -> Result<String, Error> {
-    match Yaml::parse(text.as_bytes()) {
-        Ok(ref written) if written == node => Ok(text),
-        _ => Err(Error::YamlUnsafe),
-    }
+    const WHY: &str = "what a first apply would write does not read back as the result";
+    let refusal = match Yaml::parse(text.as_bytes()) {
+        Ok(written) => match node.first_difference(&written) {
+            None => return Ok(text),
+            Some(path) => Refusal::because(WHY).at(path),
+        },
+        Err(_) => Refusal::because(WHY),
+    };
+    Err(Error::YamlUnsafe(refusal))
 }
 
 /// `yaml` as saphyr emits it, minus the leading `---\n` document marker it always
@@ -632,10 +637,13 @@ mod tests {
     fn a_text_that_reads_back_as_something_else_is_refused() {
         let node = string_map(&[("mode", "0o644")]);
         assert!(reads_back_as("mode: \"0o644\"\n".to_string(), &node).is_ok());
-        assert!(matches!(
-            reads_back_as("mode: 0o644\n".to_string(), &node),
-            Err(Error::YamlUnsafe)
-        ));
+        let refusal = reads_back_as("x: 1\nmode: 0o644\n".to_string(), &node).unwrap_err();
+        assert_eq!(
+            refusal.to_string(),
+            "cannot safely edit this YAML at `mode`: what a first apply would write \
+             does not read back as the result; aborting rather than risk corrupting \
+             the file"
+        );
     }
 
     #[test]

@@ -2,8 +2,9 @@
 //! magic exit codes.
 
 use crate::format::plist::CurrentBytes;
-use crate::format::{Format, FormatKind, ParseFailure, Yaml, MAX_DEPTH};
+use crate::format::{Format, FormatKind, ParseFailure, Toml, Yaml, MAX_DEPTH};
 use crate::mode::{special_bit_names, SETGID};
+use crate::warning::DiagnosticPath;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -70,12 +71,12 @@ pub enum Error {
     /// parsers; refused rather than emitted as the fractional date an XML parser
     /// rejects.
     PlistDateOutOfRange { path: String },
-    /// The YAML target can't be edited while preserving comments without risking
-    /// corruption, so the write was refused.
-    YamlUnsafe,
-    /// The TOML target can't be edited while preserving comments without risking
-    /// corruption, so the write was refused.
-    TomlUnsafe,
+    /// The YAML target can't be written without risking corruption, so the write
+    /// was refused.
+    YamlUnsafe(Refusal),
+    /// The TOML target can't be written without risking corruption, so the write
+    /// was refused.
+    TomlUnsafe(Refusal),
     /// A directory-mode tree entry is a type we can't reconcile (FIFO, socket,
     /// device, ...).
     UnsupportedFileType(PathBuf),
@@ -166,13 +167,39 @@ impl Error {
     }
 }
 
-const YAML_UNSAFE: &str = "cannot safely edit this YAML while preserving comments \
-    (e.g. an edit that would change what an alias resolves to, or that would not \
-    round-trip); aborting rather than risk corrupting the file";
+/// Why a YAML or TOML writer refused a write, and the key path it refused at,
+/// when it knows one.
+#[derive(Debug)]
+pub struct Refusal {
+    pub why: &'static str,
+    pub at: Option<DiagnosticPath>,
+}
 
-const TOML_UNSAFE: &str = "cannot safely edit this TOML while preserving comments \
-    (an edit that would not round-trip, e.g. a table-shape change the editor can't \
-    rewrite); aborting rather than risk corrupting the file";
+impl Refusal {
+    pub(crate) fn because(why: &'static str) -> Refusal {
+        Refusal { why, at: None }
+    }
+
+    pub(crate) fn at(self, path: DiagnosticPath) -> Refusal {
+        Refusal {
+            at: Some(path),
+            ..self
+        }
+    }
+
+    /// The refusal of a `kind` write, with the key path joined by `sep`.
+    fn write(&self, f: &mut fmt::Formatter<'_>, kind: FormatKind, sep: &str) -> fmt::Result {
+        write!(f, "cannot safely edit this {}", kind.name())?;
+        if let Some(path) = &self.at {
+            write!(f, " at `{}`", path.render(sep))?;
+        }
+        write!(
+            f,
+            ": {}; aborting rather than risk corrupting the file",
+            self.why
+        )
+    }
+}
 
 /// Why a `kind` file could not be read, as the middle of a refusal. `exists`
 /// leads the two reasons that do not start by calling the file valid.
@@ -283,8 +310,8 @@ impl fmt::Display for Error {
                 "the date at `{path}` falls outside the years an XML plist can \
                  render (0 to 9999); pass --plist-format binary to write it unchanged"
             ),
-            Error::YamlUnsafe => f.write_str(YAML_UNSAFE),
-            Error::TomlUnsafe => f.write_str(TOML_UNSAFE),
+            Error::YamlUnsafe(refusal) => refusal.write(f, FormatKind::Yaml, Yaml::PATH_SEP),
+            Error::TomlUnsafe(refusal) => refusal.write(f, FormatKind::Toml, Toml::PATH_SEP),
             Error::UnsupportedFileType(p) => write!(
                 f,
                 "unsupported file type (not a regular file, directory, or symlink): {}",
@@ -397,8 +424,27 @@ impl From<Outcome> for std::process::ExitCode {
 mod tests {
     use std::path::PathBuf;
 
-    use super::Error;
+    use super::{Error, Refusal};
     use crate::format::FormatKind;
+    use crate::warning::Step;
+
+    #[test]
+    fn an_unsafe_edit_says_why_and_where() {
+        let path = ["a", "b"]
+            .map(|key| Step::Key(key.to_string()))
+            .into_iter()
+            .collect();
+        assert_eq!(
+            Error::TomlUnsafe(Refusal::because("x happened").at(path)).to_string(),
+            "cannot safely edit this TOML at `a.b`: x happened; aborting rather than risk \
+             corrupting the file"
+        );
+        assert_eq!(
+            Error::YamlUnsafe(Refusal::because("y happened")).to_string(),
+            "cannot safely edit this YAML: y happened; aborting rather than risk \
+             corrupting the file"
+        );
+    }
 
     #[test]
     fn a_desired_root_of_the_wrong_shape_names_what_the_format_expected() {

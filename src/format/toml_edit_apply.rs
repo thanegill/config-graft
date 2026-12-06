@@ -17,18 +17,22 @@ use toml_edit::{DocumentMut, Item, Table};
 
 use super::toml::{node_to_value, Toml, TomlLeaf};
 use super::{mostly_crlf, Format};
-use crate::error::Error;
+use crate::error::{Error, Refusal};
 use crate::value::Node;
 
 /// Apply `result` onto the original TOML `text`, preserving comments/formatting on
 /// untouched regions. Returns `Err(Error::TomlUnsafe)` (caller must not write)
 /// when the document can't be edited so that it round-trips to `result`.
 pub fn apply(text: &str, result: &Node<TomlLeaf>) -> Result<String, Error> {
-    let rmap = result.as_map().ok_or(Error::TomlUnsafe)?;
+    let rmap = result
+        .as_map()
+        .ok_or_else(|| refuse("the result is not a table"))?;
     if Toml::parse(text.as_bytes()).ok().as_ref() == Some(result) {
         return Ok(text.to_string());
     }
-    let mut doc = text.parse::<DocumentMut>().map_err(|_| Error::TomlUnsafe)?;
+    let mut doc = text
+        .parse::<DocumentMut>()
+        .map_err(|_| refuse("the target no longer parses"))?;
 
     merge_table(doc.as_table_mut(), rmap);
 
@@ -41,10 +45,19 @@ pub fn apply(text: &str, result: &Node<TomlLeaf>) -> Result<String, Error> {
         out
     };
     // Backstop: the edited text must parse back to exactly the reconciled result.
-    match Toml::parse(out.as_bytes()) {
-        Ok(ref got) if got == result => Ok(out),
-        _ => Err(Error::TomlUnsafe),
-    }
+    const WHY: &str = "the edited text does not read back as the result";
+    let refusal = match Toml::parse(out.as_bytes()) {
+        Ok(got) => match result.first_difference(&got) {
+            None => return Ok(out),
+            Some(path) => Refusal::because(WHY).at(path),
+        },
+        Err(_) => Refusal::because(WHY),
+    };
+    Err(Error::TomlUnsafe(refusal))
+}
+
+fn refuse(why: &'static str) -> Error {
+    Error::TomlUnsafe(Refusal::because(why))
 }
 
 /// Reconcile one TOML table toward `desired`, mutating it in place. Recurses into
@@ -217,7 +230,12 @@ mod tests {
 
     #[test]
     fn refuses_non_table_root() {
-        assert!(apply("a = 1\n", &Node::Leaf(TomlLeaf::Int(1))).is_err());
+        let refusal = apply("a = 1\n", &Node::Leaf(TomlLeaf::Int(1))).unwrap_err();
+        assert_eq!(
+            refusal.to_string(),
+            "cannot safely edit this TOML: the result is not a table; aborting rather \
+             than risk corrupting the file"
+        );
     }
 
     // ----- scaling -----
