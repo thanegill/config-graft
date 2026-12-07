@@ -28,6 +28,45 @@ fn reconciled(target: &str, desired: &str, base: Option<&str>, flags: &[&str]) -
 }
 
 #[test]
+fn an_edit_keeps_comments_layout_and_the_apps_own_elements() {
+    let target = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+                  <!-- Maven user settings -->\n\
+                  <settings xmlns=\"http://maven.apache.org/SETTINGS/1.0.0\">\n    \
+                  <!-- where artifacts land -->\n    \
+                  <localRepository>/srv/m2</localRepository>\n    \
+                  <servers>\n        \
+                  <server>\n            \
+                  <id>app</id>\n            \
+                  <password>p</password> <!-- keep -->\n        \
+                  </server>\n    \
+                  </servers>\n\
+                  </settings>\n";
+    let written = applies_then_settles(
+        "xml",
+        target.as_bytes(),
+        b"<settings><offline>true</offline><servers><server><id>mine</id></server></servers>\
+          </settings>",
+        &["--merge-key", "settings/servers/server=id"],
+        "+ settings/offline = \"true\"\n~ settings/servers/server: \
+         [{\"id\":\"app\",\"password\":\"p\"}] => \
+         [{\"id\":\"app\",\"password\":\"p\"},{\"id\":\"mine\"}]\n",
+    );
+    assert_eq!(
+        String::from_utf8(written).unwrap(),
+        target
+            .replace(
+                "        </server>\n    </servers>",
+                "        </server>\n        <server>\n            <id>mine</id>\n        \
+                 </server>\n    </servers>",
+            )
+            .replace(
+                "    </servers>\n</settings>",
+                "    </servers>\n    <offline>true</offline>\n</settings>",
+            )
+    );
+}
+
+#[test]
 fn first_apply_writes_a_declared_document_and_settles() {
     let written = applies_then_settles(
         "xml",
@@ -70,9 +109,8 @@ fn keyed_records_merge_in_place_and_the_apps_own_are_kept() {
     );
     assert_eq!(
         result,
-        "<configuration version=\"37\">\n  <folder id=\"a\" path=\"/a2\" rescan=\"60\">\n    \
-         <device id=\"d1\"/>\n  </folder>\n  <folder id=\"app\" path=\"/app\"/>\n\
-         </configuration>\n"
+        "<configuration version=\"37\">\n<folder id=\"a\" path=\"/a2\" rescan=\"60\">\
+         <device id=\"d1\"/></folder>\n<folder id=\"app\" path=\"/app\"/>\n</configuration>\n"
     );
 }
 
@@ -91,9 +129,8 @@ fn a_single_record_is_still_a_list_under_a_scoped_merge_key() {
     );
     assert_eq!(
         result,
-        "<settings>\n  <servers>\n    <server>\n      <id>app</id>\n      \
-         <password>p</password>\n    </server>\n    <server>\n      <id>mine</id>\n    \
-         </server>\n  </servers>\n</settings>\n"
+        "<settings><servers><server><id>app</id><password>p</password></server>\
+         <server><id>mine</id></server></servers></settings>"
     );
 }
 
@@ -103,12 +140,12 @@ fn list_makes_a_single_unkeyed_element_a_list() {
     let desired = "<o><listenAddress>tcp://0.0.0.0:22000</listenAddress></o>";
     assert_eq!(
         reconciled(target, desired, None, &[]),
-        "<o>\n  <listenAddress>tcp://0.0.0.0:22000</listenAddress>\n</o>\n"
+        "<o><listenAddress>tcp://0.0.0.0:22000</listenAddress></o>"
     );
     assert_eq!(
         reconciled(target, desired, None, &["--list", "o/listenAddress"]),
-        "<o>\n  <listenAddress>default</listenAddress>\n  \
-         <listenAddress>tcp://0.0.0.0:22000</listenAddress>\n</o>\n"
+        "<o><listenAddress>default</listenAddress>\
+         <listenAddress>tcp://0.0.0.0:22000</listenAddress></o>"
     );
 }
 
@@ -121,7 +158,7 @@ fn text_set_on_an_element_with_attributes_keeps_them() {
             None,
             &[],
         ),
-        "<o>\n  <minDiskFree unit=\"%\">2</minDiskFree>\n</o>\n"
+        "<o><minDiskFree unit=\"%\">2</minDiskFree></o>"
     );
 }
 
@@ -136,7 +173,7 @@ fn a_managed_attribute_is_pruned_only_while_unchanged() {
             Some(base),
             &[]
         ),
-        "<cfg app=\"1\">\n  <size>2</size>\n</cfg>\n"
+        "<cfg app=\"1\"><size>2</size></cfg>"
     );
 }
 
@@ -224,8 +261,7 @@ fn a_write_keeps_the_declaration_doctype_and_byte_order_mark() {
             &[]
         ),
         "\u{feff}<?xml version=\"1.0\"?>\n<!DOCTYPE fontconfig SYSTEM \
-         \"urn:fontconfig:fonts.dtd\">\n<fontconfig>\n  <dir>a</dir>\n  <cache>c</cache>\n\
-         </fontconfig>\n"
+         \"urn:fontconfig:fonts.dtd\">\n<fontconfig><dir>a</dir><cache>c</cache></fontconfig>\n"
     );
 }
 
@@ -273,8 +309,7 @@ fn a_list_path_with_an_empty_name_is_a_usage_error() {
 fn a_record_keyed_inside_a_record_merges_in_place() {
     let target = "<r><f id=\"a\"><d id=\"1\" v=\"old\"/></f><f id=\"b\"/></r>";
     let desired = "<r><f id=\"a\"><d id=\"1\" v=\"new\"/></f></r>";
-    let merged =
-        "<r>\n  <f id=\"a\">\n    <d id=\"1\" v=\"new\"/>\n  </f>\n  <f id=\"b\"/>\n</r>\n";
+    let merged = "<r><f id=\"a\"><d id=\"1\" v=\"new\"/></f><f id=\"b\"/></r>";
     assert_eq!(
         reconciled(
             target,
@@ -328,8 +363,7 @@ fn a_scope_inside_a_record_starts_at_the_nearest_one() {
                 "d=@id"
             ],
         ),
-        "<r>\n  <f id=\"a\">\n    <g k=\"1\">\n      <d id=\"1\" v=\"new\"/>\n    </g>\n  \
-         </f>\n</r>\n"
+        "<r><f id=\"a\"><g k=\"1\"><d id=\"1\" v=\"new\"/></g></f></r>"
     );
 }
 
@@ -342,8 +376,8 @@ fn a_global_merge_key_keeps_a_lone_record_on_each_side() {
             None,
             &["--merge-key", "@id"],
         ),
-        "<r id=\"root\">\n  <folder id=\"app\" path=\"/app\"/>\n  \
-         <folder id=\"mine\" path=\"/mine\"/>\n</r>\n"
+        "<r id=\"root\"><folder id=\"app\" path=\"/app\"/>\
+         <folder id=\"mine\" path=\"/mine\"/></r>"
     );
 }
 
@@ -473,8 +507,8 @@ fn whitespace_text_another_record_has_children_beside_is_kept() {
             Some("<r><sep><x/></sep></r>"),
             &[],
         ),
-        "<r>\n  <item name=\"a\">\n    <sep> </sep>\n  </item>\n  <item name=\"b\">\n    \
-         <sep>\n      <x/>\n    </sep>\n  </item>\n  <k>2</k>\n</r>\n"
+        "<r><item name=\"a\"><sep> </sep></item><item name=\"b\"><sep><x/></sep></item>\
+         <k>2</k></r>"
     );
 }
 
@@ -487,7 +521,7 @@ fn a_global_merge_key_leaves_an_element_without_the_field_merged_by_fields() {
             None,
             &["--merge-key", "@id"],
         ),
-        "<r>\n  <gui id=\"g\" port=\"2\"/>\n</r>\n"
+        "<r><gui id=\"g\" port=\"2\"/></r>"
     );
 }
 
@@ -563,7 +597,7 @@ fn a_scoped_merge_key_makes_a_list_only_where_every_element_carries_the_field() 
             None,
             &["--merge-key", "r/gui=@name"],
         ),
-        "<r>\n  <gui name=\"b\" port=\"2\"/>\n</r>\n"
+        "<r><gui name=\"b\" port=\"2\"/></r>"
     );
     assert_eq!(
         reconciled(
@@ -572,7 +606,7 @@ fn a_scoped_merge_key_makes_a_list_only_where_every_element_carries_the_field() 
             None,
             &["--merge-key", "r/gui=@name"],
         ),
-        "<r>\n  <gui name=\"a\" x=\"1\"/>\n  <gui name=\"b\" port=\"2\"/>\n</r>\n"
+        "<r><gui name=\"a\" x=\"1\"/><gui name=\"b\" port=\"2\"/></r>"
     );
 }
 
@@ -585,7 +619,7 @@ fn a_base_element_without_the_key_does_not_merge_two_records() {
             Some("<r><gui/></r>"),
             &["--merge-key", "@id"],
         ),
-        "<r>\n  <gui id=\"a\" x=\"app\"/>\n  <gui id=\"b\"/>\n</r>\n"
+        "<r><gui id=\"a\" x=\"app\"/><gui id=\"b\"/></r>"
     );
 }
 
@@ -598,7 +632,7 @@ fn a_list_the_merge_empties_is_written_as_no_element() {
             Some("<r><p><c>1</c><c>2</c></p></r>"),
             &[],
         ),
-        "<r>\n  <p/>\n  <k>x</k>\n</r>\n"
+        "<r><p/><k>x</k></r>"
     );
     assert_eq!(
         reconciled(
@@ -607,7 +641,7 @@ fn a_list_the_merge_empties_is_written_as_no_element() {
             Some("<r><p><c id=\"a\"/><c id=\"b\"/></p></r>"),
             &["--merge-key", "@id"],
         ),
-        "<r>\n  <p/>\n</r>\n"
+        "<r><p/></r>"
     );
 }
 
@@ -664,7 +698,7 @@ fn an_empty_list_is_read_into_target_only_where_desired_and_base_both_hold_it() 
             Some("<r><p><k>x</k><c>1</c><c>2</c></p><z/></r>"),
             &[],
         ),
-        "<r>\n  <z/>\n</r>\n"
+        "<r><z/></r>"
     );
     assert_eq!(
         reconciled(
@@ -673,8 +707,7 @@ fn an_empty_list_is_read_into_target_only_where_desired_and_base_both_hold_it() 
             Some("<r><f id=\"1\"><p><k>x</k></p></f></r>"),
             &["--merge-key", "@id"],
         ),
-        "<r>\n  <f id=\"1\"/>\n  <f id=\"2\">\n    <p>\n      <c>1</c>\n      <c>2</c>\n    \
-         </p>\n  </f>\n</r>\n"
+        "<r><f id=\"1\"/><f id=\"2\"><p><c>1</c><c>2</c></p></f></r>"
     );
     // A plain add reads as an add, not as a list the file held empty.
     applies_then_settles(
@@ -701,17 +734,11 @@ fn without_list_an_emptied_single_name_is_added_back_once_then_settles() {
     fs::write(&base, "<r><p><c>1</c><c>2</c></p></r>").unwrap();
     let run_with = |extra: &[&str]| run(&[&["xml"], extra, &paths[..]].concat());
     assert!(run_with(&[]).status.success());
-    assert_eq!(
-        fs::read_to_string(&target).unwrap(),
-        "<r>\n  <p/>\n  <k>x</k>\n</r>\n"
-    );
+    assert_eq!(fs::read_to_string(&target).unwrap(), "<r><p/><k>x</k></r>");
     fs::write(&base, desired_text).unwrap();
     assert!(run_with(&[]).status.success());
     let added_back = fs::read_to_string(&target).unwrap();
-    assert_eq!(
-        added_back,
-        "<r>\n  <p>\n    <c>2</c>\n  </p>\n  <k>x</k>\n</r>\n"
-    );
+    assert_eq!(added_back, "<r><p><c>2</c></p><k>x</k></r>");
     assert_eq!(run_with(&["--check"]).status.code(), Some(0));
     assert!(run_with(&[]).status.success());
     assert_eq!(fs::read_to_string(&target).unwrap(), added_back);

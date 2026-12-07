@@ -28,6 +28,7 @@ pub(crate) mod plist;
 pub(crate) mod toml;
 mod toml_edit_apply;
 pub(crate) mod xml;
+mod xml_edit;
 pub(crate) mod yaml;
 mod yaml_edit;
 

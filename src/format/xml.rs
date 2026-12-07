@@ -42,10 +42,10 @@ impl fmt::Display for XmlLeaf {
 impl Leaf for XmlLeaf {}
 
 /// The key an element's text takes beside its attributes.
-const TEXT_KEY: &str = "#text";
+pub(super) const TEXT_KEY: &str = "#text";
 
 /// The prefix an attribute's name takes as a key.
-const ATTRIBUTE_PREFIX: char = '@';
+pub(super) const ATTRIBUTE_PREFIX: char = '@';
 
 /// How deep elements may nest. Each element can sit in a list, which is a
 /// container of its own, so an element counts as two of [`MAX_DEPTH`]'s levels.
@@ -155,41 +155,51 @@ impl Format for Xml {
         Ok(warnings)
     }
 
+    /// A first apply writes the document from nothing; anything else is edited
+    /// in place, keeping what the result leaves alone as the app wrote it (see
+    /// [`super::xml_edit`]). Either way the written document must read back as
+    /// `node`, or the write is refused.
     fn serialize(node: &Node<XmlLeaf>, current: &[u8], _opts: WriteOpts) -> Result<Vec<u8>, Error> {
         let current = std::str::from_utf8(current).unwrap_or("");
-        let (bom, current) = match current.strip_prefix(super::BYTE_ORDER_MARK) {
+        let (bom, body) = match current.strip_prefix(super::BYTE_ORDER_MARK) {
             Some(rest) => (super::BYTE_ORDER_MARK, rest),
             None => ("", current),
         };
-        let existing = existing_document(current);
-        // A document needs a root element, so a result that pruned away the one
-        // TARGET had keeps it, emptied; with none to keep, the file is left empty.
-        let kept_root;
-        let node = match (node.as_map(), &existing) {
-            (Some(map), Some(existing)) if map.is_empty() => {
-                kept_root = Node::Map(IndexMap::from([(
-                    existing.root.to_owned(),
-                    Node::Leaf(XmlLeaf(String::new())),
-                )]));
-                &kept_root
-            }
-            _ => node,
-        };
         let mut out = String::from(bom);
-        let roots = node.as_map().map(IndexMap::len).unwrap_or_default();
-        if roots > 1 {
-            return Err(Error::XmlUnsafe(Refusal::because(
-                "the result has more than one root element",
-            )));
-        }
-        if let Some((name, element)) = node.as_map().and_then(IndexMap::first) {
-            out.push_str(existing.as_ref().map_or(DECLARATION, |e| e.prolog));
-            write_element(&mut out, name, element, 0, &mut DiagnosticPath::new())?;
+        if body.chars().all(is_xml_space) {
+            let roots = node.as_map().map(IndexMap::len).unwrap_or_default();
+            if roots > 1 {
+                return Err(Error::XmlUnsafe(Refusal::because(
+                    "the result has more than one root element",
+                )));
+            }
+            if let Some((name, element)) = node.as_map().and_then(IndexMap::first) {
+                out.push_str(DECLARATION);
+                write_element(
+                    &mut out,
+                    name,
+                    element,
+                    "",
+                    &Style::default(),
+                    &mut DiagnosticPath::new(),
+                )?;
+            }
+        } else {
+            out.push_str(&super::xml_edit::apply(body, node)?);
         }
         let written = Xml::parse(out.as_bytes()).map_err(|_| {
             Error::XmlUnsafe(Refusal::because("the written document would not parse"))
         })?;
-        if let Some(at) = canonical(&written).first_difference(&canonical(node)) {
+        // A result that pruned away TARGET's root keeps it, emptied.
+        let kept_root = written.as_map().and_then(IndexMap::first);
+        let expected = match (node.as_map(), kept_root) {
+            (Some(map), Some((name, _))) if map.is_empty() => Node::Map(IndexMap::from([(
+                name.clone(),
+                Node::Leaf(XmlLeaf(String::new())),
+            )])),
+            _ => node.clone(),
+        };
+        if let Some(at) = canonical(&written).first_difference(&canonical(&expected)) {
             return Err(Error::XmlUnsafe(
                 Refusal::because("the written document would read back differently").at(at),
             ));
@@ -202,7 +212,7 @@ impl Format for Xml {
 const DECLARATION: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
 
 /// Whitespace as XML defines it: space, tab, line feed and carriage return.
-fn is_xml_space(c: char) -> bool {
+pub(super) fn is_xml_space(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\r')
 }
 
@@ -230,7 +240,7 @@ fn syntax(error: roxmltree::Error) -> ParseFailure {
 /// UTF-8 whatever the declaration says.
 ///
 /// Anything malformed is passed over here and refused by the parser.
-fn scan_prolog(text: &str) -> Result<bool, ParseFailure> {
+pub(super) fn scan_prolog(text: &str) -> Result<bool, ParseFailure> {
     let mut rest = text;
     loop {
         rest = rest.trim_start_matches(is_xml_space);
@@ -386,7 +396,10 @@ fn check_depth(root: roxmltree::Node<'_, '_>) -> Result<(), ParseFailure> {
 }
 
 /// An element's name as its start tag spells it, prefix included.
-fn written_name<'input>(text: &'input str, element: roxmltree::Node<'_, 'input>) -> &'input str {
+pub(super) fn written_name<'input>(
+    text: &'input str,
+    element: roxmltree::Node<'_, 'input>,
+) -> &'input str {
     let tag = &text[element.range().start + 1..];
     let end = tag
         .find(|c: char| is_xml_space(c) || c == '/' || c == '>')
@@ -394,35 +407,87 @@ fn written_name<'input>(text: &'input str, element: roxmltree::Node<'_, 'input>)
     &tag[..end]
 }
 
-/// An element's attributes in the order its start tag gives them, namespace
-/// declarations included, each name as written and each value as XML reads it.
-/// The parser has already accepted the tag, so this only takes it apart.
-fn written_attributes<'input>(
+/// An element's start tag taken apart, with the byte offsets in the document
+/// text an edit needs. The parser has already accepted the tag, so this only
+/// takes it apart.
+pub(super) struct StartTag<'input> {
+    pub(super) name: &'input str,
+    /// In the order the tag gives them, namespace declarations included.
+    pub(super) attributes: Vec<WrittenAttribute<'input>>,
+    /// Just past the last attribute's closing quote, or the name with none:
+    /// where a new attribute goes.
+    pub(super) attributes_end: usize,
+    /// Just past the tag's closing `>`.
+    pub(super) end: usize,
+    /// Whether the tag closes with `/>`, holding no content.
+    pub(super) self_closing: bool,
+}
+
+/// One attribute as its start tag spells it.
+pub(super) struct WrittenAttribute<'input> {
+    pub(super) name: &'input str,
+    /// The value as XML reads it.
+    pub(super) value: String,
+    /// From the whitespace before the name through the closing quote.
+    pub(super) span: std::ops::Range<usize>,
+    /// Between the quotes.
+    pub(super) value_span: std::ops::Range<usize>,
+    pub(super) quote: char,
+}
+
+pub(super) fn start_tag<'input>(
     text: &'input str,
     element: roxmltree::Node<'_, 'input>,
-) -> Result<Vec<(&'input str, String)>, ParseFailure> {
+) -> Result<StartTag<'input>, ParseFailure> {
     let unreadable = || ParseFailure::syntax("a start tag config-graft could not take apart");
     let name = written_name(text, element);
-    let mut rest = &text[element.range().start + 1 + name.len()..];
+    let mut position = element.range().start + 1 + name.len();
+    let mut attributes_end = position;
     let mut attributes = Vec::new();
     loop {
-        rest = rest.trim_start_matches(is_xml_space);
-        if rest.starts_with(['/', '>']) {
-            return Ok(attributes);
+        let rest = &text[position..];
+        let trimmed = rest.trim_start_matches(is_xml_space);
+        let at = position + rest.len() - trimmed.len();
+        if let Some(after) = trimmed.strip_prefix("/>") {
+            let end = text.len() - after.len();
+            return Ok(StartTag {
+                name,
+                attributes,
+                attributes_end,
+                end,
+                self_closing: true,
+            });
         }
-        let (name, after) = rest.split_once('=').ok_or_else(unreadable)?;
-        let after = after.trim_start_matches(is_xml_space);
-        let quote = after
+        if trimmed.starts_with('>') {
+            return Ok(StartTag {
+                name,
+                attributes,
+                attributes_end,
+                end: at + 1,
+                self_closing: false,
+            });
+        }
+        let (attribute, after) = trimmed.split_once('=').ok_or_else(unreadable)?;
+        let after_equals = after.trim_start_matches(is_xml_space);
+        let quote = after_equals
             .chars()
             .next()
             .filter(|c| matches!(c, '"' | '\''))
             .ok_or_else(unreadable)?;
-        let (raw, after) = after[1..].split_once(quote).ok_or_else(unreadable)?;
-        attributes.push((
-            name.trim_end_matches(is_xml_space),
-            attribute_value(raw).ok_or_else(unreadable)?,
-        ));
-        rest = after;
+        let value_start = text.len() - after_equals.len() + 1;
+        let (raw, _) = text[value_start..]
+            .split_once(quote)
+            .ok_or_else(unreadable)?;
+        let value_end = value_start + raw.len();
+        attributes.push(WrittenAttribute {
+            name: attribute.trim_end_matches(is_xml_space),
+            value: attribute_value(raw).ok_or_else(unreadable)?,
+            span: position..value_end + 1,
+            value_span: value_start..value_end,
+            quote,
+        });
+        position = value_end + 1;
+        attributes_end = position;
     }
 }
 
@@ -472,11 +537,11 @@ fn resolve_reference(reference: &str) -> Option<char> {
 }
 
 /// An element as a node: a leaf when it has only text, a map otherwise.
-fn decode_element(
+pub(super) fn decode_element(
     text: &str,
     element: roxmltree::Node<'_, '_>,
 ) -> Result<Node<XmlLeaf>, ParseFailure> {
-    let attributes = written_attributes(text, element)?;
+    let attributes = start_tag(text, element)?.attributes;
     let mut children: IndexMap<&str, Vec<Node<XmlLeaf>>> = IndexMap::new();
     let mut content = String::new();
     for child in element.children() {
@@ -498,7 +563,7 @@ fn decode_element(
         ));
     }
     let mut map = IndexMap::with_capacity(attributes.len() + children.len() + 1);
-    for (name, value) in attributes {
+    for WrittenAttribute { name, value, .. } in attributes {
         map.insert(
             format!("{ATTRIBUTE_PREFIX}{name}"),
             Node::Leaf(XmlLeaf(value)),
@@ -805,7 +870,7 @@ fn is_child(key: &str, value: &Node<XmlLeaf>) -> bool {
 /// one-element list is its element, an empty list is gone, a map holding only
 /// text, or nothing, is that text, and whitespace beside child elements is gone.
 /// Two documents that write the same XML are equal in this form.
-fn canonical(node: &Node<XmlLeaf>) -> Node<XmlLeaf> {
+pub(super) fn canonical(node: &Node<XmlLeaf>) -> Node<XmlLeaf> {
     match node {
         Node::Array(elements) if elements.len() == 1 => canonical(&elements[0]),
         Node::Array(elements) => Node::Array(elements.iter().map(canonical).collect()),
@@ -829,36 +894,59 @@ fn canonical(node: &Node<XmlLeaf>) -> Node<XmlLeaf> {
     }
 }
 
-/// What a write keeps of the document it replaces: everything ahead of the root
-/// element (the declaration, a DOCTYPE, comments), and the root's name.
-struct Existing<'input> {
-    prolog: &'input str,
-    root: &'input str,
+/// How a document writes what config-graft adds to it.
+pub(super) struct Style {
+    /// What one level of nesting adds to a line's indentation.
+    pub(super) unit: String,
+    pub(super) newline: &'static str,
+    pub(super) empty: Empty,
+    /// The quote a new attribute's value takes.
+    pub(super) quote: char,
 }
 
-fn existing_document(text: &str) -> Option<Existing<'_>> {
-    if text.chars().all(is_xml_space) {
-        return None;
+/// How an element with no content is written.
+#[derive(Clone, Copy)]
+pub(super) enum Empty {
+    /// `<a/>`
+    Slash,
+    /// `<a />`
+    SpaceSlash,
+    /// `<a></a>`
+    Pair,
+}
+
+/// What a first apply writes: two spaces a level, line feeds, `<a/>` and
+/// double quotes.
+impl Default for Style {
+    fn default() -> Style {
+        Style {
+            unit: "  ".to_owned(),
+            newline: "\n",
+            empty: Empty::Slash,
+            quote: '"',
+        }
     }
-    let options = roxmltree::ParsingOptions {
-        allow_dtd: scan_prolog(text).ok()?,
-        ..roxmltree::ParsingOptions::default()
-    };
-    let document = roxmltree::Document::parse_with_options(text, options).ok()?;
-    let root = document.root_element();
-    Some(Existing {
-        prolog: &text[..root.range().start],
-        root: written_name(text, root),
-    })
+}
+
+impl Style {
+    /// What closes the empty element `name` after its attributes.
+    pub(super) fn empty_tail(&self, name: &str) -> String {
+        match self.empty {
+            Empty::Slash => "/>".to_owned(),
+            Empty::SpaceSlash => " />".to_owned(),
+            Empty::Pair => format!("></{name}>"),
+        }
+    }
 }
 
 /// Writes `node` as the element `name`, or as one element per item of a list,
-/// indented two spaces a level.
-fn write_element(
+/// each line opening with `indent` and a child a level deeper, as `style` says.
+pub(super) fn write_element(
     out: &mut String,
     name: &str,
     node: &Node<XmlLeaf>,
-    depth: usize,
+    indent: &str,
+    style: &Style,
     path: &mut DiagnosticPath,
 ) -> Result<(), Error> {
     let refuse =
@@ -869,33 +957,19 @@ fn write_element(
     };
     path.push(Step::Key(name.to_owned()));
     for element in elements {
-        match element {
+        out.push_str(indent);
+        out.push('<');
+        out.push_str(name);
+        let (text, children) = match element {
             Node::Array(_) => {
                 return Err(refuse(
                     "a list directly inside a list has no XML form",
                     path,
                 ));
             }
-            Node::Leaf(XmlLeaf(text)) => {
-                indent(out, depth);
-                out.push('<');
-                out.push_str(name);
-                if text.is_empty() {
-                    out.push_str("/>\n");
-                } else {
-                    out.push('>');
-                    escape_text(out, text);
-                    out.push_str("</");
-                    out.push_str(name);
-                    out.push_str(">\n");
-                }
-            }
+            Node::Leaf(XmlLeaf(text)) => (text.as_str(), Vec::new()),
             Node::Map(map) => {
-                indent(out, depth);
-                out.push('<');
-                out.push_str(name);
                 let mut text = "";
-                let mut has_children = false;
                 for (key, value) in map {
                     if let Some(attribute) = key.strip_prefix(ATTRIBUTE_PREFIX) {
                         let Node::Leaf(XmlLeaf(value)) = value else {
@@ -904,9 +978,10 @@ fn write_element(
                         };
                         out.push(' ');
                         out.push_str(attribute);
-                        out.push_str("=\"");
-                        escape_attribute(out, value);
-                        out.push('"');
+                        out.push('=');
+                        out.push(style.quote);
+                        escape_attribute(out, value, style.quote);
+                        out.push(style.quote);
                     } else if key == TEXT_KEY {
                         let Node::Leaf(XmlLeaf(value)) = value else {
                             path.push(Step::Key(key.clone()));
@@ -916,50 +991,50 @@ fn write_element(
                             ));
                         };
                         text = value;
-                    } else if !is_empty_list(value) {
-                        has_children = true;
                     }
                 }
-                if has_children && !text.chars().all(is_xml_space) {
-                    return Err(refuse(
-                        "the element would hold text beside child elements (mixed content)",
-                        path,
-                    ));
-                }
-                if has_children {
-                    out.push_str(">\n");
-                    for (key, value) in map.iter().filter(|(key, value)| is_child(key, value)) {
-                        write_element(out, key, value, depth + 1, path)?;
-                    }
-                    indent(out, depth);
-                    out.push_str("</");
-                    out.push_str(name);
-                    out.push_str(">\n");
-                } else if text.is_empty() {
-                    out.push_str("/>\n");
-                } else {
-                    out.push('>');
-                    escape_text(out, text);
-                    out.push_str("</");
-                    out.push_str(name);
-                    out.push_str(">\n");
-                }
+                let children: Vec<(&String, &Node<XmlLeaf>)> = map
+                    .iter()
+                    .filter(|(key, value)| is_child(key, value))
+                    .collect();
+                (text, children)
             }
+        };
+        if !children.is_empty() && !text.chars().all(is_xml_space) {
+            return Err(refuse(
+                "the element would hold text beside child elements (mixed content)",
+                path,
+            ));
         }
+        if !children.is_empty() {
+            out.push('>');
+            out.push_str(style.newline);
+            let child_indent = format!("{indent}{}", style.unit);
+            for (key, value) in children {
+                write_element(out, key, value, &child_indent, style, path)?;
+            }
+            out.push_str(indent);
+            out.push_str("</");
+            out.push_str(name);
+            out.push('>');
+        } else if text.is_empty() {
+            out.push_str(&style.empty_tail(name));
+        } else {
+            out.push('>');
+            escape_text(out, text);
+            out.push_str("</");
+            out.push_str(name);
+            out.push('>');
+        }
+        out.push_str(style.newline);
     }
     path.pop();
     Ok(())
 }
 
-fn indent(out: &mut String, depth: usize) {
-    for _ in 0..depth {
-        out.push_str("  ");
-    }
-}
-
 /// Element text, escaped so it reads back as `text`: a carriage return as a
 /// reference, which XML's line-end normalization leaves alone.
-fn escape_text(out: &mut String, text: &str) {
+pub(super) fn escape_text(out: &mut String, text: &str) {
     for c in text.chars() {
         match c {
             '&' => out.push_str("&amp;"),
@@ -972,15 +1047,16 @@ fn escape_text(out: &mut String, text: &str) {
     }
 }
 
-/// An attribute value, escaped so it reads back as `value`: a tab, line feed or
-/// carriage return as a reference, which attribute-value normalization leaves
-/// alone.
-fn escape_attribute(out: &mut String, value: &str) {
+/// An attribute value inside `quote`, escaped so it reads back as `value`: a
+/// tab, line feed or carriage return as a reference, which attribute-value
+/// normalization leaves alone.
+pub(super) fn escape_attribute(out: &mut String, value: &str, quote: char) {
     for c in value.chars() {
         match c {
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
-            '"' => out.push_str("&quot;"),
+            '"' if quote == '"' => out.push_str("&quot;"),
+            '\'' if quote == '\'' => out.push_str("&apos;"),
             '\t' => out.push_str("&#9;"),
             '\n' => out.push_str("&#10;"),
             '\r' => out.push_str("&#13;"),
@@ -1398,11 +1474,9 @@ mod tests {
             format!("{BYTE_ORDER_MARK}<!-- app --><!DOCTYPE r SYSTEM \"r.dtd\">\n<r><old/></r>");
         assert_eq!(
             written(&parse("<r><new/></r>"), &current),
-            format!(
-                "{BYTE_ORDER_MARK}<!-- app --><!DOCTYPE r SYSTEM \"r.dtd\">\n<r>\n  <new/>\n</r>\n"
-            )
+            format!("{BYTE_ORDER_MARK}<!-- app --><!DOCTYPE r SYSTEM \"r.dtd\">\n<r><new/></r>")
         );
-        assert_eq!(written(&parse("<r/>"), "<r/>"), "<r/>\n");
+        assert_eq!(written(&parse("<r/>"), "<r/>"), "<r/>");
     }
 
     #[test]
@@ -1689,7 +1763,7 @@ mod tests {
         let out = written(&node, "<?xml version=\"1.1\"?><r/>");
         assert_eq!(
             out,
-            "<?xml version=\"1.1\"?><r a=\"a&#x85;b&#x2028;c&#x7F;d\">a&#x85;b&#x2028;c&#x7F;d</r>\n"
+            "<?xml version=\"1.1\"?><r a=\"a&#x85;b&#x2028;c&#x7F;d\">a&#x85;b&#x2028;c&#x7F;d</r>"
         );
     }
 
