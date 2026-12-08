@@ -42,6 +42,38 @@ fn keeps_target_key_order_and_appends_new_keys() {
 /// Apply `desired` onto `target` (optional `base`) and assert the exact output
 /// bytes.
 fn yaml_golden(target_text: &str, desired_text: &str, base_text: Option<&str>, expected: &str) {
+    yaml_golden_run(target_text, desired_text, base_text, expected);
+}
+
+/// [`yaml_golden`], then a second run with the same inputs, which must leave
+/// the file as the first wrote it, and a `--check` that finds nothing pending.
+fn yaml_golden_settles(
+    target_text: &str,
+    desired_text: &str,
+    base_text: Option<&str>,
+    expected: &str,
+) {
+    let (fx, args) = yaml_golden_run(target_text, desired_text, base_text, expected);
+    let mut argv: Vec<&str> = args.iter().map(String::as_str).collect();
+    let again = run(&argv);
+    assert!(again.status.success(), "{again:?}");
+    assert_eq!(
+        fs::read_to_string(fx.target()).unwrap(),
+        expected,
+        "a second run rewrote the file"
+    );
+    argv.push("--check");
+    let settled = run(&argv);
+    assert_eq!(settled.status.code(), Some(0), "{settled:?}");
+}
+
+/// The run behind [`yaml_golden`], returning its fixture and arguments.
+fn yaml_golden_run(
+    target_text: &str,
+    desired_text: &str,
+    base_text: Option<&str>,
+    expected: &str,
+) -> (Fixture, Vec<String>) {
     let fx = Fixture::new("yaml");
     let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, target_text).unwrap();
@@ -64,6 +96,7 @@ fn yaml_golden(target_text: &str, desired_text: &str, base_text: Option<&str>, e
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(fs::read_to_string(&target).unwrap(), expected);
+    (fx, args)
 }
 
 #[test]
@@ -179,11 +212,175 @@ fn emptying_a_mapping_drops_the_comments_up_to_its_last_entry() {
 
 #[test]
 fn a_declared_empty_flow_mapping_is_kept() {
-    yaml_golden(
+    yaml_golden_settles(
         "sec: {only: 5}  # c\napp: true\n",
         "sec: {}\n",
         Some("sec:\n  only: 5\n"),
-        "sec: {}\napp: true\n",
+        "sec: {}  # c\napp: true\n",
+    );
+}
+
+#[test]
+fn a_flow_sequence_changed_in_a_block_mapping_keeps_its_anchor_and_comment() {
+    yaml_golden_settles(
+        "a: &x [1, 2]  # keep\nb: 1\n",
+        "a: [1, 2, 3]\n",
+        None,
+        "a: &x [1, 2, 3]  # keep\nb: 1\n",
+    );
+    yaml_golden_settles(
+        "m:\n  a: &x [1, 2]  # keep\n  b: 1\n",
+        "m:\n  a: [1, 2, \"x,y\"]\n",
+        None,
+        "m:\n  a: &x [1, 2, \"x,y\"]  # keep\n  b: 1\n",
+    );
+    yaml_golden_settles(
+        "a: &x [1, 2]  # keep\nb: 1\n",
+        "a: 5\n",
+        None,
+        "a: &x 5  # keep\nb: 1\n",
+    );
+    yaml_golden_settles(
+        "a: !!seq [1]  # keep\nb: 1\n",
+        "a:\n  k: [1]\n",
+        None,
+        "a: {k: [1]}  # keep\nb: 1\n",
+    );
+}
+
+#[test]
+fn a_flow_sequence_changed_in_a_block_mapping_is_rewritten_through_its_bracket() {
+    yaml_golden_settles(
+        "a: &x\n  [1,\n   2]  # keep\nb: 1\n",
+        "a: [1]\n",
+        Some("a: [1, 2]\n"),
+        "a: &x\n  [1]  # keep\nb: 1\n",
+    );
+    yaml_golden_settles(
+        "a: [\n  1,  # one\n  2,\n]  # keep\nb: 1\n",
+        "a: [1]\n",
+        Some("a: [1, 2]\n"),
+        "a: [1]  # keep\nb: 1\n",
+    );
+}
+
+#[test]
+fn a_flow_value_changed_in_a_block_mapping_follows_its_own_style() {
+    yaml_golden_settles(
+        "a: [x]\n\"b\": 1\n",
+        "a: [null, \"s\", {k: null}]\n",
+        None,
+        "a: [x, ~, s, {k: ~}]\n\"b\": 1\n",
+    );
+    yaml_golden_settles(
+        "a: [\"x\",\"y\"]\nb:   1\n",
+        "a: [x, y, null]\n",
+        None,
+        "a: [\"x\",\"y\",null]\nb:   1\n",
+    );
+    yaml_golden_settles(
+        "a: {\"p\":1}\nb:   1\n",
+        "a: {p: [1, null]}\n",
+        None,
+        "a: {\"p\":[1,null]}\nb:   1\n",
+    );
+    yaml_golden_settles(
+        "a: {\"p\":1}\nb:   1\n",
+        "a: [x, null]\n",
+        None,
+        "a: [\"x\",null]\nb:   1\n",
+    );
+    yaml_golden_settles(
+        "a: [p,\n    q]  # keep\n",
+        "a: [p, q, r]\n",
+        None,
+        "a: [p, q, r]  # keep\n",
+    );
+}
+
+#[test]
+fn a_tag_on_the_line_before_a_changed_flow_value_goes_with_it() {
+    yaml_golden_settles(
+        "a: !!seq\n  [1]  # keep\nb: 1\n",
+        "a: {}\n",
+        Some("a: [1]\n"),
+        "a: {}  # keep\nb: 1\n",
+    );
+    yaml_golden_settles(
+        "a: &x !!seq\n  [1]\nb: 1\n",
+        "a: 5\n",
+        None,
+        "a: &x 5\nb: 1\n",
+    );
+    yaml_golden_settles(
+        "x: {a: !!seq\n  [1], b: 1}\n",
+        "x: {a: {}, b: 1}\n",
+        Some("x: {a: [1], b: 1}\n"),
+        "x: {a: {}, b: 1}\n",
+    );
+}
+
+#[test]
+fn a_key_word_starting_with_an_exclamation_mark_is_not_a_tag() {
+    yaml_golden_settles(
+        "x !y: [1]  # c\nb: 1\n",
+        "x !y: [1, 2]\n",
+        None,
+        "x !y: [1, 2]  # c\nb: 1\n",
+    );
+    yaml_golden_settles(
+        "m: {x !y: [1], b: 1}\n",
+        "m: {x !y: [1, 2], b: 1}\n",
+        None,
+        "m: {x !y: [1, 2], b: 1}\n",
+    );
+}
+
+#[test]
+fn a_tag_before_a_changed_flow_value_on_its_own_line_goes_with_it() {
+    yaml_golden_settles(
+        "a:\n  &x !!seq [1]  # keep\nb: 1\n",
+        "a: {k: 1}\n",
+        None,
+        "a:\n  &x {k: 1}  # keep\nb: 1\n",
+    );
+    yaml_golden_settles("a:\n  !!seq [1]\nb: 1\n", "a: 5\n", None, "a:\n  5\nb: 1\n");
+    yaml_golden_settles(
+        "x: {a:\n  !!seq [1], b: 1}\n",
+        "x: {a: {k: 1}, b: 1}\n",
+        None,
+        "x: {a:\n  {k: 1}, b: 1}\n",
+    );
+}
+
+#[test]
+fn an_empty_flow_value_turned_scalar_keeps_its_anchor_and_comment() {
+    yaml_golden_settles(
+        "a: &x {}  # keep\nb: 1\n",
+        "a: 5\n",
+        None,
+        "a: &x 5  # keep\nb: 1\n",
+    );
+    yaml_golden_settles(
+        "a: &x []  # keep\nb: 1\n",
+        "a: null\n",
+        None,
+        "a: &x ~  # keep\nb: 1\n",
+    );
+}
+
+#[test]
+fn an_empty_flow_sequence_that_gains_entries_is_rewritten_as_a_block() {
+    yaml_golden_settles("a: []  # c\nb: 1\n", "a: [1]\n", None, "a:\n  - 1\nb: 1\n");
+}
+
+#[test]
+fn a_flow_mapping_emptied_in_a_block_mapping_keeps_its_anchor_and_comment() {
+    yaml_golden_settles(
+        "a: &x {p: 1}  # keep\nb: 1\n",
+        "a: {}\n",
+        Some("a: {p: 1}\n"),
+        "a: &x {}  # keep\nb: 1\n",
     );
 }
 
@@ -221,7 +418,7 @@ fn a_value_replaced_on_a_tab_indented_flow_line_keeps_the_tab() {
 #[test]
 fn a_tab_before_a_re_rendered_block_entry_is_not_counted_as_indent() {
     yaml_golden(
-        "x:\n  \tb: [1]\n",
+        "x:\n  \tb: 1\n",
         "x: {b: [1, 2]}\n",
         None,
         "x:\n  b:\n    - 1\n    - 2\n",

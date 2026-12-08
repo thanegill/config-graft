@@ -533,6 +533,22 @@ fn is_flow_mapping(node: &MarkedYaml, src: &str, offsets: &ByteOffsets) -> bool 
             .is_some_and(|start| src[start..].starts_with('{'))
 }
 
+/// Whether `node` is a mapping or sequence written in flow form (`{a: 1}`,
+/// `[]`) rather than as an alias to one.
+fn is_flow_collection(node: &MarkedYaml, src: &str, offsets: &ByteOffsets) -> bool {
+    closing_bracket(node, src, offsets).is_some()
+}
+
+/// Whether `old` is an empty mapping or sequence that `new` fills.
+fn fills_an_empty_collection(old: &Node<YamlLeaf>, new: &Node<YamlLeaf>) -> bool {
+    let is_empty = |node: &Node<YamlLeaf>| match node {
+        Node::Map(map) => Some(map.is_empty()),
+        Node::Array(items) => Some(items.is_empty()),
+        Node::Leaf(_) => None,
+    };
+    is_empty(old) == Some(true) && is_empty(new) == Some(false)
+}
+
 /// Where a new scalar goes in place of an entry's scalar value: the byte range
 /// it replaces, with the text that has to come before and after it there.
 struct ScalarSlot<'a> {
@@ -703,12 +719,17 @@ struct Walk {
 }
 
 /// Diff `tmap` to `rmap` for one mapping (whose marked node is `node`), pushing
-/// edits. Recurses into mappings non-empty on both sides. A mapping the result
-/// empties or fills is re-rendered whole: deleting its last entry would leave
-/// `key:`, which reads as null, and an empty `{}` has no entry to add after.
+/// edits. Recurses into mappings non-empty on both sides. A block mapping the
+/// result empties, or an empty `{}` it fills, is re-rendered whole: deleting
+/// its last entry would leave `key:`, which reads as null, and an empty `{}`
+/// has no entry to add after.
 /// In a flow mapping, where a block entry would not parse, any other changed
 /// value is written in flow form over the slot a scalar would take, run on to
-/// the closing bracket when the old value is a flow collection.
+/// the closing bracket when the old value is a flow collection. So is a value
+/// that was a flow collection in a block mapping, which keeps an anchor before
+/// it and a comment after it, unless it was an empty `{}` or `[]` the result
+/// fills: that is re-rendered as a block, since `{}` is how an emptied block
+/// mapping is written.
 ///
 /// `walk.line_edit_starts` holds where every removal or re-render made so far
 /// starts. Each runs from its line's start past its key, so two that start
@@ -782,10 +803,17 @@ fn diff_map(
                 walk.path.pop();
             }
             (_, _, Some(slot)) if is_flow_mapping(node, src, offsets) => {
-                let end =
-                    closing_bracket(entry.value, src, offsets).map_or(slot.end, |close| close + 1);
                 let value = FlowStyle::of(&entries, src).value(rv);
-                walk.edits.push(ScalarSlot { end, ..slot }.holding(&value));
+                walk.edits
+                    .push(flow_value_slot(entry, slot, src, offsets).holding(&value));
+            }
+            (_, _, Some(slot))
+                if is_flow_collection(entry.value, src, offsets)
+                    && !fills_an_empty_collection(tv, rv) =>
+            {
+                let value = FlowStyle::of_value(entry.value, src, offsets).value(rv);
+                walk.edits
+                    .push(flow_value_slot(entry, slot, src, offsets).holding(&value));
             }
             (Node::Leaf(_), Node::Leaf(_), Some(slot)) => {
                 walk.edits
@@ -879,8 +907,55 @@ fn flow_addition(
     }
 }
 
-/// How a flow mapping's entries are written, for adding or replacing entries so
-/// they match.
+/// `slot`, the scalar slot of `entry`, widened for a value written in flow form:
+/// through the old value's closing bracket when that is a flow collection, and
+/// back to a tag before the value, on the key's line or the value's own, which
+/// could otherwise be left on a value of another kind (`!!seq` over a mapping).
+/// saphyr starts a flow collection's span at its bracket, after any tag.
+fn flow_value_slot<'a>(
+    entry: &MarkedEntry,
+    slot: ScalarSlot<'a>,
+    src: &str,
+    offsets: &ByteOffsets,
+) -> ScalarSlot<'a> {
+    let end = closing_bracket(entry.value, src, offsets).map_or(slot.end, |close| close + 1);
+    let start = [
+        ValueProperties::after(src, entry.key_end).and_then(|properties| properties.retyping_start),
+        tag_before(src, offsets, entry.key_end, entry.value_start),
+    ]
+    .into_iter()
+    .flatten()
+    .fold(slot.start, usize::min);
+    ScalarSlot { start, end, ..slot }
+}
+
+/// Where the first tag among the anchors and tags just before `value_start` on
+/// its line starts, if there is one. The scan stops at `key_end`, so a word of
+/// the key on that line (`x !y: [1]`) is never taken for a tag.
+fn tag_before(
+    src: &str,
+    offsets: &ByteOffsets,
+    key_end: usize,
+    value_start: usize,
+) -> Option<usize> {
+    let floor = offsets.line_start(value_start).max(key_end);
+    let mut tag = None;
+    let mut start = value_start;
+    loop {
+        let before = src[floor..start].trim_end_matches([' ', '\t']);
+        let token_start = before.rfind([' ', '\t']).map_or(0, |i| i + 1);
+        let token = &before[token_start..];
+        if token.starts_with('!') {
+            tag = Some(floor + token_start);
+        } else if !token.starts_with('&') {
+            return tag;
+        }
+        start = floor + token_start;
+    }
+}
+
+/// How the entries of a flow mapping or sequence are written, for adding or
+/// replacing entries so they match.
 struct FlowStyle<'a> {
     /// What goes between two entries: a comma and the spaces around it.
     comma: &'a str,
@@ -916,6 +991,42 @@ impl<'a> FlowStyle<'a> {
             .and_then(|previous| bare(entries[previous].content_end, last.key_start, ","))
             .unwrap_or(if colon.ends_with(':') { "," } else { ", " });
         Self { comma, colon, json }
+    }
+
+    /// The style of `node`, a flow mapping or sequence that is the value of a
+    /// block mapping's entry, read off its own entries: a mapping's as
+    /// [`FlowStyle::of`] reads them, a sequence's comma from the separator
+    /// after its first item, and double quotes from a double-quoted first item.
+    /// What it does not show is `: ` and `, `, without quotes.
+    fn of_value(node: &MarkedYaml, src: &'a str, offsets: &ByteOffsets) -> Self {
+        let mut style = Self {
+            comma: ", ",
+            colon: ": ",
+            json: false,
+        };
+        match &node.data {
+            YamlData::Mapping(m) if !m.is_empty() => {
+                if let Some(entries) = marked_entries(node, src, offsets) {
+                    style = Self::of(&entries, src);
+                }
+            }
+            YamlData::Sequence(items) if !items.is_empty() => {
+                let first = &items[0];
+                style.json = offsets
+                    .of(first.span.start)
+                    .is_some_and(|start| src[start..].starts_with('"'));
+                let separator = items.get(1).and_then(|second| {
+                    let end = content_end(first, src, offsets)?;
+                    src.get(end..offsets.of(second.span.start)?)
+                });
+                if let Some(comma) = separator.filter(|text| text.trim_matches([' ', '\t']) == ",")
+                {
+                    style.comma = comma;
+                }
+            }
+            _ => {}
+        }
+        style
     }
 
     fn entry(&self, key: &str, value: &Node<YamlLeaf>) -> String {
