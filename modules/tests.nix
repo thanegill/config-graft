@@ -7,13 +7,15 @@
 # Almost everything here is a pure evaluation of `lib/common.nix`, so the assertions
 # read as plain expected/actual. `binaryTargetRun`, `homeFileMigrationRun`,
 # `mergeKeyRun`, `domainRuns`, `runningRuns`, `restartRuns`, `failingSystemRun`,
-# `bootBaseRun`, `unitRun`, `createRuns` and `guardRun` are the exceptions: they
-# run the generated script, with the real binary, against files the builder makes,
-# and `patternRuns` runs it against a logging `pgrep` alone. A `systemdService`
-# entry inside systemd is unit-test.nix's, a VM test. `hmActivation` evaluates the
-# home-manager module itself, with home-manager's own pieces stubbed,
-# `failingSystemRun` the system module itself, `bootBaseRun` the NixOS module, and
-# `realNixosConfig` the NixOS module inside a real NixOS evaluation.
+# `bootBaseRun`, `spacedSourceRun`, `removeRuns`, `unitRun`, `createRuns` and
+# `guardRun` are the exceptions: they run the generated script, with the real
+# binary, against files the builder makes. `yamlDefaultRun` runs the real binary
+# itself, on the DESIRED the module generates, `patternRuns` runs the script against
+# a logging `pgrep` alone, and `spacedNameRun` only runs the system builder's
+# commands. A `systemdService` entry inside systemd is unit-test.nix's, a VM test.
+# `hmActivation` evaluates the home-manager module itself, with home-manager's own
+# pieces stubbed, `failingSystemRun` the system module itself, `bootBaseRun` the
+# NixOS module, and `realNixosConfig` the NixOS module in a real NixOS evaluation.
 {
   lib,
   pkgs,
@@ -197,10 +199,10 @@ let
     settings.a = 1;
   };
 
-  # The one case pure evaluation cannot answer: what the module's own decisions do
-  # to a *binary* plist on disk. macOS stores Preferences as binary, and an entry at
-  # its defaults must leave the app's own XML-illegal bytes intact (issue #43) --
-  # which holds only while the script omits `--plist-format`, the engine follows the
+  # A case pure evaluation cannot answer: what the module's own decisions do to a
+  # *binary* plist on disk. macOS stores Preferences as binary, and an entry at its
+  # defaults must leave the app's own XML-illegal bytes intact (issue #43) -- which
+  # holds only while the script omits `--plist-format`, the engine follows the
   # target's encoding, and the two agree about what "follow" means. A flag mapping
   # test sees none of that.
   binaryTargetRun =
