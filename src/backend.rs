@@ -643,6 +643,20 @@ pub(crate) trait Backend {
         Ok(None)
     }
 
+    /// Settle, across TARGET, DESIRED and BASE, a shape that one input alone leaves
+    /// open, before anything compares them. Called once per pass, after
+    /// [`Backend::normalize_for_run`], and returns what it has to warn about.
+    /// Default: every input's shape is its own.
+    fn unify(
+        _args: &RunArgs<Self::Flags>,
+        _merge_keys: &MergeKeys,
+        _target: &mut Node<Self::Leaf>,
+        _desired: &mut Node<Self::Leaf>,
+        _base: Option<&mut Node<Self::Leaf>>,
+    ) -> Result<Vec<Warning<Self::Leaf>>, Error> {
+        Ok(Vec::new())
+    }
+
     /// Prepare the reconciled `result` for the output phase: its [`Backend::Output`]
     /// and whether applying it would change on-disk state. Both come from `snapshot`,
     /// the bytes `target` was parsed from: serializing from a later read could apply
@@ -829,12 +843,36 @@ pub(crate) trait Backend {
             prune: !args.no_prune,
             merge_keys: Self::merge_keys(args),
         };
+        let mut unify_warnings = Self::unify(
+            args,
+            &opts.merge_keys,
+            &mut target,
+            &mut desired,
+            base.as_mut(),
+        )?;
         let (result, mut warnings) = reconcile(&target, &desired, base.as_ref(), &opts);
         let inputs = [Some(&target), Some(&desired), base.as_ref()];
-        warnings.splice(
-            0..0,
-            unused_scopes(&opts.merge_keys, inputs.into_iter().flatten()),
+        // A scope the format already reported as naming elements it cannot key
+        // names something; saying it names nothing would send the user hunting
+        // for a typo.
+        let unkeyed: Vec<String> = unify_warnings
+            .iter()
+            .filter_map(|warning| match &warning.kind {
+                WarningKind::UnkeyedScope { scope, .. } => Some(scope.clone()),
+                _ => None,
+            })
+            .collect();
+        unify_warnings.extend(
+            unused_scopes(&opts.merge_keys, inputs.into_iter().flatten())
+                .into_iter()
+                .filter(|warning| {
+                    !matches!(
+                        &warning.kind,
+                        WarningKind::UnusedMergeKeyScope { scope } if unkeyed.contains(scope)
+                    )
+                }),
         );
+        warnings.splice(0..0, unify_warnings);
         let (target_rewritten_under, desired_rewritten_under) = (
             RewriteReasons::new(&target_risks),
             RewriteReasons::new(&desired_risks),
@@ -918,6 +956,16 @@ impl<F: Format> Backend for ByteBackend<F> {
 
     fn merge_keys(args: &RunArgs<ByteFlags>) -> MergeKeys {
         args.flags.merge_keys.clone()
+    }
+
+    fn unify(
+        args: &RunArgs<ByteFlags>,
+        merge_keys: &MergeKeys,
+        target: &mut Node<F::Leaf>,
+        desired: &mut Node<F::Leaf>,
+        base: Option<&mut Node<F::Leaf>>,
+    ) -> Result<Vec<Warning<F::Leaf>>, Error> {
+        F::unify(merge_keys, &args.flags.lists, target, desired, base)
     }
 
     /// Read through a symlinked TARGET, so under `--follow-symlinks` this is the

@@ -154,6 +154,14 @@ pub enum WarningKind<L: Leaf> {
     /// A scoped `--merge-key` whose path named no array in any input, so it applied
     /// to nothing. `scope` is the `PATH` as the user wrote it.
     UnusedMergeKeyScope { scope: String },
+    /// An XML scoped `--merge-key` whose path holds an element carrying none of
+    /// its `fields` (joined by `,`), so the merge does not key it. `scope` is the
+    /// `PATH` as the user wrote it.
+    UnkeyedScope { scope: String, fields: String },
+    /// An XML `--list` path that named no element below the root element in any
+    /// input, so it applied to nothing. `path` is its names joined by `/`;
+    /// `names_root` says it named the root element itself, which is never a list.
+    UnusedList { path: String, names_root: bool },
     /// A rewrite of `file` kept its permission bits but not every special bit, as
     /// `change` says. About the file rather than a key, so its warning's `path` is
     /// always the document root.
@@ -183,7 +191,8 @@ pub enum WarningKind<L: Leaf> {
 
 impl<L: Leaf> Warning<L> {
     /// The message body, without the `config-graft: warning: ` prefix. `sep` is
-    /// the format's key-path separator (`.`, or `:` for plist, `/` for a tree).
+    /// the format's key-path separator (`.`, `:` for plist, `/` for XML and for a
+    /// tree).
     pub fn render(&self, sep: &str) -> String {
         let at = self.path.render(sep);
         match &self.kind {
@@ -251,6 +260,29 @@ impl<L: Leaf> Warning<L> {
                         _ => c.escape_debug().to_string(),
                     })
                     .collect::<String>()
+            ),
+            WarningKind::UnkeyedScope { scope, fields } => format!(
+                "--merge-key scope `{}`: an element there carries none of `{}`, so it is \
+                 not keyed and merges field by field; --list makes it a list",
+                scope.escape_debug(),
+                fields.escape_debug()
+            ),
+            WarningKind::UnusedList {
+                path,
+                names_root: true,
+            } => format!(
+                "--list `{}` names the root element, which is never a list, so it applies \
+                 to nothing; a path below it starts with its name",
+                path.escape_debug()
+            ),
+            WarningKind::UnusedList {
+                path,
+                names_root: false,
+            } => format!(
+                "--list `{}` names no element below the root element in TARGET, DESIRED \
+                 or BASE, so it applies to nothing; a path starts with the root element's \
+                 name",
+                path.escape_debug()
             ),
             WarningKind::SpecialModeBitsCleared { file, change } => {
                 let ModeChange {

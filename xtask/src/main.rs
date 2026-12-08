@@ -36,13 +36,14 @@ struct Guide {
 const GUIDES: &[Guide] = &[
     Guide {
         stem: "formats",
-        description: "how config-graft reads and writes JSON, plist, YAML and TOML",
+        description: "how config-graft reads and writes JSON, plist, YAML, TOML and XML",
         see_also: &[
             "config-graft(1)",
             "config-graft-json(1)",
             "config-graft-yaml(1)",
             "config-graft-toml(1)",
             "config-graft-plist(1)",
+            "config-graft-xml(1)",
             "config-graft-arrays(7)",
             "config-graft-directory(7)",
         ],
@@ -56,6 +57,7 @@ const GUIDES: &[Guide] = &[
             "config-graft-yaml(1)",
             "config-graft-toml(1)",
             "config-graft-plist(1)",
+            "config-graft-xml(1)",
             "config-graft-formats(7)",
         ],
     },

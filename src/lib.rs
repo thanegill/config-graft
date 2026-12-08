@@ -21,11 +21,11 @@ mod warning;
 mod write;
 use backend::{Backend, ByteBackend, Directory};
 use format::directory::{AttrPolicy, XattrScope};
-use format::{Format, FormatKind, Indent, Json, Plist, PlistFormat, Toml, WriteOpts, Yaml};
-use reconcile::MergeKeys;
+use format::{Format, FormatKind, Indent, Json, Plist, PlistFormat, Toml, WriteOpts, Xml, Yaml};
+use reconcile::{ManagedPath, MergeKeys};
 use symlink::SymlinkPolicy;
 
-/// Three-way reconcile for app-owned JSON, plist, YAML, and TOML files, or a
+/// Three-way reconcile for app-owned JSON, plist, YAML, TOML, and XML files, or a
 /// directory tree.
 ///
 /// config-graft merges DESIRED, the keys you manage, into TARGET, a file the
@@ -80,6 +80,16 @@ enum Command {
     /// introduce a character XML cannot carry.
     #[command(mut_args(byte_help(FormatKind::Plist)))]
     Plist(PlistArgs),
+    /// Reconcile an XML file.
+    ///
+    /// An element is a map of its child elements, its attributes as @name keys and,
+    /// beside attributes, its text as #text; a text-only element is a value. A name
+    /// repeated among siblings is a list in all three inputs, as is one named by
+    /// --list, or one whose every element carries the field of a --merge-key that
+    /// applies there. Text beside child elements, an internal DTD subset, an
+    /// encoding other than UTF-8 and a plist are refused.
+    #[command(mut_args(byte_help(FormatKind::Xml)))]
+    Xml(XmlArgs),
     /// Reconcile a directory tree rather than a single file.
     ///
     /// TARGET, DESIRED and BASE are directories. Files the app created are kept, and
@@ -129,7 +139,7 @@ pub(crate) struct CommonArgs {
     pub(crate) check: bool,
 }
 
-/// Flags shared by the byte formats (JSON/YAML/TOML/plist): single-file output
+/// Flags shared by the byte formats (JSON/YAML/TOML/plist/XML): single-file output
 /// shaping that has no meaning for a directory tree.
 #[derive(Args)]
 pub(crate) struct ByteArgs {
@@ -177,6 +187,15 @@ fn merge_key_help(format: FormatKind) -> String {
     let (sep, joined_by) = match format {
         FormatKind::Plist => (":", "a colon"),
         FormatKind::Json | FormatKind::Yaml | FormatKind::Toml => (".", "a dot"),
+        FormatKind::Xml => ("/", "a slash"),
+    };
+    let lists = match format {
+        FormatKind::Xml => {
+            " Below the root, a name whose every element carries FIELD (only at PATH, for \
+             PATH=FIELD) is a list of records in all three inputs, even where each holds \
+             one."
+        }
+        _ => "",
     };
     format!(
         "Identify object-array elements by a field, so the array merge matches keyed \
@@ -186,7 +205,7 @@ fn merge_key_help(format: FormatKind) -> String {
          record) with segments joined by {joined_by}, each key written unquoted. A PATH \
          that names no array in TARGET, DESIRED or BASE is reported on stderr, and a \
          spec with no FIELD, or with an empty PATH or an empty key in it, is a usage \
-         error. Repeatable, e.g. --merge-key name --merge-key spec{sep}containers=name"
+         error.{lists} Repeatable, e.g. --merge-key name --merge-key spec{sep}containers=name"
     )
 }
 
@@ -215,6 +234,20 @@ pub(crate) struct PlistArgs {
         value_name = "ENCODING"
     )]
     plist_format: PlistFormat,
+}
+
+/// XML: the byte flags plus XML-only `--list`.
+#[derive(Args)]
+pub(crate) struct XmlArgs {
+    #[command(flatten)]
+    byte: ByteArgs,
+
+    /// Treat the element at PATH as a list in every input, even where each holds it
+    /// once, so its elements merge as a list's do rather than as one element's
+    /// fields. PATH starts with the root element's name, names joined by a slash. A
+    /// PATH that names no element below the root is reported on stderr. Repeatable.
+    #[arg(long = "list", value_name = "PATH")]
+    list: Vec<String>,
 }
 
 /// directory: the common flags plus the tree-only attribute controls.
@@ -263,6 +296,8 @@ pub(crate) struct ByteFlags {
     stdout: bool,
     symlinks: SymlinkPolicy,
     merge_keys: MergeKeys,
+    /// The `--list` paths, which only `xml` has.
+    lists: Vec<ManagedPath>,
     /// As the flags ask; `--plist-format follow` is settled per pass.
     write_opts: WriteOpts,
 }
@@ -320,6 +355,7 @@ impl RunArgs<ByteFlags> {
                 SymlinkPolicy::Refuse
             },
             merge_keys,
+            lists: Vec::new(),
             write_opts,
         };
         RunArgs::from_common(byte.target, byte.desired, byte.common, flags)
@@ -332,6 +368,34 @@ impl RunArgs<ByteFlags> {
             ..WriteOpts::default()
         };
         RunArgs::byte::<Json>(args.byte, write_opts)
+    }
+
+    /// The `xml` subcommand's run, with its `--list`.
+    ///
+    /// Exits with a usage error (2) when a `--list` path has an empty name in it,
+    /// as a malformed `--merge-key` does.
+    fn xml(args: XmlArgs) -> RunArgs<ByteFlags> {
+        let lists = args
+            .list
+            .iter()
+            .map(|path| {
+                let names: ManagedPath = path
+                    .split(Xml::PATH_SEP)
+                    .map(|name| name.trim().to_string())
+                    .collect();
+                if names.iter().any(String::is_empty) {
+                    let message = format!(
+                        "invalid value for '--list <PATH>': {path:?} has an empty name in \
+                         it\n\nFor more information, try '--help'.\n"
+                    );
+                    clap::Error::raw(ErrorKind::ValueValidation, message).exit()
+                }
+                names
+            })
+            .collect();
+        let mut run = RunArgs::byte::<Xml>(args.byte, WriteOpts::default());
+        run.flags.lists = lists;
+        run
     }
 
     /// The `plist` subcommand's run, with its `--plist-format`.
@@ -378,6 +442,7 @@ pub fn main() -> process::ExitCode {
             ByteBackend::<Toml>::run(&RunArgs::byte::<Toml>(a, WriteOpts::default()))
         }
         Command::Plist(a) => ByteBackend::<Plist>::run(&RunArgs::plist(a)),
+        Command::Xml(a) => ByteBackend::<Xml>::run(&RunArgs::xml(a)),
         Command::Directory(a) => Directory::run(&RunArgs::dir(a)),
     };
     match result {
@@ -400,7 +465,7 @@ mod tests {
         let cmd = command();
         cmd.clone().debug_assert();
         let names: Vec<&str> = cmd.get_subcommands().map(clap::Command::get_name).collect();
-        assert_eq!(names, ["json", "yaml", "toml", "plist", "directory"]);
+        assert_eq!(names, ["json", "yaml", "toml", "plist", "xml", "directory"]);
     }
 
     /// Each byte subcommand's help names only its own format, and its `--merge-key`
@@ -416,13 +481,14 @@ mod tests {
             FormatKind::Yaml,
             FormatKind::Toml,
             FormatKind::Plist,
+            FormatKind::Xml,
         ];
         let byte_subcommands: Vec<&str> = cmd
             .get_subcommands()
             .map(clap::Command::get_name)
             .filter(|name| !["directory", "help"].contains(name))
             .collect();
-        assert_eq!(byte_subcommands, ["json", "yaml", "toml", "plist"]);
+        assert_eq!(byte_subcommands, ["json", "yaml", "toml", "plist", "xml"]);
         for (name, format) in byte_subcommands.into_iter().zip(formats) {
             let sub = cmd.find_subcommand(name).unwrap();
             let help = |id: &str| {
@@ -440,9 +506,18 @@ mod tests {
                     "{name}: {desired}"
                 );
             }
-            let sep = if name == "plist" { ":" } else { "." };
+            let sep = match name {
+                "plist" => ":",
+                "xml" => "/",
+                _ => ".",
+            };
             let example = format!("spec{sep}containers=name");
             assert!(help("merge_key").contains(&example), "{name}");
+            assert_eq!(
+                help("merge_key").contains("is a list of records"),
+                name == "xml",
+                "{name}"
+            );
         }
     }
 }

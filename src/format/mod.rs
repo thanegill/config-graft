@@ -4,7 +4,7 @@
 //!
 //! Reconciliation is homogeneous -- one format governs TARGET, DESIRED, BASE, and
 //! the output -- so there is never a cross-format conversion. Each format lives in
-//! its own module ([`json`], [`plist`], [`yaml`], [`toml`]), with its own
+//! its own module ([`json`], [`plist`], [`yaml`], [`toml`], [`xml`]), with its own
 //! `decode`/`encode` between its native value type and `Node`; this module holds
 //! the shared [`Format`] trait and the [`FormatKind`] tag. The
 //! [`directory`] module is the odd one out: the `directory` subcommand reconciles a
@@ -17,6 +17,7 @@ use std::path::Path;
 use std::str::FromStr;
 
 use crate::error::Error;
+use crate::reconcile::{ManagedPath, MergeKeys};
 use crate::render::escape_debug;
 use crate::value::{Leaf, Node};
 use crate::warning::{DiagnosticPath, Step, Warning};
@@ -26,12 +27,14 @@ pub(crate) mod json;
 pub(crate) mod plist;
 pub(crate) mod toml;
 mod toml_edit_apply;
+pub(crate) mod xml;
 pub(crate) mod yaml;
 mod yaml_edit;
 
 pub use json::Json;
 pub use plist::Plist;
 pub use toml::Toml;
+pub use xml::Xml;
 pub use yaml::Yaml;
 
 /// Which file format a run uses, as a tag for diagnostics; the behavior lives in
@@ -42,6 +45,7 @@ pub enum FormatKind {
     Plist,
     Yaml,
     Toml,
+    Xml,
 }
 
 /// How many containers a document may nest. The bound is the engine's, not any
@@ -77,6 +81,7 @@ impl FormatKind {
             FormatKind::Plist => "plist",
             FormatKind::Yaml => "YAML",
             FormatKind::Toml => "TOML",
+            FormatKind::Xml => "XML",
         }
     }
 
@@ -87,6 +92,7 @@ impl FormatKind {
             FormatKind::Plist => "a dictionary",
             FormatKind::Yaml => "a mapping",
             FormatKind::Toml => "a table",
+            FormatKind::Xml => "an element",
         }
     }
 
@@ -98,6 +104,7 @@ impl FormatKind {
             FormatKind::Plist => "a plist dictionary",
             FormatKind::Yaml => "a YAML mapping",
             FormatKind::Toml => "a TOML table",
+            FormatKind::Xml => "an XML element",
         }
     }
 }
@@ -156,6 +163,21 @@ pub trait Format {
         _opts: WriteOpts,
     ) -> Result<Option<Normalization<Self::Leaf>>, Error> {
         Ok(None)
+    }
+    /// Settle, across TARGET, DESIRED and BASE, a shape the format's syntax leaves
+    /// open in any one document, before anything compares them. Runs after
+    /// [`Format::normalize_for_run`] and on its output only, so a format that
+    /// unifies must not also normalize: `--diff` and change detection would see the
+    /// TARGET as read, in its own shape. `lists` are the paths `--list` names.
+    /// Returns what it has to warn about. Default: every input's shape is its own.
+    fn unify(
+        _merge_keys: &MergeKeys,
+        _lists: &[ManagedPath],
+        _target: &mut Node<Self::Leaf>,
+        _desired: &mut Node<Self::Leaf>,
+        _base: Option<&mut Node<Self::Leaf>>,
+    ) -> Result<Vec<Warning<Self::Leaf>>, Error> {
+        Ok(Vec::new())
     }
     /// Serialize `node` to bytes, so plist can write binary. `current` is the
     /// target's existing on-disk bytes, which YAML and TOML edit in place to keep
