@@ -162,7 +162,7 @@ let
   # (NixOS `mode = "startPath"`) in their unit.
   declaredEntries = lib.concatMap (
     format:
-    lib.mapAttrsToList (name: entry: {
+    lib.mapAttrsToList (name: entry: rec {
       inherit format entry name;
       option = "environment.${format.optionName}";
       snapshotRel = "config-graft/managed-${format.name}/${
@@ -171,6 +171,16 @@ let
           option = "environment.${format.optionName}";
         }
       }";
+      # The credential a start-path entry's DESIRED is loaded as (NixOS).
+      credential = "config-graft-${format.name}-${
+        builtins.substring 0 16 (builtins.hashString "sha256" name)
+      }";
+      # Where activation leaves the previous generation's snapshot for an entry
+      # that has just entered the start path (NixOS). Named by the credential,
+      # never by `snapshotName`: systemd did not load a `LoadCredential=` path
+      # holding an escape's `\xNN` (the VM test's `enter-path.json`), and the
+      # seed silently fell back to `none`.
+      seed = "${seedRoot}/${credential}";
       desired = configGraftLib.mkDesired {
         inherit
           lib
@@ -191,6 +201,16 @@ let
   allEntries = builtins.filter (e: isActiveEntry e.entry) declaredEntries;
 
   unitOf = e: e.entry.systemdService or null;
+
+  seedRoot = "/run/config-graft/seeds";
+
+  # A NixOS file entry's `baseFile`, which a start-path merge leaves behind.
+  leftoverBaseOf =
+    e: if unitScoped && (e.entry.cfprefsdDomain or null) == null then e.entry.baseFile else null;
+
+  # Every entry whose `baseFile` is read: a start-path entry's, and the one
+  # activation takes as BASE once an entry has left the start path.
+  baseFileEntries = builtins.filter (e: leftoverBaseOf e != null) allEntries;
 
   # Whether a `source` comes from a build, as `sourceType` requires of an entry
   # that takes BASE from a generation snapshot.
@@ -263,21 +283,15 @@ let
 
   entries = builtins.filter (e: !(inStartPath e)) allEntries;
 
-  # A start-path entry with the credential its DESIRED is loaded as and its
-  # `ExecStartPre` script.
+  # A start-path entry with its `ExecStartPre` script.
   withStartScript =
     e:
-    let
-      credential = "config-graft-${e.format.name}-${
-        builtins.substring 0 16 (builtins.hashString "sha256" e.name)
-      }";
-    in
     e
     // {
-      inherit credential;
       script = configGraftLib.mkUnitReconcileScript {
-        inherit lib pkgs credential;
+        inherit lib pkgs;
         inherit (e)
+          credential
           format
           entry
           name
@@ -345,7 +359,12 @@ let
           [Service]
           ExecStartPre=${startScript}
         ''
-        + lib.concatMapStrings (e: "LoadCredential=${e.credential}:${e.desired}\n") startPathEntries
+        + lib.concatMapStrings (
+          e:
+          "LoadCredential=${e.credential}:${e.desired}\n"
+          + "LoadCredential=${e.credential}-seed:${e.seed}\n"
+          + "SetCredential=${e.credential}-seed:none\n"
+        ) startPathEntries
       );
     }
   ) declaredUnits;
@@ -439,6 +458,7 @@ let
         reconcile = configGraftLib.mkEntryReconcileScript {
           inherit lib pkgs restartUser;
           inherit (e) format desired unpruned;
+          leftoverBase = leftoverBaseOf e;
           entry =
             if e.entry.cfprefsdDomain or null != null then
               e.entry // { cfprefsdDomain = configGraftLib.systemDomain e.entry.cfprefsdDomain; }
@@ -448,6 +468,17 @@ let
         };
       in
       prevSnapshot e.snapshotRel
+      # An entry that has just left the start path has no snapshot. Its leftover
+      # `baseFile` is what was last applied, so it is BASE until a merge succeeds
+      # and deletes it; it is the unit user's file, so a symlink is not followed.
+      # With none, a seed the start path never used is BASE.
+      + lib.optionalString (leftoverBaseOf e != null) ''
+        if [[ -f ${lib.escapeShellArg (leftoverBaseOf e)} && ! -L ${lib.escapeShellArg (leftoverBaseOf e)} ]]; then
+          _prev=${lib.escapeShellArg (leftoverBaseOf e)}
+        elif [[ -z "$_prev" && -e ${lib.escapeShellArg e.seed} ]]; then
+          _prev=${lib.escapeShellArg e.seed}
+        fi
+      ''
       + (
         if unitOf e == null then
           reconcile
@@ -470,6 +501,43 @@ let
           ''
       )
     ) entries
+    # A start-path entry with no `baseFile` takes the previous generation's
+    # snapshot as BASE: the entry has just entered the start path, and its
+    # `ExecStartPre` can no longer reach that generation. Activation copies it
+    # root-only, since a store snapshot may resolve to a secret, and the drop-in
+    # loads it as a credential. Seeds of entries no longer in the start path go
+    # first, so a seed never outlives the move it was made for; a reboot clears
+    # the rest, and so does the first activation that finds `baseFile`.
+    + lib.optionalString unitScoped ''
+      if [[ -d ${seedRoot} ]]; then
+        _seeds=(${lib.concatMapStringsSep " " (e: lib.escapeShellArg e.seed) unitEntries})
+        while IFS= read -r -d "" _seedFile; do
+          _current=0
+          for _keep in "''${_seeds[@]}"; do
+            if [[ "$_seedFile" == "$_keep" ]]; then
+              _current=1
+            fi
+          done
+          if (( ! _current )); then
+            ${pkgs.coreutils}/bin/rm -f -- "$_seedFile"
+          fi
+        done < <(${pkgs.findutils}/bin/find ${seedRoot} -type f -print0)
+      fi
+    ''
+    + lib.concatMapStrings (
+      e:
+      prevSnapshot e.snapshotRel
+      + ''
+        if [[ -e ${lib.escapeShellArg e.entry.baseFile} ]]; then
+          ${pkgs.coreutils}/bin/rm -f -- ${lib.escapeShellArg e.seed}
+        elif [[ -n "$_prev" ]]; then
+          if ! { ${pkgs.coreutils}/bin/install -d -m 0700 ${seedRoot} \
+            && ${pkgs.coreutils}/bin/install -m 0400 -- "$_prev" ${lib.escapeShellArg e.seed}; }; then
+            _iWarn "could not keep the BASE of %s for its first start, which prunes nothing" ${lib.escapeShellArg e.entry.target}
+          fi
+        fi
+      ''
+    ) unitEntries
     + lib.concatMapStringsSep "\n" (e: prevSnapshot e.snapshotRel + e.script) directoryEntries
     + ''
       if (( _failed )); then
@@ -511,7 +579,9 @@ in
           config-graft.source = "${snapshotTree}/config-graft";
         };
       }
-      (lib.mkIf (entries != [ ] || directoryEntries != [ ]) {
+      # Always on NixOS, so a generation with no start-path entry left still
+      # sweeps the seeds of entries that were.
+      (lib.mkIf (unitScoped || entries != [ ] || directoryEntries != [ ]) {
         # Embed each DESIRED into the toplevel closure at its snapshot path (a
         # directory DESIRED is a symlink to its store tree, followed as BASE).
         system.systemBuilderCommands = snapshotLinks;
@@ -732,7 +802,7 @@ in
               ${e.option}."${e.name}".baseFile is `${e.entry.baseFile}`, which is
               not an absolute path.
             '';
-          }) unitEntries
+          }) baseFileEntries
           # Confinement binds into its chroot only what the unit's own options
           # name, never the drop-in's `ExecStartPre`.
           ++ map (e: {
@@ -751,14 +821,14 @@ in
               share the baseFile `${baseFile}`, so each would prune against the
               other's DESIRED. Give each its own.
             '';
-          }) (builtins.groupBy (e: e.entry.baseFile) unitEntries)
+          }) (builtins.groupBy (e: e.entry.baseFile) baseFileEntries)
           ++ map (e: {
             assertion = !(builtins.elem e.entry.baseFile (map (other: other.entry.target) allEntries));
             message = ''
               ${e.option}."${e.name}".baseFile is `${e.entry.baseFile}`, the target of
               a managed entry. Give it a path of its own.
             '';
-          }) unitEntries;
+          }) baseFileEntries;
       })
     ]
     ++ lib.optional unitScoped {

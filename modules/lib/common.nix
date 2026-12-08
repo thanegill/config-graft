@@ -726,9 +726,11 @@ in
                 kept: the BASE the next start prunes against, written (mode 0600,
                 as the unit's user) only after a merge succeeds. It holds what
                 DESIRED held, secrets from a runtime {option}`source` included, so
-                keep it beside {option}`target`, which holds them too. Removing
-                the entry, or switching it to `"activation"`, leaves it there, to
-                delete by hand. Ignored otherwise.
+                keep it beside {option}`target`, which holds them too. An entry
+                merged in activation reads it as well: once the entry has left
+                `"startPath"`, the next activation takes it as BASE and deletes
+                it after that merge succeeds. Removing the entry leaves it there,
+                to delete by hand.
               '';
             };
 
@@ -832,6 +834,7 @@ in
       commands ? { },
       restartUser ? null,
       unpruned ? null,
+      leftoverBase ? null,
     }:
     let
       defaults = commands.defaults or "/usr/bin/defaults";
@@ -875,12 +878,30 @@ in
       );
 
       # `unpruned` (NixOS `unprunedSettings`) goes second, never against BASE.
-      graft = ''
-        run ${lib.getExe entry.package} ${format.name} "$_target" ${lib.escapeShellArg "${desired}"} "$_prev"${writeFlags}
-      ''
-      + lib.optionalString (unpruned != null) ''
-        run ${lib.getExe entry.package} ${format.name} "$_target" ${lib.escapeShellArg "${unpruned}"} --no-prune${writeFlags}
-      '';
+      grafts = [
+        ''run ${lib.getExe entry.package} ${format.name} "$_target" ${lib.escapeShellArg "${desired}"} "$_prev"${writeFlags}''
+      ]
+      ++
+        lib.optional (unpruned != null)
+          ''run ${lib.getExe entry.package} ${format.name} "$_target" ${lib.escapeShellArg "${unpruned}"} --no-prune${writeFlags}'';
+
+      # `leftoverBase` (NixOS) is the `baseFile` a start-path merge left. When the
+      # caller took it as BASE, it is deleted once both grafts succeed, and kept
+      # for the retry otherwise.
+      graft =
+        if leftoverBase == null then
+          lib.concatMapStrings (command: command + "\n") grafts
+        else
+          ''
+            if ${lib.concatStringsSep " && " grafts}; then
+              if [[ "$_prev" == ${lib.escapeShellArg leftoverBase} ]]; then
+                run rm -f -- "$_prev"
+                _i "Removed %s, the BASE left from its start path" "$_prev"
+              fi
+            else
+              false
+            fi
+          '';
 
       # A missing or empty TARGET is a first apply, writing the empty document,
       # unless the entry removes or leaves the file for its app to create
@@ -927,10 +948,12 @@ in
   # runs as the unit's user with the app stopped, reads DESIRED from the
   # credential named `credential`, and takes BASE from `entry.baseFile`, which it
   # replaces only after both grafts succeed, so a failed start retries against
-  # the old one. `unpruned` is the store file of `unprunedSettings`, or null; it
-  # is merged second, with `--no-prune` and no BASE, and never reaches
-  # `baseFile`. A missing or empty target is skipped unless
-  # `entry.createIfMissing` is set.
+  # the old one. With no `baseFile`, BASE is the credential `<credential>-seed`,
+  # which holds the previous generation's snapshot when the entry has just
+  # entered the start path, and `none` otherwise. `unpruned` is the store file of
+  # `unprunedSettings`, or null; it is merged second, with `--no-prune` and no
+  # BASE, and never reaches `baseFile`. A missing or empty target is skipped
+  # unless `entry.createIfMissing` is set.
   mkUnitReconcileScript =
     {
       lib,
@@ -962,6 +985,7 @@ in
       _target=${lib.escapeShellArg entry.target}
       _base=${lib.escapeShellArg entry.baseFile}
       _desired="$CREDENTIALS_DIRECTORY"/${lib.escapeShellArg credential}
+      _seed="$CREDENTIALS_DIRECTORY"/${lib.escapeShellArg "${credential}-seed"}
       ${lib.optionalString (removing || !entry.createIfMissing) ''
         if [[ ! -s "$_target" ]]; then
           printf 'config-graft: %s does not exist yet or is empty; ${
@@ -973,6 +997,9 @@ in
       _prev=""
       if [[ -e "$_base" ]]; then
         _prev=$_base
+      elif [[ -s "$_seed" && "$(${coreutils}/head -c 5 -- "$_seed")" != none ]]; then
+        _prev=$_seed
+        printf 'config-graft: %s has no BASE yet; using what activation applied last\n' "$_target"
       fi
       printf 'config-graft: ${
         if removing then "Removing what was last applied to" else "Reconciling"
