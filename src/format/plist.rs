@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 use indexmap::IndexMap;
 
 use super::{
-    Format, FormatKind, Normalization, Normalized, ParseFailure, PlistFormat, WriteOpts,
+    is_blank, Format, FormatKind, Normalization, Normalized, ParseFailure, PlistFormat, WriteOpts,
     EXPANDED_VALUE_COST, MAX_DEPTH, MAX_EXPANDED_BYTES,
 };
 use crate::error::Error;
@@ -662,7 +662,7 @@ impl CurrentBytes {
         let mut rest = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
         // Settled before anything is skipped: a file holding only a comment holds
         // something, and blaming an absent target for its contents would be wrong.
-        if rest.iter().all(u8::is_ascii_whitespace) {
+        if is_blank(rest) {
             return CurrentBytes::Absent;
         }
         loop {
@@ -1459,6 +1459,7 @@ mod tests {
     fn nothing_at_all_is_absent() {
         assert_eq!(CurrentBytes::classify(b""), CurrentBytes::Absent);
         assert_eq!(CurrentBytes::classify(b"  \n\t "), CurrentBytes::Absent);
+        assert_eq!(CurrentBytes::classify(b"\x0c"), CurrentBytes::Unrecognized);
     }
 
     #[test]

@@ -291,8 +291,13 @@ fn check(codec: &Codec, case: &Case) -> Checked {
         violations.push(format!("as TARGET: {why}"));
     }
 
-    // SPEC 7: a TARGET of nothing but whitespace is absent, so a first apply.
-    let read = if case.bytes.iter().all(u8::is_ascii_whitespace) {
+    // SPEC 7: a TARGET of nothing but whitespace (space, tab, LF and CR only) is
+    // absent, so a first apply.
+    let read = if case
+        .bytes
+        .iter()
+        .all(|byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r'))
+    {
         if !matches!(as_target, Outcome::Unchanged | Outcome::Wrote { .. }) {
             violations.push(format!("blank TARGET is a first apply, got {as_target:?}"));
         }
@@ -731,10 +736,8 @@ fn toml_corpus() {
             ("schemastore", "self", "unchanged", 181),
             ("schemastore", "self", "wrote, warned", 2),
             ("schemastore", "target", "unchanged", 183),
-            ("toml-test invalid", "desired", "refused: Absent", 1),
-            ("toml-test invalid", "desired", "refused: Syntax", 473),
-            ("toml-test invalid", "target", "refused: Syntax", 473),
-            ("toml-test invalid", "target", "wrote", 1),
+            ("toml-test invalid", "desired", "refused: Syntax", 474),
+            ("toml-test invalid", "target", "refused: Syntax", 474),
             ("toml-test valid", "self", "unchanged", 194),
             ("toml-test valid", "self", "wrote, warned", 6),
             ("toml-test valid", "target", "unchanged", 201),

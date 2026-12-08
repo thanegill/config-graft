@@ -357,7 +357,7 @@ fn edit_in_place_or_emit(
         Some(body) => (BYTE_ORDER_MARK, body),
         None => ("", current),
     };
-    let text = if body.trim().is_empty() {
+    let text = if is_blank(body.as_bytes()) {
         emit()?
     } else {
         edit(body)?
@@ -385,8 +385,16 @@ pub fn read_file<F: Format>(path: &Path) -> Result<Option<Node<F::Leaf>>, Error>
 }
 
 /// Whether `bytes` are only whitespace, as in a file staged for a first apply.
+///
+/// Whitespace is space, tab, line feed and carriage return: what JSON and XML
+/// call whitespace, and YAML's white space and line breaks. A form feed is none of
+/// these formats' whitespace (nor TOML's), so a file holding one holds something,
+/// and `u8::is_ascii_whitespace`, which counts it, would let a run write DESIRED
+/// over it as a first apply.
 pub fn is_blank(bytes: &[u8]) -> bool {
-    bytes.iter().all(u8::is_ascii_whitespace)
+    bytes
+        .iter()
+        .all(|byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r'))
 }
 
 /// The bytes at `path`, or `None` when there is no file there.
