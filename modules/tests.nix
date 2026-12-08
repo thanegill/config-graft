@@ -6,13 +6,13 @@
 #
 # Almost everything here is a pure evaluation of `lib/common.nix`, so the assertions
 # read as plain expected/actual. `binaryTargetRun`, `homeFileMigrationRun`,
-# `mergeKeyRun`, `domainRuns`, `runningRuns`, `restartRuns`, `failingSystemRun` and
-# `bootBaseRun` are the exceptions: they run the generated script, with the real
-# binary, against files the builder makes, and `patternRuns` runs it against a
-# logging `pgrep` alone. `hmActivation` evaluates the home-manager module itself,
-# with home-manager's own pieces stubbed, `failingSystemRun` the system module
-# itself, `bootBaseRun` the NixOS module, and `nixosActivateScript` the NixOS module
-# inside a real NixOS evaluation.
+# `mergeKeyRun`, `xmlRun`, `domainRuns`, `runningRuns`, `restartRuns`,
+# `failingSystemRun` and `bootBaseRun` are the exceptions: they run the generated
+# script, with the real binary, against files the builder makes, and `patternRuns`
+# runs it against a logging `pgrep` alone. `hmActivation` evaluates the home-manager
+# module itself, with home-manager's own pieces stubbed, `failingSystemRun` the
+# system module, `bootBaseRun` and `darwinConfig` the NixOS and nix-darwin modules,
+# and `nixosActivateScript` the NixOS module inside a real NixOS evaluation.
 {
   lib,
   pkgs,
@@ -526,6 +526,164 @@ let
       jq -e '."my servers" == [{"-id":"a","port":2,"app":true}]' target.json > /dev/null \
         || { echo "the record was not merged by its key:"; cat target.json; exit 1; }
       echo "mergeKeys ok" > $out
+    '';
+
+  # An XML entry's script, as `script` gives a plist one.
+  xmlScript =
+    overrides:
+    common.mkEntryReconcileScript {
+      inherit lib pkgs;
+      format = formatsByName.xml;
+      entry = entry ({ format = pkgs.formats.xml { }; } // overrides);
+      desired = "/desired.xml";
+      target = "/target.xml";
+    };
+
+  # The `--list` paths an XML entry's script passes, in order.
+  xmlLists =
+    overrides:
+    map builtins.head (
+      builtins.filter builtins.isList (builtins.split " --list=([^ \n]+)" (xmlScript overrides))
+    );
+
+  # What an XML entry's generator is handed, via a generator returning its input.
+  xmlGenerated =
+    formatName: settings:
+    common.mkDesired {
+      inherit lib pkgs;
+      format = formatsByName.${formatName};
+      name = "probe";
+      entry = entry {
+        inherit settings;
+        format = {
+          type = lib.types.raw;
+          generate = _: value: value;
+        };
+      };
+    };
+
+  # The messages of the assertions that fail for one XML entry.
+  xmlFailures =
+    settings:
+    map (a: a.message) (
+      builtins.filter (a: !a.assertion) (
+        common.mkAssertions {
+          inherit lib pkgs;
+          parent = "home";
+          format = formatsByName.xml;
+          active.probe = entry { inherit settings; };
+        }
+      )
+    );
+
+  xmlSettings = {
+    configuration = {
+      "@version" = 37;
+      device = [ { "@id" = "nix"; } ];
+      folder = [
+        {
+          "@id" = "music";
+          device = [ { "@id" = "laptop"; } ];
+        }
+      ];
+      gui."@enabled" = true;
+      options.listenAddress = [ "default" ];
+    };
+  };
+
+  # nix-darwin's module itself, which wires `lib/system.nix` into `postActivation`.
+  darwinConfig = systemModuleConfig {
+    imports = [
+      (import ./darwin.nix {
+        self.packages.${pkgs.stdenv.hostPlatform.system}.default = package;
+      })
+    ];
+    options.system.primaryUser = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+    };
+  };
+
+  # A managed XML entry through the live reconcile script, the generator and the
+  # real binary, against a target the app wrote: a comment ahead of the root, an
+  # element of its own, and one sibling in each of three lists that Nix declares
+  # with one item, one of them inside a folder matched by its `@id`. `--list` is
+  # what keeps the app's siblings: without it each input holds one `device`, and
+  # DESIRED's is merged into the app's. A `mergeKeys` field forces no list where
+  # the app's element lacks it, as both app devices do, so each of those lists
+  # rests on `--list` alone, one of them on a path through the folder list. No
+  # `--list` may name a missing element, which the binary would warn about, and
+  # the attribute bool must arrive as `true`, not Python's `True`.
+  xmlRun =
+    let
+      xmlEntry = entry {
+        inherit package;
+        format = pkgs.formats.xml { };
+        settings = xmlSettings;
+        mergeKeys = [
+          "configuration/folder=@id"
+          "@id"
+        ];
+      };
+      desired = common.mkDesired {
+        inherit lib pkgs;
+        format = formatsByName.xml;
+        name = "app.xml";
+        entry = xmlEntry;
+      };
+      reconcile = common.mkEntryReconcileScript {
+        inherit lib pkgs desired;
+        format = formatsByName.xml;
+        entry = xmlEntry;
+        target = "target.xml";
+      };
+    in
+    pkgs.runCommand "config-graft-module-xml" { } ''
+      run() { "$@" 2>> stderr.log || { cat stderr.log; return 1; }; }
+      _i() { :; }
+      cat > target.xml <<'EOF'
+      <?xml version="1.0" encoding="UTF-8"?>
+      <!-- written by the app -->
+      <configuration version="37">
+        <device name="app"/>
+        <folder id="music">
+          <device name="phone"/>
+        </folder>
+        <options>
+          <appOwned>keep</appOwned>
+          <listenAddress>tcp://0.0.0.0:22000</listenAddress>
+        </options>
+      </configuration>
+      EOF
+      _prev=""
+      ${reconcile}
+      for want in \
+        '<!-- written by the app -->' \
+        '<device name="app"/>' \
+        '<device id="nix"/>' \
+        '<device name="phone"/>' \
+        '<device id="laptop"/>' \
+        '<appOwned>keep</appOwned>' \
+        '<listenAddress>tcp://0.0.0.0:22000</listenAddress>' \
+        '<listenAddress>default</listenAddress>' \
+        '<gui enabled="true"'; do
+        grep -qF -- "$want" target.xml \
+          || { echo "missing $want:"; cat target.xml; exit 1; }
+      done
+      [ "$(grep -c '<folder' target.xml)" = 1 ] \
+        || { echo "the folder was not matched by its id:"; cat target.xml; exit 1; }
+      [ "$(grep -c '<device' target.xml)" = 4 ] \
+        || { echo "a device was merged into another:"; cat target.xml; exit 1; }
+      if grep -q warning stderr.log; then
+        echo "the binary warned:"; cat stderr.log; exit 1
+      fi
+
+      cp target.xml first.xml
+      _prev=${desired}
+      ${reconcile}
+      cmp -s first.xml target.xml \
+        || { echo "a second activation rewrote the target:"; diff first.xml target.xml; exit 1; }
+      echo "managedXml ok" > $out
     '';
 
   # `whileRunning.skip` on each kind of entry, against a stub `pgrep` answering
@@ -1328,6 +1486,7 @@ let
     yaml = removal "removed" "yaml" { };
     toml = removal "removed" "toml" { };
     plist = removal "removed" "plist" { };
+    xml = removal "removed" "xml" { };
     binary = removal "binary" "plist" { binary = true; };
     linked = removal "linked" "json" { };
     followed = removal "followed" "json" { followSymlinks = true; };
@@ -1367,6 +1526,8 @@ let
           printf 'managed: 1\n' > removed.yaml
           printf 'managed = 1\n' > prev/removed.toml
           printf 'managed = 1\n# app\napp = 2\n' > removed.toml
+          printf '<r><managed>1</managed></r>' > prev/removed.xml
+          printf '<!-- app -->\n<r><managed>1</managed><app>2</app></r>' > removed.xml
           plist prev/removed.plist '<key>managed</key><integer>1</integer>'
           plist removed.plist '<key>managed</key><integer>1</integer><key>app</key><integer>2</integer>'
           printf '<plist version="1.0"><dict><key>managed</key><integer>1</integer><key>app</key><integer>2</integer></dict></plist>' > binary.plist
@@ -1398,6 +1559,9 @@ let
           [ "$(cat removed.yaml)" = '{}' ] || fail "yaml: an all-managed file did not become {}"
           apply ${removals.toml.script} prev/removed.toml 0
           [ "$(cat removed.toml)" = "$(printf '# app\napp = 2')" ] || fail "toml: not pruned"
+          apply ${removals.xml.script} prev/removed.xml 0
+          grep -q '<!-- app -->' removed.xml && grep -q '<app>2</app>' removed.xml \
+            && ! grep -q managed removed.xml || fail "xml: not pruned: $(cat removed.xml)"
           apply ${removals.plist.script} prev/removed.plist 0
           apply ${removals.binary.script} prev/removed.plist 0
           for f in removed binary; do
@@ -2073,6 +2237,271 @@ let
       actual = lib.hasInfix " --merge-key=name" hmActivation.managedJson.data;
     }
     {
+      name = "an XML entry passes each list below the root as `--list`, list items adding no segment";
+      expected = [
+        "configuration/folder"
+        "configuration/folder/device"
+        "configuration/options/listenAddress"
+      ];
+      actual = xmlLists {
+        settings.configuration = {
+          "@version" = 37;
+          "#comment" = [ "a comment each" ];
+          folder = [
+            {
+              "@id" = "a";
+              device = [ { "@id" = "x"; } ];
+            }
+            {
+              "@id" = "b";
+              device = [ { "@id" = "y"; } ];
+            }
+          ];
+          gui = {
+            "@enabled" = true;
+            "#text" = "on";
+          };
+          options = {
+            listenAddress = [ "default" ];
+            minDiskFree = {
+              "@unit" = "%";
+              "#text" = 1;
+            };
+          };
+        };
+      };
+    }
+    {
+      # The root element is never a list, and an empty list writes no element, so
+      # `--list` would name nothing.
+      name = "an XML entry passes no `--list` for the root or an empty list";
+      expected = {
+        root = [ ];
+        empty = [ ];
+      };
+      actual = {
+        root = xmlLists { settings.r = [ { a = 1; } ]; };
+        empty = xmlLists { settings.r.a = [ ]; };
+      };
+    }
+    {
+      name = "an XML list nested in a list item is passed, and one directly inside a list is not";
+      expected = [
+        "r/a"
+        "r/a/b"
+      ];
+      actual = xmlLists {
+        settings.r.a = [
+          [ 1 ]
+          { b = [ 2 ]; }
+        ];
+      };
+    }
+    {
+      # config-graft splits `--list` on `/` and refuses an empty name (exit 2).
+      name = "an XML list whose path holds an empty name or a `/` is not passed";
+      expected = [ "r/c" ];
+      actual = xmlLists {
+        settings.r = {
+          "a/b" = [ 1 ];
+          "" = [ 2 ];
+          c = [ 3 ];
+        };
+      };
+    }
+    {
+      # A derivation refers to itself (`drv.out`), so walking it would not end.
+      name = "an XML value that is a derivation is a leaf";
+      expected = [ ];
+      actual = xmlLists { settings.r.a = pkgs.writeText "probe" ""; };
+    }
+    {
+      name = "an XML `--list` path is quoted as one word";
+      expected = true;
+      actual = lib.hasInfix " --list='r/a b'" (xmlScript {
+        settings.r."a b" = [ 1 ];
+      });
+    }
+    {
+      # Nothing to derive: a `source` is built elsewhere, and `null` is empty.
+      name = "an XML entry with `source` or `settings = null`, and a JSON entry, pass no `--list`";
+      expected = false;
+      actual =
+        lib.hasInfix "--list" (xmlScript {
+          source = "/nix/store/app.xml";
+          settings = { };
+        })
+        || lib.hasInfix "--list" (xmlScript {
+          settings = null;
+        })
+        || lib.hasInfix "--list" (
+          common.mkEntryReconcileScript {
+            inherit lib pkgs;
+            format = formatsByName.json;
+            entry = entry { settings.a = [ 1 ]; };
+            desired = "/desired.json";
+            target = "/target.json";
+          }
+        );
+    }
+    {
+      name = "an XML entry passes `mergeKeys` as `--merge-key=`, ahead of its `--list`";
+      expected = true;
+      actual =
+        lib.hasInfix " --merge-key='configuration/folder=@id' --list=configuration/folder"
+          (xmlScript {
+            settings.configuration.folder = [ { "@id" = "a"; } ];
+            mergeKeys = [ "configuration/folder=@id" ];
+          });
+    }
+    {
+      name = "an XML attribute's bool and null reach the generator as text, element values as they are";
+      expected = {
+        r = {
+          "@a" = "true";
+          "@b" = "false";
+          "@c" = "";
+          "@n" = 1;
+          "#text" = "";
+          d = true;
+          e = null;
+          f = [ { "@g" = "true"; } ];
+        };
+      };
+      actual = xmlGenerated "xml" {
+        r = {
+          "@a" = true;
+          "@b" = false;
+          "@c" = null;
+          "@n" = 1;
+          "#text" = null;
+          d = true;
+          e = null;
+          f = [ { "@g" = true; } ];
+        };
+      };
+    }
+    {
+      name = "a JSON entry's `@` keys reach the generator untouched";
+      expected = {
+        "@a" = true;
+      };
+      actual = xmlGenerated "json" { "@a" = true; };
+    }
+    {
+      name = "XML settings with no XML form fail evaluation, naming each path";
+      expected = {
+        failures = 1;
+        named = [
+          true
+          true
+          true
+          true
+          true
+          true
+          true
+          true
+        ];
+        problems = 8;
+        namespaces = false;
+      };
+      actual =
+        let
+          failures = xmlFailures {
+            r = {
+              a = [ [ 1 ] ];
+              "@b" = [ 1 ];
+              "@c".x = 1;
+              "#text" = [ "t" ];
+              "@xmlns".x = "urn:x";
+              "d/e" = [ 1 ];
+              "" = [ 2 ];
+              f."@g" = true;
+              g."@xmlns".y = [ 1 ];
+              h = [
+                { "@id" = [ 1 ]; }
+                { "@id" = [ 2 ]; }
+              ];
+            };
+          };
+          message = lib.concatStrings failures;
+        in
+        {
+          failures = builtins.length failures;
+          named = map (path: lib.hasInfix "settings.${path}:" message) [
+            "r.a"
+            "r.\"@b\""
+            "r.\"@c\""
+            "r.\"#text\""
+            "r.\"d/e\""
+            "r.\"\""
+            "r.g.\"@xmlns\""
+            "r.h.\"@id\""
+          ];
+          problems = builtins.length (lib.filter (lib.hasPrefix "  - ") (lib.splitString "\n" message));
+          namespaces = lib.hasInfix "settings.r.\"@xmlns\"" message;
+        };
+    }
+    {
+      name = "XML settings with an XML form, and `settings = null`, pass the XML assertion";
+      expected = [ ];
+      actual = xmlFailures xmlSettings ++ xmlFailures null;
+    }
+    {
+      name = "managedXml reaches activation on home-manager, NixOS and nix-darwin";
+      expected = {
+        home = true;
+        homeSnapshot = true;
+        system = true;
+        nixos = {
+          snapshot = true;
+          activation = true;
+        };
+        darwin = {
+          snapshot = true;
+          activation = true;
+        };
+        homeAssertion = 1;
+      };
+      actual =
+        let
+          probe = {
+            settings = xmlSettings;
+            mergeKeys = [ "configuration/folder=@id" ];
+          };
+          flags = lib.concatStrings [
+            " --merge-key='configuration/folder=@id'"
+            " --list=configuration/device"
+            " --list=configuration/folder"
+            " --list=configuration/folder/device"
+            " --list=configuration/options/listenAddress"
+          ];
+          systemWiring = activation: config: {
+            snapshot = lib.hasInfix "config-graft/managed-xml/" config.system.systemBuilderCommands;
+            activation = config.system.activationScripts ? ${activation};
+          };
+          home = hmConfig { managedXml."app.xml" = probe; };
+        in
+        {
+          home =
+            lib.hasInfix " xml \"$_target\"" home.home.activation.managedXml.data
+            && lib.hasInfix flags home.home.activation.managedXml.data;
+          homeSnapshot = home.home.file ? ".local/state/home-manager/managed-xml/app.xml";
+          system = lib.hasInfix flags (systemActivation { managedXml."/etc/app.xml" = probe; }).text;
+          nixos = systemWiring "config-graft" (nixosConfig {
+            managedXml."/etc/app.xml" = probe;
+          });
+          darwin = systemWiring "postActivation" (darwinConfig {
+            managedXml."/etc/app.xml" = probe;
+          });
+          homeAssertion = builtins.length (
+            failedAssertions (hmConfig {
+              managedXml."bad.xml".settings.r.a = [ [ 1 ] ];
+            })
+          );
+        };
+    }
+    {
       name = "`followSymlinks` defaults to false";
       expected = false;
       actual = (resolvedEntry "home" { settings.a = 1; }).followSymlinks;
@@ -2370,6 +2799,7 @@ pkgs.runCommand "config-graft-module-tests" { } ''
   cat ${patternRuns} >> $out
   cat ${homeFileMigrationRun} >> $out
   cat ${mergeKeyRun} >> $out
+  cat ${xmlRun} >> $out
   cat ${restartRuns} >> $out
   cat ${failingSystemRun} >> $out
   cat ${bootBaseRun} >> $out

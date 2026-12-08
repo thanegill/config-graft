@@ -6,7 +6,7 @@ For a complete, working `flake.nix` per platform, start with [`examples/`](../ex
 
 ## What the flake exposes
 
-- `homeManagerModules.default`: `home.managed{Json,Plist,Yaml,Toml}` and `home.managedDirectory`. Targets are relative to `$HOME`: an absolute target under it is taken relative to it, as in `home.file`, and one outside it fails evaluation. The entries run after `linkGeneration`, so an entry moved from `home.file` finds its old store link already removed.
+- `homeManagerModules.default`: `home.managed{Json,Plist,Yaml,Toml,Xml}` and `home.managedDirectory`. Targets are relative to `$HOME`: an absolute target under it is taken relative to it, as in `home.file`, and one outside it fails evaluation. The entries run after `linkGeneration`, so an entry moved from `home.file` finds its old store link already removed.
 - `nixosModules.default` and `darwinModules.default`: `environment.managed*` with absolute targets, reconciled during system activation, after `/etc` is set up.
 - `overlays.default` (optional): adds the `config-graft` CLI to `pkgs`. The modules don't need it, since they run the flake's own build by store path.
 
@@ -85,13 +85,13 @@ Removing an entry forgets it: what it applied stays where it is. To take it out,
 
 ## File entries
 
-Each JSON, plist, YAML or TOML entry takes:
+Each JSON, plist, YAML, TOML or XML entry takes:
 
 - `settings`: freeform data to reconcile into the target, or `null` to remove what the entry last applied ([Removing an entry](#removing-an-entry)).
 - `source`: a pre-built file instead of `settings`, from any generator, template or derivation. The two are mutually exclusive, and an entry with neither is inert.
 - `format`: a `pkgs.formats`-style generator used to build `settings`, for a validating or specially configured type. It defaults to `pkgs.formats.<format>`, except for YAML, which defaults to `pkgs.formats.yaml_1_2`: config-graft reads YAML 1.2, and nixpkgs' `yaml` writes 1.1, which leaves a string such as `"1e3"` or `"0o17"` unquoted, so it would reach the target as a number.
 - `followSymlinks`: when the target is a symlink, write the file it resolves to (`--follow-symlinks`), for a target linked to a file kept elsewhere, such as a dotfiles checkout. Without it, an activation that would change a symlinked target fails rather than replacing the link; one with nothing to change still succeeds. A link into `/nix/store` can't be written through even with it set. It is ignored for a `cfprefsdDomain` entry.
-- `mergeKeys`: a list of `--merge-key` specs, so the records of an array of objects are matched by a field and merged in place, rather than an edited record being kept beside DESIRED's copy ([Keyed lists](arrays.md#keyed-lists---merge-key)). `"name"` keys every array of objects that has one; `"servers=name"` only the array at that path, written with the format's separator (`:` for plist). A `cfprefsdDomain` entry passes them too.
+- `mergeKeys`: a list of `--merge-key` specs, so the records of an array of objects are matched by a field and merged in place, rather than an edited record being kept beside DESIRED's copy ([Keyed lists](arrays.md#keyed-lists---merge-key)). `"name"` keys every array of objects that has one; `"servers=name"` only the array at that path, written with the format's separator (`:` for plist, `/` for XML). A `cfprefsdDomain` entry passes them too.
 
 ```nix
 home.managedJson.".config/app/config.json".settings = {
@@ -132,6 +132,46 @@ See [formats.md](formats.md#plist) for what XML can and can't carry.
 ### Floats in `settings`
 
 A float in plist `settings` goes through nixpkgs' `lib.generators.toPlist`, which writes six decimal places: `0.123456789` becomes `0.123457`, and `1.0e-7` becomes `0.000000`. That holds for `binary` and `cfprefsdDomain` entries too, since both are built from that XML. For more precision, build the entry from `source`, or give `format` a generator that keeps it.
+
+## XML entries
+
+`managedXml` writes `settings` with `pkgs.formats.xml`, and needs nixpkgs 25.11 or later. 25.05 has the generator, but its xmltodict (0.14) cannot write a number as `#text` and writes `#comment` as an element. `settings` hold the whole document, `{ root = ...; }`, in the shape config-graft reads XML as ([formats.md](formats.md#xml)):
+
+- A `@name` key is an attribute, and `#text` is the text of an element that also has attributes. Any other key is a child element, and a list repeats its element.
+- `null` is an empty element.
+- An attribute's bool is written `true` or `false`, and its `null` as an empty value, as an element's text is. `pkgs.formats.xml` alone writes them as Python spells them (`True`, `False`, `None`), so the module converts them first, under a `format` override too. A DESIRED built from the same `settings` with `pkgs.formats.xml` directly differs there.
+- A float is written as Python prints it (`1e+20`, `0.1`). Use a string for exact text.
+- Siblings and attributes come out in Nix's attribute order, which is sorted, so a first apply writes them alphabetically, uppercase first. Order is not part of the value, so an app's own order is kept.
+
+```nix
+home.managedXml.".local/state/syncthing/config.xml" = {
+  settings.configuration = {
+    gui."@enabled" = true;
+    options.minHomeDiskFree = {
+      "@unit" = "%";
+      "#text" = 1;
+    };
+    options.listenAddress = [ "default" ];
+    folder = [ { "@id" = "music"; "@path" = "~/Music"; } ];
+  };
+  mergeKeys = [ "configuration/folder=@id" ];
+};
+```
+
+**Lists.** Every Nix list below the root element is passed as `--list`, its path joined with `/` from the root element, list items adding no segment: `configuration/options/listenAddress` and `configuration/folder` above, and `configuration/folder/device` for a `device` list inside a folder. A list therefore stays a list in the merge even while it holds one item, and the app's own siblings beside it are kept rather than replaced. There is no option for it. To keep a single record a list whatever the app's copy holds, declare it as a one-element list (`folder = [ { ... } ]`). `mergeKeys` doesn't do that on its own: it makes a list only where every TARGET and DESIRED element there carries the field. Still give such a list a `mergeKeys` field that every element carries: without one its records merge by whole value, and a record the app edits is kept beside DESIRED's copy. Three things are not passed:
+
+- an empty list, which writes no element;
+- a list as the root element's value: one item is the root element itself, and more than one fails the build;
+- a list whose path holds an empty name or a `/`, which `--list` cannot name. Neither is an XML name, so evaluation fails on it.
+
+A `source` entry has no `settings` to read lists from, so it passes none; a list there is a list only where some input repeats it, or where every TARGET and DESIRED element there carries the field of a `mergeKeys` spec that applies to it. `settings = null` passes none either.
+
+**Fails evaluation.** These have no XML form, and `pkgs.formats.xml` would write them as a Python repr (`<a>[1, 2]</a>`), so the build stops with the attribute path of each:
+
+- a list directly inside a list;
+- a list, or an attribute set, as an attribute's value or as `#text`. The one exception is `"@xmlns"` holding an attribute set of namespace prefixes, each mapped to a plain value, which `pkgs.formats.xml` writes as `xmlns:` attributes.
+
+A character XML 1.0 forbids, such as ESC (`0x1B`), an element or attribute name that isn't an XML name, and more than one root element fail the build inside `pkgs.formats.xml`, in xmltodict's own checks or its `xmllint` run. An element holding both `#text` and child elements is mixed content, which the generator writes but config-graft refuses at activation (exit 1, file untouched).
 
 ## Directory entries
 

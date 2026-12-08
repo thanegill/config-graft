@@ -51,14 +51,37 @@
             home.managedYaml.".config/tool/config.yaml".settings.plugins = [ "git" ];
           }
 
-          # config-graft (3): `source`: reconcile a file built some other way
+          # config-graft (3): XML, in the mapping `pkgs.formats.xml` writes: `@name`
+          # is an attribute, `#text` the text beside attributes, and a list repeats
+          # its element. Each list is a list in the merge, so the app's own folders
+          # stay beside this one, and `mergeKeys` matches folders by their `id`.
+          {
+            home.managedXml.".local/state/syncthing/config.xml" = {
+              settings.configuration = {
+                gui."@enabled" = true;
+                options.minHomeDiskFree = {
+                  "@unit" = "%";
+                  "#text" = 1;
+                };
+                folder = [
+                  {
+                    "@id" = "music";
+                    "@path" = "/home/alice/Music";
+                  }
+                ];
+              };
+              mergeKeys = [ "configuration/folder=@id" ];
+            };
+          }
+
+          # config-graft (4): `source`: reconcile a file built some other way
           # (checked in here, but it could be any generator, rendered template, or
           # derivation) instead of inline `settings`.
           {
             home.managedJson.".config/widget/config.json".source = ./widget.json;
           }
 
-          # config-graft (4): the `directory` subcommand: reconcile a whole *tree* into a
+          # config-graft (5): the `directory` subcommand: reconcile a whole *tree* into a
           # target directory. Files the app adds under it are kept; files you drop
           # from `source` are pruned on the next switch. A store-built `source` is
           # root-owned, so `noOwner` defaults to true on this (non-root) activation.
