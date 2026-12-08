@@ -7,7 +7,7 @@ For a complete, working `flake.nix` per platform, start with [`examples/`](../ex
 ## What the flake exposes
 
 - `homeManagerModules.default`: `home.managed{Json,Plist,Yaml,Toml}` and `home.managedDirectory`. Targets are relative to `$HOME`: an absolute target under it is taken relative to it, as in `home.file`, and one outside it fails evaluation. The entries run after `linkGeneration`, so an entry moved from `home.file` finds its old store link already removed.
-- `nixosModules.default` and `darwinModules.default`: `environment.managed*` with absolute targets, reconciled during system activation, after `/etc` is set up.
+- `nixosModules.default` and `darwinModules.default`: `environment.managed*` with absolute targets, reconciled during system activation, after `/etc` is set up. On NixOS a file entry can be tied to a service, and merged only while it is stopped ([below](#entries-tied-to-a-service-nixos)).
 - `overlays.default` (optional): adds the `config-graft` CLI to `pkgs`. The modules don't need it, since they run the flake's own build by store path.
 
 ## Every entry
@@ -16,7 +16,7 @@ For a complete, working `flake.nix` per platform, start with [`examples/`](../ex
 - Two entries that reconcile one target, or one `cfprefsdDomain`, fail the build, even in different formats. Each would reconcile against its own BASE: a key both set flips on every activation, and a key moved between them is pruned by one and re-added by the other. Set the keys in one entry; the module system merges `settings` from several modules into it. Targets are compared as written, so `app.json` and `./app.json` are not caught, and neither is a file entry inside a managed directory, a home-manager domain spelled two ways (`-g` and `NSGlobalDomain`), or a cfprefsd entry beside a file entry on its domain's plist.
 - Each entry's BASE snapshot is named from its name with nixpkgs' `escapeSystemdPath`. Two names that simplify to the same path (once `.`, `//` and a leading or trailing `/` are resolved) fail the build, as does a name that is `.` or holds a `..` that can't be resolved.
 - `package` is the config-graft build for this entry. The default for every entry is `home.managed.package` (or `environment.managed.package`), which defaults to this flake's own build.
-- `source` is a path literal (`./app.json`, which is copied into the store) or a path inside the Nix store, such as a derivation or a file in one. A string naming a path outside the store fails evaluation: on NixOS and nix-darwin the snapshot would link the live file, so nothing dropped from it would ever be pruned, and under home-manager the snapshot would be a copy taken at evaluation while activation read the live file. A store symlink pointing out of the store, such as home-manager's `mkOutOfStoreSymlink` makes, has the same problem and is not caught.
+- `source` is a path literal (`./app.json`, which is copied into the store) or a path inside the Nix store, such as a derivation or a file in one. A string naming a path outside the store fails evaluation: on NixOS and nix-darwin the snapshot would link the live file, so nothing dropped from it would ever be pruned, and under home-manager the snapshot would be a copy taken at evaluation while activation read the live file. A store symlink pointing out of the store, such as home-manager's `mkOutOfStoreSymlink` makes, has the same problem and is not caught. A NixOS entry with `systemdService` set and `mode = "startPath"` is the exception: its BASE is a file, not a snapshot, so it may name a runtime path.
 - `whileRunning` handles an app that rewrites its own configuration while it runs, whose write between config-graft's read and its write would otherwise be lost. See below.
 
 ### `whileRunning`
@@ -103,6 +103,70 @@ home.managedJson.".config/app/config.json".settings = {
 A target the first activation creates (a `cfprefsdDomain` entry creates none) is a new file owned by the user the activation runs as: root under NixOS and nix-darwin, so a service running as another user can't write it. The new file and any missing parent directories get the activation's umask applied: under NixOS and nix-darwin, which set umask 0022, the file is mode 0644 and the directories 0755. The same holds for home-manager as a NixOS or nix-darwin module, which activates under umask 0022 too; standalone home-manager applies the umask of the shell that runs `home-manager switch`.
 
 There is no owner or mode option. On NixOS and nix-darwin, which activate as root, a rewrite keeps the owner and mode the file already has, so set them once with `chown` and `chmod` after the first activation. On NixOS a `systemd.tmpfiles` `z` rule can do that, and puts them back at every boot.
+
+## Entries tied to a service (NixOS)
+
+An app that keeps its configuration in memory and rewrites the whole file (Music Assistant and Home Assistant do, on a timer and on shutdown) overwrites a merge made while it runs within seconds, and never reads one it didn't load at start. On NixOS, set `systemdService` to the systemd service that owns the file, and the entry is merged only while that service is stopped. A change to a DESIRED in the store restarts the service, and `mode` says where the merge runs:
+
+```nix
+# A static user: activation merges it while switch-to-configuration has the service stopped.
+environment.managedJson."/var/lib/hass/.storage/http" = {
+  systemdService = "home-assistant";
+  settings.data.trusted_proxies = [ "127.0.0.1" ];
+};
+
+# A DynamicUser and a secret rendered at runtime: the service's start path merges it.
+environment.managedJson."/var/lib/music-assistant/settings.json" = {
+  systemdService = "music-assistant";
+  mode = "startPath";
+  source = config.sops.templates."music-assistant.json".path;
+  unprunedSettings.providers."spotify--abc" = {
+    type = "music";
+    domain = "spotify";
+    instance_id = "spotify--abc";
+  };
+};
+```
+
+`mode` is set per entry; it is never worked out from the service.
+
+Everything the module adds to the service, its restart trigger and a `"startPath"` entry's `ExecStartPre` and `LoadCredential`, goes in a systemd drop-in, `/etc/systemd/system/<name>.service.d/zz-config-graft.conf`, and nothing into `systemd.services`. switch-to-configuration compares a service together with its drop-ins, so a changed drop-in stops or restarts the service as `restartTriggers` would, under the service's own `stopIfChanged`, `restartIfChanged` and `reloadIfChanged`.
+
+### `mode = "activation"` (the default)
+
+- The entry is reconciled during activation, as root, with the previous generation's snapshot as BASE, like an entry without `systemdService`. A rewrite keeps the file's owner and mode.
+- switch-to-configuration stops a service whose DESIRED changed before activation and starts it after, so the app loads the merge at its start. That needs the service's `stopIfChanged` and `restartIfChanged` to stay true and `reloadIfChanged` false, which the build asserts: otherwise the service is restarted after activation, or only reloaded, and the app's own save overwrites the merge. A service with `RefuseManualStop` or `X-OnlyManualStart`, which a switch never stops, fails the build too.
+- While the service runs, which on a switch means nothing it depends on changed, the entry is left alone, with a line in the switch's output. A boot activates before any service starts, so it merges every entry. A `systemctl restart` by hand merges nothing.
+- A service with `DynamicUser`, or a target under the service's `StateDirectory`, `RuntimeDirectory`, `CacheDirectory` or `LogsDirectory`, fails the build: systemd sets those up only at the service's start, and removes a `RuntimeDirectory` at its stop. Use `"startPath"`.
+- `source` must be in the store, as for any activation entry.
+
+### `mode = "startPath"`
+
+- The merge is an `ExecStartPre` after the service's own `preStart`, so it lands on what that left, a file the `preStart` seeds or rewrites included. It runs config-graft as the service's user, a `DynamicUser` included, after systemd has set up the `StateDirectory`, so a file the app owns stays its own, with its mode.
+- With `PermissionsStartOnly = true` (deprecated, but still set by some nixpkgs modules), `ExecStartPre` runs as root instead. The merge still works, since a rewrite as root keeps the file's owner, but `baseFile` is then root's, and a target `createIfMissing` creates is root's with mode 0600, which the app can't read.
+- DESIRED reaches the service through `LoadCredential`, so `source` may be a root-only file outside the store, such as a sops-nix template; it is never copied into the store. A change to such a file restarts nothing by itself: have its producer restart the service (sops-nix's `restartUnits`).
+- BASE is `baseFile`, by default `.<name>.config-graft-base` beside the target, written as the service's user (mode 0600) only after the merge succeeds. It holds what DESIRED held, secrets included. Because BASE is the file last applied, not a generation snapshot, a key dropped from a runtime `source` is pruned.
+- A failed merge fails the start, and BASE stays as it was.
+- The merge runs only when the service starts. A switch that changes DESIRED restarts it, but one that only reloads it (`reloadIfChanged`) or leaves it running (`restartIfChanged = false`, `RefuseManualStop`, `X-OnlyManualStart`) applies the change at its next real restart.
+- A `DynamicUser` service may get another UID at its next start; systemd hands its `StateDirectory` over to it, so the default `baseFile` stays readable. A `baseFile` outside that directory, or a service whose static `User=` changes, leaves BASE unreadable to the new user: config-graft warns and merges without pruning for that start, and the BASE it then writes replaces the old one.
+- The service's sandbox must let its user write the directories holding the target and `baseFile`. A service with `confinement.enable` fails the build: its chroot holds only what the service's own options name, not the drop-in's `ExecStartPre`.
+- The `ExecStartPre` names the config-graft package, so upgrading config-graft changes every such service, and the next switch restarts it.
+
+### In both modes
+
+- `createIfMissing` is off by default for an entry with `systemdService`. A missing or empty target is then skipped, with a line in the switch's output or the service's journal, and the app creates the file. `"startPath"` merges at the next start; `"activation"` at the next activation that finds the service stopped, which is a switch that changes the entry's DESIRED, or a boot. Keep it off for a file only the app may create, such as Home Assistant's `.storage` files. Turn it on to create the target from DESIRED, as an entry without `systemdService` does: in `"activation"` as root, mode 0644 under activation's umask 0022; in `"startPath"` as the service's user, mode 0600, since the merge runs under umask 0077.
+- `unprunedSettings` is written at every merge but never recorded in BASE, so it is never pruned: for keys the app can't load a record without, such as a provider's identity fields, which pruning the record's other fields must not take with them. It is merged second, after `settings` or `source`, with `--no-prune`. A key set in both `settings` and `unprunedSettings` fails the build; a runtime `source` can't be checked, and there `unprunedSettings` wins at every merge. Dropping a record from both leaves it holding only its `unprunedSettings` keys, so the app sees it with its defaults. With `settings = null` it is still written, so drop it as well to remove a record. It needs `systemdService`. `mergeKeys` applies to both merges, so a record in `unprunedSettings` lands on the same record `settings` merged.
+- `systemdService` names a service NixOS defines, without `.service`. A name it does not define gets a drop-in for a service that doesn't exist, and the build warns: such a service never runs, so `"activation"` merges at every switch, under the running app the name was meant for, and `"startPath"` never merges. A service from `systemd.packages` with only NixOS overrides has no `ExecStart` in the configuration either, and gets the same warning. An instance of a packaged template unit (`foo@bar`) that NixOS doesn't define is stopped, and not started again, when its last entry is removed, since switch-to-configuration then counts it as removed.
+- `whileRunning` does not apply, and setting `whileRunning.skip` fails the build.
+- An entry's `settings` or `source` may read anything in `config.systemd.services` or `config.systemd.units`, its own service's included, since the module adds nothing there.
+
+### Moving an entry into or out of `"startPath"`
+
+`"startPath"` keeps BASE in `baseFile`, and every other entry in the generation's snapshot. A switch that moves an entry into `"startPath"`, or out of it (to `"activation"`, or by dropping `systemdService`), therefore starts it from no BASE, and prunes nothing that switch drops. Make such a change in a switch that drops no keys. Adding or removing `systemdService` while the entry stays in `"activation"` keeps the snapshot, so it prunes as usual.
+
+Removing a `"startPath"` entry, or moving it out of that mode, leaves `baseFile` behind, holding the last DESIRED, secrets from a runtime `source` included: delete it by hand. If the entry returns to `"startPath"` with the old file still there, that becomes its BASE again, and prunes only keys whose value still equals it.
+
+nix-darwin and home-manager have no `systemdService`: launchd neither stops a job around activation the way switch-to-configuration stops a service, nor has a start hook that runs as the job's user before the program, so those entries are reconciled in activation as before.
 
 ## plist entries
 

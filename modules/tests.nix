@@ -6,13 +6,14 @@
 #
 # Almost everything here is a pure evaluation of `lib/common.nix`, so the assertions
 # read as plain expected/actual. `binaryTargetRun`, `homeFileMigrationRun`,
-# `mergeKeyRun`, `domainRuns`, `runningRuns`, `restartRuns`, `failingSystemRun` and
-# `bootBaseRun` are the exceptions: they run the generated script, with the real
-# binary, against files the builder makes, and `patternRuns` runs it against a
-# logging `pgrep` alone. `hmActivation` evaluates the home-manager module itself,
-# with home-manager's own pieces stubbed, `failingSystemRun` the system module
-# itself, `bootBaseRun` the NixOS module, and `nixosActivateScript` the NixOS module
-# inside a real NixOS evaluation.
+# `mergeKeyRun`, `domainRuns`, `runningRuns`, `restartRuns`, `failingSystemRun`,
+# `bootBaseRun`, `unitRun`, `createRuns` and `guardRun` are the exceptions: they
+# run the generated script, with the real binary, against files the builder makes,
+# and `patternRuns` runs it against a logging `pgrep` alone. A `systemdService`
+# entry inside systemd is unit-test.nix's, a VM test. `hmActivation` evaluates the
+# home-manager module itself, with home-manager's own pieces stubbed,
+# `failingSystemRun` the system module itself, `bootBaseRun` the NixOS module, and
+# `realNixosConfig` the NixOS module inside a real NixOS evaluation.
 {
   lib,
   pkgs,
@@ -908,8 +909,35 @@ let
               default = [ ];
             };
             environment.etc = lib.mkOption {
-              type = lib.types.attrsOf lib.types.raw;
+              type = lib.types.attrsOf (
+                lib.types.submodule (
+                  { name, ... }:
+                  {
+                    freeformType = lib.types.attrsOf lib.types.raw;
+                    options.target = lib.mkOption {
+                      type = lib.types.str;
+                      default = name;
+                    };
+                  }
+                )
+              );
               default = { };
+            };
+            systemd.services = lib.mkOption {
+              type = lib.types.attrsOf lib.types.anything;
+              default = { };
+            };
+            systemd.packages = lib.mkOption {
+              type = lib.types.listOf lib.types.package;
+              default = [ ];
+            };
+            systemd.package = lib.mkOption {
+              type = lib.types.raw;
+              default = "/systemd";
+            };
+            warnings = lib.mkOption {
+              type = lib.types.listOf lib.types.str;
+              default = [ ];
             };
           };
         }
@@ -1010,11 +1038,10 @@ let
       echo "boot BASE ok" > $out
     '';
 
-  # The NixOS module inside a real NixOS evaluation, with a classic and an overlay
-  # /etc: the activate script records /etc/static before `etc` repoints it, and
-  # reconciles after. Only evaluated, never built.
-  nixosActivateScript =
-    overlay:
+  # The NixOS module inside a real NixOS evaluation with `module`. Only evaluated,
+  # never built.
+  realNixosConfig =
+    module:
     (import "${pkgs.path}/nixos/lib/eval-config.nix" {
       system = "x86_64-linux";
       modules = [
@@ -1026,15 +1053,21 @@ let
             fsType = "ext4";
           };
           system.stateVersion = "25.11";
-          environment.managedJson."/etc/app.json".settings.a = 1;
         }
-        (lib.mkIf overlay {
-          system.etc.overlay.enable = true;
-          boot.initrd.systemd.enable = true;
-          systemd.sysusers.enable = true;
-        })
+        module
       ];
-    }).config.system.activationScripts.script;
+    }).config;
+
+  # The activate script with a classic and an overlay /etc: it records
+  # /etc/static before `etc` repoints it, and reconciles after.
+  nixosActivateScript =
+    overlay:
+    (realNixosConfig {
+      environment.managedJson."/etc/app.json".settings.a = 1;
+      system.etc.overlay.enable = lib.mkIf overlay true;
+      boot.initrd.systemd.enable = lib.mkIf overlay true;
+      systemd.sysusers.enable = lib.mkIf overlay true;
+    }).system.activationScripts.script;
 
   # The script before and after the headline activation-script.nix gives `etc`.
   splitAtEtc =
@@ -1460,6 +1493,320 @@ let
         echo "settings = null ok" > $out
       '';
 
+  # A NixOS configuration holding the service `app` and the given entries.
+  unitConfig =
+    managedJson:
+    nixosConfig (_: {
+      systemd.services.app.serviceConfig.ExecStart = "/bin/app";
+      environment = { inherit managedJson; };
+    });
+
+  unitEntry = {
+    systemdService = "app";
+    settings.theme = "dark";
+  };
+
+  # What the drop-in the module gives `unit` holds: how many `ExecStartPre`
+  # lines, the `LoadCredential` values and the store paths it triggers on, and
+  # whether systemd reads it after NixOS's `overrides.conf`.
+  dropinOf =
+    config: unit:
+    let
+      dropin = lib.findFirst (
+        package: package.name == "config-graft-${unit}-dropin"
+      ) (throw "no config-graft drop-in for ${unit}") config.systemd.packages;
+      values =
+        key:
+        map (lib.removePrefix "${key}=") (
+          builtins.filter (lib.hasPrefix "${key}=") (lib.splitString "\n" dropin.text)
+        );
+    in
+    {
+      sortsAfterOverrides = builtins.lessThan "overrides.conf" (baseNameOf dropin.destination);
+      preStarts = builtins.length (values "ExecStartPre");
+      preStart = lib.last (values "ExecStartPre");
+      credentials = values "LoadCredential";
+      triggers = builtins.length (
+        builtins.filter (trigger: trigger != "") (
+          lib.concatMap (lib.splitString " ") (values "X-ConfigGraft-Triggers")
+        )
+      );
+    };
+
+  startPathEntry = unitEntry // {
+    mode = "startPath";
+  };
+
+  # A unit entry's `ExecStartPre` script, run with the real binary and a
+  # credentials directory the builder makes, with the app stopped as the unit
+  # would have it. The target and BASE are relative, so they land in the build
+  # directory. Covers what the VM test (unit-test.nix) cannot isolate as cheaply:
+  # BASE untouched by a failed merge, and an empty target left alone.
+  unitScript =
+    createIfMissing:
+    common.mkUnitReconcileScript {
+      inherit lib pkgs;
+      format = {
+        name = "json";
+      };
+      name = "app.json";
+      credential = "desired";
+      unpruned = pkgs.writeText "unpruned.json" ''{"providers": {"p1": {"domain": "demo"}}}'';
+      entry = entry {
+        inherit package createIfMissing;
+        settings.theme = "dark";
+        target = "app.json";
+        baseFile = ".app.json.config-graft-base";
+      };
+    };
+
+  # A unit entry with `mergeKeys` and an identity field of the same record in
+  # `unprunedSettings`: both grafts must match the record by its key.
+  mergeKeyUnitEntry = startPathEntry // {
+    mergeKeys = [ "my servers=-id" ];
+    settings."my servers" = [
+      {
+        "-id" = "a";
+        port = 2;
+      }
+    ];
+    unprunedSettings."my servers" = [
+      {
+        "-id" = "a";
+        domain = "demo";
+      }
+    ];
+  };
+
+  mergeKeyUnitScript = common.mkUnitReconcileScript {
+    inherit lib pkgs;
+    format = {
+      name = "json";
+    };
+    name = "servers.json";
+    credential = "servers";
+    unpruned = pkgs.writeText "unpruned.json" (builtins.toJSON mergeKeyUnitEntry.unprunedSettings);
+    entry = entry {
+      inherit package;
+      inherit (mergeKeyUnitEntry) mergeKeys;
+      createIfMissing = false;
+      target = "servers.json";
+      baseFile = ".servers.json.config-graft-base";
+    };
+  };
+
+  # A start-path entry with `settings = null`, removing what it last applied.
+  unitRemovingScript = common.mkUnitReconcileScript {
+    inherit lib pkgs;
+    format = {
+      name = "json";
+    };
+    name = "gone.json";
+    credential = "gone";
+    unpruned = null;
+    entry = entry {
+      inherit package;
+      settings = null;
+      createIfMissing = false;
+      target = "gone.json";
+      baseFile = ".gone.json.config-graft-base";
+    };
+  };
+
+  # The `ExecStartPre` the module's drop-in gives a unit, with an active
+  # start-path entry and one emptied (inactive) while its BASE is still on disk.
+  # Targets are relative, so they land in the build directory.
+  unitStartConfig = nixosConfig (_: {
+    systemd.services.app.serviceConfig.ExecStart = "/bin/app";
+    environment.managedJson = {
+      "on.json" = startPathEntry;
+      "off.json" = {
+        systemdService = "app";
+        mode = "startPath";
+      };
+    };
+  });
+
+  unitStartDropin = dropinOf unitStartConfig "app";
+
+  unitRun = pkgs.runCommand "config-graft-module-unit" { nativeBuildInputs = [ pkgs.jq ]; } ''
+    fail() { echo "$1"; cat out; exit 1; }
+    json() { jq -cS . "$1"; }
+    mkdir creds
+    export CREDENTIALS_DIRECTORY=$PWD/creds
+    echo '{"theme": "dark", "providers": {"p1": {"token": "t"}}}' > creds/desired
+
+    ${unitScript false} > out 2>&1 || fail "a missing target failed the start"
+    [ ! -e app.json ] && [ ! -e .app.json.config-graft-base ] || fail "a missing target was created"
+    grep -q "app.json does not exist yet" out || fail "a missing target was skipped silently"
+    : > app.json
+    ${unitScript false} > out 2>&1 || fail "an empty target failed the start"
+    [ ! -s app.json ] && [ ! -e .app.json.config-graft-base ] || fail "an empty target was written"
+
+    echo '{"theme": "light", "app": 1}' > app.json
+    chmod 640 app.json
+    ${unitScript false} > out 2>&1 || fail "the merge failed"
+    [ "$(json app.json)" = '{"app":1,"providers":{"p1":{"domain":"demo","token":"t"}},"theme":"dark"}' ] \
+      || fail "not merged: $(cat app.json)"
+    [ "$(json .app.json.config-graft-base)" = '{"providers":{"p1":{"token":"t"}},"theme":"dark"}' ] \
+      || fail "BASE is not DESIRED alone: $(cat .app.json.config-graft-base)"
+    [ "$(stat -c %a app.json)" = 640 ] || fail "the target lost its mode"
+    [ "$(stat -c %a .app.json.config-graft-base)" = 600 ] || fail "BASE is not private"
+
+    echo '{"theme": "dark"}' > creds/desired
+    ${unitScript false} > out 2>&1 || fail "the second merge failed"
+    [ "$(json app.json)" = '{"app":1,"providers":{"p1":{"domain":"demo"}},"theme":"dark"}' ] \
+      || fail "a dropped key was not pruned, or an unpruned one was: $(cat app.json)"
+
+    cp .app.json.config-graft-base base.before
+    echo '{"theme": "light"}' > creds/desired
+    echo 'not json' > app.json
+    ! ${unitScript false} > out 2>&1 || fail "a refused merge did not fail the start"
+    cmp -s base.before .app.json.config-graft-base || fail "a failed merge replaced BASE"
+
+    echo '{"app": 1}' > app.json
+    rm .app.json.config-graft-base
+    mkdir .app.json.config-graft-base
+    ! ${unitScript false} > out 2>&1 || fail "a baseFile that is a directory did not fail the start"
+    [ -z "$(find . -maxdepth 1 -name '.app.json.config-graft-base.*')" ] \
+      || fail "a failed BASE write left its temporary copy behind"
+    rmdir .app.json.config-graft-base
+
+    rm app.json
+    echo '{"theme": "dark"}' > creds/desired
+    ${unitScript true} > out 2>&1 || fail "createIfMissing: a missing target failed the start"
+    [ "$(json app.json)" = '{"providers":{"p1":{"domain":"demo"}},"theme":"dark"}' ] \
+      || fail "createIfMissing: a missing target was not created from DESIRED: $(cat app.json)"
+    [ "$(stat -c %a app.json)" = 600 ] || fail "createIfMissing: the new target is not private"
+    [ "$(json .app.json.config-graft-base)" = '{"theme":"dark"}' ] \
+      || fail "createIfMissing: BASE was not written: $(cat .app.json.config-graft-base)"
+    : > app.json
+    ${unitScript true} > out 2>&1 || fail "createIfMissing: an empty target failed the start"
+    [ "$(json app.json)" = '{"providers":{"p1":{"domain":"demo"}},"theme":"dark"}' ] \
+      || fail "createIfMissing: an empty target was not merged: $(cat app.json)"
+
+    echo '{}' > creds/gone
+    ${unitRemovingScript} > out 2>&1 || fail "settings = null: a missing target failed the start"
+    [ ! -e gone.json ] || fail "settings = null: a missing target was created"
+    echo '{"theme": "dark", "app": 1}' > gone.json
+    echo '{"theme": "dark"}' > .gone.json.config-graft-base
+    ${unitRemovingScript} > out 2>&1 || fail "settings = null: the removal failed"
+    [ "$(json gone.json)" = '{"app":1}' ] || fail "settings = null: not reduced to the app's keys: $(cat gone.json)"
+    [ "$(json .gone.json.config-graft-base)" = '{}' ] \
+      || fail "settings = null: BASE is not the empty document: $(cat .gone.json.config-graft-base)"
+
+    echo '{"my servers": [{"-id": "a", "port": 2}]}' > creds/servers
+    echo '{"my servers": [{"-id": "a", "port": 1}]}' > .servers.json.config-graft-base
+    echo '{"my servers": [{"-id": "a", "port": 1, "app": true}]}' > servers.json
+    ${mergeKeyUnitScript} > out 2>&1 || fail "mergeKeys: the merge failed"
+    [ "$(json servers.json)" = '{"my servers":[{"-id":"a","app":true,"domain":"demo","port":2}]}' ] \
+      || fail "mergeKeys: the record was not merged by its key in both grafts: $(cat servers.json)"
+
+    rm -r creds app.json .app.json.config-graft-base
+    mkdir creds
+    for spec in ${lib.escapeShellArgs unitStartDropin.credentials}; do
+      ln -s "''${spec#*:}" "creds/''${spec%%:*}"
+    done
+    echo '{"app": 1}' > on.json
+    echo '{"theme": "dark", "app": 1}' > off.json
+    echo '{"theme": "dark"}' > .off.json.config-graft-base
+    ${unitStartDropin.preStart} > out 2>&1 \
+      || fail "the unit's ExecStartPre failed"
+    [ "$(json on.json)" = '{"app":1,"theme":"dark"}' ] || fail "an active entry was not merged: $(cat on.json)"
+    [ "$(json off.json)" = '{"app":1,"theme":"dark"}' ] || fail "an inactive entry was merged: $(cat off.json)"
+    echo "unit ExecStartPre ok" > $out
+  '';
+
+  # The system activation script with one activation-mode `systemdService` entry,
+  # its systemctl a stub that prints `$FAKE_STATE` and exits `$FAKE_STATUS`.
+  guardScript =
+    (systemModuleConfig
+      (
+        { config, ... }:
+        import ./lib/system.nix {
+          inherit config lib pkgs;
+          defaultPackage = package;
+          unitScoped = true;
+          activationWiring = script: { config-graft = script; };
+        }
+      )
+      (_: {
+        systemd.package = pkgs.writeShellScriptBin "systemctl" ''
+          [ -z "$FAKE_STATE" ] || echo "$FAKE_STATE"
+          exit "$FAKE_STATUS"
+        '';
+        environment.managedJson."app.json" = unitEntry;
+      })
+    ).system.activationScripts.config-graft;
+
+  # Activation leaves an entry alone while its unit runs, and merges it when the
+  # unit is stopped or systemctl cannot tell: with no systemd at all, or in the
+  # systemd initrd's chroot, where systemctl prints nothing and exits 0.
+  guardRun = pkgs.runCommand "config-graft-module-unit-guard" { nativeBuildInputs = [ pkgs.jq ]; } ''
+    fail() { echo "$1"; cat out; exit 1; }
+    expect() {
+      echo '{"app": 1}' > app.json
+      FAKE_STATE=$1 FAKE_STATUS=$2 ${guardScript} > out 2>&1 || fail "state '$1': the activation failed"
+      [ "$(jq -cS . app.json)" = "$3" ] || fail "state '$1' (exit $2): got $(cat app.json)"
+    }
+    left='{"app":1}'
+    merged='{"app":1,"theme":"dark"}'
+    expect active 0 "$left"
+    grep -q "Leaving app.json alone: app is running" out || fail "a running unit was skipped silently"
+    expect activating 3 "$left"
+    expect reloading 0 "$left"
+    expect inactive 3 "$merged"
+    expect failed 3 "$merged"
+    expect "" 0 "$merged"
+    expect "" 1 "$merged"
+    echo "unit activation guard ok" > $out
+  '';
+
+  # An activation entry's script with `createIfMissing` off or on, as a NixOS
+  # `systemdService` entry has it by default and every other entry has it.
+  createScript =
+    createIfMissing:
+    pkgs.writeShellScript "create-${lib.boolToString createIfMissing}" ''
+      set -euo pipefail
+      run() { "$@"; }
+      _i() {
+        _fmt=$1
+        shift
+        printf "$_fmt\n" "$@"
+      }
+      _prev=""
+      ${common.mkEntryReconcileScript {
+        inherit lib pkgs;
+        format = formatsByName.json;
+        desired = pkgs.writeText "desired.json" ''{"theme": "dark"}'';
+        entry = entry {
+          inherit package createIfMissing;
+          settings.theme = "dark";
+        };
+        target = "app.json";
+      }}
+    '';
+
+  createRuns =
+    pkgs.runCommand "config-graft-module-create-if-missing" { nativeBuildInputs = [ pkgs.jq ]; }
+      ''
+        fail() { echo "$1"; cat out; exit 1; }
+        json() { jq -cS . "$1"; }
+        ${createScript false} > out 2>&1 || fail "a missing target failed the activation"
+        [ ! -e app.json ] || fail "a missing target was created"
+        grep -q "Leaving app.json for its app to create" out || fail "a missing target was skipped silently"
+        : > app.json
+        ${createScript false} > out 2>&1 || fail "an empty target failed the activation"
+        [ ! -s app.json ] || fail "an empty target was written"
+        echo '{"app": 1}' > app.json
+        ${createScript false} > out 2>&1 || fail "the merge failed"
+        [ "$(json app.json)" = '{"app":1,"theme":"dark"}' ] || fail "an existing target was not merged: $(cat app.json)"
+        rm app.json
+        ${createScript true} > out 2>&1 || fail "createIfMissing: the activation failed"
+        [ "$(json app.json)" = '{"theme":"dark"}' ] || fail "createIfMissing: a missing target was not created"
+        echo "createIfMissing ok" > $out
+      '';
+
   # A generator distinguishable from the default only by what it emits. Under the
   # old `builtins.toJSON` path the entry's `format` was bypassed, so this produced
   # a derivation identical to the default one -- which is exactly the regression
@@ -1520,6 +1867,558 @@ let
   };
 
   cases = [
+    {
+      name = "a start-path entry is merged in its unit's start path, and activation skips it";
+      expected = {
+        activation = false;
+        snapshots = "";
+        preStarts = 1;
+        credentials = [
+          "config-graft-json-${
+            builtins.substring 0 16 (builtins.hashString "sha256" "/srv/b.json")
+          }:/run/secrets/b.json"
+        ];
+        triggers = 1;
+        serviceUntouched = [ "ExecStart" ];
+        sortsAfterOverrides = true;
+      };
+      actual =
+        let
+          config = unitConfig {
+            "/srv/a.json" = startPathEntry;
+            "/srv/b.json" = {
+              systemdService = "app";
+              mode = "startPath";
+              source = "/run/secrets/b.json";
+            };
+          };
+          dropin = dropinOf config "app";
+        in
+        {
+          activation = config.system.activationScripts ? config-graft;
+          snapshots = config.system.systemBuilderCommands;
+          inherit (dropin) preStarts triggers sortsAfterOverrides;
+          credentials = builtins.filter (lib.hasInfix "/run/secrets") dropin.credentials;
+          serviceUntouched = builtins.attrNames config.systemd.services.app.serviceConfig;
+        };
+    }
+    {
+      name = "an activation-mode unit entry is reconciled in activation, and restarts its unit";
+      expected = {
+        snapshot = true;
+        preStarts = 0;
+        credentials = 0;
+        triggers = 1;
+      };
+      actual =
+        let
+          config = unitConfig { "/srv/a.json" = unitEntry; };
+          dropin = dropinOf config "app";
+        in
+        {
+          snapshot = lib.hasInfix "srv-a.json" config.system.systemBuilderCommands;
+          inherit (dropin) preStarts triggers;
+          credentials = builtins.length dropin.credentials;
+        };
+    }
+    {
+      # Each mode runs two grafts with `unprunedSettings`; both must get the flag.
+      name = "a unit entry passes `mergeKeys` to both grafts, in either mode";
+      expected = {
+        activation = 2;
+        startPath = 2;
+      };
+      actual =
+        let
+          flags = text: builtins.length (lib.splitString "--merge-key='my servers=-id'" text) - 1;
+          activation =
+            (systemModuleConfig
+              (
+                { config, ... }:
+                import ./lib/system.nix {
+                  inherit config lib pkgs;
+                  defaultPackage = package;
+                  unitScoped = true;
+                  activationWiring = script: { config-graft = script; };
+                }
+              )
+              {
+                managedJson."/srv/a.json" = mergeKeyUnitEntry // {
+                  mode = "activation";
+                };
+              }
+            ).system.activationScripts.config-graft;
+        in
+        {
+          activation = flags activation.text;
+          startPath = flags mergeKeyUnitScript.text;
+        };
+    }
+    {
+      name = "a start-path entry beside an activation entry leaves only the latter in activation";
+      expected = {
+        activation = true;
+        unitInActivation = false;
+      };
+      actual =
+        let
+          config = unitConfig {
+            "/srv/a.json" = startPathEntry;
+            "/etc/b.json".settings.a = 1;
+          };
+        in
+        {
+          activation = config.system.activationScripts ? config-graft;
+          unitInActivation = lib.hasInfix "srv-a.json" config.system.systemBuilderCommands;
+        };
+    }
+    {
+      # An entry is active with `unprunedSettings` alone, so it is merged rather
+      # than dropped without a word.
+      name = "an entry with only unprunedSettings is merged in either mode, and needs `systemdService`";
+      expected = {
+        startPath = {
+          preStarts = 1;
+          credentials = 1;
+          triggers = 2;
+        };
+        activation = {
+          snapshot = true;
+          triggers = 2;
+        };
+        withoutUnit = true;
+      };
+      actual =
+        let
+          unpruned = {
+            systemdService = "app";
+            unprunedSettings.providers.p1.domain = "demo";
+          };
+          startPath = dropinOf (unitConfig {
+            "/srv/a.json" = unpruned // {
+              mode = "startPath";
+            };
+          }) "app";
+          activation = unitConfig { "/srv/a.json" = unpruned; };
+        in
+        {
+          startPath = {
+            inherit (startPath) preStarts triggers;
+            credentials = builtins.length startPath.credentials;
+          };
+          activation = {
+            snapshot = lib.hasInfix "srv-a.json" activation.system.systemBuilderCommands;
+            inherit (dropinOf activation "app") triggers;
+          };
+          withoutUnit = builtins.any (lib.hasInfix "unprunedSettings is set without") (
+            failedAssertions (unitConfig {
+              "/srv/a.json".unprunedSettings.x = 1;
+            })
+          );
+        };
+    }
+    {
+      name = "unit entries' assertions";
+      expected = {
+        accepted = [ ];
+        runtimeSource = true;
+        runtimeSourceWithoutUnit = true;
+        startPathWithoutUnit = true;
+        unprunedWithoutUnit = true;
+        overlap = true;
+        skip = true;
+        suffix = true;
+        stopIfChanged = true;
+        restartIfChanged = true;
+        reloadIfChanged = true;
+        refuseManualStop = true;
+        onlyManualStart = true;
+        startPathIgnoresFlags = false;
+        confinement = true;
+        confinementActivation = false;
+        dynamicUser = true;
+        dynamicUserString = true;
+        stateDirectory = true;
+        otherStateDirectory = true;
+        privateStateDirectory = true;
+        runtimeDirectory = true;
+        cacheDirectory = true;
+        logsDirectory = true;
+        besideStateDirectory = false;
+        startPathInStateDirectory = false;
+        relativeBaseFile = true;
+        sharedBaseFile = true;
+        baseFileIsTarget = true;
+      };
+      actual =
+        let
+          failsWith =
+            app: entries: needle:
+            builtins.any (lib.hasInfix needle) (
+              failedAssertions (
+                nixosConfig (_: {
+                  systemd.services.app = lib.recursiveUpdate { serviceConfig.ExecStart = "/bin/app"; } app;
+                  environment.managedJson = entries;
+                })
+              )
+            );
+          fails = failsWith { };
+          activationIn = target: { ${target} = unitEntry; };
+          inUnitDirectory = "systemd sets up for `app` only at its start";
+        in
+        {
+          accepted = failedAssertions (unitConfig {
+            "/srv/a.json" = startPathEntry // {
+              unprunedSettings.providers.p1.domain = "demo";
+              settings.providers.p1.token = "t";
+            };
+            "/srv/b.json" = {
+              systemdService = "app";
+              mode = "startPath";
+              source = "/run/secrets/b.json";
+            };
+            "/srv/c.json" = unitEntry;
+          });
+          runtimeSource = fails {
+            "/srv/a.json" = {
+              systemdService = "app";
+              source = "/run/secrets/a.json";
+            };
+          } "a path outside";
+          runtimeSourceWithoutUnit = fails { "/srv/a.json".source = "/run/secrets/a.json"; } "a path outside";
+          startPathWithoutUnit = fails {
+            "/srv/a.json" = {
+              mode = "startPath";
+              settings.a = 1;
+            };
+          } ".mode is \"startPath\" without";
+          unprunedWithoutUnit = fails {
+            "/srv/a.json" = {
+              settings.a = 1;
+              unprunedSettings.b = 1;
+            };
+          } "unprunedSettings is set without";
+          overlap = fails {
+            "/srv/a.json" = unitEntry // {
+              unprunedSettings.theme = "light";
+            };
+          } "sets theme in both";
+          skip = fails {
+            "/srv/a.json" = unitEntry // {
+              whileRunning.skip = [ "app" ];
+            };
+          } "whileRunning.skip";
+          suffix = fails {
+            "/srv/a.json" = unitEntry // {
+              systemdService = "app.service";
+            };
+          } "; name the service without";
+          stopIfChanged = failsWith {
+            stopIfChanged = false;
+          } (activationIn "/srv/a.json") "keep stopIfChanged";
+          restartIfChanged = failsWith {
+            restartIfChanged = false;
+          } (activationIn "/srv/a.json") "keep stopIfChanged";
+          reloadIfChanged = failsWith {
+            reloadIfChanged = true;
+          } (activationIn "/srv/a.json") "keep stopIfChanged";
+          refuseManualStop = failsWith {
+            unitConfig.RefuseManualStop = true;
+          } (activationIn "/srv/a.json") "sets RefuseManualStop or X-OnlyManualStart";
+          onlyManualStart = failsWith {
+            unitConfig.X-OnlyManualStart = "yes";
+          } (activationIn "/srv/a.json") "sets RefuseManualStop or X-OnlyManualStart";
+          confinement = failsWith {
+            confinement.enable = true;
+          } { "/srv/a.json" = startPathEntry; } "which sets confinement.enable";
+          confinementActivation = failsWith {
+            confinement.enable = true;
+          } (activationIn "/srv/a.json") "which sets confinement.enable";
+          startPathIgnoresFlags = failsWith {
+            stopIfChanged = false;
+            reloadIfChanged = true;
+          } { "/srv/a.json" = startPathEntry; } "keep stopIfChanged";
+          dynamicUser = failsWith {
+            serviceConfig.DynamicUser = true;
+          } (activationIn "/srv/a.json") "has a DynamicUser";
+          dynamicUserString = failsWith {
+            serviceConfig.DynamicUser = "yes";
+          } (activationIn "/srv/a.json") "has a DynamicUser";
+          stateDirectory = failsWith {
+            serviceConfig.StateDirectory = "app";
+          } (activationIn "/var/lib/app/a.json") inUnitDirectory;
+          otherStateDirectory = failsWith {
+            serviceConfig.StateDirectory = [ "other app:0700" ];
+          } (activationIn "/var/lib/app/a.json") inUnitDirectory;
+          privateStateDirectory = failsWith {
+            serviceConfig.StateDirectory = "app";
+          } (activationIn "/var/lib/private/app/a.json") inUnitDirectory;
+          runtimeDirectory = failsWith {
+            serviceConfig.RuntimeDirectory = "app";
+          } (activationIn "/run/app/a.json") inUnitDirectory;
+          cacheDirectory = failsWith {
+            serviceConfig.CacheDirectory = "app";
+          } (activationIn "/var/cache/app/a.json") inUnitDirectory;
+          logsDirectory = failsWith {
+            serviceConfig.LogsDirectory = "app";
+          } (activationIn "/var/log/app/a.json") inUnitDirectory;
+          besideStateDirectory = failsWith {
+            serviceConfig.StateDirectory = "app";
+          } (activationIn "/var/lib/application/a.json") inUnitDirectory;
+          startPathInStateDirectory = failsWith {
+            serviceConfig = {
+              DynamicUser = true;
+              StateDirectory = "app";
+            };
+          } { "/var/lib/app/a.json" = startPathEntry; } "only at";
+          relativeBaseFile = fails {
+            "/srv/a.json" = startPathEntry // {
+              baseFile = "base.json";
+            };
+          } "which is\nnot an absolute path";
+          sharedBaseFile = fails {
+            "/srv/a.json" = startPathEntry // {
+              baseFile = "/srv/base.json";
+            };
+            "/srv/b.json" = startPathEntry // {
+              baseFile = "/srv/base.json";
+            };
+          } "share the baseFile";
+          baseFileIsTarget = fails {
+            "/srv/a.json" = startPathEntry // {
+              baseFile = "/srv/b.json";
+            };
+            "/srv/b.json".settings.a = 1;
+          } "the target of\na managed entry";
+        };
+    }
+    {
+      name = "a `systemdService` with no ExecStart in the configuration warns";
+      expected = {
+        misspelt = true;
+        defined = [ ];
+      };
+      actual = {
+        misspelt =
+          builtins.any (lib.hasInfix "`systemdService = \"nosuch\"` names a service with no ExecStart")
+            (
+              (unitConfig {
+                "/srv/a.json" = unitEntry // {
+                  systemdService = "nosuch";
+                };
+              }).warnings
+            );
+        defined = (unitConfig { "/srv/a.json" = unitEntry; }).warnings;
+      };
+    }
+    {
+      # The module adds nothing to `systemd.services`, only a drop-in in
+      # `systemd.packages`, so an entry may read anything of its own unit:
+      # `serviceConfig` and `unitConfig` are `attrsOf`, which force every
+      # definition to read any one key, and the unit's text holds them all.
+      name = "on real NixOS, entries reading their own unit evaluate in either mode, and merge after preStart";
+      expected = {
+        evaluates = true;
+        unitPreStarts = 1;
+        preStartInUnit = true;
+        mergeInDropin = true;
+      };
+      actual =
+        let
+          config = realNixosConfig (
+            { config, ... }:
+            let
+              inherit (config.systemd) services units;
+            in
+            {
+              systemd.services = {
+                other.serviceConfig.ExecStart = "/bin/other";
+                ma = {
+                  serviceConfig = {
+                    ExecStart = "/bin/ma";
+                    DynamicUser = true;
+                    StateDirectory = "ma";
+                  };
+                  preStart = "echo pre";
+                };
+                hass.serviceConfig = {
+                  ExecStart = "/bin/hass";
+                  User = "hass";
+                };
+              };
+              environment.managedJson = {
+                "/etc/app/a.json".settings.exec = services.other.serviceConfig.ExecStart;
+                "/var/lib/ma/settings.json" = {
+                  systemdService = "ma";
+                  mode = "startPath";
+                  settings = {
+                    dir = services.ma.serviceConfig.StateDirectory;
+                    after = services.ma.unitConfig.After or "none";
+                    keys = builtins.attrNames services.ma.serviceConfig;
+                    unitText = builtins.stringLength units."ma.service".text;
+                  };
+                };
+                "/var/lib/hass/http" = {
+                  systemdService = "hass";
+                  settings = {
+                    user = services.hass.serviceConfig.User;
+                    after = services.hass.unitConfig.After or "none";
+                    unitText = builtins.stringLength units."hass.service".text;
+                  };
+                };
+              };
+            }
+          );
+          unitPreStarts = config.systemd.services.ma.serviceConfig.ExecStartPre;
+        in
+        {
+          evaluates = builtins.isString config.system.build.toplevel.drvPath;
+          unitPreStarts = builtins.length unitPreStarts;
+          preStartInUnit = lib.hasInfix "ma-pre-start" (builtins.head unitPreStarts);
+          mergeInDropin = lib.hasInfix "config-graft-ma" (dropinOf config "ma").preStart;
+        };
+    }
+    {
+      # The assertion reads the unit's `serviceConfig`; on real NixOS that must
+      # fail the build with its message, not recurse, even for entries whose
+      # `settings` read the same keys.
+      name = "on real NixOS, an activation entry of a DynamicUser unit or in its directories fails its assertion";
+      expected = {
+        dynamicUser = true;
+        privateStateDirectory = true;
+        stateDirectory = true;
+        runtimeDirectory = true;
+        cacheDirectory = true;
+        logsDirectory = true;
+        staticUser = false;
+      };
+      actual =
+        let
+          config = realNixosConfig (
+            { config, ... }:
+            {
+              systemd.services = {
+                ma.serviceConfig = {
+                  ExecStart = "/bin/ma";
+                  DynamicUser = true;
+                  StateDirectory = "ma";
+                };
+                st.serviceConfig = {
+                  ExecStart = "/bin/st";
+                  User = "st";
+                  StateDirectory = "st";
+                  RuntimeDirectory = "st";
+                  CacheDirectory = "st";
+                  LogsDirectory = "st";
+                };
+                hass.serviceConfig = {
+                  ExecStart = "/bin/hass";
+                  User = "hass";
+                };
+              };
+              environment.managedJson = {
+                "/srv/ma.json" = {
+                  systemdService = "ma";
+                  settings.dir = config.systemd.services.ma.serviceConfig.StateDirectory;
+                };
+                "/var/lib/private/ma/a.json" = {
+                  systemdService = "ma";
+                  settings.a = 1;
+                };
+                "/var/lib/st/a.json" = {
+                  systemdService = "st";
+                  settings.user = config.systemd.services.st.serviceConfig.User;
+                };
+                "/run/st/a.json" = {
+                  systemdService = "st";
+                  settings.a = 1;
+                };
+                "/var/cache/st/a.json" = {
+                  systemdService = "st";
+                  settings.a = 1;
+                };
+                "/var/log/st/a.json" = {
+                  systemdService = "st";
+                  settings.a = 1;
+                };
+                "/var/lib/hass/http" = {
+                  systemdService = "hass";
+                  settings.user = config.systemd.services.hass.serviceConfig.User;
+                };
+              };
+            }
+          );
+          refused =
+            target: needle:
+            builtins.any (
+              message:
+              lib.hasInfix "\"${target}\" is merged during activation" message && lib.hasInfix needle message
+            ) (failedAssertions config);
+        in
+        {
+          dynamicUser = refused "/srv/ma.json" "has a DynamicUser";
+          privateStateDirectory = refused "/var/lib/private/ma/a.json" "under `/var/lib/private/ma`";
+          stateDirectory = refused "/var/lib/st/a.json" "under `/var/lib/st`";
+          runtimeDirectory = refused "/run/st/a.json" "under `/run/st`";
+          cacheDirectory = refused "/var/cache/st/a.json" "under `/var/cache/st`";
+          logsDirectory = refused "/var/log/st/a.json" "under `/var/log/st`";
+          staticUser = refused "/var/lib/hass/http" "";
+        };
+    }
+    {
+      name = "nix-darwin and home-manager have no `systemdService` option";
+      expected = {
+        darwin = false;
+        home = false;
+        darwinWithoutUnit = true;
+        homeWithoutUnit = true;
+      };
+      actual =
+        let
+          evaluates = config: (builtins.tryEval (builtins.length config.assertions)).success;
+          withoutUnit = removeAttrs unitEntry [ "systemdService" ];
+        in
+        {
+          darwin = evaluates (systemConfig {
+            managedJson."/srv/a.json" = unitEntry;
+          });
+          home = evaluates (hmConfig {
+            managedJson."a.json" = unitEntry;
+          });
+          darwinWithoutUnit = evaluates (systemConfig {
+            managedJson."/srv/a.json" = withoutUnit;
+          });
+          homeWithoutUnit = evaluates (hmConfig {
+            managedJson."a.json" = withoutUnit;
+          });
+        };
+    }
+    {
+      name = "overlappingKeys descends into shared attribute sets only";
+      expected = [
+        "a.b"
+        "c"
+      ];
+      actual =
+        common.overlappingKeys lib
+          {
+            a = {
+              b = 1;
+              x = 1;
+            };
+            c = [ 1 ];
+            d = 1;
+          }
+          {
+            a = {
+              b = 2;
+              y = 1;
+            };
+            c = {
+              z = 1;
+            };
+          };
+    }
     {
       name = "a null entry stays active and records its empty DESIRED as its snapshot";
       expected = {
@@ -2377,4 +3276,7 @@ pkgs.runCommand "config-graft-module-tests" { } ''
   cat ${spacedSourceRun} >> $out
   cat ${yamlDefaultRun} >> $out
   cat ${removeRuns} >> $out
+  cat ${unitRun} >> $out
+  cat ${createRuns} >> $out
+  cat ${guardRun} >> $out
 ''

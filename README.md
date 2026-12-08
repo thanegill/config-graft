@@ -214,6 +214,8 @@ home.managedJson.".config/app/config.json".settings = {
 };
 ```
 
+On NixOS, an entry with `systemdService` set is merged only while that systemd service is stopped, either during activation or in the service's own start path as its user, for an app that keeps its configuration in memory and rewrites the whole file ([docs/nix-modules.md](docs/nix-modules.md#entries-tied-to-a-service-nixos)).
+
 [`examples/`](examples) has a complete `flake.nix` for home-manager, NixOS and nix-darwin.
 
 ## Documentation

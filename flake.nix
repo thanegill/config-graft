@@ -98,18 +98,25 @@
         };
       });
 
-      checks = forAllSystems (pkgs: {
-        modules = import ./modules/tests.nix {
-          inherit pkgs;
-          inherit (pkgs) lib;
-          common = import ./modules/lib/common.nix;
-          package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
-        };
-        corpus = import ./tests/corpus.nix {
-          inherit pkgs;
-          package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
-        };
-      });
+      checks = forAllSystems (
+        pkgs:
+        {
+          modules = import ./modules/tests.nix {
+            inherit pkgs;
+            inherit (pkgs) lib;
+            common = import ./modules/lib/common.nix;
+            package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+          };
+          corpus = import ./tests/corpus.nix {
+            inherit pkgs;
+            package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+          };
+        }
+        # A NixOS VM test, so Linux only; it needs KVM to build.
+        // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          nixos-unit = pkgs.testers.runNixOSTest (import ./modules/unit-test.nix { inherit self; });
+        }
+      );
 
       formatter = forAllSystems (pkgs: pkgs.nixfmt);
     };
