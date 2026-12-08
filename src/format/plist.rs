@@ -490,6 +490,7 @@ impl Format for Plist {
         target: &Node<PlistLeaf>,
         current: &[u8],
         opts: WriteOpts,
+        emits: bool,
     ) -> Result<Vec<Warning<PlistLeaf>>, Error> {
         if opts.plist_format == PlistFormat::Binary {
             return Ok(Vec::new());
@@ -498,10 +499,11 @@ impl Format for Plist {
         // already had is one this run still writes at the same place. The target's
         // own copy may be pruned, which would leave the byte in the file only
         // because we just wrote it -- and only when the target is already XML, since
-        // rewriting a binary plist emits every byte anew.
+        // rewriting a binary plist emits every byte anew. A run that emits nothing
+        // leaves the file as it is, in whichever encoding that is.
         let current = CurrentBytes::classify(current);
         let mut carried = Carried::default();
-        if current == CurrentBytes::Xml {
+        if current == CurrentBytes::Xml || !emits {
             let mut in_target = Represented::default();
             let mut in_result = Represented::default();
             collect_represented(target, &mut ManagedPath::new(), &mut in_target);
@@ -639,18 +641,22 @@ fn xml_unrepresentable(text: &str) -> Option<char> {
 
 /// What the bytes a plist run is about to overwrite turn out to be. Two questions
 /// are asked of them -- which encoding a `follow` run writes, and whether an
-/// unrepresentable value the file already holds may be passed through -- and one
-/// classification answers both, so they cannot disagree about the same file.
+/// unrepresentable value the file already holds may pass into the bytes the run
+/// emits -- and one classification answers both, so they cannot disagree about the
+/// same file. A run that emits nothing passes every value through whatever the
+/// answer, since nothing it holds is written anew.
 ///
 /// `Absent` and `Unrecognized` are kept apart even though both write XML and carry
-/// nothing: only one of them is a statement about the file's contents.
+/// nothing into what the run emits: only one of them is a statement about the
+/// file's contents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CurrentBytes {
     /// Nothing to overwrite: the file is missing, empty, or entirely whitespace.
     Absent,
     Binary,
     Xml,
-    /// Present, but neither encoding. Treated as not-XML, so nothing carries over.
+    /// Present, but neither encoding. Treated as not-XML, so nothing carries over
+    /// into what the run emits.
     Unrecognized,
 }
 
@@ -763,9 +769,9 @@ fn carried_over(target: &Represented, result: &Represented) -> Carried {
 /// read. A UID is refused wherever it came from: an XML plist has no way to spell
 /// one, so no XML target can already hold it.
 ///
-/// `carried` must be empty unless the target is itself XML -- rewriting a binary
-/// plist as XML writes every byte anew, so nothing in it counts as already
-/// written, and dropping that gate reopens issue #33.
+/// `carried` must be empty unless the target is itself XML or the run emits
+/// nothing -- rewriting a binary plist as XML writes every byte anew, so nothing in
+/// it counts as already written, and dropping that gate reopens issue #33.
 fn check_xml_representable(
     node: &Node<PlistLeaf>,
     carried: &Carried,

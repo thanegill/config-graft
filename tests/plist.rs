@@ -1610,6 +1610,92 @@ fn a_value_the_run_introduces_is_still_refused_and_names_the_key() {
 }
 
 #[test]
+fn a_target_in_neither_encoding_passes_a_byte_through_only_while_nothing_is_written() {
+    // A bare `<dict>` and OpenStep text both parse, but neither opens the way an XML
+    // plist does, so emitting the result -- a rewrite, or `--stdout` -- writes every
+    // byte anew and is refused. A run that emits nothing has nothing to refuse.
+    let esc = char::from(27u8);
+    let bare_dict = format!(
+        "<dict>\n\t<key>a</key>\n\t<string>{esc}x</string>\n\
+         \t<key>managed</key>\n\t<integer>1</integer>\n</dict>\n"
+    );
+    let openstep = format!("{{ a = \"{esc}x\"; managed = 1; }}");
+    let unrecognized = "not recognized as an XML plist";
+    for body in [bare_dict, openstep] {
+        let fx = Fixture::new("plist");
+        let (target, desired) = (fx.target(), fx.desired());
+        fs::write(&target, &body).unwrap();
+        let paths = [target.to_str().unwrap(), desired.to_str().unwrap()];
+        let run_with = |flags: &[&str]| run(&[&["plist"][..], flags, &paths].concat());
+        let refused = |flags: &[&str]| {
+            let out = run_with(flags);
+            assert_eq!(out.status.code(), Some(1), "{body:?} {flags:?}: {out:?}");
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(err.contains(unrecognized), "{body:?} {flags:?}: {err}");
+            assert!(out.stdout.is_empty(), "{body:?} {flags:?}: {out:?}");
+            assert_eq!(fs::read_to_string(&target).unwrap(), body);
+        };
+
+        pdict(vec![("managed", pint(1))])
+            .to_file_xml(&desired)
+            .unwrap();
+        for flags in [
+            &["--check"][..],
+            &[],
+            &["--plist-format", "xml", "--check"],
+            &["--plist-format", "xml"],
+        ] {
+            let out = run_with(flags);
+            assert_eq!(out.status.code(), Some(0), "{body:?} {flags:?}: {out:?}");
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(err.contains("U+001B"), "the pass-through was silent: {err}");
+            assert_eq!(fs::read_to_string(&target).unwrap(), body);
+        }
+        refused(&["--stdout"]);
+        refused(&["--stdout", "--check"]);
+
+        pdict(vec![("managed", pint(2))])
+            .to_file_xml(&desired)
+            .unwrap();
+        refused(&["--check"]);
+        refused(&[]);
+    }
+}
+
+#[test]
+fn a_binary_target_forced_to_xml_is_refused_even_when_its_value_is_unchanged() {
+    // Forcing XML over a binary target is a change of encoding, so the run writes
+    // every byte anew although DESIRED changes nothing (issue #33).
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
+    let esc = char::from(27u8);
+    pdict(vec![
+        ("a", plist::Value::String(format!("{esc}x"))),
+        ("managed", pint(1)),
+    ])
+    .to_file_binary(&target)
+    .unwrap();
+    pdict(vec![("managed", pint(1))])
+        .to_file_xml(&desired)
+        .unwrap();
+    let before = fs::read(&target).unwrap();
+    for flags in [&["--check"][..], &[]] {
+        let args = [
+            &["plist", "--plist-format", "xml"][..],
+            flags,
+            &[target.to_str().unwrap(), desired.to_str().unwrap()],
+        ]
+        .concat();
+        let err = stderr_of(&args);
+        assert!(
+            err.contains("The target is a binary plist"),
+            "{flags:?}: {err}"
+        );
+        assert_eq!(fs::read(&target).unwrap(), before);
+    }
+}
+
+#[test]
 fn a_carriage_return_survives_an_xml_run_as_a_character_reference() {
     // XML 1.0 section 2.11 has a conforming parser normalize a *literal* CR to LF,
     // so the writer emits `&#13;` instead -- a character reference is exempt from
