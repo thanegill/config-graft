@@ -156,24 +156,30 @@ pub trait Format {
     /// The `FormatKind` this format corresponds to, whose methods give its name,
     /// mapping words and key-path separator.
     const KIND: FormatKind;
+    /// The flags only this format's subcommand has, the part of the byte backend's
+    /// flags the hooks below read: JSON's [`Indent`], plist's [`PlistFormat`],
+    /// nothing for YAML and TOML. [`Format::resolve_flags`] settles them once per
+    /// pass, before any other hook sees them.
+    type Flags: Copy;
     /// Parse `bytes`, or say why they don't parse as this format.
     fn parse(bytes: &[u8]) -> Result<Node<Self::Leaf>, ParseFailure>;
-    /// Settle any output preference that depends on what the target already is,
-    /// given its current bytes. plist answers [`PlistFormat::Follow`] from them;
-    /// every other format writes one encoding and keeps what it was given.
+    /// Settle any flag that depends on what the target already is, given its
+    /// current bytes. plist answers [`PlistFormat::Follow`] from them; every other
+    /// format writes one encoding and keeps what it was given.
     ///
     /// Called once per pass, on the bytes TARGET is parsed from and before any input
-    /// is parsed. The plist date floor runs at read time and is encoding-dependent,
-    /// so deciding later would normalize against an encoding the write does not use.
-    fn resolve_write_opts(_current: &[u8], opts: WriteOpts) -> WriteOpts {
-        opts
+    /// is parsed, and every other hook gets what it returns, so none sees `Follow`.
+    /// The plist date floor runs at read time and is encoding-dependent, so deciding
+    /// later would normalize against an encoding the write does not use.
+    fn resolve_flags(_current: &[u8], flags: Self::Flags) -> Self::Flags {
+        flags
     }
-    /// Whether a write in `opts`' encoding over `current`, a TARGET that holds
-    /// something, would move it from one of the format's encodings to another: a
-    /// change even when the value is not. Only plist has two, and `follow` keeps the
-    /// one the file is in, so only `--plist-format` naming the other asks for this.
-    /// A file in neither (an OpenStep plist) has no encoding to change.
-    fn changes_encoding(_current: &[u8], _opts: WriteOpts) -> bool {
+    /// Whether a write in the encoding `flags` asks for over `current`, a TARGET
+    /// that holds something, would move it from one of the format's encodings to
+    /// another: a change even when the value is not. Only plist has two; `follow`
+    /// keeps the file's, so only `--plist-format` naming the other asks for this. A
+    /// file in neither (an OpenStep plist) has no encoding to change.
+    fn changes_encoding(_current: &[u8], _flags: Self::Flags) -> bool {
         false
     }
     /// Refuse a write whose output encoding cannot carry what the run *introduces*.
@@ -186,7 +192,7 @@ pub trait Format {
         _result: &Node<Self::Leaf>,
         _target: &Node<Self::Leaf>,
         _current: &[u8],
-        _opts: WriteOpts,
+        _flags: Self::Flags,
         _emits: bool,
     ) -> Result<Vec<Warning<Self::Leaf>>, Error> {
         Ok(Vec::new())
@@ -198,17 +204,17 @@ pub trait Format {
     /// nothing needed changing, so the caller keeps the node it already has.
     fn normalize_for_run(
         _node: &Node<Self::Leaf>,
-        _opts: WriteOpts,
+        _flags: Self::Flags,
     ) -> Result<Option<Normalization<Self::Leaf>>, Error> {
         Ok(None)
     }
     /// Serialize `node` to bytes, so plist can write binary. `current` is the
     /// target's existing on-disk bytes, which YAML and TOML edit in place to keep
-    /// comments and JSON and plist ignore. [`WriteOpts`] holds per-format prefs.
+    /// comments and JSON and plist ignore.
     fn serialize(
         node: &Node<Self::Leaf>,
         current: &[u8],
-        opts: WriteOpts,
+        flags: Self::Flags,
     ) -> Result<Vec<u8>, Error>;
 }
 
@@ -231,20 +237,6 @@ pub enum PlistFormat {
     Xml,
     /// Always write binary.
     Binary,
-}
-
-/// Output preferences threaded to [`Format::serialize`]. Each field is honored by
-/// one format and ignored by the others.
-///
-/// [`Backend::pass`](crate::backend::Backend::pass) resolves these once per pass,
-/// from TARGET's snapshot and before any input is parsed, so `plist_format` is never
-/// still [`PlistFormat::Follow`] by the time a codec sees it.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct WriteOpts {
-    /// JSON indentation.
-    pub indent: Indent,
-    /// The encoding a plist run writes.
-    pub plist_format: PlistFormat,
 }
 
 /// Output indentation for the JSON writer: a number of spaces, or a tab.

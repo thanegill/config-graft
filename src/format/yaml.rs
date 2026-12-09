@@ -11,8 +11,7 @@ use indexmap::IndexMap;
 use saphyr::LoadableYamlNode;
 
 use super::{
-    is_blank, Format, FormatKind, ParseFailure, WriteOpts, EXPANDED_VALUE_COST, MAX_DEPTH,
-    MAX_EXPANDED_BYTES,
+    is_blank, Format, FormatKind, ParseFailure, EXPANDED_VALUE_COST, MAX_DEPTH, MAX_EXPANDED_BYTES,
 };
 use crate::error::{Error, Refusal};
 use crate::render::{quote, render_f64};
@@ -188,6 +187,7 @@ impl Yaml {
 impl Format for Yaml {
     type Leaf = YamlLeaf;
     const KIND: FormatKind = FormatKind::Yaml;
+    type Flags = ();
 
     fn parse(bytes: &[u8]) -> Result<Node<YamlLeaf>, ParseFailure> {
         let text =
@@ -210,11 +210,7 @@ impl Format for Yaml {
         }
     }
 
-    fn serialize(
-        node: &Node<YamlLeaf>,
-        current: &[u8],
-        _opts: WriteOpts,
-    ) -> Result<Vec<u8>, Error> {
+    fn serialize(node: &Node<YamlLeaf>, current: &[u8], _flags: ()) -> Result<Vec<u8>, Error> {
         super::edit_in_place_or_emit(
             current,
             || write_canonical(node),

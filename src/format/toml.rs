@@ -8,7 +8,7 @@ use std::hash::{Hash, Hasher};
 use indexmap::IndexMap;
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, Value};
 
-use super::{Format, FormatKind, ParseFailure, WriteOpts};
+use super::{Format, FormatKind, ParseFailure};
 use crate::error::Error;
 use crate::render::{quote, render_f64};
 use crate::value::{CanonicalF64, Leaf, Node};
@@ -88,6 +88,7 @@ impl Toml {
 impl Format for Toml {
     type Leaf = TomlLeaf;
     const KIND: FormatKind = FormatKind::Toml;
+    type Flags = ();
 
     fn parse(bytes: &[u8]) -> Result<Node<TomlLeaf>, ParseFailure> {
         let text =
@@ -103,11 +104,7 @@ impl Format for Toml {
         decode_table(doc.as_table())
     }
 
-    fn serialize(
-        node: &Node<TomlLeaf>,
-        current: &[u8],
-        _opts: WriteOpts,
-    ) -> Result<Vec<u8>, Error> {
+    fn serialize(node: &Node<TomlLeaf>, current: &[u8], _flags: ()) -> Result<Vec<u8>, Error> {
         super::edit_in_place_or_emit(
             current,
             || Ok(write_canonical(node)),

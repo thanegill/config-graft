@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 use indexmap::IndexMap;
 
 use super::{
-    is_blank, Format, FormatKind, Normalization, Normalized, ParseFailure, PlistFormat, WriteOpts,
+    is_blank, Format, FormatKind, Normalization, Normalized, ParseFailure, PlistFormat,
     EXPANDED_VALUE_COST, MAX_DEPTH, MAX_EXPANDED_BYTES,
 };
 use crate::error::Error;
@@ -435,6 +435,7 @@ fn shared_copies(bytes: &[u8]) -> Option<u64> {
 impl Format for Plist {
     type Leaf = PlistLeaf;
     const KIND: FormatKind = FormatKind::Plist;
+    type Flags = PlistFormat;
 
     fn parse(bytes: &[u8]) -> Result<Node<PlistLeaf>, ParseFailure> {
         if bytes.starts_with(b"bplist00")
@@ -461,8 +462,8 @@ impl Format for Plist {
         Plist::decode(&value)
     }
 
-    fn resolve_write_opts(current: &[u8], opts: WriteOpts) -> WriteOpts {
-        let plist_format = match opts.plist_format {
+    fn resolve_flags(current: &[u8], plist_format: PlistFormat) -> PlistFormat {
+        match plist_format {
             PlistFormat::Follow if CurrentBytes::classify(current) == CurrentBytes::Binary => {
                 PlistFormat::Binary
             }
@@ -470,16 +471,12 @@ impl Format for Plist {
             // nothing to follow, so they get the canonical encoding.
             PlistFormat::Follow => PlistFormat::Xml,
             chosen => chosen,
-        };
-        WriteOpts {
-            plist_format,
-            ..opts
         }
     }
 
-    fn changes_encoding(current: &[u8], opts: WriteOpts) -> bool {
+    fn changes_encoding(current: &[u8], plist_format: PlistFormat) -> bool {
         matches!(
-            (CurrentBytes::classify(current), opts.plist_format),
+            (CurrentBytes::classify(current), plist_format),
             (CurrentBytes::Binary, PlistFormat::Xml) | (CurrentBytes::Xml, PlistFormat::Binary)
         )
     }
@@ -488,10 +485,10 @@ impl Format for Plist {
         result: &Node<PlistLeaf>,
         target: &Node<PlistLeaf>,
         current: &[u8],
-        opts: WriteOpts,
+        plist_format: PlistFormat,
         emits: bool,
     ) -> Result<Vec<Warning<PlistLeaf>>, Error> {
-        if opts.plist_format == PlistFormat::Binary {
+        if plist_format == PlistFormat::Binary {
             return Ok(Vec::new());
         }
         // Passing a value through is only honest while the occurrence the file
@@ -522,9 +519,9 @@ impl Format for Plist {
 
     fn normalize_for_run(
         node: &Node<PlistLeaf>,
-        opts: WriteOpts,
+        plist_format: PlistFormat,
     ) -> Result<Option<Normalization<PlistLeaf>>, Error> {
-        if opts.plist_format == PlistFormat::Binary {
+        if plist_format == PlistFormat::Binary {
             return Ok(None);
         }
         let needs_floor = scan_dates(node).map_err(|steps| {
@@ -548,11 +545,11 @@ impl Format for Plist {
     fn serialize(
         node: &Node<PlistLeaf>,
         _current: &[u8],
-        opts: WriteOpts,
+        plist_format: PlistFormat,
     ) -> Result<Vec<u8>, Error> {
         let value = Plist::encode(node);
         let mut buf = Vec::new();
-        if opts.plist_format == PlistFormat::Binary {
+        if plist_format == PlistFormat::Binary {
             value
                 .to_writer_binary(&mut buf)
                 .map_err(Error::PlistSerialize)?;
@@ -965,7 +962,6 @@ impl From<&PlistLeaf> for plist::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::format::Indent;
     use crate::reconcile::{reconcile, Options};
     use std::collections::HashMap;
 
@@ -1342,15 +1338,11 @@ mod tests {
     /// A whole run's value path: decode, normalize for the chosen output
     /// encoding (as `read_inputs` does), then serialize.
     fn run_to_bytes(value: &plist::Value, plist_format: PlistFormat) -> Vec<u8> {
-        let opts = WriteOpts {
-            indent: Indent::Spaces(2),
-            plist_format,
-        };
         let mut node = Plist::decode(value).unwrap();
-        if let Some(n) = Plist::normalize_for_run(&node, opts).unwrap() {
+        if let Some(n) = Plist::normalize_for_run(&node, plist_format).unwrap() {
             node = n.node;
         }
-        Plist::serialize(&node, &[], opts).unwrap()
+        Plist::serialize(&node, &[], plist_format).unwrap()
     }
 
     #[test]
@@ -1577,13 +1569,8 @@ mod tests {
 
     #[test]
     fn only_the_binary_magic_changes_the_encoding_a_follow_run_writes() {
-        let follow = WriteOpts {
-            plist_format: PlistFormat::Follow,
-            indent: Indent::Spaces(2),
-        };
-        let writes_xml = |bytes: &[u8]| {
-            Plist::resolve_write_opts(bytes, follow).plist_format == PlistFormat::Xml
-        };
+        let writes_xml =
+            |bytes: &[u8]| Plist::resolve_flags(bytes, PlistFormat::Follow) == PlistFormat::Xml;
         assert!(writes_xml(b"<!-- c -->\n<?xml version=\"1.0\"?>"));
         assert!(writes_xml(b""));
         assert!(writes_xml(b"hello"));

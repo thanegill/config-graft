@@ -6,7 +6,7 @@ use json_syntax::{Parse, Print};
 use std::fmt;
 use std::hash::{Hash, Hasher};
 
-use super::{Format, FormatKind, Indent, ParseFailure, WriteOpts, MAX_DEPTH};
+use super::{Format, FormatKind, Indent, ParseFailure, MAX_DEPTH};
 use crate::error::Error;
 use crate::number::NumberValue;
 use crate::render::quote;
@@ -183,6 +183,7 @@ fn number_leaf(literal: &str) -> JsonLeaf {
 impl Format for Json {
     type Leaf = JsonLeaf;
     const KIND: FormatKind = FormatKind::Json;
+    type Flags = Indent;
 
     fn parse(bytes: &[u8]) -> Result<Node<JsonLeaf>, ParseFailure> {
         let text =
@@ -195,13 +196,9 @@ impl Format for Json {
         Ok(Json::decode(&value))
     }
 
-    fn serialize(
-        node: &Node<JsonLeaf>,
-        _current: &[u8],
-        opts: WriteOpts,
-    ) -> Result<Vec<u8>, Error> {
+    fn serialize(node: &Node<JsonLeaf>, _current: &[u8], indent: Indent) -> Result<Vec<u8>, Error> {
         let mut print = json_syntax::print::Options::pretty();
-        print.indent = match opts.indent {
+        print.indent = match indent {
             Indent::Spaces(n) => json_syntax::print::Indent::Spaces(n),
             Indent::Tab => json_syntax::print::Indent::Tabs(1),
         };

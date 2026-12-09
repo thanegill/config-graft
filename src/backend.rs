@@ -15,9 +15,7 @@ use std::path::Path;
 
 use crate::error::{Error, Outcome, Role};
 use crate::format::directory::{self, FsLeaf};
-use crate::format::{
-    is_blank, parse_file, read_bytes, read_file, Format, Normalization, WriteOpts,
-};
+use crate::format::{is_blank, parse_file, read_bytes, read_file, Format, Normalization};
 use crate::reconcile::collapse::{self, Normalized, NormalizedInput};
 use crate::reconcile::{reconcile, MergeKeys, Options};
 use crate::run::{deliver, run_passes, Disposition, Pass};
@@ -58,8 +56,8 @@ pub(crate) trait Backend {
     type Output;
     /// The flags only this backend's subcommand has.
     type Flags;
-    /// The output preferences a pass settles: [`WriteOpts`] for a byte format,
-    /// nothing for a tree.
+    /// The output preferences a pass settles: the format's own flags, resolved
+    /// against TARGET, for a byte format, and nothing for a tree.
     type OutputOpts: Copy;
     /// Separator between key-path components in diagnostics (`--diff` lines and
     /// `merge` conflict warnings) and, for byte formats, in a `--merge-key` scope:
@@ -332,17 +330,17 @@ impl<F: Format> Backend for ByteBackend<F> {
     type Leaf = F::Leaf;
     type Snapshot = Option<Vec<u8>>;
     type Output = Vec<u8>;
-    type Flags = ByteFlags;
-    type OutputOpts = WriteOpts;
+    type Flags = ByteFlags<F>;
+    type OutputOpts = F::Flags;
     const PATH_SEP: &'static str = F::KIND.path_sep();
 
-    fn merge_keys(args: &RunArgs<ByteFlags>) -> MergeKeys {
+    fn merge_keys(args: &RunArgs<ByteFlags<F>>) -> MergeKeys {
         args.flags.merge_keys.clone()
     }
 
     /// Read through a symlinked TARGET, so under `--follow-symlinks` this is the
     /// file the write resolves to and re-reads before its rename.
-    fn snapshot(args: &RunArgs<ByteFlags>) -> Result<Option<Vec<u8>>, Error> {
+    fn snapshot(args: &RunArgs<ByteFlags<F>>) -> Result<Option<Vec<u8>>, Error> {
         read_bytes(&args.target).map_err(|source| Error::read(&args.target, source))
     }
 
@@ -351,13 +349,13 @@ impl<F: Format> Backend for ByteBackend<F> {
     }
 
     fn read_target(
-        args: &RunArgs<ByteFlags>,
+        args: &RunArgs<ByteFlags<F>>,
         snapshot: &Option<Vec<u8>>,
     ) -> Result<Option<Node<F::Leaf>>, Error> {
         parse_file::<F>(Role::Target, &args.target, snapshot.as_deref())
     }
 
-    fn read_desired(args: &RunArgs<ByteFlags>) -> Result<Node<F::Leaf>, Error> {
+    fn read_desired(args: &RunArgs<ByteFlags<F>>) -> Result<Node<F::Leaf>, Error> {
         let desired = read_file::<F>(Role::Desired, &args.desired)?;
         desired.ok_or_else(|| Error::DesiredAbsent {
             path: args.desired.clone(),
@@ -365,27 +363,30 @@ impl<F: Format> Backend for ByteBackend<F> {
         })
     }
 
-    fn read_base(_args: &RunArgs<ByteFlags>, path: &Path) -> Result<Option<Node<F::Leaf>>, Error> {
+    fn read_base(
+        _args: &RunArgs<ByteFlags<F>>,
+        path: &Path,
+    ) -> Result<Option<Node<F::Leaf>>, Error> {
         read_file::<F>(Role::Base, path)
     }
 
-    fn write_opts(args: &RunArgs<ByteFlags>, snapshot: &Option<Vec<u8>>) -> WriteOpts {
-        F::resolve_write_opts(
+    fn write_opts(args: &RunArgs<ByteFlags<F>>, snapshot: &Option<Vec<u8>>) -> F::Flags {
+        F::resolve_flags(
             snapshot.as_deref().unwrap_or_default(),
-            args.flags.write_opts,
+            args.flags.format_flags,
         )
     }
 
     fn normalize_for_run(
-        opts: WriteOpts,
+        opts: F::Flags,
         node: &Node<F::Leaf>,
     ) -> Result<Option<Normalization<F::Leaf>>, Error> {
         F::normalize_for_run(node, opts)
     }
 
     fn prepare(
-        args: &RunArgs<ByteFlags>,
-        opts: WriteOpts,
+        args: &RunArgs<ByteFlags<F>>,
+        opts: F::Flags,
         snapshot: &Option<Vec<u8>>,
         target: &Node<F::Leaf>,
         result: &Node<F::Leaf>,
@@ -418,7 +419,7 @@ impl<F: Format> Backend for ByteBackend<F> {
     }
 
     fn apply(
-        args: &RunArgs<ByteFlags>,
+        args: &RunArgs<ByteFlags<F>>,
         snapshot: &Option<Vec<u8>>,
         _target: &Node<F::Leaf>,
         _result: &Node<F::Leaf>,
