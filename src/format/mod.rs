@@ -137,12 +137,15 @@ pub trait Format {
     /// Refuse a write whose output encoding cannot carry what the run *introduces*.
     /// A value `target` already holds is passed through, or refusing it would fail
     /// every run against a file the app itself wrote. `current` is needed too: a
-    /// value counts as already there only in the encoding being written.
+    /// value counts as already there only in the encoding being written. `emits` is
+    /// whether the run puts `result` out as new bytes at all, to TARGET or to
+    /// stdout; a run that does neither leaves every value as the file has it.
     fn refuse_on_write(
         _result: &Node<Self::Leaf>,
         _target: &Node<Self::Leaf>,
         _current: &[u8],
         _opts: WriteOpts,
+        _emits: bool,
     ) -> Result<Vec<Warning<Self::Leaf>>, Error> {
         Ok(Vec::new())
     }

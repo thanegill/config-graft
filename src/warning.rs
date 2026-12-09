@@ -213,8 +213,8 @@ impl<L: Leaf> Warning<L> {
             ),
             WarningKind::NonConformingByteKept { character, because } => format!(
                 "`{at}` holds U+{:04X}, which XML 1.0 cannot represent; the file \
-                 already held it, so it is written through unchanged and the result \
-                 will not load in a conforming XML parser -- {because}",
+                 already holds it, so it is kept as it is, and an XML plist holding \
+                 it will not load in a conforming parser -- {because}",
                 *character as u32
             ),
             WarningKind::ArrayCollapsed {

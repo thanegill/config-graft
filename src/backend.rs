@@ -977,7 +977,7 @@ impl<F: Format> Backend for ByteBackend<F> {
     }
 
     fn prepare(
-        _args: &RunArgs<ByteFlags>,
+        args: &RunArgs<ByteFlags>,
         opts: WriteOpts,
         snapshot: &Option<Vec<u8>>,
         target: &Node<F::Leaf>,
@@ -985,18 +985,21 @@ impl<F: Format> Backend for ByteBackend<F> {
         _base: Option<&Node<F::Leaf>>,
     ) -> Result<Prepared<Vec<u8>>, Error> {
         let current = snapshot.as_deref().unwrap_or_default();
+        let vacant = Self::is_vacant(snapshot);
+        let value_changes = result != target || F::changes_encoding(current, opts);
+        let emits = args.flags.stdout || vacant || value_changes;
         emit(
-            &F::refuse_on_write(result, target, current, opts)?,
+            &F::refuse_on_write(result, target, current, opts, emits)?,
             Self::PATH_SEP,
         );
         let output = F::serialize(result, current, opts)?;
         // A file in another layout than this writer's (compact JSON, an Apple plist
         // that shares objects) is not a change while its value is the result's; a
         // first apply has no value to compare, so its bytes decide.
-        let changed = if Self::is_vacant(snapshot) {
+        let changed = if vacant {
             output != current
         } else {
-            result != target || F::changes_encoding(current, opts)
+            value_changes
         };
         Ok(Prepared { changed, output })
     }
