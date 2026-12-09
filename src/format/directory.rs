@@ -1073,7 +1073,12 @@ fn write_file(
     // xattrs, not the link target's -- the `xattr` crate's `list`/`get` are the
     // no-follow variants (`llistxattr`/`lgetxattr`), matching that intent.
     let mut carried = Vec::new();
-    if fs::symlink_metadata(dest).is_ok() {
+    let dest_exists = match fs::symlink_metadata(dest) {
+        Ok(_) => true,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        Err(e) => return Err(Error::read(dest, e)),
+    };
+    if dest_exists {
         for name in xattr::list(dest).unwrap_or_default() {
             let Some(name) = name.to_str() else { continue };
             if policy.xattrs.in_scope(name) {
@@ -1117,11 +1122,9 @@ impl FsAttrs {
         if policy.owner {
             let uid = self.num(entry, "uid", 10)?;
             let gid = self.num(entry, "gid", 10)?;
-            let cur = fs::metadata(path).ok();
-            let cur_uid = cur.as_ref().map(MetadataExt::uid);
-            let cur_gid = cur.as_ref().map(MetadataExt::gid);
-            let want_uid = uid.filter(|&u| Some(u) != cur_uid);
-            let want_gid = gid.filter(|&g| Some(g) != cur_gid);
+            let current = fs::metadata(path).map_err(|e| Error::read(entry, e))?;
+            let want_uid = uid.filter(|&u| u != current.uid());
+            let want_gid = gid.filter(|&g| g != current.gid());
             if want_uid.is_some() || want_gid.is_some() {
                 chown(path, want_uid, want_gid).map_err(|e| Error::write(entry, e))?;
             }

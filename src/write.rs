@@ -58,7 +58,16 @@ pub(crate) fn write_atomic(
     content: &[u8],
     expected: Option<&[u8]>,
 ) -> std::io::Result<WriteOutcome> {
-    let previous = fs::metadata(path).ok();
+    let previous = match fs::metadata(path) {
+        Ok(metadata) => Some(metadata),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            return Err(std::io::Error::new(
+                e.kind(),
+                format!("reading its metadata: {e}"),
+            ))
+        }
+    };
     let dir = dest_dir(path);
     fs::create_dir_all(&dir)?;
 
@@ -247,6 +256,22 @@ mod tests {
 
             assert_eq!(written, WriteOutcome::TargetChanged);
             assert_eq!(fs::read(&target).unwrap(), b"");
+        }
+
+        #[test]
+        fn a_target_whose_metadata_cannot_be_read_is_refused_at_the_metadata_read() {
+            let dir = tempfile::tempdir().unwrap();
+            let target = dir.path().join("t.json");
+            std::os::unix::fs::symlink(&target, &target).unwrap();
+
+            let error = write_atomic(&target, b"{}\n", Some(b"{}\n")).unwrap_err();
+
+            assert_ne!(error.kind(), std::io::ErrorKind::NotFound);
+            assert!(
+                error.to_string().starts_with("reading its metadata"),
+                "{error}"
+            );
+            assert_eq!(names(dir.path()), ["t.json"]);
         }
 
         #[test]
