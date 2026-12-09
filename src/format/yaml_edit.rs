@@ -22,7 +22,7 @@ use crate::value::Node;
 use crate::warning::{DiagnosticPath, Step};
 
 /// Apply `result` onto the original YAML `text`, preserving comments/formatting
-/// on untouched regions. Returns `Err(Error::YamlUnsafe)` (caller must not write)
+/// on untouched regions. Returns `Err(Error::UnsafeEdit)` (caller must not write)
 /// when the document can't be edited safely.
 pub fn apply(text: &str, result: &Node<YamlLeaf>) -> Result<String, Error> {
     let result_map = result
@@ -91,7 +91,10 @@ pub fn apply(text: &str, result: &Node<YamlLeaf>) -> Result<String, Error> {
              anchored node an alias still refers to",
         ),
     };
-    Err(Error::YamlUnsafe(refusal))
+    Err(Error::UnsafeEdit {
+        kind: YamlCodec::KIND,
+        refusal,
+    })
 }
 
 /// Why two edits of one line refuse: the second would rewrite text the first
@@ -99,14 +102,20 @@ pub fn apply(text: &str, result: &Node<YamlLeaf>) -> Result<String, Error> {
 const SHARED_LINE: &str = "an entry shares a line with another entry this run rewrites";
 
 fn refuse(why: &'static str) -> Error {
-    Error::YamlUnsafe(Refusal::because(why))
+    Error::UnsafeEdit {
+        kind: YamlCodec::KIND,
+        refusal: Refusal::because(why),
+    }
 }
 
 /// The refusal `why`, at `key` under `path`.
 fn refuse_at(why: &'static str, path: &DiagnosticPath, key: &str) -> Error {
     let mut at = path.clone();
     at.push(Step::Key(key.to_string()));
-    Error::YamlUnsafe(Refusal::because(why).at(at))
+    Error::UnsafeEdit {
+        kind: YamlCodec::KIND,
+        refusal: Refusal::because(why).at(at),
+    }
 }
 
 /// Whether saphyr loads no node from `text`, or a single null one: what is left
@@ -723,11 +732,10 @@ fn diff_map(
     offsets: &ByteOffsets,
     walk: &mut Walk,
 ) -> Result<(), Error> {
-    let entries = marked_entries(node, src, offsets).ok_or_else(|| {
-        Error::YamlUnsafe(
-            Refusal::because("a key is not a plain string, or a span lies outside the text")
-                .at(walk.path.clone()),
-        )
+    let entries = marked_entries(node, src, offsets).ok_or_else(|| Error::UnsafeEdit {
+        kind: YamlCodec::KIND,
+        refusal: Refusal::because("a key is not a plain string, or a span lies outside the text")
+            .at(walk.path.clone()),
     })?;
     let mut by_key: HashMap<&str, &MarkedEntry> = HashMap::with_capacity(entries.len());
     for entry in &entries {
@@ -813,11 +821,10 @@ fn diff_map(
         return Ok(());
     }
     // Need an existing sibling to anchor indentation and insertion point.
-    let last = entries.last().ok_or_else(|| {
-        Error::YamlUnsafe(
-            Refusal::because("the mapping has no entry to add new keys after")
-                .at(walk.path.clone()),
-        )
+    let last = entries.last().ok_or_else(|| Error::UnsafeEdit {
+        kind: YamlCodec::KIND,
+        refusal: Refusal::because("the mapping has no entry to add new keys after")
+            .at(walk.path.clone()),
     })?;
     let at = last.end_with_comments;
     // A flow mapping closed on a later line takes a block line, which reads
@@ -1101,7 +1108,7 @@ mod tests {
         ] {
             let out = apply(text, &result("k: 7\nz: 1\n"));
             assert!(
-                matches!(out, Err(Error::YamlUnsafe(_))),
+                matches!(out, Err(Error::UnsafeEdit { .. })),
                 "{text:?}: {out:?}"
             );
         }
@@ -1453,7 +1460,7 @@ mod tests {
         let out = apply("x: {\n  a: 1,\n}\n", &result("x:\n  a: 1\n  b: 2\n")).unwrap();
         assert_eq!(out, "x: {\n  a: 1,\n  b: 2\n}\n");
         let out = apply("{\n  a: 1\n}\n", &result("a: 1\nb: 2\n"));
-        assert!(matches!(out, Err(Error::YamlUnsafe(_))), "got: {out:?}");
+        assert!(matches!(out, Err(Error::UnsafeEdit { .. })), "got: {out:?}");
     }
 
     // The entry's removal takes the line, brackets and all, so the addition
@@ -1633,6 +1640,6 @@ mod tests {
         let text = flow_mappings_on_one_line("\"a\":1");
         let renamed = result(&flow_mappings_on_one_line("\"b\":1"));
         let out = within_a_minute(move || apply(&text, &renamed));
-        assert!(matches!(out, Err(Error::YamlUnsafe(_))), "got: {out:?}");
+        assert!(matches!(out, Err(Error::UnsafeEdit { .. })), "got: {out:?}");
     }
 }

@@ -174,10 +174,7 @@ fn byte_help(format: FormatKind) -> impl FnMut(clap::Arg) -> clap::Arg {
 
 /// `--merge-key`'s help on the byte subcommand for `format`.
 fn merge_key_help(format: FormatKind) -> String {
-    let (sep, joined_by) = match format {
-        FormatKind::Plist => (":", "a colon"),
-        FormatKind::Json | FormatKind::Yaml | FormatKind::Toml => (".", "a dot"),
-    };
+    let (sep, joined_by) = (format.path_sep(), format.path_sep_words());
     format!(
         "Identify object-array elements by a field, so the array merge matches keyed \
          records (and merges their fields) instead of whole values. FIELD (or f1,f2) \
@@ -305,7 +302,8 @@ impl RunArgs<ByteFlags> {
     /// parser because whether a scope's PATH is well formed depends on the format's
     /// separator, and every byte format shares the flag.
     fn byte<F: Format>(byte: ByteArgs, write_opts: WriteOpts) -> RunArgs<ByteFlags> {
-        let merge_keys = MergeKeys::parse(&byte.merge_key, F::PATH_SEP).unwrap_or_else(|reason| {
+        let sep = F::KIND.path_sep();
+        let merge_keys = MergeKeys::parse(&byte.merge_key, sep).unwrap_or_else(|reason| {
             let message = format!(
                 "invalid value for '--merge-key <[PATH=]FIELD>': {reason}\n\n\
                  For more information, try '--help'.\n"
@@ -404,8 +402,8 @@ mod tests {
     }
 
     /// Each byte subcommand's help names only its own format, and its `--merge-key`
-    /// example uses the separator its paths take, on `-h`, `--help` and the man page
-    /// alike: no `long_help` stands in front of it.
+    /// help names and uses the separator its paths take, on `-h`, `--help` and the
+    /// man page alike: no `long_help` stands in front of it.
     #[test]
     fn byte_subcommand_help_speaks_of_its_own_format() {
         use super::FormatKind;
@@ -440,9 +438,16 @@ mod tests {
                     "{name}: {desired}"
                 );
             }
-            let sep = if name == "plist" { ":" } else { "." };
+            let (sep, joined_by) = if name == "plist" {
+                (":", "a colon")
+            } else {
+                (".", "a dot")
+            };
+            let merge_key = help("merge_key");
             let example = format!("spec{sep}containers=name");
-            assert!(help("merge_key").contains(&example), "{name}");
+            assert!(merge_key.contains(&example), "{name}");
+            let joined = format!("segments joined by {joined_by},");
+            assert!(merge_key.contains(&joined), "{name}: {merge_key}");
         }
     }
 }

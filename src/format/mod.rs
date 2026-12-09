@@ -6,11 +6,12 @@
 //! the output -- so there is never a cross-format conversion. Each format lives in
 //! its own module ([`json`], [`plist`], [`yaml`], [`toml`]), with its own
 //! `decode`/`encode` between its native value type and `Node`; this module holds
-//! the shared [`Format`] trait and the [`FormatKind`] tag. The
-//! [`directory`] module is the odd one out: the `directory` subcommand reconciles a
-//! whole tree, which has no single byte stream, so it does **not** implement the
-//! byte-oriented [`Format`] trait -- it provides its own tree reader/writer and
-//! plugs into the shared run driver via its own `Backend` impl (`Directory::run`).
+//! the shared [`Format`] trait and [`FormatKind`], where each format's name and
+//! path separator are registered. The [`directory`] module is the odd one out: the
+//! `directory` subcommand reconciles a whole tree, which has no single byte stream,
+//! so it does **not** implement the byte-oriented [`Format`] trait -- it provides
+//! its own tree reader/writer and plugs into the shared run driver via its own
+//! `Backend` impl (`Directory::run`).
 
 use std::fmt;
 use std::path::Path;
@@ -34,14 +35,26 @@ pub use plist::Plist;
 pub use toml::Toml;
 pub use yaml::Yaml;
 
-/// Which file format a run uses, as a tag for diagnostics; the behavior lives in
-/// [`Format`], whose `KIND` reports this tag so an error can name the format.
+/// Which file format a run uses, and the one place each format's identity is
+/// written down: its name, the words for its root mapping and the separator its
+/// key paths are joined with, all in `FormatKind::info`. The behavior lives in
+/// [`Format`], whose `KIND` names the variant. A new format registers its identity
+/// by adding a variant and its arm there; nothing else re-derives any of it.
 #[derive(Clone, Copy, Debug)]
 pub enum FormatKind {
     Json,
     Plist,
     Yaml,
     Toml,
+}
+
+/// A format's identity, as [`FormatKind::info`] records it.
+struct FormatInfo {
+    name: &'static str,
+    mapping_name: &'static str,
+    root_mapping: &'static str,
+    path_sep: &'static str,
+    path_sep_words: &'static str,
 }
 
 /// How many containers a document may nest. The bound is the engine's, not any
@@ -70,35 +83,64 @@ pub(crate) const MAX_EXPANDED_BYTES: u64 = 256 << 20;
 pub(crate) const EXPANDED_VALUE_COST: u64 = 256;
 
 impl FormatKind {
-    /// The format's name, for diagnostics.
-    pub fn name(self) -> &'static str {
+    const fn info(self) -> FormatInfo {
         match self {
-            FormatKind::Json => "JSON",
-            FormatKind::Plist => "plist",
-            FormatKind::Yaml => "YAML",
-            FormatKind::Toml => "TOML",
+            FormatKind::Json => FormatInfo {
+                name: "JSON",
+                mapping_name: "an object",
+                root_mapping: "a JSON object",
+                path_sep: ".",
+                path_sep_words: "a dot",
+            },
+            FormatKind::Plist => FormatInfo {
+                name: "plist",
+                mapping_name: "a dictionary",
+                root_mapping: "a plist dictionary",
+                path_sep: ":",
+                path_sep_words: "a colon",
+            },
+            FormatKind::Yaml => FormatInfo {
+                name: "YAML",
+                mapping_name: "a mapping",
+                root_mapping: "a YAML mapping",
+                path_sep: ".",
+                path_sep_words: "a dot",
+            },
+            FormatKind::Toml => FormatInfo {
+                name: "TOML",
+                mapping_name: "a table",
+                root_mapping: "a TOML table",
+                path_sep: ".",
+                path_sep_words: "a dot",
+            },
         }
     }
 
+    /// The format's name, for diagnostics.
+    pub const fn name(self) -> &'static str {
+        self.info().name
+    }
+
     /// What this format calls its root mapping, for diagnostics.
-    pub fn mapping_name(self) -> &'static str {
-        match self {
-            FormatKind::Json => "an object",
-            FormatKind::Plist => "a dictionary",
-            FormatKind::Yaml => "a mapping",
-            FormatKind::Toml => "a table",
-        }
+    pub const fn mapping_name(self) -> &'static str {
+        self.info().mapping_name
     }
 
     /// This format's root mapping named with the format, for diagnostics: "a JSON
     /// object".
-    pub fn root_mapping(self) -> &'static str {
-        match self {
-            FormatKind::Json => "a JSON object",
-            FormatKind::Plist => "a plist dictionary",
-            FormatKind::Yaml => "a YAML mapping",
-            FormatKind::Toml => "a TOML table",
-        }
+    pub const fn root_mapping(self) -> &'static str {
+        self.info().root_mapping
+    }
+
+    /// Separator between key-path segments in user-facing diagnostics (`--diff`,
+    /// conflict warnings, refusals) and in a `--merge-key` scope.
+    pub const fn path_sep(self) -> &'static str {
+        self.info().path_sep
+    }
+
+    /// [`FormatKind::path_sep`] in words, for help text: "a dot".
+    pub const fn path_sep_words(self) -> &'static str {
+        self.info().path_sep_words
     }
 }
 
@@ -109,11 +151,9 @@ pub trait Format {
     /// This format's own leaf type, so a JSON node can't hold a plist `Date` and
     /// each format's `Node` -> native encoder is total.
     type Leaf: Leaf;
-    /// The `FormatKind` this format corresponds to (for format-specific errors).
+    /// The `FormatKind` this format corresponds to, which holds its name, mapping
+    /// words and key-path separator.
     const KIND: FormatKind;
-    /// Separator between key-path segments in user-facing diagnostics (`--diff`,
-    /// conflict warnings).
-    const PATH_SEP: &'static str;
     /// Parse `bytes`, or say why they don't parse as this format.
     fn parse(bytes: &[u8]) -> Result<Node<Self::Leaf>, ParseFailure>;
     /// Settle any output preference that depends on what the target already is,
