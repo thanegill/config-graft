@@ -11,6 +11,7 @@
 //! reconciled `result`**. Any edit we can't make correctly aborts the write.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 use indexmap::IndexMap;
 use saphyr::{LoadableYamlNode, MarkedYaml, Marker, Scalar, Yaml, YamlData};
@@ -358,9 +359,9 @@ fn entry_content_end(
 /// Byte offset just past the last content of `node`, or `None` if a marker lies
 /// outside the text. A block collection's own span runs on to the next token,
 /// past any comments and blank lines in between, so its end is taken from its
-/// deepest last child instead. A flow collection's span stops just before its
-/// closing bracket, which is taken in. An alias to a collection ends with its
-/// own `*name`, not at its children.
+/// deepest last child instead. A flow collection ends at its closing bracket,
+/// which [`closing_bracket`] finds past a trailing comma. An alias to a
+/// collection ends with its own `*name`, not at its children.
 fn content_end(node: &MarkedYaml, src: &str, offsets: &ByteOffsets) -> Option<usize> {
     let mut node = node;
     loop {
@@ -368,8 +369,8 @@ fn content_end(node: &MarkedYaml, src: &str, offsets: &ByteOffsets) -> Option<us
         if is_collection_alias(node) {
             return Some(span_end);
         }
-        if src[span_end..].starts_with(['}', ']']) {
-            return Some(span_end + 1);
+        if let Some(close) = closing_bracket(node, src, offsets) {
+            return Some(close + 1);
         }
         node = match &node.data {
             YamlData::Mapping(m) => match m.iter().next_back() {
@@ -777,11 +778,12 @@ struct Walk {
 /// fills: that is re-rendered as a block, since `{}` is how an emptied block
 /// mapping is written.
 ///
-/// `walk.line_edit_starts` holds where every removal or re-render made so far
-/// starts. Each runs from its line's start past its key, so two that start
-/// together overlap, which [`splice`] refuses; the second refuses at once: on
-/// a long line of flow mappings, the edits that would follow it each cost as
-/// much as the line.
+/// `walk.line_edit_starts` holds where every removal or re-render in a block
+/// mapping made so far starts. Each runs from its line's start past its key,
+/// so two that start together overlap, which [`splice`] refuses; the second
+/// refuses at once: on a long line, the edits that would follow it each cost
+/// as much as the line. A flow mapping's removals take ranges of their own
+/// (see [`FlowMapping::removals`]), which never share a start.
 fn diff_map(
     tmap: &IndexMap<String, Node<YamlLeaf>>,
     rmap: &IndexMap<String, Node<YamlLeaf>>,
@@ -801,24 +803,32 @@ fn diff_map(
         by_key.entry(&entry.key).or_insert(entry);
     }
     let find = |key: &str| by_key.get(key).copied();
-    let flow_close = closing_bracket(node, src, offsets);
-    let mut close_rewritten = false;
+    let flow = closing_bracket(node, src, offsets)
+        .zip(offsets.of(node.span.start))
+        .map(|(close, open)| FlowMapping {
+            starts: flow_entry_starts(&entries, open, src),
+            open,
+            close,
+        });
     let missing = |key: &str, path: &DiagnosticPath| {
         refuse_at("the key has no entry in the target's text", path, key)
     };
-    let mut push_line_edit = |edit: Edit, walk: &mut Walk| {
+    let push_line_edit = |edit: Edit, walk: &mut Walk| {
         if !walk.line_edit_starts.insert(edit.start) {
             return false;
         }
-        close_rewritten |= flow_close.is_some_and(|close| (edit.start..edit.end).contains(&close));
         walk.edits.push(edit);
         true
     };
 
-    // Removed keys: delete the whole entry line range.
+    // Removed keys: in a block mapping, the entry's whole lines; in a flow
+    // mapping, see `FlowMapping::removals`.
     for (k, _) in tmap {
         if !rmap.contains_key(k) {
             let entry = find(k).ok_or_else(|| missing(k, &walk.path))?;
+            if flow.is_some() {
+                continue;
+            }
             let removal = Edit {
                 start: offsets.line_start(entry.key_start),
                 end: entry.end_with_comments,
@@ -829,6 +839,17 @@ fn diff_map(
             }
         }
     }
+    let flow_removals = match &flow {
+        Some(flow) => flow
+            .removals(&entries, rmap, src, offsets)
+            .map_err(|(why, key)| refuse_at(why, &walk.path, key))?,
+        None => Vec::new(),
+    };
+    walk.edits.extend(flow_removals.iter().map(|removal| Edit {
+        start: removal.start,
+        end: removal.end,
+        text: String::new(),
+    }));
 
     // Changed / recursed keys.
     for (k, rv) in rmap {
@@ -886,6 +907,11 @@ fn diff_map(
     if added.is_empty() {
         return Ok(());
     }
+    if let Some(flow) = &flow {
+        let additions = flow.additions(&entries, &flow_removals, &added, rmap, src, offsets);
+        walk.edits.extend(additions);
+        return Ok(());
+    }
     // Need an existing sibling to anchor indentation and insertion point.
     let last = entries.last().ok_or_else(|| {
         Error::YamlUnsafe(
@@ -894,41 +920,30 @@ fn diff_map(
         )
     })?;
     let at = last.end_with_comments;
-    // A flow mapping closed on a later line takes a block line, which reads
-    // back after a trailing comma. So does one whose bracket a removal above
-    // takes: no braces are left to add inside.
-    let edit = match flow_close {
-        Some(close) if close < at && !close_rewritten => {
-            flow_addition(&entries, close, &added, rmap, src)
-        }
-        _ => {
-            let ind = entry_indent(src, offsets, entries[0].key_start);
-            let unterminated_end = at == src.len() && !src.ends_with('\n');
-            if unterminated_end && ends_in_a_block_scalar(src) {
-                return Err(refuse_at(
-                    "the file ends in a block scalar with no line break after it, \
-                     whose value a line added after it would change for other readers",
-                    &walk.path,
-                    added[0],
-                ));
-            }
-            let mut text = String::new();
-            if unterminated_end && !walk.final_line_break {
-                walk.final_line_break = true;
-                text.push('\n');
-            }
-            for k in added {
-                text.push_str(&emit_entry(k, &rmap[k], ind));
-                text.push('\n');
-            }
-            Edit {
-                start: at,
-                end: at,
-                text,
-            }
-        }
-    };
-    walk.edits.push(edit);
+    let ind = entry_indent(src, offsets, entries[0].key_start);
+    let unterminated_end = at == src.len() && !src.ends_with('\n');
+    if unterminated_end && ends_in_a_block_scalar(src) {
+        return Err(refuse_at(
+            "the file ends in a block scalar with no line break after it, \
+             whose value a line added after it would change for other readers",
+            &walk.path,
+            added[0],
+        ));
+    }
+    let mut text = String::new();
+    if unterminated_end && !walk.final_line_break {
+        walk.final_line_break = true;
+        text.push('\n');
+    }
+    for k in added {
+        text.push_str(&emit_entry(k, &rmap[k], ind));
+        text.push('\n');
+    }
+    walk.edits.push(Edit {
+        start: at,
+        end: at,
+        text,
+    });
     Ok(())
 }
 
@@ -959,38 +974,262 @@ fn ends_in_a_block_scalar(src: &str) -> bool {
     })
 }
 
-/// The edit that adds the `added` keys of `rmap` to a flow mapping whose
-/// closing bracket, at `close`, shares a line with the end of its last entry.
-/// A block line added after that entry would land outside the mapping, so the
-/// new entries go in flow form after the entry's last token, before any
-/// trailing comma, written in the mapping's own style (see [`FlowStyle::of`]).
-/// Only spaces, tabs and that comma can stand between the token and the
-/// bracket: a comment would run on to the end of the line.
-fn flow_addition(
-    entries: &[MarkedEntry],
+/// A flow mapping `diff_map` edits: where its brackets are and where each of
+/// its entries starts, an explicit `?` and any anchor or tag before the key
+/// included.
+struct FlowMapping {
+    open: usize,
     close: usize,
-    added: &[&String],
-    rmap: &IndexMap<String, Node<YamlLeaf>>,
-    src: &str,
-) -> Edit {
-    let before_close = src[..close].trim_end_matches([' ', '\t']);
-    let at = before_close
-        .strip_suffix(',')
-        .map_or(before_close, |before_comma| {
-            before_comma.trim_end_matches([' ', '\t'])
+    starts: Vec<usize>,
+}
+
+impl FlowMapping {
+    /// The text to remove for the entries the result drops, one range per run
+    /// of neighbouring entries, so a run never splits the separators between
+    /// them, or the reason it cannot be done and the key it stops at. In order
+    /// of preference, a run goes:
+    ///
+    /// 1. on lines of its own, as whole lines, as in a block mapping, so a
+    ///    comment on them goes with it, and when that leaves the comma after
+    ///    the kept entry before it trailing where the mapping had none, that
+    ///    comma too, so JSON read as YAML stays JSON;
+    /// 2. with the separator after it, when the next entry follows on the
+    ///    run's last line (`{a: 1, b: 2}` less `a`);
+    /// 3. with the separator before it, after a kept entry (`{a: 1, b: 2}` less
+    ///    `b`), unless that holds the kept entry's comment;
+    /// 4. at the start of the mapping, through the comma after it and the rest
+    ///    of its line, a comment there being the run's, but not the line break,
+    ///    and then from the spaces and tabs before it on its line;
+    /// 5. when it is every entry, through any trailing comma.
+    fn removals<'a>(
+        &self,
+        entries: &'a [MarkedEntry],
+        rmap: &IndexMap<String, Node<YamlLeaf>>,
+        src: &str,
+        offsets: &ByteOffsets,
+    ) -> Result<Vec<Range<usize>>, (&'static str, &'a str)> {
+        let removed: Vec<bool> = entries
+            .iter()
+            .map(|entry| !rmap.contains_key(&entry.key))
+            .collect();
+        let mut removals = Vec::new();
+        let mut next = 0;
+        while let Some(first) = removed[next..].iter().position(|&r| r).map(|i| next + i) {
+            let after = removed[first..]
+                .iter()
+                .position(|&r| !r)
+                .map_or(entries.len(), |i| first + i);
+            next = after;
+            let key = entries[first].key.as_str();
+            let start = self.starts[first];
+            let end = entries[after - 1].content_end;
+            let separator_after = (after < entries.len()).then(|| &src[end..self.starts[after]]);
+            let removal = if starts_its_line(src, offsets, start)
+                && ends_its_line(src, offsets, end)
+            {
+                let last = &entries[entries.len() - 1];
+                let takes_the_last_entry = after == entries.len()
+                    && comma_between(src, last.content_end, self.close).is_none();
+                if takes_the_last_entry && first > 0 {
+                    let kept_comma = comma_between(src, entries[first - 1].content_end, start);
+                    if let Some(comma) = kept_comma {
+                        let (line_start, line_end) =
+                            (offsets.line_start(comma), offsets.line_end(comma));
+                        let alone = src[line_start..line_end].trim() == ",";
+                        removals.push(if alone {
+                            line_start..line_end
+                        } else {
+                            comma..comma + 1
+                        });
+                    }
+                }
+                offsets.line_start(start)..offsets.line_end(end)
+            } else if separator_after.is_some_and(|separator| !separator.contains('\n')) {
+                start..self.starts[after]
+            } else if first > 0 && !src[entries[first - 1].content_end..start].contains('#') {
+                entries[first - 1].content_end..end
+            } else if first == 0 {
+                let limit = separator_after.map_or(self.close, |separator| end + separator.len());
+                match comma_between(src, end, limit) {
+                    Some(comma) => match src[comma + 1..limit].find(['\r', '\n']) {
+                        Some(line_break) => {
+                            let spaces_before = src[..start].trim_end_matches([' ', '\t']);
+                            spaces_before.len()..comma + 1 + line_break
+                        }
+                        None => start..limit,
+                    },
+                    None if after == entries.len() => start..end,
+                    None => return Err((FLOW_COMMENT, key)),
+                }
+            } else {
+                return Err((FLOW_COMMENT, key));
+            };
+            removals.push(removal);
+        }
+        Ok(removals)
+    }
+
+    /// The edits that add the `added` keys of `rmap` after the last entry the
+    /// result keeps, in the mapping's own style (see [`FlowStyle::of`]), once
+    /// `removals` are made. Where the closing bracket then follows that entry
+    /// on its line, they go there, before any trailing comma (`{a: 1, b: 2}`).
+    /// Otherwise each goes on a line of its own after that entry's line,
+    /// indented like it, with a comma added after the entry if it has none and
+    /// a trailing comma if the mapping's last entry had one. With no entry
+    /// kept, they go right after the opening bracket.
+    fn additions(
+        &self,
+        entries: &[MarkedEntry],
+        removals: &[Range<usize>],
+        added: &[&String],
+        rmap: &IndexMap<String, Node<YamlLeaf>>,
+        src: &str,
+        offsets: &ByteOffsets,
+    ) -> Vec<Edit> {
+        let style = FlowStyle::of(entries, src);
+        let flow_entries = added.iter().map(|key| style.entry(key, &rmap[*key]));
+        let insert = |at: usize, text: String| Edit {
+            start: at,
+            end: at,
+            text,
+        };
+        let Some(kept) = entries
+            .iter()
+            .rposition(|entry| rmap.contains_key(&entry.key))
+        else {
+            let text: Vec<String> = flow_entries.collect();
+            return vec![insert(self.open + 1, text.join(style.comma))];
+        };
+        let anchor = entries[kept].content_end;
+        let surviving = Surviving { src, removals };
+        let Some(line_break) = surviving.find(anchor, self.close, |c| c == '\n') else {
+            let text: String = flow_entries
+                .map(|entry| format!("{}{entry}", style.comma))
+                .collect();
+            return vec![insert(anchor, text)];
+        };
+        let mut edits = Vec::new();
+        let comma_kept = surviving
+            .find(anchor, line_break, |c| c == ',' || c == '#')
+            .is_some_and(|at| src[at..].starts_with(','));
+        if !comma_kept {
+            edits.push(insert(anchor, ",".to_string()));
+        }
+        let last = &entries[entries.len() - 1];
+        let trailing_comma = comma_between(src, last.content_end, self.close).is_some();
+        let start = self.starts[kept];
+        let line_start = offsets.line_start(start);
+        let indent = if starts_its_line(src, offsets, start) {
+            src[line_start..start].to_string()
+        } else {
+            " ".repeat(src[line_start..start].chars().count())
+        };
+        let count = added.len();
+        let text: String = flow_entries
+            .enumerate()
+            .map(|(i, entry)| {
+                let comma = if i + 1 < count || trailing_comma {
+                    ","
+                } else {
+                    ""
+                };
+                format!("{indent}{entry}{comma}\n")
+            })
+            .collect();
+        edits.push(insert(line_break + 1, text));
+        edits
+    }
+}
+
+/// Why a flow mapping's entry cannot be removed: every separator next to it
+/// holds a comment that is not the entry's.
+const FLOW_COMMENT: &str =
+    "a comment sits between the entry and the rest of the flow mapping holding it";
+
+/// The text of `src` that `removals`, sorted, leave.
+struct Surviving<'a> {
+    src: &'a str,
+    removals: &'a [Range<usize>],
+}
+
+impl Surviving<'_> {
+    /// Where the first char in `from..to` that `removals` leave and that
+    /// matches `wanted` is.
+    fn find(&self, from: usize, to: usize, wanted: impl Fn(char) -> bool) -> Option<usize> {
+        let mut removals = self.removals.iter().peekable();
+        for (offset, c) in self.src[from..to].char_indices() {
+            let at = from + offset;
+            while removals.next_if(|removal| removal.end <= at).is_some() {}
+            if removals.peek().is_some_and(|removal| removal.start <= at) {
+                continue;
+            }
+            if wanted(c) {
+                return Some(at);
+            }
+        }
+        None
+    }
+}
+
+/// The start of a flow mapping's entry whose key starts at `key_start`: the
+/// key's own start, moved back over an explicit `?` and any anchor or tag, but
+/// not before `floor`, where the text before the entry ends, and not onto an
+/// earlier line holding a comment, whose last word only looks like one.
+fn flow_entry_start(src: &str, floor: usize, key_start: usize) -> usize {
+    const SEPARATORS: [char; 5] = [' ', '\t', '\r', '\n', ','];
+    let mut start = key_start;
+    loop {
+        let before = src[floor..start].trim_end_matches(SEPARATORS);
+        let token_start = before.rfind(SEPARATORS).map_or(0, |i| i + 1);
+        let token = &before[token_start..];
+        let line = &before[before.rfind('\n').map_or(0, |i| i + 1)..];
+        let comment_on_line = line.starts_with('#') || line.contains(" #") || line.contains("\t#");
+        let on_an_earlier_line = src[floor + before.len()..start].contains('\n');
+        if !(token == "?" || token.starts_with(['&', '!']))
+            || (on_an_earlier_line && comment_on_line)
+        {
+            return start;
+        }
+        start = floor + token_start;
+    }
+}
+
+/// [`flow_entry_start`] for each of a flow mapping's `entries`, the mapping's
+/// `{` being at `open`.
+fn flow_entry_starts(entries: &[MarkedEntry], open: usize, src: &str) -> Vec<usize> {
+    let mut floor = open + 1;
+    entries
+        .iter()
+        .map(|entry| {
+            let start = flow_entry_start(src, floor, entry.key_start);
+            floor = entry.content_end;
+            start
         })
-        .len();
-    let style = FlowStyle::of(entries, src);
-    let mut text = String::new();
-    for key in added {
-        text.push_str(style.comma);
-        text.push_str(&style.entry(key, &rmap[*key]));
-    }
-    Edit {
-        start: at,
-        end: at,
-        text,
-    }
+        .collect()
+}
+
+/// Whether only spaces and tabs precede `pos` on its line.
+fn starts_its_line(src: &str, offsets: &ByteOffsets, pos: usize) -> bool {
+    src[offsets.line_start(pos)..pos]
+        .bytes()
+        .all(|b| b == b' ' || b == b'\t')
+}
+
+/// Whether nothing but a comma, a comment, spaces and tabs follow `pos` on its
+/// line.
+fn ends_its_line(src: &str, offsets: &ByteOffsets, pos: usize) -> bool {
+    let rest = src[pos..offsets.line_end(pos)].trim_start_matches([' ', '\t']);
+    let rest = rest.strip_prefix(',').unwrap_or(rest);
+    let rest = rest.trim_start_matches([' ', '\t']);
+    rest.is_empty() || rest.starts_with(['#', '\r', '\n'])
+}
+
+/// Where the comma in the separator `src[from..to]` is, if one comes before
+/// any comment.
+fn comma_between(src: &str, from: usize, to: usize) -> Option<usize> {
+    let separator = &src[from..to];
+    let at = separator.find([',', '#'])?;
+    separator[at..].starts_with(',').then_some(from + at)
 }
 
 /// `slot`, the scalar slot of `entry`, widened for a value written in flow form:
@@ -1744,19 +1983,21 @@ mod tests {
     #[test]
     fn a_key_added_to_a_flow_mapping_closed_on_a_later_line_goes_on_its_own_line() {
         let out = apply("x: {\n  a: 1,\n}\n", &result("x:\n  a: 1\n  b: 2\n")).unwrap();
-        assert_eq!(out, "x: {\n  a: 1,\n  b: 2\n}\n");
-        let out = apply("{\n  a: 1\n}\n", &result("a: 1\nb: 2\n"));
-        assert!(matches!(out, Err(Error::YamlUnsafe(_))), "got: {out:?}");
+        assert_eq!(out, "x: {\n  a: 1,\n  b: 2,\n}\n");
+        let out = apply("{\n  a: 1  # c\n}\n", &result("a: 1\nb: 2\nc: 3\n")).unwrap();
+        assert_eq!(out, "{\n  a: 1,  # c\n  b: 2,\n  c: 3\n}\n");
+        let out = apply("x: {a: 1\n}\n", &result("x:\n  a: 1\n  b: 2\n")).unwrap();
+        assert_eq!(out, "x: {a: 1,\n    b: 2\n}\n");
     }
 
-    // The entry's removal takes the line, brackets and all, so the addition
-    // goes after it as a block line, as for a block mapping.
     #[test]
-    fn replacing_the_only_key_of_a_one_line_flow_mapping_rewrites_its_line() {
+    fn replacing_every_key_of_a_flow_mapping_keeps_its_brackets() {
         let out = apply("{a: 1}\n", &result("b: 2\n")).unwrap();
-        assert_eq!(out, " b: 2\n");
-        let out = apply("x:\n  {a: 1}\n", &result("x:\n  b: 2\n")).unwrap();
-        assert_eq!(out, "x:\n   b: 2\n");
+        assert_eq!(out, "{b: 2}\n");
+        let out = apply("x:\n  {a: 1, c: 3, }\n", &result("x:\n  b: 2\n")).unwrap();
+        assert_eq!(out, "x:\n  {b: 2}\n");
+        let out = apply("{\n  a: 1\n}\n", &result("b: 2\n")).unwrap();
+        assert_eq!(out, "{b: 2\n}\n");
     }
 
     #[test]
@@ -1781,22 +2022,15 @@ mod tests {
     }
 
     #[test]
-    fn refuses_overlapping_edits() {
-        let out = apply("{a: 1, b: 2}\n", &result("b: é€\n"));
-        let refusal = out.unwrap_err().to_string();
-        assert!(refusal.contains(&format!(": {SHARED_LINE};")), "{refusal}");
-    }
-
-    #[test]
     fn a_refusal_names_the_key_it_stops_at() {
         let refusal = apply(
-            "m:\n  {a: 1, b: 2, c: 3}\nz: 1\n",
-            &result("m: {c: 3}\nz: 1\n"),
+            "m:\n  {a: 1,  # one\n   b: 2}\nz: 1\n",
+            &result("m: {a: 1}\nz: 1\n"),
         )
         .unwrap_err()
         .to_string();
         assert!(
-            refusal.contains(&format!(" at `m.b`: {SHARED_LINE};")),
+            refusal.contains(&format!(" at `m.b`: {FLOW_COMMENT};")),
             "{refusal}"
         );
     }
@@ -1919,13 +2153,14 @@ mod tests {
         assert_eq!(out.unwrap(), expected);
     }
 
-    // Each removal takes the whole line, so without the early refusal each
-    // mapping would add its new key as a block line at the old key's column.
+    // Finding where each removal and addition goes reads only the mapping's
+    // own entries, not the line up to them.
     #[test]
-    fn renaming_a_key_in_many_flow_mappings_on_one_line_refuses_promptly() {
+    fn renaming_a_key_in_many_flow_mappings_on_one_line_scales() {
         let text = flow_mappings_on_one_line("\"a\":1");
-        let renamed = result(&flow_mappings_on_one_line("\"b\":1"));
+        let expected = flow_mappings_on_one_line("\"b\":1");
+        let renamed = result(&expected);
         let out = within_a_minute(move || apply(&text, &renamed));
-        assert!(matches!(out, Err(Error::YamlUnsafe(_))), "got: {out:?}");
+        assert_eq!(out.unwrap(), expected);
     }
 }
