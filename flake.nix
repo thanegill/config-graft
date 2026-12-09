@@ -101,11 +101,16 @@
       checks = forAllSystems (
         pkgs:
         {
-          modules = import ./modules/tests.nix {
+          modules = import ./modules/tests {
             inherit pkgs;
             inherit (pkgs) lib;
-            common = import ./modules/lib/common.nix;
             package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+          };
+          golden = import ./modules/tests/golden.nix {
+            inherit pkgs;
+            inherit (pkgs) lib;
+            linuxPkgs = nixpkgs.legacyPackages.x86_64-linux;
+            darwinPkgs = nixpkgs.legacyPackages.aarch64-darwin;
           };
           corpus = import ./tests/corpus.nix {
             inherit pkgs;
@@ -114,7 +119,7 @@
         }
         # A NixOS VM test, so Linux only; it needs KVM to build.
         // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-          nixos-unit = pkgs.testers.runNixOSTest (import ./modules/unit-test.nix { inherit self; });
+          nixos-unit = pkgs.testers.runNixOSTest (import ./modules/tests/vm-units.nix { inherit self; });
         }
       );
 

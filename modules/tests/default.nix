@@ -1,0 +1,99 @@
+# Nix-side tests for the module layer, exposed as flake `checks` so `nix flake
+# check` runs them. `cargo test` covers the engine; nothing there exercises the
+# module's own decisions, so a wrong `binary` default or a re-gated
+# `--plist-format binary` would reintroduce issue #33 with the Rust suite fully
+# green (the engine's floor never runs on a binary write).
+#
+# Almost everything here is a pure evaluation of `lib/`, so the assertions
+# read as plain expected/actual. `binaryTargetRun`, `homeFileMigrationRun`,
+# `homeBaseRun`, `mergeKeyRun`, `domainRuns`, `runningRuns`, `restartRuns`,
+# `failingSystemRun`, `bootBaseRun`, `spacedSourceRun`, `removeRuns`, `unitRun`,
+# `createRuns`, `guardRun`, `leftoverRun` and `seedRun` are the exceptions: they
+# run the generated script, with the real binary, against files the builder
+# makes. `yamlDefaultRun` runs the real binary itself, on the DESIRED the module
+# generates, `patternRuns` runs the script against a logging `pgrep` alone, and
+# `spacedNameRun` only runs the system builder's commands. A `systemdService` entry
+# inside systemd is vm-units.nix's, a VM test. `hmActivation` evaluates the
+# home-manager module itself, with home-manager's own pieces stubbed, `homeBaseRun`
+# runs its activation, `failingSystemRun` the system module itself, `bootBaseRun`
+# the NixOS module, and `realNixosConfig` the NixOS module in a real NixOS
+# evaluation.
+#
+# harness.nix holds the shared helpers; each other file is one area and returns
+# its bindings and its `cases`. Every file reads the others' bindings from `t`,
+# all of them merged, so a binding can move between files without its users
+# changing. A file's result must be an attribute set written out, never one
+# built from `t` (`//`, `optionalAttrs`): `t` needs every file's names first.
+{
+  lib,
+  pkgs,
+  package,
+}:
+let
+  harness = import ./harness.nix { inherit t; };
+
+  areas = map (file: import file { inherit t; }) [
+    ./entries.nix
+    ./flags.nix
+    ./plist.nix
+    ./cfprefsd.nix
+    ./while-running.nix
+    ./removal.nix
+    ./activation.nix
+    ./units.nix
+  ];
+
+  inputs = {
+    inherit
+      lib
+      pkgs
+      package
+      ;
+  };
+
+  files = [
+    inputs
+    harness
+  ]
+  ++ map (area: removeAttrs area [ "cases" ]) areas;
+
+  t = lib.foldl' (all: file: all // file) { } files;
+
+  # In one `let` a name bound twice failed to parse; across files the later one
+  # would win without a word.
+  duplicates = lib.attrNames (
+    lib.filterAttrs (_: definitions: builtins.length definitions > 1) (lib.zipAttrs files)
+  );
+
+  cases = lib.concatMap (area: area.cases) areas;
+
+  failures = builtins.filter (c: c.actual != c.expected) cases;
+  report = c: "  ${c.name}: expected ${builtins.toJSON c.expected}, got ${builtins.toJSON c.actual}";
+in
+assert lib.assertMsg (duplicates == [ ]) "bound in more than one test file: ${toString duplicates}";
+assert lib.assertMsg (failures == [ ]) (
+  "module assertions failed:\n" + lib.concatMapStringsSep "\n" report failures
+);
+pkgs.runCommand "config-graft-module-tests" { } ''
+  echo "${toString (builtins.length cases)} module assertions passed" > $out
+  cat ${t.binaryTargetRun} >> $out
+  cat ${t.domainRuns} >> $out
+  cat ${t.runningRuns} >> $out
+  cat ${t.patternRuns} >> $out
+  cat ${t.homeFileMigrationRun} >> $out
+  cat ${t.mergeKeyRun} >> $out
+  cat ${t.restartRuns} >> $out
+  cat ${t.failingSystemRun} >> $out
+  cat ${t.bootBaseRun} >> $out
+  cat ${t.spacedNameRun} >> $out
+  cat ${t.spacedSourceRun} >> $out
+  cat ${t.yamlDefaultRun} >> $out
+  cat ${t.removeRuns} >> $out
+  cat ${t.unitRun} >> $out
+  cat ${t.createRuns} >> $out
+  cat ${t.guardRun} >> $out
+  cat ${t.homeBaseRun} >> $out
+  cat ${t.leftoverRun} >> $out
+  cat ${t.seedRun} >> $out
+  cat ${t.unprunedBinaryRun} >> $out
+''
