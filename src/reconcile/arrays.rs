@@ -46,17 +46,18 @@ pub(super) fn combine<L: Leaf>(
 /// The merge-key fields the merge matches the elements of these two arrays by, or
 /// `None` when it matches them by whole value: keyed only with a candidate
 /// configured for the array at `path` and carried by every element of both sides.
-/// The one place that decides, so the collapse check in [`crate::backend`] sees each
+/// It applies [`MergeKeys::keyed_by`](super::MergeKeys::keyed_by) to both sides, and
+/// the collapse check in [`super::collapse`] calls it too, so the check sees each
 /// array matched exactly as the engine matched it.
-pub(crate) fn merge_key_fields<'o, L: Leaf>(
+pub(super) fn merge_key_fields<'o, L: Leaf>(
     target: &[Node<L>],
     desired: &[Node<L>],
     opts: &'o Options,
     path: &ManagedPath,
 ) -> Option<&'o [String]> {
-    let keys = opts.merge_keys.candidates(path);
-    let keyed = !keys.is_empty() && all_keyed(target, keys) && all_keyed(desired, keys);
-    keyed.then_some(keys)
+    opts.merge_keys.keyed_by(path, |keys| {
+        all_keyed(target, keys) && all_keyed(desired, keys)
+    })
 }
 
 /// Move-aware three-way merge of two arrays via a generalized topological sort
@@ -846,7 +847,7 @@ type Ident<'a, L> = (&'a str, &'a Node<L>);
 /// The [`Ident`] of `e`, or `None` if `e` isn't an object with a candidate field.
 /// The engine's matching and the collapse check's both go through it, so the two
 /// agree on what a key is.
-pub(crate) fn key_of<'a, L: Leaf>(e: &'a Node<L>, keys: &[String]) -> Option<Ident<'a, L>> {
+pub(super) fn key_of<'a, L: Leaf>(e: &'a Node<L>, keys: &[String]) -> Option<Ident<'a, L>> {
     let map = e.as_map()?;
     keys.iter()
         .find_map(|f| map.get_key_value(f).map(|(f, v)| (f.as_str(), v)))

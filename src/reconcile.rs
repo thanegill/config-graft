@@ -5,12 +5,11 @@
 //! is reconciled and pruned as a whole, never element-by-element.
 
 use crate::value::{Leaf, Node};
-use crate::warning::{Step, Warning};
+use crate::warning::{Step, Warning, WarningKind};
 use std::collections::{HashMap, HashSet};
 
 mod arrays;
-
-pub(crate) use arrays::{key_of, merge_key_fields};
+pub(crate) mod collapse;
 
 /// What the engine can address, and so manage: a sequence of object keys. Arrays
 /// and scalars are atomic leaves, so nothing inside an array is separately managed
@@ -68,15 +67,15 @@ impl std::ops::Deref for ManagedPath {
 #[derive(Clone, Default)]
 pub struct MergeKeys {
     /// Candidate key fields applied to any keyable object-array.
-    pub global: Vec<String>,
+    global: Vec<String>,
     /// Per-path overrides: the array's full object-key path (from the reconcile
     /// root) -> candidate fields. Arrays are atomic in this path model, so a path
     /// addresses within one array-free subtree; a matched keyed record is its own
     /// subtree, so a scope anchors at the document root or the nearest such record.
-    pub scoped: HashMap<ManagedPath, Vec<String>>,
+    scoped: HashMap<ManagedPath, Vec<String>>,
     /// Each scope's path beside its `PATH` as the user wrote it, in the order given,
     /// so a scope that names no array can be reported in the user's own words.
-    pub scopes_as_given: Vec<(ManagedPath, String)>,
+    scopes_as_given: Vec<(ManagedPath, String)>,
 }
 
 impl MergeKeys {
@@ -131,10 +130,78 @@ impl MergeKeys {
 
     /// The candidate key fields for an array at `path` (its full path from the
     /// reconcile root): the scoped rule whose path matches exactly, else `global`.
-    pub(crate) fn candidates(&self, path: &ManagedPath) -> &[String] {
+    fn candidates(&self, path: &ManagedPath) -> &[String] {
         self.scoped
             .get(path)
             .map_or(self.global.as_slice(), Vec::as_slice)
+    }
+
+    /// The fields an array at `scope` is keyed by, or `None` when it is matched by
+    /// whole value: keyed only when a candidate is configured for `scope` and
+    /// `every_element_carries` one of those candidates. The one rule for when an
+    /// array is keyed; which elements count is the caller's, and what carrying one
+    /// means must follow [`arrays::key_of`], which takes the first one present.
+    fn keyed_by(
+        &self,
+        scope: &ManagedPath,
+        every_element_carries: impl FnOnce(&[String]) -> bool,
+    ) -> Option<&[String]> {
+        let keys = self.candidates(scope);
+        (!keys.is_empty() && every_element_carries(keys)).then_some(keys)
+    }
+
+    /// A warning for each scoped `--merge-key` whose path names an array in none of
+    /// `inputs`, so it applied to nothing -- most often a key copied from a warning
+    /// in its quoted form. A scope anchors at the document root or at a record of a
+    /// keyed array, so it counts as used if it names an array from the root or from
+    /// a record of an array some merge key could match (one with candidate fields at
+    /// its path); anything stricter would also need the merge's own choice of which
+    /// arrays it keyed, and a scope whose array exists anywhere is not this mistake.
+    pub(crate) fn unused_scopes<'a, L: Leaf + 'a>(
+        &self,
+        inputs: impl Iterator<Item = &'a Node<L>>,
+    ) -> Vec<Warning<L>> {
+        if self.scopes_as_given.is_empty() {
+            return Vec::new();
+        }
+        let mut anchors: Vec<&Node<L>> = Vec::new();
+        let mut pending: Vec<(&Node<L>, ManagedPath)> = Vec::new();
+        for input in inputs {
+            anchors.push(input);
+            pending.push((input, ManagedPath::new()));
+        }
+        while let Some((node, path)) = pending.pop() {
+            match node {
+                Node::Map(map) => {
+                    for (key, value) in map {
+                        let mut child = path.clone();
+                        child.push(key.clone());
+                        pending.push((value, child));
+                    }
+                }
+                Node::Array(elements) if !self.candidates(&path).is_empty() => {
+                    for record in elements.iter().filter(|element| element.is_map()) {
+                        anchors.push(record);
+                        pending.push((record, ManagedPath::new()));
+                    }
+                }
+                Node::Array(_) | Node::Leaf(_) => {}
+            }
+        }
+        self.scopes_as_given
+            .iter()
+            .filter(|(path, _)| {
+                !anchors
+                    .iter()
+                    .any(|anchor| matches!(anchor.get_path(path), Some(Node::Array(_))))
+            })
+            .map(|(path, scope)| Warning {
+                path: path.iter().cloned().map(Step::Key).collect(),
+                kind: WarningKind::UnusedMergeKeyScope {
+                    scope: scope.clone(),
+                },
+            })
+            .collect()
     }
 }
 
@@ -1595,6 +1662,29 @@ mod tests {
     #[test]
     fn candidates_empty_without_scope_or_global() {
         assert!(MergeKeys::default().candidates(&keys(&["x"])).is_empty());
+    }
+
+    #[test]
+    fn an_array_is_keyed_only_by_candidates_every_element_carries() {
+        let mk = MergeKeys {
+            global: strings(&["gid"]),
+            scoped: HashMap::from([(keys(&["a"]), strings(&["id"]))]),
+            ..MergeKeys::default()
+        };
+        let carries = |fields: &[&str]| {
+            let fields = strings(fields);
+            move |candidates: &[String]| candidates == fields
+        };
+        assert_eq!(
+            mk.keyed_by(&keys(&["a"]), carries(&["id"])),
+            Some(&strings(&["id"])[..])
+        );
+        assert_eq!(
+            mk.keyed_by(&keys(&["b"]), carries(&["gid"])),
+            Some(&strings(&["gid"])[..])
+        );
+        assert_eq!(mk.keyed_by(&keys(&["a"]), |_| false), None);
+        assert_eq!(MergeKeys::default().keyed_by(&keys(&["a"]), |_| true), None);
     }
 
     #[test]

@@ -18,6 +18,7 @@ use std::path::Path;
 use std::str::FromStr;
 
 use crate::error::Error;
+pub(crate) use crate::reconcile::collapse::Normalized;
 use crate::render::escape_debug;
 use crate::value::{Leaf, Node};
 use crate::warning::{DiagnosticPath, Step, Warning};
@@ -217,23 +218,6 @@ pub trait Format {
 pub struct Normalization<L: Leaf> {
     pub node: Node<L>,
     pub rewritten: Vec<Normalized<L>>,
-}
-
-/// One value that [`Format::normalize_for_run`] rewrote, at the path where it sits
-/// (an array element by its position): `original` is what the file held, `value`
-/// what the run will use. Two array elements that differed only in such a value can
-/// no longer both survive, since array membership is a set -- but whether that
-/// actually loses anything depends on whether the array is managed at all, which
-/// only the run knows. So normalization reports what it rewrote and
-/// [`crate::backend::Backend::pass`] decides whether to warn.
-pub struct Normalized<L: Leaf> {
-    pub path: DiagnosticPath,
-    pub original: Node<L>,
-    pub value: Node<L>,
-    /// Why the value could not be carried as it stood, completing the normalization
-    /// warning (`... was read as X because <because>`) and, when the conflation
-    /// costs something, the collapse warning.
-    pub because: &'static str,
 }
 
 /// Which encoding a plist run writes.
