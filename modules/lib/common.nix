@@ -1234,31 +1234,44 @@ in
           ];
       in
       lib.concatLists (
-        lib.mapAttrsToList (name: entry: [
-          {
-            assertion = entry.cfprefsdDomain == null || pkgs.stdenv.hostPlatform.isDarwin;
-            message = ''
-              ${parent}.${format.optionName}."${name}".cfprefsdDomain is set,
-              but cfprefsd and defaults exist only on macOS (this configuration
-              targets ${pkgs.stdenv.hostPlatform.system}). Unset it to edit the
-              plist file in place instead.
-            '';
-          }
-          {
-            # An XML DESIRED cannot carry such a character, and the reconcile refuses
-            # that write rather than emitting a file only macOS can read. Catch it at
-            # build time instead of at activation.
-            assertion = entry.binary || entry.source != null || !(hasXmlIllegalChar entry.settings);
-            message = ''
-              ${parent}.${format.optionName}."${name}" has `settings` holding a
-              character an XML plist cannot carry (a C0 control other than tab,
-              newline or carriage return -- e.g. the ESC 0x1B separators in
-              `NSUserKeyEquivalents` -- or U+FFFE or U+FFFF), but `binary` is false,
-              so its DESIRED would be generated as XML and the reconcile would
-              refuse the write. Set `binary = true` on this entry.
-            '';
-          }
-        ]) active
+        lib.mapAttrsToList (
+          name: entry:
+          [
+            {
+              assertion = entry.cfprefsdDomain == null || pkgs.stdenv.hostPlatform.isDarwin;
+              message = ''
+                ${parent}.${format.optionName}."${name}".cfprefsdDomain is set,
+                but cfprefsd and defaults exist only on macOS (this configuration
+                targets ${pkgs.stdenv.hostPlatform.system}). Unset it to edit the
+                plist file in place instead.
+              '';
+            }
+          ]
+          # An XML DESIRED cannot carry such a character, and the reconcile refuses
+          # that write rather than emitting a file only macOS can read. Catch it at
+          # build time instead of at activation. A `source` replaces `settings`
+          # only, never `unprunedSettings`.
+          ++
+            map
+              (field: {
+                assertion =
+                  entry.binary
+                  || (field == "settings" && entry.source != null)
+                  || !(hasXmlIllegalChar (entry.${field} or { }));
+                message = ''
+                  ${parent}.${format.optionName}."${name}" has `${field}` holding a
+                  character an XML plist cannot carry (a C0 control other than tab,
+                  newline or carriage return -- e.g. the ESC 0x1B separators in
+                  `NSUserKeyEquivalents` -- or U+FFFE or U+FFFF), but `binary` is false,
+                  so its DESIRED would be generated as XML and the reconcile would
+                  refuse the write. Set `binary = true` on this entry.
+                '';
+              })
+              [
+                "settings"
+                "unprunedSettings"
+              ]
+        ) active
       )
     )
     ++ lib.mapAttrsToList (name: entry: {
