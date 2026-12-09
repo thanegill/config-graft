@@ -669,15 +669,12 @@ fn a_sequence_change_in_a_flow_mapping_that_an_alias_sees_is_refused() {
 }
 
 #[test]
-fn a_sequence_change_beside_a_prune_on_one_flow_line_is_refused() {
-    let err = yaml_refuses_with_base(
-        "p: {a: [1], b: 2}\n",
+fn a_sequence_change_beside_a_prune_on_one_flow_line() {
+    yaml_golden_settles(
+        "p: {a: [1], b: 2}  # keep\n",
         "p: {a: [1, 2]}\n",
         Some("p: {a: [1], b: 2}\n"),
-    );
-    assert!(
-        err.contains("an entry shares a line with another entry this run rewrites"),
-        "{err}"
+        "p: {a: [1, 2]}  # keep\n",
     );
 }
 
@@ -781,6 +778,28 @@ fn an_empty_value_is_set_in_place() {
         "a: true\nb: 2\nc: 3\n",
         None,
         "? c # keep\n: 3\na: true # keep\nb: 2 # keep\n",
+    );
+}
+
+#[test]
+fn an_empty_value_in_a_flow_mapping_is_set_in_place() {
+    yaml_golden_settles(
+        "x: {a: &e , b: !!str , c, d: 4}  # keep\n",
+        "x:\n  a: 1\n  b: 2\n  c: 3\n",
+        None,
+        "x: {a: 1 , b: 2 , c: 3, d: 4}  # keep\n",
+    );
+    yaml_golden_settles(
+        "{\"d\": 4, \"c\"}\n",
+        "c: [1, two]\n",
+        None,
+        "{\"d\": 4, \"c\": [1, \"two\"]}\n",
+    );
+    yaml_golden_settles(
+        "{d: 4, a: &e}\n",
+        "a: 1\nb: 2\n",
+        None,
+        "{d: 4, a: 1, b: 2}\n",
     );
 }
 
@@ -1254,11 +1273,275 @@ fn addition_after_a_nested_block_collection() {
 }
 
 #[test]
-fn prune_of_two_keys_on_one_flow_line_is_refused_not_a_panic() {
-    yaml_refuses_with_base(
-        "{\"a\":1,\"b\":2,\"c\":3}\n",
-        "{\"c\":3}\n",
-        Some("{\"a\":1,\"b\":2,\"c\":3}\n"),
+fn prune_of_two_keys_on_one_flow_line() {
+    let target = "{\"a\":1,\"b\":2,\"c\":3}\n";
+    yaml_golden_settles(target, "{\"c\":3}\n", Some(target), "{\"c\":3}\n");
+    yaml_golden_settles(target, "{\"b\":2}\n", Some(target), "{\"b\":2}\n");
+    yaml_golden_settles(target, "{\"a\":1}\n", Some(target), "{\"a\":1}\n");
+}
+
+#[test]
+fn prune_from_a_one_line_flow_mapping_takes_one_separator() {
+    let target = "x: {a: 1, &k b: 2, c: [3], ? d : 4}  # keep\ny: 1\n";
+    let base = "x: {a: 1, b: 2, c: [3], d: 4}\n";
+    yaml_golden_settles(
+        target,
+        "x: {b: 2, c: [3], d: 4}\n",
+        Some(base),
+        "x: {&k b: 2, c: [3], ? d : 4}  # keep\ny: 1\n",
+    );
+    yaml_golden_settles(
+        target,
+        "x: {a: 1, c: [3], d: 4}\n",
+        Some(base),
+        "x: {a: 1, c: [3], ? d : 4}  # keep\ny: 1\n",
+    );
+    yaml_golden_settles(
+        target,
+        "x: {a: 1, b: 2}\n",
+        Some(base),
+        "x: {a: 1, &k b: 2}  # keep\ny: 1\n",
+    );
+    yaml_golden_settles(
+        target,
+        "x: {b: 2, d: 4}\n",
+        Some(base),
+        "x: {&k b: 2, ? d : 4}  # keep\ny: 1\n",
+    );
+    yaml_golden_settles(
+        "{a: 1, b: 2, }\n",
+        "a: 1\n",
+        Some("a: 1\nb: 2\n"),
+        "{a: 1, }\n",
+    );
+    yaml_golden_settles("{a, b: 2}\n", "b: 2\n", Some("a: null\nb: 2\n"), "{b: 2}\n");
+}
+
+#[test]
+fn prune_from_a_multi_line_flow_mapping_takes_whole_lines() {
+    let target = "{\n  a: 1,  # one\n  b: 2,  # two\n  c: 3, d: 4\n}\n";
+    let base = "a: 1\nb: 2\nc: 3\nd: 4\n";
+    yaml_golden_settles(
+        target,
+        "a: 1\nc: 3\nd: 4\n",
+        Some(base),
+        "{\n  a: 1,  # one\n  c: 3, d: 4\n}\n",
+    );
+    yaml_golden_settles(
+        target,
+        "a: 1\nb: 2\nd: 4\n",
+        Some(base),
+        "{\n  a: 1,  # one\n  b: 2,  # two\n  d: 4\n}\n",
+    );
+    yaml_golden_settles(
+        target,
+        "a: 1\nb: 2\nc: 3\n",
+        Some(base),
+        "{\n  a: 1,  # one\n  b: 2,  # two\n  c: 3\n}\n",
+    );
+    yaml_golden_settles(
+        "x: {a: 1,\n  b: 2}\n",
+        "x: {b: 2}\n",
+        Some("x: {a: 1, b: 2}\n"),
+        "x: {\n  b: 2}\n",
+    );
+    yaml_golden_settles(
+        "x: {a: 1,  # one\n  b: 2}\n",
+        "x: {b: 2}\n",
+        Some("x: {a: 1, b: 2}\n"),
+        "x: {\n  b: 2}\n",
+    );
+    yaml_golden_settles(
+        "{\r\n  a: 1,\r\n  b: 2\r\n}\r\n",
+        "a: 1\n",
+        Some("a: 1\nb: 2\n"),
+        "{\r\n  a: 1\r\n}\r\n",
+    );
+    yaml_golden_settles(
+        "{\n  \"a\": 1,  # really ?\n  \"b\": 2\n}\n",
+        "a: 1\n",
+        Some("a: 1\nb: 2\n"),
+        "{\n  \"a\": 1  # really ?\n}\n",
+    );
+    yaml_golden_settles(
+        "{ a: 1, # about a\n  b: 2 }\n",
+        "b: 2\n",
+        Some("a: 1\nb: 2\n"),
+        "{\n  b: 2 }\n",
+    );
+}
+
+#[test]
+fn a_comment_ending_in_an_anchor_tag_or_question_mark_stays_a_comment() {
+    for comment in ["see &x", "keep !!str", "why ?"] {
+        yaml_golden_settles(
+            &format!("{{a: 1, # {comment}\n b: 2}}\n"),
+            "b: 2\n",
+            Some("a: 1\nb: 2\n"),
+            "{\n b: 2}\n",
+        );
+    }
+}
+
+#[test]
+fn an_anchor_holding_a_hash_on_the_line_before_its_key_goes_with_its_entry() {
+    yaml_golden_settles(
+        "{x: 1,\n &a#b\n b: 2, c: 3}\n",
+        "x: 1\nc: 3\n",
+        Some("x: 1\nb: 2\nc: 3\n"),
+        "{x: 1,\n c: 3}\n",
+    );
+}
+
+#[test]
+fn a_comma_left_alone_on_its_line_goes_with_the_line() {
+    yaml_golden_settles(
+        "{\n  a: 1\n  ,\n  b: 2\n}\n",
+        "a: 1\n",
+        Some("a: 1\nb: 2\n"),
+        "{\n  a: 1\n}\n",
+    );
+}
+
+#[test]
+fn a_flow_mapping_ending_in_a_nested_one_with_a_trailing_comma_is_edited_after_it() {
+    yaml_golden_settles(
+        "{a: 1, b: {x: 1,}}\n",
+        "a: 1\nb: {x: 1}\nc: 3\n",
+        None,
+        "{a: 1, b: {x: 1,}, c: 3}\n",
+    );
+    yaml_golden_settles(
+        "{a: {x: 1,}, b: 2}\n",
+        "a: {x: 1}\n",
+        Some("a: {x: 1}\nb: 2\n"),
+        "{a: {x: 1,}}\n",
+    );
+}
+
+#[test]
+fn a_key_added_after_an_alias_to_an_empty_collection_in_a_flow_mapping() {
+    yaml_golden_settles(
+        "{e: &s [], a: *s}\n",
+        "e: []\na: []\nb: 2\n",
+        None,
+        "{e: &s [], a: *s, b: 2}\n",
+    );
+    yaml_golden_settles(
+        "e: &s []\nx: {k: 1, a: *s}\n",
+        "e: []\nx: {a: [], b: 2}\n",
+        Some("e: []\nx: {k: 1, a: []}\n"),
+        "e: &s []\nx: {a: *s, b: 2}\n",
+    );
+}
+
+#[test]
+fn prune_of_every_key_of_a_flow_mapping_leaves_its_brackets() {
+    yaml_golden_settles(
+        "{a: 1, b: 2, }  # keep\n",
+        "{}\n",
+        Some("a: 1\nb: 2\n"),
+        "{}  # keep\n",
+    );
+}
+
+#[test]
+fn a_prune_beside_a_comment_that_is_not_its_own_is_refused() {
+    let err = yaml_refuses_with_base(
+        "x: {a: 1,  # one\n  b: 2}\n",
+        "x: {a: 1}\n",
+        Some("x: {a: 1, b: 2}\n"),
+    );
+    assert!(
+        err.contains(
+            " at `x.b`: a comment sits between the entry and the rest of the flow mapping"
+        ),
+        "{err}"
+    );
+    let err = yaml_refuses_with_base(
+        "x: {a: 1  # one\n  , b: 2}\n",
+        "x: {b: 2}\n",
+        Some("x: {a: 1, b: 2}\n"),
+    );
+    assert!(
+        err.contains(
+            " at `x.a`: a comment sits between the entry and the rest of the flow mapping"
+        ),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_prune_of_the_first_entry_takes_its_anchor() {
+    yaml_golden_settles(
+        "{&k a: 1, b: 2}\n",
+        "b: 2\n",
+        Some("a: 1\nb: 2\n"),
+        "{b: 2}\n",
+    );
+}
+
+#[test]
+fn a_comment_at_the_start_of_a_line_is_not_an_anchor() {
+    yaml_golden_settles(
+        "{a: 1,\n# see &x\n b: 2}\n",
+        "b: 2\n",
+        Some("a: 1\nb: 2\n"),
+        "{\n# see &x\n b: 2}\n",
+    );
+    yaml_golden_settles(
+        "{a: 1,\n# see &x\n b: 2, c: 3}\n",
+        "a: 1\nc: 3\n",
+        Some("a: 1\nb: 2\nc: 3\n"),
+        "{a: 1,\n# see &x\n c: 3}\n",
+    );
+}
+
+#[test]
+fn a_key_added_after_a_spaced_trailing_comma_keeps_it() {
+    yaml_golden_settles(
+        "x: {\n  a: 1 ,\n}\n",
+        "x: {a: 1, b: 2}\n",
+        None,
+        "x: {\n  a: 1 ,\n  b: 2,\n}\n",
+    );
+}
+
+#[test]
+fn a_key_renamed_in_a_flow_mapping_stays_inside_it() {
+    yaml_golden_settles(
+        "x: {a: 1}  # keep\n",
+        "x: {b: 1}\n",
+        Some("x: {a: 1}\n"),
+        "x: {b: 1}  # keep\n",
+    );
+    yaml_golden_settles(
+        "{\"a\":1,\"b\":2}\n",
+        "{\"a\":1,\"c\":2}\n",
+        Some("{\"a\":1,\"b\":2}\n"),
+        "{\"a\":1,\"c\":2}\n",
+    );
+    yaml_golden_settles(
+        "{\n  a: 1,\n  b: 2\n}\n",
+        "a: 1\nc: 3\n",
+        Some("a: 1\nb: 2\n"),
+        "{\n  a: 1,\n  c: 3\n}\n",
+    );
+}
+
+#[test]
+fn a_key_added_to_a_multi_line_flow_mapping_gets_a_line_of_its_own() {
+    yaml_golden_settles(
+        "x: {\n  a: 1  # keep\n}\n",
+        "x: {b: {c: [1]}}\n",
+        None,
+        "x: {\n  a: 1,  # keep\n  b: {c: [1]}\n}\n",
+    );
+    yaml_golden_settles(
+        "x: {\n  \ta: 1,\n}\n",
+        "x: {b: 2, c: 3}\n",
+        None,
+        "x: {\n  \ta: 1,\n  \tb: 2,\n  \tc: 3,\n}\n",
     );
 }
 
