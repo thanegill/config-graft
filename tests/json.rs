@@ -418,10 +418,10 @@ fn diff_labels_empty_string_key_unambiguously() {
 
 #[test]
 fn diff_orders_by_path_components_not_rendered_string() {
-    // A top-level key that contains the separator (`a.b`) and a nested path
-    // (`a` -> `z`) both render as the dotted string `a.?`; diff ordering must be by
-    // path *segments* so it's deterministic and independent of the rendered form.
-    // Sorting the rendered strings would put `a.b` first; segment order
+    // A top-level key that contains the separator (`a.b`, shown quoted) and a nested
+    // path (`a` -> `z`); diff ordering must be by path *segments* so it's
+    // deterministic and independent of the rendered form. Sorting the rendered
+    // strings would put `"a.b"` first (`"` sorts before `a`); segment order
     // `["a","z"] < ["a.b"]` puts the nested leaf first.
     let fx = Fixture::new("json");
     let (target, desired) = (fx.target(), fx.desired());
@@ -437,7 +437,7 @@ fn diff_orders_by_path_components_not_rendered_string() {
     ]);
     let diff = String::from_utf8(out.stdout).unwrap();
     let az = diff.find("+ a.z = 1").expect("a.z line present");
-    let ab = diff.find("+ a.b = 2").expect("a.b line present");
+    let ab = diff.find(r#"+ "a.b" = 2"#).expect("a.b line present");
     assert!(az < ab, "expected a.z before a.b:\n{diff}");
 }
 
