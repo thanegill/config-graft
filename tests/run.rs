@@ -348,12 +348,12 @@ fn check_with_stdout_prints_the_canonical_layout_of_a_target_left_as_it_is() {
     assert_eq!(fs::read_to_string(&target).unwrap(), compact);
 }
 
-/// The inputs are judged DESIRED first, then TARGET, then BASE, and the first that
-/// cannot be used ends the run alone: a DESIRED that cannot be reconciled toward is
-/// reported over a TARGET that cannot be read, and that TARGET ends the run before
-/// BASE is read, so an unusable BASE goes unreported.
+/// The inputs are judged DESIRED first, then BASE, then TARGET: a DESIRED that
+/// cannot be reconciled toward ends the run alone, before BASE is read, and an
+/// unusable BASE is reported, and set aside, before a TARGET that does not parse
+/// ends the run.
 #[test]
-fn the_inputs_are_judged_desired_then_target_then_base() {
+fn the_inputs_are_judged_desired_then_base_then_target() {
     let fx = Fixture::new("json");
     let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
     let (t, d, b) = (
@@ -386,9 +386,21 @@ fn the_inputs_are_judged_desired_then_target_then_base() {
 
     fs::write(&desired, "{}").unwrap();
     let err = stderr_of(&["json", t, d, b]);
-    assert!(
-        err.starts_with(&format!("config-graft: {t} exists but is not valid JSON (")),
+    let lines: Vec<&str> = err.lines().collect();
+    assert_eq!(
+        lines.first().copied(),
+        Some(
+            format!(
+                "config-graft: warning: BASE cannot be used, so this run reconciles without \
+                 it and prunes nothing: {b} is valid JSON but its root is not an object"
+            )
+            .as_str()
+        ),
         "{err}"
     );
-    assert_eq!(err.lines().count(), 1, "{err}");
+    assert!(
+        lines[1].starts_with(&format!("config-graft: {t} exists but is not valid JSON (")),
+        "{err}"
+    );
+    assert_eq!(lines.len(), 2, "{err}");
 }

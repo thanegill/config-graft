@@ -1297,6 +1297,37 @@ fn an_unreadable_managed_file_refuses_the_run() {
     assert_eq!(mode_of(&target.join("dropped.txt")), 0o000);
 }
 
+/// A BASE the run sets aside decides nothing, so a file only it names is not
+/// opened in TARGET either: unreadable there, it is kept rather than refusing
+/// the run.
+#[test]
+fn a_file_only_an_unusable_base_names_is_not_read() {
+    let fx = Fixture::tree();
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
+    if !write_unreadable(&target.join("dropped.txt"), "d") {
+        eprintln!("skipping a_file_only_an_unusable_base_names_is_not_read: perms not enforced");
+        return;
+    }
+    write(&base.join("dropped.txt"), "d");
+    write_unreadable(&base.join("locked"), "l");
+    write(&desired.join("wanted.txt"), "new");
+
+    let out = graft(&[
+        target.to_str().unwrap(),
+        desired.to_str().unwrap(),
+        base.to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.starts_with("config-graft: warning: BASE cannot be used"),
+        "{stderr}"
+    );
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    assert_eq!(read(&target.join("wanted.txt")), "new");
+    assert_eq!(mode_of(&target.join("dropped.txt")), 0o000);
+}
+
 #[test]
 fn eacces_mid_walk_refuses_whole_run() {
     let fx = Fixture::tree();

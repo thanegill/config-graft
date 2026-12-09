@@ -172,8 +172,8 @@ impl XattrScope {
 /// summary for `--diff`; it never needs the bytes themselves, which are streamed
 /// straight from `source` to the destination when a file is actually written. So
 /// the whole tree costs O(number of files), not O(total bytes). A TARGET file that
-/// neither DESIRED nor BASE has an entry for is never opened at all (see
-/// [`read_target_tree`]), so its handle has no digest.
+/// no managed entry names is never opened at all (see [`read_target_tree`]), so
+/// its handle has no digest.
 ///
 /// File metadata lives in a generic, filesystem-agnostic [`BTreeMap`] of
 /// `attribute name -> raw value` rather than a fixed set of fields, so new
@@ -334,29 +334,23 @@ pub fn read_target_tree(
     )
 }
 
-/// Every entry under `root`, as paths relative to it, without following symlinks
-/// below it. Best-effort: an entry that can't be listed is left out, so a TARGET
-/// file at its path isn't opened and compares unequal to the entry there: kept
-/// rather than pruned, or rewritten from DESIRED.
-pub fn entry_paths(root: &Path) -> HashSet<PathBuf> {
-    fn walk(root: &Path, dir: &Path, depth: usize, paths: &mut HashSet<PathBuf>) {
-        let Ok(entries) = fs::read_dir(dir) else {
+/// Every entry of `tree`, a tree as [`read_tree`] read it, as paths relative to
+/// its root. A TARGET file at none of them is not opened: the app's, passed
+/// through as it stands.
+pub fn entry_paths(tree: &Node<FsLeaf>) -> Result<HashSet<PathBuf>, Error> {
+    fn walk(tree: &FsTree<'_>, prefix: &Path, paths: &mut HashSet<PathBuf>) {
+        let FsTree::Dir { entries, .. } = tree else {
             return;
         };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if let Ok(relative) = path.strip_prefix(root) {
-                paths.insert(relative.to_path_buf());
-            }
-            let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
-            if is_dir && depth < MAX_TREE_DEPTH {
-                walk(root, &path, depth + 1, paths);
-            }
+        for (name, entry) in entries {
+            let path = prefix.join(name);
+            walk(entry, &path, paths);
+            paths.insert(path);
         }
     }
     let mut paths = HashSet::new();
-    walk(root, root, 0, &mut paths);
-    paths
+    walk(&parse(tree)?, Path::new(""), &mut paths);
+    Ok(paths)
 }
 
 /// Which files a tree read opens to digest.
@@ -669,8 +663,8 @@ impl FsAttrs {
     }
 }
 
-/// The write path's view of a reconciled tree, parsed once from `Node<FsLeaf>` at
-/// the apply boundary (see [`parse`]).
+/// A tree's typed view, parsed from `Node<FsLeaf>` at the apply boundary and by
+/// [`entry_paths`] (see [`parse`]).
 ///
 /// This is the type guard that makes the reserved-key convention safe: a
 /// directory's own attributes and its entries are **distinct fields** here, not
@@ -697,10 +691,10 @@ enum FsTree<'a> {
     },
 }
 
-/// Parse a reconciled `Node<FsLeaf>` into an [`FsTree`], lifting each directory's
-/// reserved-key attributes leaf into the `Dir.attrs` field and dropping it from the
-/// entries. This is the single point that interprets [`DIR_ATTRS_KEY`]; a malformed
-/// tree (a `DirectoryAttributes` leaf anywhere but the reserved key, or an array node) is
+/// Parse a `Node<FsLeaf>` into an [`FsTree`], lifting each directory's reserved-key
+/// attributes leaf into the `Dir.attrs` field and dropping it from the entries.
+/// This is the single point that interprets [`DIR_ATTRS_KEY`]; a malformed tree (a
+/// `DirectoryAttributes` leaf anywhere but the reserved key, or an array node) is
 /// rejected here rather than mishandled later.
 fn parse(node: &Node<FsLeaf>) -> Result<FsTree<'_>, Error> {
     match node {
@@ -1606,10 +1600,10 @@ mod tests {
     #[test]
     fn a_target_read_opens_only_the_files_desired_or_base_names() {
         let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        tree(src.path(), &[("d/managed", "m", 0o644)]);
+        let desired = tree(src.path(), &[("d/managed", "m", 0o644)]);
         let root = dst.path().join("out");
         tree(&root, &[("d/managed", "m", 0o644), ("d/app", "a", 0o644)]);
-        let managed = entry_paths(src.path());
+        let managed = entry_paths(&desired).unwrap();
         assert_eq!(
             managed,
             HashSet::from([PathBuf::from("d"), PathBuf::from("d/managed")])

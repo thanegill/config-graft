@@ -93,10 +93,14 @@ pub(crate) trait Backend {
     /// TARGET as of `target_bytes`, or `None` when it is absent (or, for a file,
     /// empty), which is a first apply. One that is there but unreadable, or not this
     /// backend's mapping (a JSON array at the root, say), is refused: reconciling it
-    /// as empty would write DESIRED over a file of keys the app owns.
+    /// as empty would write DESIRED over a file of keys the app owns. `desired` and
+    /// `base` are the pass's other inputs, already read and normalized; a tree uses
+    /// them to choose which of TARGET's files to open.
     fn read_target(
         args: &RunArgs<Self::Flags>,
         target_bytes: &Self::TargetBytes,
+        desired: &Node<Self::Leaf>,
+        base: Option<&Node<Self::Leaf>>,
     ) -> Result<Option<Node<Self::Leaf>>, Error>;
 
     /// Reduce a freshly read input to the precision this run's output encoding can
@@ -251,14 +255,16 @@ struct Inputs<L: Leaf> {
 }
 
 /// Read and normalize a pass's inputs, TARGET from `target_bytes`: DESIRED, then
-/// TARGET, then BASE, each normalized as it is read for the encoding the write
+/// BASE, then TARGET, each normalized as it is read for the encoding the write
 /// will use, which `target_bytes` settled before any of them was parsed.
 ///
-/// The first input that cannot be used ends the pass, so an unusable DESIRED is
-/// reported over an unreadable TARGET, and that TARGET ends the pass before BASE is
-/// read. An unusable BASE is reported at once, ahead of the reconcile's warnings,
-/// and the pass goes on without it, pruning nothing: a corrupt BASE must not look
-/// like a first run, or a dropped key is silently never pruned.
+/// An unusable DESIRED ends the pass before BASE is read. An unusable BASE is
+/// reported at once, ahead of a refusal of TARGET's contents and of the reconcile's
+/// warnings, and the pass goes on without it, pruning nothing: a corrupt BASE must
+/// not look like a first run, or a dropped key is silently never pruned. A TARGET
+/// that does not parse, or is not this backend's mapping, then ends the pass. (A
+/// byte-format TARGET that cannot be opened at all was refused before the pass
+/// began, when `target_bytes` was read.)
 ///
 /// All three are normalized, so they stay comparable to each other and to what
 /// lands on disk: prune compares TARGET against BASE, and normalizing only one
@@ -271,10 +277,6 @@ fn read_inputs<B: Backend + ?Sized>(
     let desired = B::read_desired(args)?;
     let normalization = B::normalize_for_run(target_bytes, &desired)?;
     let desired = ReadInput::new(desired, normalization);
-
-    let target = B::read_target(args, target_bytes)?.unwrap_or_else(Node::empty_map);
-    let normalization = B::normalize_for_run(target_bytes, &target)?;
-    let target = ReadInput::new(target, normalization);
 
     let base = args.base.as_deref().and_then(|path| {
         B::read_base(args, path).unwrap_or_else(|error| {
@@ -294,6 +296,11 @@ fn read_inputs<B: Backend + ?Sized>(
         Ok(Some(normalized)) => normalized.node,
         _ => base,
     });
+
+    let target = B::read_target(args, target_bytes, &desired.node, base.as_ref())?
+        .unwrap_or_else(Node::empty_map);
+    let normalization = B::normalize_for_run(target_bytes, &target)?;
+    let target = ReadInput::new(target, normalization);
 
     Ok(Inputs {
         target,
@@ -343,6 +350,8 @@ impl<F: Format> Backend for ByteBackend<F> {
     fn read_target(
         args: &RunArgs<ByteFlags<F>>,
         target_bytes: &TargetBytes<F>,
+        _desired: &Node<F::Leaf>,
+        _base: Option<&Node<F::Leaf>>,
     ) -> Result<Option<Node<F::Leaf>>, Error> {
         parse_file::<F>(Role::Target, &args.target, target_bytes.bytes.as_deref())
     }
@@ -480,11 +489,13 @@ impl Backend for Directory {
     fn read_target(
         args: &RunArgs<DirFlags>,
         _target_bytes: &(),
+        desired: &Node<FsLeaf>,
+        base: Option<&Node<FsLeaf>>,
     ) -> Result<Option<Node<FsLeaf>>, Error> {
-        let mut managed = directory::entry_paths(&args.desired);
+        let mut managed = directory::entry_paths(desired)?;
         // BASE's contents decide only what is pruned.
-        if let Some(base) = args.base.as_ref().filter(|_| !args.no_prune) {
-            managed.extend(directory::entry_paths(base));
+        if let Some(base) = base.filter(|_| !args.no_prune) {
+            managed.extend(directory::entry_paths(base)?);
         }
         let (manage_root, policy) = (args.flags.manage_root, args.flags.policy);
         directory::read_target_tree(&args.target, manage_root, policy, &managed)

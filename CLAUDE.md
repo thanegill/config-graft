@@ -75,7 +75,7 @@ The root is always a table, so `NotMapping` can never fire for TOML; TOML's `map
 
 - Not a `Format` (a tree has no byte stream); it plugs into the shared run via `impl Backend for Directory`.
 - `FsLeaf::File` equality is `(len, digest, attrs)` and ignores the source path -- that is what keeps re-apply a no-op.
-- `parse` is the single place the reserved empty-string key is interpreted; the write path works on `FsTree`, which cannot express attrs-as-an-entry.
+- `parse` is the single place the reserved empty-string key is interpreted; the write path and `entry_paths` work on `FsTree`, which cannot express attrs-as-an-entry.
 
 ## Nix modules (`modules/`)
 
