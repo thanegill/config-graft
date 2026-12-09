@@ -251,14 +251,16 @@ struct Inputs<L: Leaf> {
 }
 
 /// Read and normalize a pass's inputs, TARGET from `target_bytes`: DESIRED, then
-/// TARGET, then BASE, each normalized as it is read for the encoding the write
+/// BASE, then TARGET, each normalized as it is read for the encoding the write
 /// will use, which `target_bytes` settled before any of them was parsed.
 ///
-/// The first input that cannot be used ends the pass, so an unusable DESIRED is
-/// reported over an unreadable TARGET, and that TARGET ends the pass before BASE is
-/// read. An unusable BASE is reported at once, ahead of the reconcile's warnings,
-/// and the pass goes on without it, pruning nothing: a corrupt BASE must not look
-/// like a first run, or a dropped key is silently never pruned.
+/// An unusable DESIRED ends the pass before BASE is read. An unusable BASE is
+/// reported at once, ahead of a refusal of TARGET's contents and of the reconcile's
+/// warnings, and the pass goes on without it, pruning nothing: a corrupt BASE must
+/// not look like a first run, or a dropped key is silently never pruned. A TARGET
+/// that does not parse, or is not this backend's mapping, then ends the pass. (A
+/// byte-format TARGET that cannot be opened at all was refused before the pass
+/// began, when `target_bytes` was read.)
 ///
 /// All three are normalized, so they stay comparable to each other and to what
 /// lands on disk: prune compares TARGET against BASE, and normalizing only one
@@ -271,10 +273,6 @@ fn read_inputs<B: Backend + ?Sized>(
     let desired = B::read_desired(args)?;
     let normalization = B::normalize_for_run(target_bytes, &desired)?;
     let desired = ReadInput::new(desired, normalization);
-
-    let target = B::read_target(args, target_bytes)?.unwrap_or_else(Node::empty_map);
-    let normalization = B::normalize_for_run(target_bytes, &target)?;
-    let target = ReadInput::new(target, normalization);
 
     let base = args.base.as_deref().and_then(|path| {
         B::read_base(args, path).unwrap_or_else(|error| {
@@ -294,6 +292,10 @@ fn read_inputs<B: Backend + ?Sized>(
         Ok(Some(normalized)) => normalized.node,
         _ => base,
     });
+
+    let target = B::read_target(args, target_bytes)?.unwrap_or_else(Node::empty_map);
+    let normalization = B::normalize_for_run(target_bytes, &target)?;
+    let target = ReadInput::new(target, normalization);
 
     Ok(Inputs {
         target,
