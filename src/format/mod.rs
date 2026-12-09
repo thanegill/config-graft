@@ -157,42 +157,42 @@ pub trait Format {
     /// mapping words and key-path separator.
     const KIND: FormatKind;
     /// The flags only this format's subcommand has, the part of the byte backend's
-    /// flags the hooks below read: JSON's [`Indent`], plist's [`PlistFormat`],
-    /// nothing for YAML and TOML. [`Format::resolve_flags`] settles them once per
-    /// pass, before any other hook sees them.
+    /// flags [`Format::session`] reads: JSON's [`Indent`], plist's [`PlistFormat`],
+    /// nothing for YAML and TOML.
     type Flags: Copy;
+    /// What a pass settles once from TARGET's bytes and the flags, before any input
+    /// is parsed, for the hooks that shape the write to read: JSON's [`Indent`],
+    /// plist's [`PlistSession`](plist::PlistSession), nothing for YAML and TOML.
+    type Session;
     /// Parse `bytes`, or say why they don't parse as this format.
     fn parse(bytes: &[u8]) -> Result<Node<Self::Leaf>, ParseFailure>;
-    /// Settle any flag that depends on what the target already is, given its
-    /// current bytes. plist answers [`PlistFormat::Follow`] from them; every other
-    /// format writes one encoding and keeps what it was given.
+    /// This pass's session, from `current`, the bytes TARGET is parsed from (empty
+    /// when it is absent), and the subcommand's `flags`.
     ///
-    /// Called once per pass, on the bytes TARGET is parsed from and before any input
-    /// is parsed, and every other hook gets what it returns, so none sees `Follow`.
-    /// The plist date floor runs at read time and is encoding-dependent, so deciding
-    /// later would normalize against an encoding the write does not use.
-    fn resolve_flags(_current: &[u8], flags: Self::Flags) -> Self::Flags {
-        flags
-    }
-    /// Whether a write in the encoding `flags` asks for over `current`, a TARGET
-    /// that holds something, would move it from one of the format's encodings to
-    /// another: a change even when the value is not. Only plist has two; `follow`
-    /// keeps the file's, so only `--plist-format` naming the other asks for this. A
-    /// file in neither (an OpenStep plist) has no encoding to change.
-    fn changes_encoding(_current: &[u8], _flags: Self::Flags) -> bool {
+    /// Called once per pass, before any input is parsed: plist's date floor runs at
+    /// read time and depends on the encoding, so settling it later would normalize
+    /// against an encoding the write does not use. A plist session holds what it
+    /// made of `current` too, so the encoding `follow` writes and what may carry
+    /// over into it are one judgement of the bytes, never two.
+    fn session(current: &[u8], flags: Self::Flags) -> Self::Session;
+    /// Whether this pass's write, over a TARGET that holds something, would move it
+    /// from one of the format's encodings to another: a change even when the value
+    /// is not. Only plist has two; `follow` keeps the file's, so only
+    /// `--plist-format` naming the other asks for this. A file in neither (an
+    /// OpenStep plist) has no encoding to change.
+    fn reencodes(_session: &Self::Session) -> bool {
         false
     }
     /// Refuse a write whose output encoding cannot carry what the run *introduces*.
     /// A value `target` already holds is passed through, or refusing it would fail
-    /// every run against a file the app itself wrote. `current` is needed too: a
-    /// value counts as already there only in the encoding being written. `emits` is
-    /// whether the run puts `result` out as new bytes at all, to TARGET or to
-    /// stdout; a run that does neither leaves every value as the file has it.
+    /// every run against a file the app itself wrote; it counts as already there
+    /// only in the encoding being written, which `session` knows. `emits` is whether
+    /// the run puts `result` out as new bytes at all, to TARGET or to stdout; a run
+    /// that does neither leaves every value as the file has it.
     fn refuse_on_write(
         _result: &Node<Self::Leaf>,
         _target: &Node<Self::Leaf>,
-        _current: &[u8],
-        _flags: Self::Flags,
+        _session: &Self::Session,
         _emits: bool,
     ) -> Result<Vec<Warning<Self::Leaf>>, Error> {
         Ok(Vec::new())
@@ -204,7 +204,7 @@ pub trait Format {
     /// nothing needed changing, so the caller keeps the node it already has.
     fn normalize_for_run(
         _node: &Node<Self::Leaf>,
-        _flags: Self::Flags,
+        _session: &Self::Session,
     ) -> Result<Option<Normalization<Self::Leaf>>, Error> {
         Ok(None)
     }
@@ -214,7 +214,7 @@ pub trait Format {
     fn serialize(
         node: &Node<Self::Leaf>,
         current: &[u8],
-        flags: Self::Flags,
+        session: &Self::Session,
     ) -> Result<Vec<u8>, Error>;
 }
 

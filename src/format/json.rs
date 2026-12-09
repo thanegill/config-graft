@@ -184,6 +184,7 @@ impl Format for Json {
     type Leaf = JsonLeaf;
     const KIND: FormatKind = FormatKind::Json;
     type Flags = Indent;
+    type Session = Indent;
 
     fn parse(bytes: &[u8]) -> Result<Node<JsonLeaf>, ParseFailure> {
         let text =
@@ -196,7 +197,15 @@ impl Format for Json {
         Ok(Json::decode(&value))
     }
 
-    fn serialize(node: &Node<JsonLeaf>, _current: &[u8], indent: Indent) -> Result<Vec<u8>, Error> {
+    fn session(_current: &[u8], indent: Indent) -> Indent {
+        indent
+    }
+
+    fn serialize(
+        node: &Node<JsonLeaf>,
+        _current: &[u8],
+        &indent: &Indent,
+    ) -> Result<Vec<u8>, Error> {
         let mut print = json_syntax::print::Options::pretty();
         print.indent = match indent {
             Indent::Spaces(n) => json_syntax::print::Indent::Spaces(n),

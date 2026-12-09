@@ -1272,8 +1272,8 @@ impl PathExt for Path {
 }
 
 /// Remove the pruned node `node` at `path`, bottom-up: a directory's children are
-/// removed before the (now-empty) directory itself. Guided by the snapshot node,
-/// so it only deletes what we knew was there.
+/// removed before the (now-empty) directory itself. Guided by the node as TARGET was
+/// read, so it only deletes what we knew was there.
 fn remove_node(path: &Path, node: &FsTree) -> Result<bool, Error> {
     match node {
         // `entries` holds only real children (the attributes are a separate field),

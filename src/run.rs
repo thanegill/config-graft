@@ -70,8 +70,8 @@ pub(crate) fn deliver(
     }
 }
 
-/// Run each pass with `run_pass` over a fresh snapshot of `target` from
-/// `take_snapshot`, until one ends the run.
+/// Run each pass with `run_pass` over a fresh read of `target`'s bytes from
+/// `read_target_bytes`, until one ends the run.
 ///
 /// A pass whose write finds TARGET changed since it was read starts over from the
 /// new contents, for up to [`PASSES`] passes in all, then refuses. A later pass
@@ -83,21 +83,21 @@ pub(crate) fn deliver(
 ///
 /// Each pass that does not end the run is reported as a warning rendered with `sep`.
 /// `L` is the backend's leaf type, which [`Warning`] is generic over.
-pub(crate) fn run_passes<L: Leaf, S>(
+pub(crate) fn run_passes<L: Leaf, T>(
     target: &Path,
     sep: &str,
-    mut take_snapshot: impl FnMut() -> Result<S, Error>,
-    is_vacant: impl Fn(&S) -> bool,
-    mut run_pass: impl FnMut(S) -> Result<Pass, Error>,
+    mut read_target_bytes: impl FnMut() -> Result<T, Error>,
+    is_vacant: impl Fn(&T) -> bool,
+    mut run_pass: impl FnMut(T) -> Result<Pass, Error>,
 ) -> Result<Outcome, Error> {
     let mut seen_content = false;
     for pass in 1..=PASSES {
-        let snapshot = take_snapshot()?;
-        let vacant = is_vacant(&snapshot);
+        let target_bytes = read_target_bytes()?;
+        let vacant = is_vacant(&target_bytes);
         let ended = if seen_content && vacant {
             Pass::TargetEmptied
         } else {
-            run_pass(snapshot)?
+            run_pass(target_bytes)?
         };
         seen_content |= !vacant;
         let file = target.to_path_buf();
@@ -173,10 +173,10 @@ mod tests {
         }
     }
 
-    /// How a raced run ended, and how many snapshots and passes it took.
+    /// How a raced run ended, and how many reads of TARGET and passes it took.
     struct Race {
         outcome: Result<Outcome, Error>,
-        snapshots: usize,
+        reads: usize,
         passes: usize,
     }
 
@@ -202,10 +202,10 @@ mod tests {
     }
 
     /// The JSON backend's own passes under [`run_passes`], with the app saving TARGET
-    /// at the start of each of the first `saves` passes, after its snapshot. A pass
-    /// reads TARGET only through its snapshot, so for a pass that reaches its write
-    /// the save meets the re-read before the rename exactly as one landing just
-    /// before it would; a pass with nothing to change never notices it.
+    /// at the start of each of the first `saves` passes, once the pass has read it.
+    /// A pass reads TARGET only through those bytes, so for a pass that reaches its
+    /// write the save meets the re-read before the rename exactly as one landing
+    /// just before it would; a pass with nothing to change never notices it.
     fn drive(dir: &Path, target: &Path, flags: &[&str], saves: usize, save: Save) -> Race {
         let desired = dir.join("d.json");
         fs::write(&desired, "{\"managed\": true}\n").unwrap();
@@ -218,26 +218,26 @@ mod tests {
         };
         let args = RunArgs::json(json);
 
-        let (mut snapshots, mut passes) = (0, 0);
+        let (mut reads, mut passes) = (0, 0);
         let outcome = run_passes::<JsonLeaf, _>(
             &args.target,
             JsonBackend::PATH_SEP,
             || {
-                snapshots += 1;
-                JsonBackend::snapshot(&args)
+                reads += 1;
+                JsonBackend::read_target_bytes(&args)
             },
             JsonBackend::is_vacant,
-            |snapshot| {
+            |target_bytes| {
                 passes += 1;
                 if passes <= saves {
                     save.to(&args.target, passes);
                 }
-                JsonBackend::pass(&args, snapshot)
+                JsonBackend::pass(&args, target_bytes)
             },
         );
         Race {
             outcome,
-            snapshots,
+            reads,
             passes,
         }
     }
@@ -321,7 +321,7 @@ mod tests {
             race.outcome
         );
         assert_eq!(race.passes, 1);
-        assert_eq!(race.snapshots, 3);
+        assert_eq!(race.reads, 3);
         assert_eq!(fs::read(&target).unwrap(), b"");
         assert_eq!(names(dir.path()), ["d.json", "t.json"]);
     }
@@ -332,17 +332,17 @@ mod tests {
             let (_dir, target, race) = race_from(initial, 0, Save::NewValue);
 
             assert_eq!(race.outcome.unwrap(), Outcome::Applied, "{initial:?}");
-            assert_eq!(race.snapshots, 1, "{initial:?}");
+            assert_eq!(race.reads, 1, "{initial:?}");
             assert_eq!(json_at(&target), json!({"managed": true}), "{initial:?}");
         }
     }
 
     /// The race of `a_target_caught_mid_save_empty_is_not_reconciled_as_a_first_apply`
     /// through `Backend::run` itself, rather than closures standing in for its
-    /// wiring. DESIRED is a FIFO, which a pass reads after its snapshot. Once the
-    /// first pass opens it, the app empties TARGET and unlinks DESIRED before writing
-    /// anything into the FIFO, so a run that dropped the backend's vacancy check
-    /// would run a second pass and find DESIRED gone.
+    /// wiring. DESIRED is a FIFO, which a pass opens after reading TARGET's bytes.
+    /// Once the first pass opens it, the app empties TARGET and unlinks DESIRED
+    /// before writing anything into the FIFO, so a run that dropped the backend's
+    /// vacancy check would run a second pass and find DESIRED gone.
     #[test]
     fn a_run_never_reconciles_a_target_emptied_under_it_as_a_first_apply() {
         use std::io::Write as _;

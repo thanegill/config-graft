@@ -432,10 +432,30 @@ fn shared_copies(bytes: &[u8]) -> Option<u64> {
     }
 }
 
+/// The encoding a plist pass writes, settled from `--plist-format` and the
+/// target's bytes. It has no `follow`: by the time anything reads it, the target
+/// has been looked at.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Encoding {
+    Xml,
+    Binary,
+}
+
+/// What a plist pass settles once from TARGET's bytes, before any input is parsed:
+/// the encoding it writes, and what the target's bytes turned out to be. Both come
+/// from one [`CurrentBytes::classify`], so the encoding `follow` writes and
+/// whether a value the file holds may carry over into it can never disagree (#44).
+#[derive(Clone, Copy, Debug)]
+pub struct PlistSession {
+    encoding: Encoding,
+    current: CurrentBytes,
+}
+
 impl Format for Plist {
     type Leaf = PlistLeaf;
     const KIND: FormatKind = FormatKind::Plist;
     type Flags = PlistFormat;
+    type Session = PlistSession;
 
     fn parse(bytes: &[u8]) -> Result<Node<PlistLeaf>, ParseFailure> {
         if bytes.starts_with(b"bplist00")
@@ -462,33 +482,32 @@ impl Format for Plist {
         Plist::decode(&value)
     }
 
-    fn resolve_flags(current: &[u8], plist_format: PlistFormat) -> PlistFormat {
-        match plist_format {
-            PlistFormat::Follow if CurrentBytes::classify(current) == CurrentBytes::Binary => {
-                PlistFormat::Binary
-            }
+    fn session(current: &[u8], plist_format: PlistFormat) -> PlistSession {
+        let current = CurrentBytes::classify(current);
+        let encoding = match plist_format {
+            PlistFormat::Follow if current == CurrentBytes::Binary => Encoding::Binary,
             // An XML target keeps its encoding; absent and unrecognized ones have
             // nothing to follow, so they get the canonical encoding.
-            PlistFormat::Follow => PlistFormat::Xml,
-            chosen => chosen,
-        }
+            PlistFormat::Follow | PlistFormat::Xml => Encoding::Xml,
+            PlistFormat::Binary => Encoding::Binary,
+        };
+        PlistSession { encoding, current }
     }
 
-    fn changes_encoding(current: &[u8], plist_format: PlistFormat) -> bool {
+    fn reencodes(session: &PlistSession) -> bool {
         matches!(
-            (CurrentBytes::classify(current), plist_format),
-            (CurrentBytes::Binary, PlistFormat::Xml) | (CurrentBytes::Xml, PlistFormat::Binary)
+            (session.current, session.encoding),
+            (CurrentBytes::Binary, Encoding::Xml) | (CurrentBytes::Xml, Encoding::Binary)
         )
     }
 
     fn refuse_on_write(
         result: &Node<PlistLeaf>,
         target: &Node<PlistLeaf>,
-        current: &[u8],
-        plist_format: PlistFormat,
+        session: &PlistSession,
         emits: bool,
     ) -> Result<Vec<Warning<PlistLeaf>>, Error> {
-        if plist_format == PlistFormat::Binary {
+        if session.encoding == Encoding::Binary {
             return Ok(Vec::new());
         }
         // Passing a value through is only honest while the occurrence the file
@@ -497,7 +516,7 @@ impl Format for Plist {
         // because we just wrote it -- and only when the target is already XML, since
         // rewriting a binary plist emits every byte anew. A run that emits nothing
         // leaves the file as it is, in whichever encoding that is.
-        let current = CurrentBytes::classify(current);
+        let current = session.current;
         let mut carried = Carried::default();
         if current == CurrentBytes::Xml || !emits {
             let mut in_target = Represented::default();
@@ -519,9 +538,9 @@ impl Format for Plist {
 
     fn normalize_for_run(
         node: &Node<PlistLeaf>,
-        plist_format: PlistFormat,
+        session: &PlistSession,
     ) -> Result<Option<Normalization<PlistLeaf>>, Error> {
-        if plist_format == PlistFormat::Binary {
+        if session.encoding == Encoding::Binary {
             return Ok(None);
         }
         let needs_floor = scan_dates(node).map_err(|steps| {
@@ -545,11 +564,11 @@ impl Format for Plist {
     fn serialize(
         node: &Node<PlistLeaf>,
         _current: &[u8],
-        plist_format: PlistFormat,
+        session: &PlistSession,
     ) -> Result<Vec<u8>, Error> {
         let value = Plist::encode(node);
         let mut buf = Vec::new();
-        if plist_format == PlistFormat::Binary {
+        if session.encoding == Encoding::Binary {
             value
                 .to_writer_binary(&mut buf)
                 .map_err(Error::PlistSerialize)?;
@@ -1338,11 +1357,12 @@ mod tests {
     /// A whole run's value path: decode, normalize for the chosen output
     /// encoding (as `read_inputs` does), then serialize.
     fn run_to_bytes(value: &plist::Value, plist_format: PlistFormat) -> Vec<u8> {
+        let session = Plist::session(&[], plist_format);
         let mut node = Plist::decode(value).unwrap();
-        if let Some(n) = Plist::normalize_for_run(&node, plist_format).unwrap() {
+        if let Some(n) = Plist::normalize_for_run(&node, &session).unwrap() {
             node = n.node;
         }
-        Plist::serialize(&node, &[], plist_format).unwrap()
+        Plist::serialize(&node, &[], &session).unwrap()
     }
 
     #[test]
@@ -1570,7 +1590,7 @@ mod tests {
     #[test]
     fn only_the_binary_magic_changes_the_encoding_a_follow_run_writes() {
         let writes_xml =
-            |bytes: &[u8]| Plist::resolve_flags(bytes, PlistFormat::Follow) == PlistFormat::Xml;
+            |bytes: &[u8]| Plist::session(bytes, PlistFormat::Follow).encoding == Encoding::Xml;
         assert!(writes_xml(b"<!-- c -->\n<?xml version=\"1.0\"?>"));
         assert!(writes_xml(b""));
         assert!(writes_xml(b"hello"));

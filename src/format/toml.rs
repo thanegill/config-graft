@@ -89,6 +89,7 @@ impl Format for Toml {
     type Leaf = TomlLeaf;
     const KIND: FormatKind = FormatKind::Toml;
     type Flags = ();
+    type Session = ();
 
     fn parse(bytes: &[u8]) -> Result<Node<TomlLeaf>, ParseFailure> {
         let text =
@@ -104,7 +105,9 @@ impl Format for Toml {
         decode_table(doc.as_table())
     }
 
-    fn serialize(node: &Node<TomlLeaf>, current: &[u8], _flags: ()) -> Result<Vec<u8>, Error> {
+    fn session(_current: &[u8], _flags: ()) {}
+
+    fn serialize(node: &Node<TomlLeaf>, current: &[u8], _session: &()) -> Result<Vec<u8>, Error> {
         super::edit_in_place_or_emit(
             current,
             || Ok(write_canonical(node)),

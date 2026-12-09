@@ -188,6 +188,7 @@ impl Format for Yaml {
     type Leaf = YamlLeaf;
     const KIND: FormatKind = FormatKind::Yaml;
     type Flags = ();
+    type Session = ();
 
     fn parse(bytes: &[u8]) -> Result<Node<YamlLeaf>, ParseFailure> {
         let text =
@@ -210,7 +211,9 @@ impl Format for Yaml {
         }
     }
 
-    fn serialize(node: &Node<YamlLeaf>, current: &[u8], _flags: ()) -> Result<Vec<u8>, Error> {
+    fn session(_current: &[u8], _flags: ()) {}
+
+    fn serialize(node: &Node<YamlLeaf>, current: &[u8], _session: &()) -> Result<Vec<u8>, Error> {
         super::edit_in_place_or_emit(
             current,
             || write_canonical(node),

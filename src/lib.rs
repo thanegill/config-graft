@@ -264,7 +264,7 @@ pub(crate) struct RunArgs<F> {
 pub(crate) struct ByteFlags<F: Format> {
     symlinks: SymlinkPolicy,
     merge_keys: MergeKeys,
-    /// As given; [`Format::resolve_flags`] settles them per pass.
+    /// As given; [`Format::session`] settles them per pass.
     format_flags: F::Flags,
 }
 

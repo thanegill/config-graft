@@ -37,7 +37,7 @@ fn print_diff(listing: &str) -> Result<(), Error> {
 /// A reconciled result prepared for the output phase: the backend's
 /// [`Backend::Output`] and whether applying it would change on-disk state.
 /// Produced by [`Backend::prepare`] in one step, from the same
-/// [`Backend::Snapshot`] the reconcile read.
+/// [`Backend::TargetBytes`] the reconcile read.
 pub(crate) struct Prepared<Output> {
     output: Output,
     changed: bool,
@@ -47,18 +47,16 @@ pub(crate) struct Prepared<Output> {
 /// delegates the format-specific steps here.
 pub(crate) trait Backend {
     type Leaf: Leaf;
-    /// What TARGET held when a pass read it: its bytes (`None`: no file) for a byte
-    /// format, nothing for a tree. Every step of the pass works from it, and for a
-    /// byte format the write lands only while TARGET still holds it.
-    type Snapshot;
+    /// What a pass read of TARGET, once: for a byte format, its bytes (`None`: no
+    /// file) and the session the format settled from them; nothing for a tree.
+    /// Every step of the pass works from it, and for a byte format the write lands
+    /// only while TARGET still holds those bytes.
+    type TargetBytes;
     /// What [`Backend::prepare`] hands the write: the serialized bytes for a byte
     /// format, nothing for a tree, which is written from the result itself.
     type Output;
     /// The flags only this backend's subcommand has.
     type Flags;
-    /// The output preferences a pass settles: the format's own flags, resolved
-    /// against TARGET, for a byte format, and nothing for a tree.
-    type OutputOpts: Copy;
     /// Separator between key-path components in diagnostics (`--diff` lines and
     /// `merge` conflict warnings) and, for byte formats, in a `--merge-key` scope:
     /// the format's [`FormatKind::path_sep`](crate::format::FormatKind::path_sep)
@@ -82,30 +80,24 @@ pub(crate) trait Backend {
         path: &Path,
     ) -> Result<Option<Node<Self::Leaf>>, Error>;
 
-    /// Take this pass's [`Backend::Snapshot`] of TARGET.
-    fn snapshot(args: &RunArgs<Self::Flags>) -> Result<Self::Snapshot, Error>;
+    /// Read this pass's [`Backend::TargetBytes`], before any input is parsed.
+    fn read_target_bytes(args: &RunArgs<Self::Flags>) -> Result<Self::TargetBytes, Error>;
 
-    /// Whether `snapshot` shows TARGET with nothing in it -- absent, or only
+    /// Whether `target_bytes` shows TARGET with nothing in it -- absent, or only
     /// whitespace -- which a pass reconciles as a first apply. Default: never, as
     /// for a tree, which no pass retries.
-    fn is_vacant(_snapshot: &Self::Snapshot) -> bool {
+    fn is_vacant(_target_bytes: &Self::TargetBytes) -> bool {
         false
     }
 
-    /// TARGET as of `snapshot`, or `None` when it is absent (or, for a file, empty),
-    /// which is a first apply. One that is there but unreadable, or not this
+    /// TARGET as of `target_bytes`, or `None` when it is absent (or, for a file,
+    /// empty), which is a first apply. One that is there but unreadable, or not this
     /// backend's mapping (a JSON array at the root, say), is refused: reconciling it
     /// as empty would write DESIRED over a file of keys the app owns.
     fn read_target(
         args: &RunArgs<Self::Flags>,
-        snapshot: &Self::Snapshot,
+        target_bytes: &Self::TargetBytes,
     ) -> Result<Option<Node<Self::Leaf>>, Error>;
-
-    /// This pass's settled output preferences. [`Backend::pass`] takes them once, up
-    /// front, and hands the same value to every step: plist's `--plist-format follow`
-    /// reads them off the snapshot, and the date floor that
-    /// [`Backend::normalize_for_run`] applies to all three inputs depends on them.
-    fn write_opts(args: &RunArgs<Self::Flags>, snapshot: &Self::Snapshot) -> Self::OutputOpts;
 
     /// Reduce a freshly read input to the precision this run's output encoding can
     /// hold. [`read_inputs`] calls it on each of TARGET, DESIRED and BASE, so all
@@ -114,38 +106,38 @@ pub(crate) trait Backend {
     /// pruned. `--diff` and change detection compare the result with TARGET as read,
     /// so a value normalization rewrites is a change to the file. Refuses when the
     /// output encoding cannot carry a value at all, and reports what it rewrote so
-    /// the collapse audit can judge what that costs. Default: nothing to adjust.
+    /// the collapse audit can judge what that costs. `target_bytes` holds what the
+    /// format settled from TARGET, which decides the encoding. Default: nothing.
     fn normalize_for_run(
-        _opts: Self::OutputOpts,
+        _target_bytes: &Self::TargetBytes,
         _node: &Node<Self::Leaf>,
     ) -> Result<Option<Normalization<Self::Leaf>>, Error> {
         Ok(None)
     }
 
     /// Prepare the reconciled `result` for the output phase: its [`Backend::Output`]
-    /// and whether applying it would change on-disk state. Both come from `snapshot`,
-    /// the bytes `target` was parsed from: serializing from a later read could apply
-    /// the comment-preserving edit to a template the reconcile never saw. `target` is
-    /// as read, before [`Backend::normalize_for_run`], since what decides a change is
-    /// the value a write would replace. `base` is the reconcile ancestor; the tree
-    /// backend uses it here to refuse deleting app content before anything is
-    /// written. Under [`Disposition::Check`], whatever `apply` would refuse before
-    /// touching TARGET is refused here too, so a `--check` with a change pending
-    /// predicts the apply.
+    /// and whether applying it would change on-disk state. Both come from
+    /// `target_bytes`, the bytes `target` was parsed from: serializing from a later
+    /// read could apply the comment-preserving edit to a template the reconcile
+    /// never saw. `target` is as read, before [`Backend::normalize_for_run`], since
+    /// what decides a change is the value a write would replace. `base` is the
+    /// reconcile ancestor; the tree backend uses it here to refuse deleting app
+    /// content before anything is written. Under [`Disposition::Check`], whatever
+    /// `apply` would refuse before touching TARGET is refused here too, so a
+    /// `--check` with a change pending predicts the apply.
     fn prepare(
         args: &RunArgs<Self::Flags>,
-        opts: Self::OutputOpts,
-        snapshot: &Self::Snapshot,
+        target_bytes: &Self::TargetBytes,
         target: &Node<Self::Leaf>,
         result: &Node<Self::Leaf>,
         base: Option<&Node<Self::Leaf>>,
     ) -> Result<Prepared<Self::Output>, Error>;
 
     /// Apply the reconciled `result` to the target, or report that TARGET no longer
-    /// matches `snapshot` and write nothing.
+    /// holds `target_bytes` and write nothing.
     fn apply(
         args: &RunArgs<Self::Flags>,
-        snapshot: &Self::Snapshot,
+        target_bytes: &Self::TargetBytes,
         target: &Node<Self::Leaf>,
         result: &Node<Self::Leaf>,
         output: &Self::Output,
@@ -162,24 +154,20 @@ pub(crate) trait Backend {
         run_passes::<Self::Leaf, _>(
             &args.target,
             Self::PATH_SEP,
-            || Self::snapshot(args),
+            || Self::read_target_bytes(args),
             Self::is_vacant,
-            |snapshot| Self::pass(args, snapshot),
+            |target_bytes| Self::pass(args, target_bytes),
         )
     }
 
-    /// One pass of [`Backend::run`], from `snapshot`: read the three inputs,
+    /// One pass of [`Backend::run`], from `target_bytes`: read the three inputs,
     /// reconcile, then `--diff` / `--check` / `--stdout` / apply.
-    fn pass(args: &RunArgs<Self::Flags>, snapshot: Self::Snapshot) -> Result<Pass, Error> {
-        // Settled before any input is parsed: every input is normalized for the
-        // encoding the write will use, so all three stay comparable to each other
-        // and to what lands on disk.
-        let write_opts = Self::write_opts(args, &snapshot);
+    fn pass(args: &RunArgs<Self::Flags>, target_bytes: Self::TargetBytes) -> Result<Pass, Error> {
         let Inputs {
             target,
             desired,
             base,
-        } = read_inputs::<Self>(args, &snapshot, write_opts)?;
+        } = read_inputs::<Self>(args, &target_bytes)?;
 
         let opts = Options {
             prune: !args.no_prune,
@@ -210,13 +198,13 @@ pub(crate) trait Backend {
         }
 
         let Prepared { output, changed } =
-            Self::prepare(args, write_opts, &snapshot, before, &result, base.as_ref())?;
+            Self::prepare(args, &target_bytes, before, &result, base.as_ref())?;
 
         deliver(
             args.disposition,
             changed,
             || Self::print(&output),
-            || Self::apply(args, &snapshot, &target.node, &result, &output),
+            || Self::apply(args, &target_bytes, &target.node, &result, &output),
         )
     }
 }
@@ -269,8 +257,9 @@ struct Inputs<L: Leaf> {
     base: Option<Node<L>>,
 }
 
-/// Read and normalize a pass's inputs, TARGET from `snapshot`: DESIRED, then
-/// TARGET, then BASE, each normalized for `write_opts` as it is read.
+/// Read and normalize a pass's inputs, TARGET from `target_bytes`: DESIRED, then
+/// TARGET, then BASE, each normalized as it is read for the encoding the write
+/// will use, which `target_bytes` settled before any of them was parsed.
 ///
 /// The first input that cannot be used ends the pass, so an unusable DESIRED is
 /// reported over an unreadable TARGET, and that TARGET ends the pass before BASE is
@@ -284,15 +273,14 @@ struct Inputs<L: Leaf> {
 /// a BASE that cannot be normalized is kept as read rather than failing the run.
 fn read_inputs<B: Backend + ?Sized>(
     args: &RunArgs<B::Flags>,
-    snapshot: &B::Snapshot,
-    write_opts: B::OutputOpts,
+    target_bytes: &B::TargetBytes,
 ) -> Result<Inputs<B::Leaf>, Error> {
     let desired = B::read_desired(args)?;
-    let normalization = B::normalize_for_run(write_opts, &desired)?;
+    let normalization = B::normalize_for_run(target_bytes, &desired)?;
     let desired = ReadInput::new(desired, normalization);
 
-    let target = B::read_target(args, snapshot)?.unwrap_or_else(Node::empty_map);
-    let normalization = B::normalize_for_run(write_opts, &target)?;
+    let target = B::read_target(args, target_bytes)?.unwrap_or_else(Node::empty_map);
+    let normalization = B::normalize_for_run(target_bytes, &target)?;
     let target = ReadInput::new(target, normalization);
 
     let base = args.base.as_deref().and_then(|path| {
@@ -309,7 +297,7 @@ fn read_inputs<B: Backend + ?Sized>(
             None
         })
     });
-    let base = base.map(|base| match B::normalize_for_run(write_opts, &base) {
+    let base = base.map(|base| match B::normalize_for_run(target_bytes, &base) {
         Ok(Some(normalized)) => normalized.node,
         _ => base,
     });
@@ -326,12 +314,18 @@ fn read_inputs<B: Backend + ?Sized>(
 /// coherence.
 pub(crate) struct ByteBackend<F>(PhantomData<F>);
 
+/// A byte format's [`Backend::TargetBytes`]: TARGET's bytes (`None`: no file), and
+/// the session `F` settled from them and the flags.
+pub(crate) struct TargetBytes<F: Format> {
+    bytes: Option<Vec<u8>>,
+    session: F::Session,
+}
+
 impl<F: Format> Backend for ByteBackend<F> {
     type Leaf = F::Leaf;
-    type Snapshot = Option<Vec<u8>>;
+    type TargetBytes = TargetBytes<F>;
     type Output = Vec<u8>;
     type Flags = ByteFlags<F>;
-    type OutputOpts = F::Flags;
     const PATH_SEP: &'static str = F::KIND.path_sep();
 
     fn merge_keys(args: &RunArgs<ByteFlags<F>>) -> MergeKeys {
@@ -340,19 +334,24 @@ impl<F: Format> Backend for ByteBackend<F> {
 
     /// Read through a symlinked TARGET, so under `--follow-symlinks` this is the
     /// file the write resolves to and re-reads before its rename.
-    fn snapshot(args: &RunArgs<ByteFlags<F>>) -> Result<Option<Vec<u8>>, Error> {
-        read_bytes(&args.target).map_err(|source| Error::read(&args.target, source))
+    fn read_target_bytes(args: &RunArgs<ByteFlags<F>>) -> Result<TargetBytes<F>, Error> {
+        let bytes = read_bytes(&args.target).map_err(|source| Error::read(&args.target, source))?;
+        let session = F::session(
+            bytes.as_deref().unwrap_or_default(),
+            args.flags.format_flags,
+        );
+        Ok(TargetBytes { bytes, session })
     }
 
-    fn is_vacant(snapshot: &Option<Vec<u8>>) -> bool {
-        snapshot.as_deref().is_none_or(is_blank)
+    fn is_vacant(target_bytes: &TargetBytes<F>) -> bool {
+        target_bytes.bytes.as_deref().is_none_or(is_blank)
     }
 
     fn read_target(
         args: &RunArgs<ByteFlags<F>>,
-        snapshot: &Option<Vec<u8>>,
+        target_bytes: &TargetBytes<F>,
     ) -> Result<Option<Node<F::Leaf>>, Error> {
-        parse_file::<F>(Role::Target, &args.target, snapshot.as_deref())
+        parse_file::<F>(Role::Target, &args.target, target_bytes.bytes.as_deref())
     }
 
     fn read_desired(args: &RunArgs<ByteFlags<F>>) -> Result<Node<F::Leaf>, Error> {
@@ -370,38 +369,31 @@ impl<F: Format> Backend for ByteBackend<F> {
         read_file::<F>(Role::Base, path)
     }
 
-    fn write_opts(args: &RunArgs<ByteFlags<F>>, snapshot: &Option<Vec<u8>>) -> F::Flags {
-        F::resolve_flags(
-            snapshot.as_deref().unwrap_or_default(),
-            args.flags.format_flags,
-        )
-    }
-
     fn normalize_for_run(
-        opts: F::Flags,
+        target_bytes: &TargetBytes<F>,
         node: &Node<F::Leaf>,
     ) -> Result<Option<Normalization<F::Leaf>>, Error> {
-        F::normalize_for_run(node, opts)
+        F::normalize_for_run(node, &target_bytes.session)
     }
 
     fn prepare(
         args: &RunArgs<ByteFlags<F>>,
-        opts: F::Flags,
-        snapshot: &Option<Vec<u8>>,
+        target_bytes: &TargetBytes<F>,
         target: &Node<F::Leaf>,
         result: &Node<F::Leaf>,
         _base: Option<&Node<F::Leaf>>,
     ) -> Result<Prepared<Vec<u8>>, Error> {
-        let current = snapshot.as_deref().unwrap_or_default();
-        let vacant = Self::is_vacant(snapshot);
-        let value_changes = result != target || F::changes_encoding(current, opts);
+        let current = target_bytes.bytes.as_deref().unwrap_or_default();
+        let session = &target_bytes.session;
+        let vacant = Self::is_vacant(target_bytes);
+        let value_changes = result != target || F::reencodes(session);
         let to_stdout = matches!(args.disposition, Disposition::Stdout { .. });
         let emits = to_stdout || vacant || value_changes;
         emit(
-            &F::refuse_on_write(result, target, current, opts, emits)?,
+            &F::refuse_on_write(result, target, session, emits)?,
             Self::PATH_SEP,
         );
-        let output = F::serialize(result, current, opts)?;
+        let output = F::serialize(result, current, session)?;
         // A file in another layout than this writer's (compact JSON, an Apple plist
         // that shares objects) is not a change while its value is the result's; a
         // first apply has no value to compare, so its bytes decide.
@@ -420,24 +412,25 @@ impl<F: Format> Backend for ByteBackend<F> {
 
     fn apply(
         args: &RunArgs<ByteFlags<F>>,
-        snapshot: &Option<Vec<u8>>,
+        target_bytes: &TargetBytes<F>,
         _target: &Node<F::Leaf>,
         _result: &Node<F::Leaf>,
         output: &Vec<u8>,
     ) -> Result<WriteOutcome, Error> {
         let resolved = symlink::write_path(&args.target, args.flags.symlinks)?;
         let written = resolved.as_deref().unwrap_or(&args.target);
+        let expected = target_bytes.bytes.as_deref();
         let outcome =
-            crate::write::write_atomic(written, output, snapshot.as_deref()).map_err(|source| {
-                match &resolved {
+            crate::write::write_atomic(written, output, expected).map_err(
+                |source| match &resolved {
                     Some(resolved) => Error::WriteThroughSymlink {
                         link: args.target.clone(),
                         resolved: resolved.clone(),
                         source,
                     },
                     None => Error::write(&args.target, source),
-                }
-            })?;
+                },
+            )?;
         if let WriteOutcome::Written(Some(change)) = outcome {
             emit::<F::Leaf>(
                 &[Warning {
@@ -468,12 +461,11 @@ pub(crate) struct Directory;
 
 impl Backend for Directory {
     type Leaf = FsLeaf;
-    // A tree is read entry by entry, so there is no single snapshot to check before
-    // the write; that read/apply window is a SPEC section 10 trade-off.
-    type Snapshot = ();
+    // A tree is read entry by entry, so there are no bytes to check before the
+    // write; that read/apply window is a SPEC section 10 trade-off.
+    type TargetBytes = ();
     type Output = ();
     type Flags = DirFlags;
-    type OutputOpts = ();
     const PATH_SEP: &'static str = "/";
 
     /// A tree's root is always a map, and `read_tree` refuses a non-directory, so
@@ -488,13 +480,13 @@ impl Backend for Directory {
         directory::read_tree(path, args.flags.manage_root, args.flags.policy)
     }
 
-    fn snapshot(_args: &RunArgs<DirFlags>) -> Result<(), Error> {
+    fn read_target_bytes(_args: &RunArgs<DirFlags>) -> Result<(), Error> {
         Ok(())
     }
 
     fn read_target(
         args: &RunArgs<DirFlags>,
-        _snapshot: &(),
+        _target_bytes: &(),
     ) -> Result<Option<Node<FsLeaf>>, Error> {
         let mut managed = directory::entry_paths(&args.desired);
         // BASE's contents decide only what is pruned.
@@ -505,12 +497,9 @@ impl Backend for Directory {
         directory::read_target_tree(&args.target, manage_root, policy, &managed)
     }
 
-    fn write_opts(_args: &RunArgs<DirFlags>, _snapshot: &()) {}
-
     fn prepare(
         args: &RunArgs<DirFlags>,
-        _opts: (),
-        _snapshot: &(),
+        _target_bytes: &(),
         target: &Node<FsLeaf>,
         result: &Node<FsLeaf>,
         base: Option<&Node<FsLeaf>>,
@@ -528,7 +517,7 @@ impl Backend for Directory {
 
     fn apply(
         args: &RunArgs<DirFlags>,
-        _snapshot: &(),
+        _target_bytes: &(),
         target: &Node<FsLeaf>,
         result: &Node<FsLeaf>,
         _output: &(),
@@ -547,12 +536,16 @@ impl Backend for Directory {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::format::Json;
+    use crate::format::{Indent, Json};
 
     #[test]
     fn a_vacant_target_is_one_a_pass_would_reconcile_as_a_first_apply() {
-        let vacant =
-            |bytes: Option<&[u8]>| ByteBackend::<Json>::is_vacant(&bytes.map(<[u8]>::to_vec));
+        let vacant = |bytes: Option<&[u8]>| {
+            ByteBackend::<Json>::is_vacant(&TargetBytes {
+                bytes: bytes.map(<[u8]>::to_vec),
+                session: Indent::default(),
+            })
+        };
 
         assert!(vacant(None));
         assert!(vacant(Some(b"")));
