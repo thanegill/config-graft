@@ -4,7 +4,7 @@
 # `--plist-format binary` would reintroduce issue #33 with the Rust suite fully
 # green (the engine's floor never runs on a binary write).
 #
-# Almost everything here is a pure evaluation of `lib/common.nix`, so the assertions
+# Almost everything here is a pure evaluation of `lib/`, so the assertions
 # read as plain expected/actual. `binaryTargetRun`, `homeFileMigrationRun`,
 # `homeBaseRun`, `mergeKeyRun`, `domainRuns`, `runningRuns`, `restartRuns`,
 # `failingSystemRun`, `bootBaseRun`, `spacedSourceRun`, `removeRuns`, `unitRun`,
@@ -27,7 +27,6 @@
 {
   lib,
   pkgs,
-  common,
   package,
 }:
 let
@@ -48,7 +47,6 @@ let
     inherit
       lib
       pkgs
-      common
       package
       ;
   };

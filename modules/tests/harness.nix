@@ -4,7 +4,6 @@
 { t }:
 let
   inherit (t)
-    common
     lib
     package
     pkgs
@@ -61,7 +60,7 @@ let
   # `leftoverBase`).
   filePlan =
     args:
-    common.planFileEntry {
+    configGraftLib.planFileEntry {
       inherit (args)
         lib
         pkgs
@@ -83,8 +82,8 @@ let
       "leftoverBase"
     ]) args;
 
-  # A renderer's own arguments, out of a test's `args`, which may name nothing
-  # the adapters don't know, as a renderer's own arguments could not.
+  # A renderer's own arguments, picked out of a test's `args`. An argument neither
+  # this nor `filePlan` knows is refused, as the renderer itself would refuse it.
   rendererArgs =
     args:
     let
@@ -113,17 +112,18 @@ let
     ]) args;
 
   fileReconcile =
-    args: common.mkEntryReconcileScript (rendererArgs args // { plan = filePlan args; });
+    args: configGraftLib.mkEntryReconcileScript (rendererArgs args // { plan = filePlan args; });
 
-  unitReconcile = args: common.mkUnitReconcileScript (rendererArgs args // { plan = filePlan args; });
+  unitReconcile =
+    args: configGraftLib.mkUnitReconcileScript (rendererArgs args // { plan = filePlan args; });
 
   directoryReconcile =
     args:
-    common.mkDirectoryReconcileScript (
+    configGraftLib.mkDirectoryReconcileScript (
       rendererArgs args
       // {
         plan =
-          common.planDirectoryEntry {
+          configGraftLib.planDirectoryEntry {
             inherit (args) lib pkgs entry;
             option = "test";
             name = "test";
@@ -151,7 +151,7 @@ let
 
   plistEntryType =
     parent:
-    common.entryType {
+    configGraftLib.entryType {
       inherit lib pkgs parent;
       defaultPackage = pkgs.hello;
       format = {
@@ -451,7 +451,7 @@ let
     }:
     map (a: a.message) (
       builtins.filter (a: !a.assertion) (
-        common.mkEntryAssertions (
+        configGraftLib.mkEntryAssertions (
           let
             pkgs = hostPkgs darwin;
             format = {

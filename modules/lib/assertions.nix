@@ -1,0 +1,217 @@
+# The build-time guards over plans that both platforms run, in one order
+# (`mkEntryAssertions`), and the shared target and domain guard each platform feeds
+# its own way.
+let
+  # Build-time guard against two entries sharing a BASE path, which happens when
+  # their names are one path once simplified (`a` and `./a`, `a//b` and `a/b`).
+  # home-manager would keep one link and reconcile the other entry against its BASE,
+  # and the system toplevel fails to build on the second link. Each plan carries its
+  # `option` path and its platform's `base`.
+  baseAssertions =
+    { lib, plans }:
+    lib.mapAttrsToList (base: sharing: {
+      assertion = builtins.length sharing < 2;
+      message = ''
+        ${lib.concatMapStringsSep " and " (e: "${e.option}.\"${e.name}\"") sharing} share
+        the BASE path `${base}`: they name the same path once `.`, `//` and a
+        leading or trailing `/` are simplified. Rename one of them.
+      '';
+    }) (builtins.groupBy (e: e.base) plans);
+
+  # Build-time guards for one format's active plans: `cfprefsdDomain` drives
+  # macOS-only tooling, and `settings`/`source` are mutually exclusive.
+  fileAssertions =
+    {
+      lib,
+      pkgs,
+      format,
+      plans,
+    }:
+    lib.optionals (format.name == "plist") (
+      let
+        # Whether any string in `value` -- keys included -- holds a character an XML
+        # plist cannot carry. Tested on the JSON rendering, where exactly those
+        # characters survive as an escape: `builtins.toJSON` writes the C0 controls
+        # as `\uXXXX`, `\b` or `\f`, and the three XML keeps (tab, newline, carriage
+        # return) as `\t`/`\n`/`\r`. `\r` is off the list because the writer emits a
+        # CR as the character reference `&#13;`. Escaped backslashes are dropped
+        # first, so a value holding the literal text `\u001b` is not mistaken for a
+        # control byte. Nix has no character-class regex, hence the substring test.
+        hasXmlIllegalChar =
+          value:
+          let
+            escapes = builtins.replaceStrings [ "\\\\" ] [ "" ] (builtins.toJSON value);
+          in
+          lib.any (needle: lib.hasInfix needle escapes) [
+            "\\u00"
+            "\\b"
+            "\\f"
+            # The two non-characters the writer also refuses. `builtins.toJSON`
+            # emits these raw rather than as an escape, so they are matched as
+            # themselves.
+            (builtins.fromJSON ''"\uFFFE"'')
+            (builtins.fromJSON ''"\uFFFF"'')
+          ];
+      in
+      lib.concatMap (
+        plan:
+        let
+          inherit (plan) entry;
+        in
+        [
+          {
+            assertion = entry.cfprefsdDomain == null || pkgs.stdenv.hostPlatform.isDarwin;
+            message = ''
+              ${plan.option}."${plan.name}".cfprefsdDomain is set,
+              but cfprefsd and defaults exist only on macOS (this configuration
+              targets ${pkgs.stdenv.hostPlatform.system}). Unset it to edit the
+              plist file in place instead.
+            '';
+          }
+        ]
+        # An XML DESIRED cannot carry such a character, and the reconcile refuses
+        # that write rather than emitting a file only macOS can read. Catch it at
+        # build time instead of at activation. A `source` replaces `settings`
+        # only, never `unprunedSettings`.
+        ++
+          map
+            (field: {
+              assertion =
+                entry.binary
+                || (field == "settings" && entry.source != null)
+                || !(hasXmlIllegalChar (entry.${field} or { }));
+              message = ''
+                ${plan.option}."${plan.name}" has `${field}` holding a
+                character an XML plist cannot carry (a C0 control other than tab,
+                newline or carriage return -- e.g. the ESC 0x1B separators in
+                `NSUserKeyEquivalents` -- or U+FFFE or U+FFFF), but `binary` is false,
+                so its DESIRED would be generated as XML and the reconcile would
+                refuse the write. Set `binary = true` on this entry.
+              '';
+            })
+            [
+              "settings"
+              "unprunedSettings"
+            ]
+      ) plans
+    )
+    ++ map (plan: {
+      assertion = !(plan.entry.settings != { } && plan.entry.source != null);
+      message = ''
+        ${plan.option}."${plan.name}" sets both `settings` and
+        `source`; they are mutually exclusive; use one.
+      '';
+    }) plans;
+
+  # Build-time guards for `whileRunning.restart` on any plan: it drives osascript
+  # and open, which exist only on macOS, and a system entry acts as `restartUser`
+  # (`system.primaryUser`), which must be set (`needsUser`).
+  restartAssertions =
+    {
+      lib,
+      pkgs,
+      plans,
+      needsUser,
+      restartUser,
+    }:
+    lib.concatMap (
+      plan:
+      lib.optionals (plan.restart != [ ]) [
+        {
+          assertion = pkgs.stdenv.hostPlatform.isDarwin;
+          message = ''
+            ${plan.option}."${plan.name}".whileRunning.restart is set, but
+            quitting and relaunching an app uses osascript and open, which
+            exist only on macOS (this configuration targets
+            ${pkgs.stdenv.hostPlatform.system}). Use whileRunning.skip instead.
+          '';
+        }
+        {
+          assertion = !needsUser || !pkgs.stdenv.hostPlatform.isDarwin || restartUser != null;
+          message = ''
+            ${plan.option}."${plan.name}".whileRunning.restart is set, but
+            system.primaryUser is not: a system entry quits and relaunches the
+            app as that user. Set system.primaryUser.
+          '';
+        }
+      ]
+    ) plans;
+in
+{
+  # The build-time guards both platforms run over their plans, in one order: per
+  # format, the plist checks then `settings`/`source` (`fileAssertions`); per
+  # format, then for the directories, `whileRunning.restart`; then two plans sharing
+  # a BASE path. `fileGroups` is a list of `{ format, plans }` holding the active
+  # file plans, `directoryPlans` every directory plan, and `basePlans` the plans
+  # whose BASE is kept in the generation, each with its `base` path. `needsUser`
+  # (the system modules) requires `restartUser` for a restart.
+  mkEntryAssertions =
+    {
+      lib,
+      pkgs,
+      fileGroups,
+      directoryPlans,
+      basePlans,
+      needsUser ? false,
+      restartUser ? null,
+    }:
+    lib.concatMap (
+      { format, plans }:
+      fileAssertions {
+        inherit
+          lib
+          pkgs
+          format
+          plans
+          ;
+      }
+    ) fileGroups
+    ++ lib.concatMap (
+      { plans, ... }:
+      restartAssertions {
+        inherit
+          lib
+          pkgs
+          plans
+          needsUser
+          restartUser
+          ;
+      }
+    ) fileGroups
+    ++ restartAssertions {
+      inherit
+        lib
+        pkgs
+        needsUser
+        restartUser
+        ;
+      plans = directoryPlans;
+    }
+    ++ baseAssertions {
+      inherit lib;
+      plans = basePlans;
+    };
+
+  # Build-time guard against two entries reconciling one target (or one cfprefsd
+  # domain), in one format or across formats. Each reconciles against its own BASE,
+  # so a key both set flips on every activation, a key moved between them is pruned
+  # by one and re-added by the other, and two formats can't both parse one file.
+  # Targets are compared as written, so `a` and `./a` are not caught. `entries` is a
+  # list of `{ option, name, target }`, `option` the full option path; `what` names
+  # the target in the message.
+  mkSharedTargetAssertions =
+    {
+      lib,
+      what,
+      entries,
+    }:
+    lib.mapAttrsToList (target: sharing: {
+      assertion = builtins.length sharing < 2;
+      message = ''
+        ${lib.concatMapStringsSep " and " (e: "${e.option}.\"${e.name}\"") sharing}
+        reconcile the same ${what} `${target}`, each against its own BASE: a key
+        both set flips on every activation, and a key moved between them is pruned
+        by one and re-added by the other. Set the keys in one entry.
+      '';
+    }) (builtins.groupBy (e: e.target) entries);
+}

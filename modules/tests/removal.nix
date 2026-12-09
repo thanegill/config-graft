@@ -3,10 +3,10 @@
 { t }:
 let
   inherit (t)
+    configGraftLib
     directoryReconcile
-    fileReconcile
-    common
     entry
+    fileReconcile
     formatsByName
     hmConfig
     homeBaseLinks
@@ -34,7 +34,7 @@ let
         // overrides
       );
       format = formatsByName.${formatName};
-      desired = common.mkDesired {
+      desired = configGraftLib.mkDesired {
         inherit lib pkgs format;
         name = "removal-${name}";
         entry = removingEntry;
@@ -64,7 +64,7 @@ let
     };
 
   directoryRemoval = {
-    desired = common.directoryDesired {
+    desired = configGraftLib.directoryDesired {
       inherit pkgs;
       entry.source = null;
     };
@@ -256,7 +256,7 @@ in
             managedDirectory."/srv/tree".source = null;
             managedJson."/etc/gone.json".settings = null;
           };
-          emptyJson = common.mkDesired {
+          emptyJson = configGraftLib.mkDesired {
             inherit lib pkgs;
             format = formatsByName.json;
             name = "/etc/gone.json";

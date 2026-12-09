@@ -3,14 +3,12 @@
 { t }:
 let
   inherit (t)
-    unitReconcile
-    fileReconcile
-    escSettings
-    common
     configGraftLib
     dropinOf
     entry
+    escSettings
     failedAssertions
+    fileReconcile
     formatsByName
     hmConfig
     lib
@@ -20,6 +18,7 @@ let
     realNixosConfig
     systemConfig
     systemModuleConfig
+    unitReconcile
     ;
 
   # A NixOS configuration holding the service `app` and the given entries.
@@ -1072,7 +1071,7 @@ in
         "c"
       ];
       actual =
-        common.overlappingKeys lib
+        configGraftLib.overlappingKeys lib
           {
             a = {
               b = 1;

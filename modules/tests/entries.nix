@@ -3,12 +3,12 @@
 { t }:
 let
   inherit (t)
-    directoryReconcile
-    fileReconcile
     assertionFailures
-    common
+    configGraftLib
+    directoryReconcile
     entry
     failedAssertions
+    fileReconcile
     hmConfig
     homeBaseLinks
     lib
@@ -134,7 +134,7 @@ let
 
   directoryEntryType =
     parent:
-    common.directoryEntryType {
+    configGraftLib.directoryEntryType {
       inherit lib pkgs parent;
       defaultPackage = pkgs.hello;
       targetOption = lib.mkOption { type = lib.types.str; };
@@ -463,8 +463,8 @@ in
       actual = packageDefaultText (directoryEntryType "environment");
     }
     {
-      # `environment.etc` sits outside the module's config condition, which runs
-      # `isActive` on every entry and would recurse through an entry reading it.
+      # `environment.etc` sits outside the module's config condition, which reads
+      # every plan's `active` and would recurse through an entry reading it.
       name = "an entry whose source reads environment.etc evaluates, on NixOS and nix-darwin";
       expected = {
         nixos = [
@@ -492,8 +492,8 @@ in
         };
     }
     {
-      # `home.file`'s names don't depend on which entries are active, which runs
-      # `isActive` and so reads each entry's `source` and `settings`.
+      # `home.file`'s names don't depend on which entries are active, which reads
+      # every plan's `active` and so each entry's `source` and `settings`.
       name = "an entry whose source or settings reads home.file evaluates";
       expected = {
         source = [ ];
