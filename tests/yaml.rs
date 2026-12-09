@@ -906,6 +906,35 @@ fn a_second_byte_order_mark_is_refused_by_the_key_it_hides() {
     }
 }
 
+/// The editor refuses this file whatever it is asked to change
+/// (`a_second_byte_order_mark_is_refused_by_the_key_it_hides`), but a DESIRED it
+/// already matches asks for nothing.
+#[test]
+fn a_run_that_changes_nothing_is_not_refused_by_the_editor() {
+    let fx = Fixture::new("yaml");
+    let (target, desired) = (fx.target(), fx.desired());
+    let text = "\u{feff}\u{feff}a: 1\n";
+    fs::write(&target, text).unwrap();
+    fs::write(&desired, text).unwrap();
+    for flags in [&[][..], &["--check"], &["--diff"], &["--stdout"]] {
+        let out = run(&[
+            &["yaml"][..],
+            flags,
+            &[target.to_str().unwrap(), desired.to_str().unwrap()],
+        ]
+        .concat());
+        assert_eq!(out.status.code(), Some(0), "{flags:?}: {out:?}");
+        assert!(out.stderr.is_empty(), "{flags:?}: {out:?}");
+        let printed: &[u8] = if flags == ["--stdout"] {
+            text.as_bytes()
+        } else {
+            b""
+        };
+        assert_eq!(out.stdout, printed, "{flags:?}");
+        assert_eq!(fs::read_to_string(&target).unwrap(), text, "{flags:?}");
+    }
+}
+
 #[test]
 fn a_byte_order_mark_before_a_comment_is_read() {
     yaml_golden(
