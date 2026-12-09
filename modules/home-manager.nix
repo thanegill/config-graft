@@ -5,12 +5,16 @@
 # to bottom. The flake applies it with `self` so the default package is this flake's
 # own build, so no overlay or `PATH` entry is needed.
 #
-# Snapshot rationale: config-graft needs the settings we applied *last* time as
-# BASE. We take them from the previous home-manager generation, not mutable state.
-# Each entry's DESIRED is linked as a `home.file` (the snapshot), so the prior
-# generation's copy is reachable at `$oldGenPath/home-files/<snapshot>` on the next
-# switch (GC-safe: the old generation is a GC root). Unset $oldGenPath on the first
-# switch -> no pruning.
+# BASE rationale: config-graft needs the settings we applied *last* time as BASE.
+# We take them from the previous home-manager generation, not mutable state. Every
+# active entry's DESIRED is linked into one tree, kept as a single `home.file` under
+# a fixed name (`baseTreeRel`), so the prior generation's copy is reachable at
+# `$oldGenPath/home-files/<baseTreeRel>/<baseRel>` on the next switch (GC-safe: the
+# old generation is a GC root). Unset $oldGenPath on the first switch -> no pruning.
+#
+# The name is fixed so that listing `home.file` never needs an entry's `source` or
+# `settings`: an entry may then read `config.home.file`, which with one link per
+# active entry recursed into itself.
 { self }:
 {
   config,
@@ -126,22 +130,25 @@ let
   # a shell expression; meaningful only when `oldGenPath` is set.
   prevGenRoot = "$oldGenPath/home-files";
 
-  # Sets `_prev` to the previous generation's snapshot of an entry, the BASE. Absent
-  # on the first switch (or for a newly added entry), so `_prev` stays empty.
-  prevSnapshot = snapshotRel: ''
+  baseTreeRel = ".local/state/config-graft/base";
+
+  # Sets `_prev` to the previous generation's BASE for an entry. Absent on the first
+  # switch, for a newly added entry, and from a generation without the tree, so
+  # `_prev` stays empty.
+  prevBase = baseRel: ''
     _prev=""
-    if [[ -v oldGenPath && -e "${prevGenRoot}"/${lib.escapeShellArg snapshotRel} ]]; then
-      _prev="${prevGenRoot}"/${lib.escapeShellArg snapshotRel}
-      verboseEcho "Pruning against previous snapshot $_prev"
+    if [[ -v oldGenPath && -e "${prevGenRoot}"/${lib.escapeShellArg "${baseTreeRel}/${baseRel}"} ]]; then
+      _prev="${prevGenRoot}"/${lib.escapeShellArg "${baseTreeRel}/${baseRel}"}
+      verboseEcho "Pruning against previous BASE $_prev"
     fi
   '';
 
   # Active directory entries (all of them -- `source` is required), each with
-  # its snapshot path and reconcile script.
+  # its path in the BASE tree and reconcile script.
   directoryEntries = lib.mapAttrs (
     name: entry:
     let
-      snapshotRel = ".local/state/home-manager/managed-directory/${
+      baseRel = "managed-directory/${
         configGraftLib.snapshotName {
           inherit lib name;
           option = "home.managedDirectory";
@@ -150,10 +157,10 @@ let
       target = "${config.home.homeDirectory}/${entry.target}";
     in
     {
-      inherit snapshotRel;
-      source = configGraftLib.directoryDesired { inherit pkgs entry; };
+      inherit baseRel;
+      desired = configGraftLib.directoryDesired { inherit pkgs entry; };
       script =
-        prevSnapshot snapshotRel
+        prevBase baseRel
         + configGraftLib.mkDirectoryReconcileScript {
           inherit
             lib
@@ -170,14 +177,14 @@ let
   mkScript =
     {
       format,
-      snapshotRel,
+      baseRel,
       entry,
       desired,
     }:
     let
       target = "${config.home.homeDirectory}/${entry.target}";
     in
-    prevSnapshot snapshotRel
+    prevBase baseRel
     + configGraftLib.mkEntryReconcileScript {
       inherit
         lib
@@ -189,7 +196,8 @@ let
         ;
     };
 
-  # Per-format active entries, each with its snapshot path, DESIRED, and script.
+  # Per-format active entries, each with its path in the BASE tree, DESIRED, and
+  # script.
   byFormat = map (
     format:
     let
@@ -198,7 +206,7 @@ let
       entries = lib.mapAttrs (
         name: entry:
         let
-          snapshotRel = ".local/state/home-manager/managed-${format.name}/${
+          baseRel = "managed-${format.name}/${
             configGraftLib.snapshotName {
               inherit lib name;
               option = "home.${format.optionName}";
@@ -215,11 +223,11 @@ let
           };
         in
         {
-          inherit snapshotRel desired;
+          inherit baseRel desired;
           script = mkScript {
             inherit
               format
-              snapshotRel
+              baseRel
               entry
               desired
               ;
@@ -231,6 +239,15 @@ let
       inherit format active entries;
     }
   ) formats;
+
+  # Every active entry's DESIRED (a directory entry's tree) linked at its
+  # `baseRel`, in one tree rather than listed in `home.file`.
+  baseTree = pkgs.linkFarm "config-graft-base" (
+    map (e: {
+      name = e.baseRel;
+      path = e.desired;
+    }) (lib.concatMap (x: lib.attrValues x.entries) byFormat ++ lib.attrValues directoryEntries)
+  );
 
   # After `linkGeneration`, which removes the previous generation's stale
   # `home.file` links: an entry moved from `home.file` would otherwise meet its old
@@ -287,17 +304,9 @@ in
     };
 
   config = {
-    # Link each DESIRED as a `home.file` snapshot, readable as BASE next switch (a
-    # directory DESIRED becomes a symlink to the store tree, which config-graft
-    # follows as the BASE root).
-    home.file = builtins.listToAttrs (
-      lib.concatMap (
-        x: lib.mapAttrsToList (_: e: lib.nameValuePair e.snapshotRel { source = e.desired; }) x.entries
-      ) byFormat
-      ++ lib.mapAttrsToList (
-        _: e: lib.nameValuePair e.snapshotRel { source = e.source; }
-      ) directoryEntries
-    );
+    # The BASE tree, readable next switch (a directory DESIRED in it is a symlink
+    # to the store tree, which config-graft follows as the BASE root).
+    home.file.${baseTreeRel}.source = baseTree;
 
     # One activation entry per format (a static key), defined only when it has entries.
     home.activation = builtins.listToAttrs (
@@ -353,13 +362,13 @@ in
             lib.mapAttrsToList (name: e: {
               option = "home.${x.format.optionName}";
               inherit name;
-              snapshot = e.snapshotRel;
+              snapshot = "${baseTreeRel}/${e.baseRel}";
             }) x.entries
           ) byFormat
           ++ lib.mapAttrsToList (name: e: {
             option = "home.managedDirectory";
             inherit name;
-            snapshot = e.snapshotRel;
+            snapshot = "${baseTreeRel}/${e.baseRel}";
           }) directoryEntries;
       }
       ++ map (e: {

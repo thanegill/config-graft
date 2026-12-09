@@ -6,16 +6,17 @@
 #
 # Almost everything here is a pure evaluation of `lib/common.nix`, so the assertions
 # read as plain expected/actual. `binaryTargetRun`, `homeFileMigrationRun`,
-# `mergeKeyRun`, `domainRuns`, `runningRuns`, `restartRuns`, `failingSystemRun`,
-# `bootBaseRun`, `spacedSourceRun`, `removeRuns`, `unitRun`, `createRuns` and
-# `guardRun` are the exceptions: they run the generated script, with the real
-# binary, against files the builder makes. `yamlDefaultRun` runs the real binary
-# itself, on the DESIRED the module generates, `patternRuns` runs the script against
-# a logging `pgrep` alone, and `spacedNameRun` only runs the system builder's
-# commands. A `systemdService` entry inside systemd is unit-test.nix's, a VM test.
-# `hmActivation` evaluates the home-manager module itself, with home-manager's own
-# pieces stubbed, `failingSystemRun` the system module itself, `bootBaseRun` the
-# NixOS module, and `realNixosConfig` the NixOS module in a real NixOS evaluation.
+# `homeBaseRun`, `mergeKeyRun`, `domainRuns`, `runningRuns`, `restartRuns`,
+# `failingSystemRun`, `bootBaseRun`, `spacedSourceRun`, `removeRuns`, `unitRun`,
+# `createRuns` and `guardRun` are the exceptions: they run the generated script,
+# with the real binary, against files the builder makes. `yamlDefaultRun` runs the
+# real binary itself, on the DESIRED the module generates, `patternRuns` runs the
+# script against a logging `pgrep` alone, and `spacedNameRun` only runs the system
+# builder's commands. A `systemdService` entry inside systemd is unit-test.nix's, a
+# VM test. `hmActivation` evaluates the home-manager module itself, with
+# home-manager's own pieces stubbed, `homeBaseRun` runs its activation,
+# `failingSystemRun` the system module itself, `bootBaseRun` the NixOS module, and
+# `realNixosConfig` the NixOS module in a real NixOS evaluation.
 {
   lib,
   pkgs,
@@ -387,7 +388,8 @@ let
 
   # The home-manager module's activation entries, evaluated without a home-manager
   # input: `lib.hm.dag.entryAfter` and the few options the module writes are
-  # stubbed, which is enough to read each entry's ordering.
+  # stubbed, which is enough to read each entry's ordering. `home` is the `home`
+  # settings, or a whole module when it is a function.
   hmConfig =
     home:
     let
@@ -432,11 +434,15 @@ let
             home = {
               homeDirectory = "/home/probe";
             }
-            // home;
+            // lib.optionalAttrs (!builtins.isFunction home) home;
           };
         }
-      ];
+      ]
+      ++ lib.optional (builtins.isFunction home) home;
     }).config;
+
+  # An evaluated home-manager configuration's BASE tree, as DESIRED by path.
+  homeBaseLinks = config: config.home.file.".local/state/config-graft/base".source.entries;
 
   hmActivation =
     (hmConfig {
@@ -493,6 +499,55 @@ let
       grep -q '"a": 1' target.json \
         || { echo "the managed key was not written"; exit 1; }
       echo ok > $out
+    '';
+
+  # Which BASE a home-manager switch reads, through the module's own activation:
+  # the previous generation's BASE tree, laid out as home-manager lays out
+  # `home-files`, a link per `home.file`, so the tree is the module's own build.
+  # It applied `{a, b}` and this one declares `{a}`, so only a BASE read from it
+  # prunes `b`; `user`, the app's own key, always stays. The name holds a space,
+  # which the BASE path carries escaped.
+  homeBaseRun =
+    let
+      previous = hmConfig {
+        managedJson."my app.json".settings = {
+          a = 1;
+          b = 2;
+        };
+        managedDirectory.plugins.source = pkgs.emptyDirectory;
+      };
+      treeOf = config: config.home.file.".local/state/config-graft/base".source;
+      activation =
+        (hmConfig { managedJson."my app.json".settings.a = 1; }).home.activation.managedJson.data;
+    in
+    pkgs.runCommand "config-graft-module-home-base" { nativeBuildInputs = [ pkgs.jq ]; } ''
+      sed "s|/home/probe|$PWD/home|g" ${pkgs.writeText "home-base-activation" activation} > activation
+      [ -d ${treeOf previous}/managed-directory/plugins ] \
+        || { echo "the BASE tree has no directory entry"; ls -R ${treeOf previous}; exit 1; }
+      tree=old-generation/home-files/.local/state/config-graft/base
+
+      # expect LABEL WANT [PREVIOUS-TREE]
+      expect() {
+        rm -rf home old-generation
+        mkdir -p home "$(dirname "$tree")"
+        if [[ -n ''${3-} ]]; then ln -s "$3" "$tree"; fi
+        printf '%s' '{"a":1,"b":2,"user":3}' > "home/my app.json"
+        (
+          set -euo pipefail
+          run() { "$@"; }
+          _i() { :; }
+          verboseEcho() { :; }
+          if [[ -n ''${3-} ]]; then oldGenPath=$PWD/old-generation; fi
+          source ./activation
+        ) || { echo "$1: the activation failed"; exit 1; }
+        [ "$(jq -c keys "home/my app.json")" = "$2" ] \
+          || { echo "$1: kept $(jq -c keys "home/my app.json"), expected $2"; exit 1; }
+      }
+
+      expect "BASE from the previous generation's tree" '["a","user"]' ${treeOf previous}
+      expect "an entry the previous generation did not have" '["a","b","user"]' ${treeOf (hmConfig { })}
+      expect "a first switch" '["a","b","user"]'
+      echo "home-manager BASE ok" > $out
     '';
 
   # `mergeKeys` through the live reconcile script and the real binary: a record
@@ -1193,9 +1248,9 @@ let
           ${spacedSystem.system.activationScripts.config-graft} \
           || { echo "the activation reads BASE from another path"; exit 1; }
         [ "$(jq -c . ${
-          spacedHome.home.file.".local/state/home-manager/managed-json/Library-Application\\x20Support-x.json".source
+          (homeBaseLinks spacedHome)."managed-json/Library-Application\\x20Support-x.json"
         })" = '{"a":1}' ] || { echo "the home-manager DESIRED is wrong"; exit 1; }
-        grep -qF "\"\$oldGenPath/home-files\"/'.local/state/home-manager/managed-json/Library-Application\x20Support-x.json'" \
+        grep -qF "\"\$oldGenPath/home-files\"/'.local/state/config-graft/base/managed-json/Library-Application\x20Support-x.json'" \
           ${pkgs.writeText "spaced-home-activation" spacedHome.home.activation.managedJson.data} \
           || { echo "home-manager reads BASE from another path"; exit 1; }
         echo "spaced entry name ok" > $out
@@ -1258,7 +1313,7 @@ let
   # keys. The first apply writes them, the next run finds nothing to change, and
   # what was written matches a target holding them quoted by hand.
   yamlDefaultDesired =
-    (hmConfig {
+    (homeBaseLinks (hmConfig {
       managedYaml."app.yaml".settings = {
         a = "1e3";
         b = "0o17";
@@ -1268,7 +1323,7 @@ let
         "0o17" = "octal";
         "+.inf" = "infinity";
       };
-    }).home.file.".local/state/home-manager/managed-yaml/app.yaml".source;
+    }))."managed-yaml/app.yaml";
 
   yamlDefaultRun = pkgs.runCommand "config-graft-module-yaml-default" { } ''
     graft() { ${lib.getExe package} yaml "$@"; }
@@ -2448,8 +2503,8 @@ let
           };
         in
         {
-          json = home.home.file.".local/state/home-manager/managed-json/gone.json".source.text;
-          tree = home.home.file.".local/state/home-manager/managed-directory/tree".source.name;
+          json = (homeBaseLinks home)."managed-json/gone.json".text;
+          tree = (homeBaseLinks home)."managed-directory/tree".name;
           active = home.home.activation ? managedJson;
           system = lib.hasInfix (builtins.unsafeDiscardStringContext "${pkgs.emptyDirectory} \"$out\"/config-graft/managed-directory/") system.system.systemBuilderCommands;
           systemJson = lib.hasInfix (builtins.unsafeDiscardStringContext "${emptyJson} \"$out\"/config-graft/managed-json/") system.system.systemBuilderCommands;
@@ -2470,7 +2525,7 @@ let
         in
         {
           activation = home.home.activation ? managedJson;
-          homeFiles = home.home.file;
+          homeFiles = homeBaseLinks home;
           systemSnapshot = system.system.systemBuilderCommands != "";
           systemScript = system.system.activationScripts ? config-graft;
         };
@@ -2649,17 +2704,16 @@ let
         };
     }
     {
-      name = "home-manager gives a/b.json and a-b.json their own snapshots";
+      name = "home-manager gives a/b.json and a-b.json their own BASE";
       expected = [
-        ".local/state/home-manager/managed-json/a-b.json"
-        ".local/state/home-manager/managed-json/a\\x2db.json"
+        "managed-json/a-b.json"
+        "managed-json/a\\x2db.json"
       ];
-      actual = builtins.filter (lib.hasPrefix ".local/state/home-manager/managed-json/") (
-        builtins.attrNames
-          (hmConfig {
-            managedJson."a/b.json".settings.a = 1;
-            managedJson."a-b.json".settings.a = 1;
-          }).home.file
+      actual = builtins.attrNames (
+        homeBaseLinks (hmConfig {
+          managedJson."a/b.json".settings.a = 1;
+          managedJson."a-b.json".settings.a = 1;
+        })
       );
     }
     {
@@ -2694,7 +2748,11 @@ let
       expected = false;
       actual =
         (builtins.tryEval (
-          builtins.attrNames (hmConfig { managedJson."a/../b.json".settings.a = 1; }).home.file
+          builtins.attrNames (
+            homeBaseLinks (hmConfig {
+              managedJson."a/../b.json".settings.a = 1;
+            })
+          )
         )).success;
     }
     {
@@ -3244,6 +3302,44 @@ let
         };
     }
     {
+      # `home.file`'s names don't depend on which entries are active, which runs
+      # `isActive` and so reads each entry's `source` and `settings`.
+      name = "an entry whose source or settings reads home.file evaluates";
+      expected = {
+        source = [ ];
+        settings = [ ];
+      };
+      actual =
+        let
+          evaluated =
+            module:
+            let
+              config = hmConfig module;
+            in
+            builtins.deepSeq [
+              (builtins.attrNames config.home.file)
+              config.home.activation.managedJson.data
+              config.home.file.".local/state/config-graft/base".source.drvPath
+            ] (failedAssertions config);
+        in
+        {
+          source = evaluated (
+            { config, ... }:
+            {
+              home.file."x".source = pkgs.writeText "x.json" "{}";
+              home.managedJson."app.json".source = config.home.file."x".source;
+            }
+          );
+          settings = evaluated (
+            { config, ... }:
+            {
+              home.file."x".text = "x";
+              home.managedJson."app.json".settings.a = config.home.file."x".text;
+            }
+          );
+        };
+    }
+    {
       # What each pattern holds is `patternRuns`' to check; this is which pgrep.
       name = "macOS runs /usr/bin/pgrep and Linux procps' pgrep";
       expected = true;
@@ -3281,4 +3377,5 @@ pkgs.runCommand "config-graft-module-tests" { } ''
   cat ${unitRun} >> $out
   cat ${createRuns} >> $out
   cat ${guardRun} >> $out
+  cat ${homeBaseRun} >> $out
 ''
