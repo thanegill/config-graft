@@ -396,10 +396,10 @@ trait EditsInPlace: Format {
 /// The `serialize` of every [`EditsInPlace`] format: a TARGET that holds something
 /// is edited in place so its comments survive; an empty or whitespace-only one (a
 /// first apply) is written canonically, and so is one that is not UTF-8. Either way
-/// the format's `reads_back` judges the text before it is written (TOML trusts its
-/// canonical first apply). A leading byte-order mark is kept out of the canonical
-/// write and the edit, and written back in front of the result: the YAML parser
-/// reads it as part of the first key, and the TOML editor drops it.
+/// the format's `reads_back` judges the text before it is written. A leading
+/// byte-order mark is kept out of the canonical write and the edit, and written
+/// back in front of the result: the YAML parser reads it as part of the first
+/// key, and the TOML editor drops it.
 ///
 /// A TARGET that holds something and already reads as the result is returned as
 /// it stands, without asking the editor, so a run that changes nothing is never

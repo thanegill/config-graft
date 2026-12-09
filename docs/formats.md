@@ -85,7 +85,7 @@ YAML 1.2, parsed with [saphyr](https://github.com/saphyr-rs/saphyr).
 Parsed and edited with [toml_edit](https://github.com/toml-rs/toml).
 
 - Edits in place, like YAML: comments, blank lines and formatting are kept on everything config-graft doesn't change. A file keeps its CRLF or LF line endings; one that mixes them is written with the ending most of its lines have. A first apply is written with ordinary `[section]` tables.
-- Every write is checked to read back as the intended result, and an edit that can't be made safely is refused (exit 1, file untouched).
+- Every write, a first apply included, is checked to read back as the intended result, and an edit that can't be made safely is refused (exit 1, file untouched).
 - Date-times round-trip unchanged. TOML has no `null`.
 - Comments are not moved when their key moves. A dotted or implicit table that the result empties is rewritten as an explicit `[table]` header.
 
