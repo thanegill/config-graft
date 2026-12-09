@@ -209,9 +209,10 @@ fn merge_key_scoped_to_a_dotted_path() {
 #[test]
 fn empty_desired_with_base_prunes_managed_keys_and_keeps_the_rest() {
     // The contract the Nix modules' prune of a removed entry leans on: the target
-    // is reconciled against an empty DESIRED with the entry's last snapshot as
-    // BASE. Every key still equal to BASE goes, and a key the app added, or edited
-    // away from BASE, stays. A file left with no keys is emptied, not deleted.
+    // is reconciled against an empty DESIRED with the entry's last-applied
+    // DESIRED as BASE. Every key still equal to BASE goes, and a key the app
+    // added, or edited away from BASE, stays. A file left with no keys is
+    // emptied, not deleted.
     let fx = Fixture::new("json");
     let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
     let base_text = r#"{"managed":1,"managedEdited":5,"t":{"x":1}}"#;

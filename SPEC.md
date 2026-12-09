@@ -1,12 +1,12 @@
 # `config-graft` — three-way reconcile for app-owned JSON, plist, YAML, and TOML files
 
-Declaratively reconcile a managed *subset* of a JSON, plist, YAML, or TOML file into a file the application also writes to, using a last-applied snapshot as the merge base — i.e. `kubectl apply`'s three-way merge, scoped to a single local file. The merge engine is format-agnostic; see §5a for the supported formats.
+Declaratively reconcile a managed *subset* of a JSON, plist, YAML, or TOML file into a file the application also writes to, using the last-applied DESIRED (BASE) as the merge base — i.e. `kubectl apply`'s three-way merge, scoped to a single local file. The merge engine is format-agnostic; see §5a for the supported formats.
 
 ---
 
 ## 1. Purpose & motivation
 
-Config files like `claude_desktop_config.json` are **co-owned**: a tool (Nix/home-manager) wants to declare some keys, while the app itself writes others (auth tokens, UI state). A plain overwrite destroys the app's keys; a plain deep-merge can never *remove* a key the declarer stopped managing. `config-graft` solves both by doing a three-way merge against a stored snapshot of "what we declared last time."
+Config files like `claude_desktop_config.json` are **co-owned**: a tool (Nix/home-manager) wants to declare some keys, while the app itself writes others (auth tokens, UI state). A plain overwrite destroys the app's keys; a plain deep-merge can never *remove* a key the declarer stopped managing. `config-graft` solves both by doing a three-way merge against a stored copy of "what we declared last time."
 
 ## 2. Concepts
 
@@ -14,7 +14,7 @@ Config files like `claude_desktop_config.json` are **co-owned**: a tool (Nix/hom
 | ----------- | --------------------------------------------------- | --------------------------- |
 | **TARGET**  | the live file on disk; read and written in place    | the live object             |
 | **DESIRED** | the config we want to apply (a subset)              | the new Resource Config     |
-| **BASE**    | snapshot of the DESIRED we applied last time        | `last-applied-configuration`|
+| **BASE**    | the DESIRED we applied last time                    | `last-applied-configuration`|
 
 The caller is responsible for persisting BASE between runs (e.g. as a file in the previous generation). The tool only reads it.
 
@@ -33,7 +33,7 @@ config-graft <FORMAT> [OPTIONS] --base <BASE> <TARGET> <DESIRED>
 
 - `TARGET` — path to the file to reconcile, in place. Created (with parents) if absent. With the `directory` subcommand it is a directory tree (§5b).
 - `DESIRED` — path to the managed config. Must be a valid JSON object / plist dictionary / YAML mapping / TOML table (or, with the `directory` subcommand, a directory).
-- `BASE` — path to the previous snapshot. Optional; absent/empty/invalid ⇒ no pruning (first-run behavior). An invalid one, which is there but cannot be read as the format's mapping, is reported on stderr (see *Diagnostics*).
+- `BASE` — path to the DESIRED applied last time. Optional; absent/empty/invalid ⇒ no pruning (first-run behavior). An invalid one, which is there but cannot be read as the format's mapping, is reported on stderr (see *Diagnostics*).
 
 ### Options
 
@@ -293,11 +293,11 @@ A `--merge-key` record dropped from an array is held to the same condition, but 
 - **No cross-format conversion** (e.g. JSON in / plist out) — a run is homogeneous.
 - **YAML:** no editing of custom tags, multi-document streams, or non-string keys, nor of a node an alias left in the file refers to, nor inside an alias to a non-empty mapping or sequence (refused, not converted); comments are preserved but not relocated when their key moves, and a mapping the result empties or fills is re-rendered whole, so every comment from its key line through the line its last entry ends on (the key line alone, for an empty `{}`) is lost.
 - **TOML:** comments are preserved but not relocated when their key moves; an edit the in-place editor can't make so it round-trips is refused, not forced; a dotted or implicit table the result empties is rewritten as an explicit `[table]` header.
-- Does not manage the BASE snapshot lifecycle — the caller stores/rotates it.
+- Does not manage BASE's lifecycle — the caller stores/rotates it.
 
 ## 10. Known trade-offs
 
-- Because removal is snapshot-driven (not null-sentinel), the tool **cannot set a managed key to `null`-meaning-delete**; `null` is a real value. This is intentional and the inverse of RFC 7386's limitation.
+- Because removal is BASE-driven (not null-sentinel), the tool **cannot set a managed key to `null`-meaning-delete**; `null` is a real value. This is intentional and the inverse of RFC 7386's limitation.
 - Without `--merge-key`, an array element is matched by its whole value, so when the app edits an element that DESIRED also changes (or there is no BASE yet), the app's copy and DESIRED's are both kept.
 - There is no way to own a list wholesale: an element the app adds is kept, and a managed element the app deletes is not restored.
 - The sign of a zero is part of a value, so a managed `-0.0` in a file whose app writes it back without the sign (a JavaScript app re-serializing JSON, since `JSON.stringify(-0)` is `"0"`, or Apple's XML plist writer) is rewritten on every run.
@@ -321,7 +321,7 @@ A `--merge-key` record dropped from an array is held to the same condition, but 
 # First apply (no base): TARGET gets DESIRED's keys, app keys preserved.
 config-graft json config.json desired.json
 
-# Subsequent apply with snapshot: prunes keys we dropped, keeps user edits.
+# Subsequent apply with BASE: prunes keys we dropped, keeps user edits.
 config-graft json config.json desired.json .state/last-applied.json
 
 # Dry-run drift check in CI:

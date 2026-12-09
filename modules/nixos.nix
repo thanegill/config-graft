@@ -24,7 +24,7 @@
 import ./lib/system.nix {
   inherit config lib pkgs;
   defaultPackage = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
-  snapshotsInEtc = true;
+  baseInEtc = true;
   unitScoped = true;
   activationWiring = script: {
     config-graft-etc-static.text = ''

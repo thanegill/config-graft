@@ -5,7 +5,7 @@
 # - `formats.nix`   per-format descriptors, keyed by name (JSON / YAML / TOML / plist)
 # - `common.nix`    the entry submodule type, DESIRED store path, reconcile script,
 #                   and assertions (re-exported here; the modules import `./lib`)
-# - `escape-systemd-path.nix`  nixpkgs' `escapeSystemdPath`, which names snapshots
+# - `escape-systemd-path.nix`  nixpkgs' `escapeSystemdPath`, which names each BASE
 # - `system.nix`    the linear system module (imports `./lib`; nixos.nix /
 #                   darwin.nix are thin wrappers passing their activation wiring)
 #

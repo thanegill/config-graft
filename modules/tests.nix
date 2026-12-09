@@ -1089,7 +1089,7 @@ let
       expect "the first switch after upgrading" '["a","c"]' pre-upgrade-etc last next
       expect "a switch on an overlay /etc" '["a","c"]' "" last next
       expect "a bootloader rollback on an overlay /etc" '["a","c"]' "" "" last
-      expect "a new entry, under a root without its snapshot" '["a","b","c"]' no-entry-etc last next
+      expect "a new entry, under a root without its BASE" '["a","b","c"]' no-entry-etc last next
       expect "the first boot after upgrading" '["a","b"]' pre-upgrade-etc "" next
       expect "an activation with nothing to read" '["a","b"]' "" "" ""
       expect "nix-darwin's call, with no arguments" '["a","b","c"]' "" "" next ./reconcile
@@ -1215,7 +1215,7 @@ let
   # An entry whose name holds characters a store path cannot (a space here): its
   # DESIRED must still build, even from a `format` whose generator calls
   # `builtins.toFile`, which refuses such a name where stdenv would sanitize it,
-  # and both platforms must quote its snapshot path as the activation reads it.
+  # and both platforms must quote its BASE path as the activation reads it.
   spacedSystem = systemConfig {
     managedJson."/Library/Application Support/x.json".settings.a = 1;
     managedJson."/etc/a/b.json".settings.a = 1;
@@ -1241,10 +1241,10 @@ let
           ${spacedSystem.system.systemBuilderCommands}
         )
         link='toplevel/config-graft/managed-json/Library-Application\x20Support-x.json'
-        [ "$(jq -c . "$link")" = '{"a":1}' ] || { echo "the system snapshot was not linked at $link"; ls -R toplevel; exit 1; }
+        [ "$(jq -c . "$link")" = '{"a":1}' ] || { echo "the system BASE was not linked at $link"; ls -R toplevel; exit 1; }
         [ "$(jq -c . toplevel/config-graft/managed-json/etc-a-b.json)" = '{"a":1}' ] \
           && [ "$(jq -c . 'toplevel/config-graft/managed-json/etc-a\x2db.json')" = '{"a":2}' ] \
-          || { echo "a/b.json and a-b.json do not have their own snapshots"; ls -R toplevel; exit 1; }
+          || { echo "a/b.json and a-b.json do not have their own BASE"; ls -R toplevel; exit 1; }
         grep -qF "_prev=\"\$_prevRoot\"/'config-graft/managed-json/Library-Application\x20Support-x.json'" \
           ${spacedSystem.system.activationScripts.config-graft} \
           || { echo "the activation reads BASE from another path"; exit 1; }
@@ -1305,7 +1305,7 @@ let
         )
         [ "$(jq -c . toplevel/config-graft/managed-json/etc-app.json)" = '{"a":1}' ] \
           && [ "$(jq -c . toplevel/config-graft/managed-directory/srv-tree/app.json)" = '{"a":1}' ] \
-          || { echo "the system snapshots were not linked"; ls -lR toplevel; exit 1; }
+          || { echo "the system BASE paths were not linked"; ls -lR toplevel; exit 1; }
         echo "spaced source ok" > $out
       '';
 
@@ -1339,7 +1339,7 @@ let
 
   # An entry with `settings = null` (or a directory entry with `source = null`),
   # through the live reconcile script, against files the builder makes. BASE is
-  # `PREV`, the previous generation's snapshot; each case runs under both shells,
+  # `PREV`, the previous generation's BASE; each case runs under both shells,
   # then again with BASE set to the empty DESIRED this generation records, as the
   # next generation would, which must change nothing.
   formatsByName = builtins.listToAttrs (
@@ -1535,8 +1535,8 @@ let
           [ "$(cat tree)" = 'a file now' ] || fail "a file where the tree was is not left alone"
           rm tree && mkdir tree && echo app > tree/app.txt
 
-          snapshot() { find . -path ./prev -prune -o \( -type f -o -type l \) ! -name out ! -name '*.sums' -print | sort | xargs sha256sum > "$1"; }
-          snapshot before.sums
+          checksums() { find . -path ./prev -prune -o \( -type f -o -type l \) ! -name out ! -name '*.sums' -print | sort | xargs sha256sum > "$1"; }
+          checksums before.sums
           apply ${removals.json.script} ${removals.json.desired} 0
           apply ${removals.yaml.script} ${removals.yaml.desired} 0
           apply ${removals.toml.script} ${removals.toml.desired} 0
@@ -1544,7 +1544,7 @@ let
           apply ${removals.binary.script} ${removals.binary.desired} 0
           apply ${removals.followed.script} ${removals.followed.desired} 0
           apply ${removals.tree.script} ${removals.tree.desired} 0
-          snapshot after.sums
+          checksums after.sums
           diff before.sums after.sums || fail "the next generation changed something"
           cd ..
         done
@@ -1615,7 +1615,7 @@ let
         inherit package createIfMissing;
         settings.theme = "dark";
         target = "app.json";
-        baseFile = ".app.json.config-graft-base";
+        basePath = ".app.json.config-graft-base";
       };
     };
 
@@ -1650,7 +1650,7 @@ let
       inherit (mergeKeyUnitEntry) mergeKeys;
       createIfMissing = false;
       target = "servers.json";
-      baseFile = ".servers.json.config-graft-base";
+      basePath = ".servers.json.config-graft-base";
     };
   };
 
@@ -1668,7 +1668,7 @@ let
       settings = null;
       createIfMissing = false;
       target = "gone.json";
-      baseFile = ".gone.json.config-graft-base";
+      basePath = ".gone.json.config-graft-base";
     };
   };
 
@@ -1726,7 +1726,7 @@ let
     echo '{"app": 1}' > app.json
     rm .app.json.config-graft-base
     mkdir .app.json.config-graft-base
-    ! ${unitScript false} > out 2>&1 || fail "a baseFile that is a directory did not fail the start"
+    ! ${unitScript false} > out 2>&1 || fail "a basePath that is a directory did not fail the start"
     [ -z "$(find . -maxdepth 1 -name '.app.json.config-graft-base.*')" ] \
       || fail "a failed BASE write left its temporary copy behind"
     rmdir .app.json.config-graft-base
@@ -1774,14 +1774,14 @@ let
     echo '{"theme": "dark", "gone": 1, "app": 1}' > app.json
     ${unitScript false} > out 2>&1 || fail "seed: the merge failed"
     [ "$(json app.json)" = '{"app":1,"providers":{"p1":{"domain":"demo"}},"theme":"dark"}' ] \
-      || fail "seed: with no baseFile, a key the seed held was not pruned: $(cat app.json)"
+      || fail "seed: with no basePath, a key the seed held was not pruned: $(cat app.json)"
     grep -q "has no BASE yet" out || fail "seed: the seed was used silently"
     [ "$(json .app.json.config-graft-base)" = '{"theme":"dark"}' ] || fail "seed: BASE was not written"
     echo '{"theme": "dark", "kept": 1}' > creds/desired-seed
     echo '{"theme": "dark", "kept": 1}' > app.json
     ${unitScript false} > out 2>&1 || fail "seed: the second merge failed"
     [ "$(json app.json)" = '{"kept":1,"providers":{"p1":{"domain":"demo"}},"theme":"dark"}' ] \
-      || fail "seed: the seed was taken over baseFile: $(cat app.json)"
+      || fail "seed: the seed was taken over basePath: $(cat app.json)"
     rm creds/desired-seed
 
     rm -r creds app.json .app.json.config-graft-base
@@ -1844,12 +1844,12 @@ let
     echo "unit activation guard ok" > $out
   '';
 
-  # An entry that left the start path: activation takes the `baseFile` it left
+  # An entry that left the start path: activation takes the `basePath` it left
   # as BASE, deletes it after a merge, and keeps it after a failure or while
-  # the unit runs; it never follows a symlinked `baseFile`. With no `baseFile`
-  # and no snapshot, a seed the start path never used is BASE, and the sweep then
-  # removes it. A snapshot BASE is left alone. The script is `guardScript`'s, so
-  # `$FAKE_STATE` decides whether the unit runs.
+  # the unit runs; it never follows a symlinked `basePath`. With no `basePath`
+  # and no BASE in the generation, a seed the start path never used is BASE, and
+  # the sweep then removes it. A BASE in the generation is left alone. The
+  # script is `guardScript`'s, so `$FAKE_STATE` decides whether the unit runs.
   leftoverRun =
     pkgs.runCommand "config-graft-module-leftover-base" { nativeBuildInputs = [ pkgs.jq ]; }
       ''
@@ -1860,25 +1860,25 @@ let
         echo '{"theme": "dark", "gone": 1}' > $base
         echo '{"theme": "dark", "gone": 1, "app": 1}' > app.json
         activate "" 3 || fail "the merge failed"
-        [ "$(jq -cS . app.json)" = '{"app":1,"theme":"dark"}' ] || fail "the leftover baseFile was not BASE: $(cat app.json)"
-        [ ! -e $base ] || fail "the leftover baseFile was not deleted after the merge"
+        [ "$(jq -cS . app.json)" = '{"app":1,"theme":"dark"}' ] || fail "the leftover basePath was not BASE: $(cat app.json)"
+        [ ! -e $base ] || fail "the leftover basePath was not deleted after the merge"
         grep -q "Removed .*the BASE left from its start path" out || fail "the deletion was silent"
 
         echo '{"theme": "dark", "gone": 1}' > $base
         echo 'not json' > app.json
         ! activate "" 3 || fail "a refused merge did not fail the activation"
-        [ -e $base ] || fail "a failed merge deleted the leftover baseFile"
+        [ -e $base ] || fail "a failed merge deleted the leftover basePath"
 
         echo '{"theme": "dark", "gone": 1, "app": 1}' > app.json
         activate active 0 || fail "a skipped entry failed"
-        [ -e $base ] || fail "a skipped entry deleted the leftover baseFile"
+        [ -e $base ] || fail "a skipped entry deleted the leftover basePath"
         rm $base
 
         echo '{"theme": "dark", "gone": 1}' > elsewhere.json
         ln -s elsewhere.json $base
-        activate "" 3 || fail "the merge with a symlinked baseFile failed"
-        [ "$(jq -cS . app.json)" = '{"app":1,"gone":1,"theme":"dark"}' ] || fail "a symlinked baseFile was followed: $(cat app.json)"
-        [ -L $base ] && [ -e elsewhere.json ] || fail "a symlinked baseFile was deleted"
+        activate "" 3 || fail "the merge with a symlinked basePath failed"
+        [ "$(jq -cS . app.json)" = '{"app":1,"gone":1,"theme":"dark"}' ] || fail "a symlinked basePath was followed: $(cat app.json)"
+        [ -L $base ] && [ -e elsewhere.json ] || fail "a symlinked basePath was deleted"
         rm $base
 
         mkdir -p seeds
@@ -1888,13 +1888,13 @@ let
         [ ! -e seeds/${appSeed} ] || fail "the seed of an entry outside the start path was kept"
 
         mkdir -p last/config-graft/managed-json
-        echo '{"theme": "dark", "gone": 1}' > snapshot.json
-        ln -s $PWD/snapshot.json last/config-graft/${appSnapshotRel}
+        echo '{"theme": "dark", "gone": 1}' > last-base.json
+        ln -s $PWD/last-base.json last/config-graft/${appBaseRel}
         echo '{"theme": "dark", "gone": 1, "app": 1}' > app.json
-        activate "" 3 last || fail "the merge with a snapshot BASE failed"
-        [ "$(jq -cS . app.json)" = '{"app":1,"theme":"dark"}' ] || fail "the snapshot was not BASE: $(cat app.json)"
-        [ -L last/config-graft/${appSnapshotRel} ] || fail "a snapshot BASE was deleted"
-        echo "leftover baseFile ok" > $out
+        activate "" 3 last || fail "the merge with BASE in the generation failed"
+        [ "$(jq -cS . app.json)" = '{"app":1,"theme":"dark"}' ] || fail "the generation's BASE was not used: $(cat app.json)"
+        [ -L last/config-graft/${appBaseRel} ] || fail "the generation's BASE was deleted"
+        echo "leftover basePath ok" > $out
       '';
 
   # The system activation script with one start-path entry, `app.json`, whose
@@ -1915,8 +1915,8 @@ let
       })
     ).system.activationScripts.config-graft;
 
-  appSnapshotRel = "managed-json/${
-    configGraftLib.snapshotName {
+  appBaseRel = "managed-json/${
+    configGraftLib.baseName {
       inherit lib;
       option = "environment.managedJson";
       name = "app.json";
@@ -1927,27 +1927,27 @@ let
   appSeed = "config-graft-json-${builtins.substring 0 16 (builtins.hashString "sha256" "app.json")}";
 
   # An entry entering the start path: activation copies the previous
-  # generation's snapshot to its seed while `baseFile` is absent, leaves a seed
-  # alone when there is no snapshot, and removes it once `baseFile` exists.
+  # generation's BASE to its seed while `basePath` is absent, leaves a seed
+  # alone when that generation keeps none, and removes it once `basePath` exists.
   seedRun = pkgs.runCommand "config-graft-module-seed" { } ''
     fail() { echo "$1"; exit 1; }
     sed "s|/run/config-graft/seeds|$PWD/seeds|g" ${seedScript} > activate
     seed=seeds/${appSeed}
     mkdir -p last/config-graft/managed-json
-    echo '{"theme": "light"}' > snapshot.json
-    ln -s $PWD/snapshot.json last/config-graft/${appSnapshotRel}
+    echo '{"theme": "light"}' > last-base.json
+    ln -s $PWD/last-base.json last/config-graft/${appBaseRel}
 
     bash ./activate "" $PWD/last > out 2>&1 || { cat out; fail "the activation failed"; }
-    [ "$(cat $seed)" = '{"theme": "light"}' ] || fail "the previous snapshot was not seeded"
+    [ "$(cat $seed)" = '{"theme": "light"}' ] || fail "the previous generation's BASE was not seeded"
     [ "$(stat -c %a $seed)" = 400 ] || fail "the seed is not private"
     [ "$(stat -c %a seeds)" = 700 ] || fail "the seed directory is not private"
 
     mkdir empty
-    echo '{"theme": "kept"}' > snapshot.json
+    echo '{"theme": "kept"}' > last-base.json
     bash ./activate "" $PWD/empty > out 2>&1 || { cat out; fail "the activation failed"; }
     mkdir -p empty/config-graft
     bash ./activate "" $PWD/empty > out 2>&1 || { cat out; fail "the activation failed"; }
-    [ "$(cat $seed)" = '{"theme": "light"}' ] || fail "a seed was replaced with no snapshot to take"
+    [ "$(cat $seed)" = '{"theme": "light"}' ] || fail "a seed was replaced with no BASE to take"
 
     echo '{"stale": 1}' > seeds/config-graft-json-gone
     bash ./activate "" $PWD/empty > out 2>&1 || { cat out; fail "the activation failed"; }
@@ -1956,7 +1956,7 @@ let
 
     echo '{}' > .app.json.config-graft-base
     bash ./activate "" $PWD/last > out 2>&1 || { cat out; fail "the activation failed"; }
-    [ ! -e $seed ] || fail "a seed was kept once baseFile existed"
+    [ ! -e $seed ] || fail "a seed was kept once basePath existed"
     echo "start-path seed ok" > $out
   '';
 
@@ -2066,11 +2066,11 @@ let
 
   cases = [
     {
-      # Activation only seeds it (`seedRun`); it takes no snapshot.
-      name = "a start-path entry is merged in its unit's start path, with no snapshot";
+      # Activation only seeds it (`seedRun`); the generation keeps no BASE for it.
+      name = "a start-path entry is merged in its unit's start path, with no BASE in the generation";
       expected = {
         seeds = true;
-        snapshots = "";
+        basePaths = "";
         preStarts = 1;
         credentials = [
           "config-graft-json-${
@@ -2097,7 +2097,7 @@ let
         in
         {
           seeds = config.system.activationScripts ? config-graft;
-          snapshots = config.system.systemBuilderCommands;
+          basePaths = config.system.systemBuilderCommands;
           inherit (dropin) preStarts triggers sortsAfterOverrides;
           seedCredentials = builtins.length (
             builtins.filter (lib.hasInfix "-seed:/run/config-graft/seeds/config-graft-json-") dropin.credentials
@@ -2110,7 +2110,7 @@ let
     {
       name = "an activation-mode unit entry is reconciled in activation, and restarts its unit";
       expected = {
-        snapshot = true;
+        baseInGeneration = true;
         preStarts = 0;
         credentials = 0;
         triggers = 1;
@@ -2121,7 +2121,7 @@ let
           dropin = dropinOf config "app";
         in
         {
-          snapshot = lib.hasInfix "srv-a.json" config.system.systemBuilderCommands;
+          baseInGeneration = lib.hasInfix "srv-a.json" config.system.systemBuilderCommands;
           inherit (dropin) preStarts triggers;
           credentials = builtins.length dropin.credentials;
         };
@@ -2188,7 +2188,7 @@ let
           triggers = 2;
         };
         activation = {
-          snapshot = true;
+          baseInGeneration = true;
           triggers = 2;
         };
         withoutUnit = true;
@@ -2212,7 +2212,7 @@ let
             credentials = builtins.length startPath.credentials;
           };
           activation = {
-            snapshot = lib.hasInfix "srv-a.json" activation.system.systemBuilderCommands;
+            baseInGeneration = lib.hasInfix "srv-a.json" activation.system.systemBuilderCommands;
             inherit (dropinOf activation "app") triggers;
           };
           withoutUnit = builtins.any (lib.hasInfix "unprunedSettings is set without") (
@@ -2251,9 +2251,9 @@ let
         logsDirectory = true;
         besideStateDirectory = false;
         startPathInStateDirectory = false;
-        relativeBaseFile = true;
-        sharedBaseFile = true;
-        baseFileIsTarget = true;
+        relativeBasePath = true;
+        sharedBasePath = true;
+        basePathIsTarget = true;
       };
       actual =
         let
@@ -2376,22 +2376,22 @@ let
               StateDirectory = "app";
             };
           } { "/var/lib/app/a.json" = startPathEntry; } "only at";
-          relativeBaseFile = fails {
+          relativeBasePath = fails {
             "/srv/a.json" = startPathEntry // {
-              baseFile = "base.json";
+              basePath = "base.json";
             };
           } "which is\nnot an absolute path";
-          sharedBaseFile = fails {
+          sharedBasePath = fails {
             "/srv/a.json" = startPathEntry // {
-              baseFile = "/srv/base.json";
+              basePath = "/srv/base.json";
             };
             "/srv/b.json" = startPathEntry // {
-              baseFile = "/srv/base.json";
+              basePath = "/srv/base.json";
             };
-          } "share the baseFile";
-          baseFileIsTarget = fails {
+          } "share the basePath";
+          basePathIsTarget = fails {
             "/srv/a.json" = startPathEntry // {
-              baseFile = "/srv/b.json";
+              basePath = "/srv/b.json";
             };
             "/srv/b.json".settings.a = 1;
           } "the target of\na managed entry";
@@ -2625,7 +2625,7 @@ let
           };
     }
     {
-      name = "a null entry stays active and records its empty DESIRED as its snapshot";
+      name = "a null entry stays active and keeps its empty DESIRED as its BASE";
       expected = {
         json = "{}";
         tree = "empty-directory";
@@ -2663,7 +2663,7 @@ let
       expected = {
         activation = false;
         homeFiles = { };
-        systemSnapshot = false;
+        systemBase = false;
         systemScript = false;
       };
       actual =
@@ -2674,7 +2674,7 @@ let
         {
           activation = home.home.activation ? managedJson;
           homeFiles = homeBaseLinks home;
-          systemSnapshot = system.system.systemBuilderCommands != "";
+          systemBase = system.system.systemBuilderCommands != "";
           systemScript = system.system.activationScripts ? config-graft;
         };
     }
@@ -2872,7 +2872,7 @@ let
       ];
       actual = [
         (builtins.length (
-          builtins.filter (lib.hasInfix "share\nthe snapshot path") (
+          builtins.filter (lib.hasInfix "share\nthe BASE path") (
             failedAssertions (hmConfig {
               managedJson."a.json".settings.a = 1;
               managedJson."./a.json".settings.a = 2;
@@ -2881,7 +2881,7 @@ let
           )
         ))
         (builtins.length (
-          builtins.filter (lib.hasInfix "share\nthe snapshot path") (
+          builtins.filter (lib.hasInfix "share\nthe BASE path") (
             failedAssertions (systemConfig {
               managedDirectory."/srv/tree".source = pkgs.emptyDirectory;
               managedDirectory."/srv//tree".source = pkgs.emptyDirectory;

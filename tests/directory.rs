@@ -154,7 +154,7 @@ fn prune_removes_a_dir_the_app_already_emptied() {
 fn empty_desired_tree_prunes_managed_files_and_keeps_the_rest() {
     // The contract the Nix modules' prune of a removed `managedDirectory` entry
     // leans on: the target is reconciled against an empty DESIRED tree with the
-    // entry's last snapshot as BASE, both store paths and so read-only (0555
+    // entry's last-applied tree as BASE, both store paths and so read-only (0555
     // directories, 0444 files). Managed files go and their emptied directories
     // collapse, a file the app wrote or edited away from BASE stays, and without
     // `--manage-root` the target keeps its own mode, not the empty DESIRED's.
