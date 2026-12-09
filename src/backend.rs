@@ -20,26 +20,11 @@ use crate::format::{
 };
 use crate::reconcile::collapse::{self, NormalizedInput};
 use crate::reconcile::{reconcile, MergeKeys, Options};
-use crate::run::{run_passes, Pass};
+use crate::run::{deliver, run_passes, Disposition, Pass};
 use crate::value::{Leaf, Node};
-use crate::warning::{DiagnosticPath, Warning, WarningKind};
+use crate::warning::{emit, DiagnosticPath, Warning, WarningKind};
 use crate::write::WriteOutcome;
 use crate::{symlink, ByteFlags, DirFlags, RunArgs};
-
-/// Print run diagnostics to stderr. The one place a warning becomes text, so
-/// every source of them looks the same to a reader.
-///
-/// Printed in one piece, since stderr is unbuffered, and before returning, so
-/// each warning still reaches stderr before anything the run writes after it. A
-/// stderr nobody reads (a closed pipe) loses the warnings, never the run.
-pub(crate) fn emit<L: Leaf>(warnings: &[Warning<L>], sep: &str) {
-    use std::fmt::Write as _;
-    let mut text = String::new();
-    for w in warnings {
-        writeln!(text, "config-graft: warning: {}", w.render(sep)).expect("writing to a String");
-    }
-    let _ = std::io::stderr().write_all(text.as_bytes());
-}
 
 /// Print `--diff`'s listing to stdout. A failed write is the run's error, as a
 /// failed `--stdout` is: a caller reading the listing would otherwise take a
@@ -145,8 +130,9 @@ pub(crate) trait Backend {
     /// as read, before [`Backend::normalize_for_run`], since what decides a change is
     /// the value a write would replace. `base` is the reconcile ancestor; the tree
     /// backend uses it here to refuse deleting app content before anything is
-    /// written. Refusals that depend on the trees live here because
-    /// [`Backend::preflight_write`] sees only `args`.
+    /// written. Under [`Disposition::Check`], whatever `apply` would refuse before
+    /// touching TARGET is refused here too, so a `--check` with a change pending
+    /// predicts the apply.
     fn prepare(
         args: &RunArgs<Self::Flags>,
         opts: Self::OutputOpts,
@@ -166,17 +152,8 @@ pub(crate) trait Backend {
         output: &Self::Output,
     ) -> Result<WriteOutcome, Error>;
 
-    /// Under `--stdout`, write `output` to stdout and return `true`: the run then
-    /// writes nothing else. Default: `false`, for a backend with no `--stdout`.
-    fn write_stdout(_args: &RunArgs<Self::Flags>, _output: &Self::Output) -> Result<bool, Error> {
-        Ok(false)
-    }
-
-    /// Refuse now what [`Backend::apply`] would refuse before writing anything, so a
-    /// `--check` with a change pending predicts the apply. Default: nothing to refuse.
-    fn preflight_write(_args: &RunArgs<Self::Flags>) -> Result<(), Error> {
-        Ok(())
-    }
+    /// Write `output` to stdout, for [`Disposition::Stdout`].
+    fn print(output: &Self::Output) -> Result<(), Error>;
 
     /// The reconcile-run driver: [`Backend::pass`], repeated by [`run_passes`] while
     /// TARGET changes under it. Provided -- backends supply only the I/O ends above;
@@ -323,29 +300,12 @@ pub(crate) trait Backend {
         let Prepared { output, changed } =
             Self::prepare(args, write_opts, &snapshot, before, &result, base.as_ref())?;
 
-        // `--stdout` writes nothing to TARGET, so a refusal of that write has
-        // nothing to predict; under `--check` it still prints the result.
-        let pending = if args.check && changed {
-            Outcome::WouldChange
-        } else {
-            Outcome::Applied
-        };
-        if Self::write_stdout(args, &output)? {
-            return Ok(Pass::Done(pending));
-        }
-        if args.check {
-            if changed {
-                Self::preflight_write(args)?;
-            }
-            return Ok(Pass::Done(pending));
-        }
-        if changed {
-            let written = Self::apply(args, &snapshot, &target, &result, &output)?;
-            if written == WriteOutcome::TargetChanged {
-                return Ok(Pass::TargetChanged);
-            }
-        }
-        Ok(Pass::Done(Outcome::Applied))
+        deliver(
+            args.disposition,
+            changed,
+            || Self::print(&output),
+            || Self::apply(args, &snapshot, &target, &result, &output),
+        )
     }
 }
 
@@ -433,7 +393,8 @@ impl<F: Format> Backend for ByteBackend<F> {
         let current = snapshot.as_deref().unwrap_or_default();
         let vacant = Self::is_vacant(snapshot);
         let value_changes = result != target || F::changes_encoding(current, opts);
-        let emits = args.flags.stdout || vacant || value_changes;
+        let to_stdout = matches!(args.disposition, Disposition::Stdout { .. });
+        let emits = to_stdout || vacant || value_changes;
         emit(
             &F::refuse_on_write(result, target, current, opts, emits)?,
             Self::PATH_SEP,
@@ -447,6 +408,11 @@ impl<F: Format> Backend for ByteBackend<F> {
         } else {
             value_changes
         };
+        // `apply` refuses a symlinked TARGET without `--follow-symlinks` before it
+        // writes; a `--check` that writes nothing refuses it here instead.
+        if changed && matches!(args.disposition, Disposition::Check) {
+            symlink::write_path(&args.target, args.flags.symlinks)?;
+        }
         Ok(Prepared { changed, output })
     }
 
@@ -487,19 +453,11 @@ impl<F: Format> Backend for ByteBackend<F> {
 
     /// Surfaces write failures (ENOSPC/EIO/BrokenPipe/...): a discarded error means
     /// `config-graft ... --stdout > file` could truncate the file yet still exit 0.
-    fn write_stdout(args: &RunArgs<ByteFlags>, output: &Vec<u8>) -> Result<bool, Error> {
-        if !args.flags.stdout {
-            return Ok(false);
-        }
+    fn print(output: &Vec<u8>) -> Result<(), Error> {
         // Flush too, so a deferred buffer error isn't lost.
         let mut out = std::io::stdout();
         out.write_all(output).map_err(Error::StdoutWrite)?;
-        out.flush().map_err(Error::StdoutWrite)?;
-        Ok(true)
-    }
-
-    fn preflight_write(args: &RunArgs<ByteFlags>) -> Result<(), Error> {
-        symlink::write_path(&args.target, args.flags.symlinks).map(|_| ())
+        out.flush().map_err(Error::StdoutWrite)
     }
 }
 
@@ -583,6 +541,12 @@ impl Backend for Directory {
     ) -> Result<WriteOutcome, Error> {
         directory::apply_tree(&args.target, Some(target), result, args.flags.policy)
             .map(|_| WriteOutcome::Written(None))
+    }
+
+    /// Never asked: the `directory` subcommand has no `--stdout`, so its runs never
+    /// take [`Disposition::Stdout`], and a tree has no bytes to print.
+    fn print(_output: &()) -> Result<(), Error> {
+        Ok(())
     }
 }
 

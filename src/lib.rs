@@ -24,6 +24,7 @@ use backend::{Backend, ByteBackend, Directory};
 use format::directory::{AttrPolicy, XattrScope};
 use format::{Format, FormatKind, Indent, Json, Plist, PlistFormat, Toml, WriteOpts, Yaml};
 use reconcile::MergeKeys;
+use run::Disposition;
 use symlink::SymlinkPolicy;
 
 /// Three-way reconcile for app-owned JSON, plist, YAML, and TOML files, or a
@@ -253,13 +254,13 @@ pub(crate) struct RunArgs<F> {
     pub(crate) base: Option<PathBuf>,
     pub(crate) no_prune: bool,
     pub(crate) diff: bool,
-    pub(crate) check: bool,
+    /// From `--check` and, for a byte format, `--stdout`.
+    pub(crate) disposition: Disposition,
     pub(crate) flags: F,
 }
 
 /// The flags of the byte-format subcommands.
 pub(crate) struct ByteFlags {
-    stdout: bool,
     symlinks: SymlinkPolicy,
     merge_keys: MergeKeys,
     /// As the flags ask; `--plist-format follow` is settled per pass.
@@ -274,8 +275,15 @@ pub(crate) struct DirFlags {
 
 impl<F> RunArgs<F> {
     /// BASE is resolved here, once: from `--base` or the positional (clap refuses
-    /// both), and an empty path means no BASE.
-    fn from_common(target: PathBuf, desired: PathBuf, common: CommonArgs, flags: F) -> RunArgs<F> {
+    /// both), and an empty path means no BASE. `stdout` is `--stdout`, which only the
+    /// byte formats have, and settles the [`Disposition`] with `--check`.
+    fn from_common(
+        target: PathBuf,
+        desired: PathBuf,
+        common: CommonArgs,
+        stdout: bool,
+        flags: F,
+    ) -> RunArgs<F> {
         let CommonArgs {
             base,
             base_flag,
@@ -283,13 +291,18 @@ impl<F> RunArgs<F> {
             diff,
             check,
         } = common;
+        let disposition = match (stdout, check) {
+            (true, check) => Disposition::Stdout { check },
+            (false, true) => Disposition::Check,
+            (false, false) => Disposition::Apply,
+        };
         RunArgs {
             target,
             desired,
             base: base_flag.or(base).filter(|p| !p.as_os_str().is_empty()),
             no_prune,
             diff,
-            check,
+            disposition,
             flags,
         }
     }
@@ -313,7 +326,6 @@ impl RunArgs<ByteFlags> {
             clap::Error::raw(ErrorKind::ValueValidation, message).exit()
         });
         let flags = ByteFlags {
-            stdout: byte.stdout,
             symlinks: if byte.follow_symlinks {
                 SymlinkPolicy::Follow
             } else {
@@ -322,7 +334,7 @@ impl RunArgs<ByteFlags> {
             merge_keys,
             write_opts,
         };
-        RunArgs::from_common(byte.target, byte.desired, byte.common, flags)
+        RunArgs::from_common(byte.target, byte.desired, byte.common, byte.stdout, flags)
     }
 
     /// The `json` subcommand's run, with its `--indent`.
@@ -355,7 +367,8 @@ impl RunArgs<DirFlags> {
                 xattrs: args.xattrs,
             },
         };
-        RunArgs::from_common(args.target, args.desired, args.common, flags)
+        let stdout = false;
+        RunArgs::from_common(args.target, args.desired, args.common, stdout, flags)
     }
 }
 

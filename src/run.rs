@@ -1,12 +1,12 @@
 //! The run sequence every backend shares: the retry loop that repeats a pass while
-//! TARGET changes under it.
+//! TARGET changes under it, and what a pass does with its result.
 
 use std::path::Path;
 
-use crate::backend::emit;
 use crate::error::{Error, Outcome};
 use crate::value::Leaf;
-use crate::warning::{DiagnosticPath, Warning, WarningKind};
+use crate::warning::{emit, DiagnosticPath, Warning, WarningKind};
+use crate::write::WriteOutcome;
 
 /// How many times a run reconciles before giving up on a TARGET that changes under
 /// every write. One retry covers an app saving once in the window and a second a
@@ -15,12 +15,59 @@ use crate::warning::{DiagnosticPath, Warning, WarningKind};
 const PASSES: usize = 3;
 
 /// How one reconcile pass ended.
+#[derive(Debug, PartialEq)]
 pub(crate) enum Pass {
     Done(Outcome),
     /// TARGET changed before the write could replace it; nothing was written.
     TargetChanged,
     /// TARGET was vacant after an earlier pass saw content, so the pass was not run.
     TargetEmptied,
+}
+
+/// What a run does with its result, settled from the flags before it starts.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Disposition {
+    /// Write TARGET when the result would change it.
+    Apply,
+    /// `--check`: write nothing, and exit 3 when the result would change TARGET.
+    Check,
+    /// `--stdout`: print the result instead of writing TARGET. With `check`
+    /// (`--check` as well), still exit 3 when the result would change TARGET.
+    Stdout { check: bool },
+}
+
+/// End a pass by delivering its result as `disposition` asks. `changed` is whether
+/// applying the result would change TARGET; `print` writes it to stdout and `write`
+/// applies it, each called only when the disposition asks for it.
+///
+/// Neither `--check` nor `--stdout` writes TARGET, so neither can find it changed
+/// under the write; only [`Disposition::Apply`] can end in [`Pass::TargetChanged`].
+pub(crate) fn deliver(
+    disposition: Disposition,
+    changed: bool,
+    print: impl FnOnce() -> Result<(), Error>,
+    write: impl FnOnce() -> Result<WriteOutcome, Error>,
+) -> Result<Pass, Error> {
+    let pending = |check: bool| {
+        if check && changed {
+            Outcome::WouldChange
+        } else {
+            Outcome::Applied
+        }
+    };
+    match disposition {
+        Disposition::Stdout { check } => {
+            print()?;
+            Ok(Pass::Done(pending(check)))
+        }
+        Disposition::Check => Ok(Pass::Done(pending(true))),
+        Disposition::Apply => {
+            if changed && write()? == WriteOutcome::TargetChanged {
+                return Ok(Pass::TargetChanged);
+            }
+            Ok(Pass::Done(Outcome::Applied))
+        }
+    }
 }
 
 /// Run each pass with `run_pass` over a fresh snapshot of `target` from
@@ -90,11 +137,12 @@ mod tests {
     use clap::Parser;
     use serde_json::{json, Value};
 
-    use super::run_passes;
+    use super::{deliver, run_passes, Disposition, Pass};
     use crate::backend::{Backend, ByteBackend};
     use crate::error::{Error, Outcome};
     use crate::format::json::JsonLeaf;
     use crate::format::Json;
+    use crate::write::WriteOutcome;
     use crate::{Cli, Command, RunArgs};
 
     type JsonBackend = ByteBackend<Json>;
@@ -287,5 +335,144 @@ mod tests {
             assert_eq!(race.snapshots, 1, "{initial:?}");
             assert_eq!(json_at(&target), json!({"managed": true}), "{initial:?}");
         }
+    }
+
+    /// The race of `a_target_caught_mid_save_empty_is_not_reconciled_as_a_first_apply`
+    /// through `Backend::run` itself, rather than closures standing in for its
+    /// wiring. DESIRED is a FIFO, which a pass reads after its snapshot. Once the
+    /// first pass opens it, the app empties TARGET and unlinks DESIRED before writing
+    /// anything into the FIFO, so a run that dropped the backend's vacancy check
+    /// would run a second pass and find DESIRED gone.
+    #[test]
+    fn a_run_never_reconciles_a_target_emptied_under_it_as_a_first_apply() {
+        use std::io::Write as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("t.json");
+        fs::write(&target, "{\"app\": 0}\n").unwrap();
+        let desired = dir.path().join("d.json");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&desired)
+            .status()
+            .unwrap();
+        assert!(made.success());
+
+        let app = {
+            let (target, desired) = (target.clone(), desired.clone());
+            std::thread::spawn(move || {
+                let mut pipe = fs::OpenOptions::new().write(true).open(&desired).unwrap();
+                fs::write(&target, "").unwrap();
+                fs::remove_file(&desired).unwrap();
+                pipe.write_all(b"{\"managed\": true}\n").unwrap();
+            })
+        };
+        let argv = ["config-graft", "json"]
+            .map(std::ffi::OsString::from)
+            .into_iter()
+            .chain([target.clone().into(), desired.into()]);
+        let Command::Json(json) = Cli::parse_from(argv).command else {
+            unreachable!("parsed as the json subcommand")
+        };
+        let outcome = JsonBackend::run(&RunArgs::json(json));
+
+        assert!(
+            matches!(outcome, Err(Error::TargetKeptChanging { passes: 3, .. })),
+            "{outcome:?}"
+        );
+        assert_eq!(fs::read(&target).unwrap(), b"");
+        app.join().unwrap();
+    }
+
+    /// How a pass delivered under `disposition` ended, and whether it printed and
+    /// whether it wrote.
+    fn delivered(
+        disposition: Disposition,
+        changed: bool,
+        write: WriteOutcome,
+    ) -> (Pass, bool, bool) {
+        let (printed, wrote) = (std::cell::Cell::new(false), std::cell::Cell::new(false));
+        let pass = deliver(
+            disposition,
+            changed,
+            || {
+                printed.set(true);
+                Ok(())
+            },
+            || {
+                wrote.set(true);
+                Ok(write)
+            },
+        )
+        .unwrap();
+        (pass, printed.get(), wrote.get())
+    }
+
+    #[test]
+    fn each_disposition_prints_or_writes_only_what_it_asks_for() {
+        use Disposition::{Apply, Check, Stdout};
+        use Outcome::{Applied, WouldChange};
+        use Pass::Done;
+        use WriteOutcome::Written;
+        let cases = [
+            (Apply, false, Written(None), (Done(Applied), false, false)),
+            (Apply, true, Written(None), (Done(Applied), false, true)),
+            (
+                Apply,
+                true,
+                WriteOutcome::TargetChanged,
+                (Pass::TargetChanged, false, true),
+            ),
+            (Check, false, Written(None), (Done(Applied), false, false)),
+            (
+                Check,
+                true,
+                Written(None),
+                (Done(WouldChange), false, false),
+            ),
+            (
+                Stdout { check: false },
+                true,
+                Written(None),
+                (Done(Applied), true, false),
+            ),
+            (
+                Stdout { check: true },
+                false,
+                Written(None),
+                (Done(Applied), true, false),
+            ),
+            (
+                Stdout { check: true },
+                true,
+                Written(None),
+                (Done(WouldChange), true, false),
+            ),
+        ];
+        for (disposition, changed, write, expected) in cases {
+            assert_eq!(
+                delivered(disposition, changed, write),
+                expected,
+                "{disposition:?} changed={changed}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_print_or_write_ends_the_pass_in_its_error() {
+        let refused = || std::io::Error::other("refused");
+        let printed = deliver(
+            Disposition::Stdout { check: false },
+            true,
+            || Err(Error::StdoutWrite(refused())),
+            || unreachable!("--stdout never writes"),
+        );
+        assert!(matches!(printed, Err(Error::StdoutWrite(_))), "{printed:?}");
+        let written = deliver(
+            Disposition::Apply,
+            true,
+            || unreachable!("an apply never prints"),
+            || Err(Error::write(Path::new("t"), refused())),
+        );
+        assert!(matches!(written, Err(Error::Write { .. })), "{written:?}");
     }
 }

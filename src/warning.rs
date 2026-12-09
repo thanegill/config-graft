@@ -3,8 +3,7 @@
 //!
 //! A [`Warning`] is produced wherever data changes shape without being a managed
 //! edit, or a pass has to start over, and every one of them prints through
-//! [`crate::backend::emit`], so there is a single place that decides how a
-//! diagnostic looks.
+//! [`emit`], so there is a single place that decides how a diagnostic looks.
 //!
 //! Warnings are diagnostics only -- they never change the exit code.
 
@@ -324,6 +323,22 @@ impl<L: Leaf> Warning<L> {
             ),
         }
     }
+}
+
+/// Print run diagnostics to stderr. The one place a warning becomes text, so
+/// every source of them looks the same to a reader.
+///
+/// Printed in one piece, since stderr is unbuffered, and before returning, so
+/// each warning still reaches stderr before anything the run writes after it. A
+/// stderr nobody reads (a closed pipe) loses the warnings, never the run.
+pub(crate) fn emit<L: Leaf>(warnings: &[Warning<L>], sep: &str) {
+    use std::fmt::Write as _;
+    use std::io::Write as _;
+    let mut text = String::new();
+    for w in warnings {
+        writeln!(text, "config-graft: warning: {}", w.render(sep)).expect("writing to a String");
+    }
+    let _ = std::io::stderr().write_all(text.as_bytes());
 }
 
 #[cfg(test)]
