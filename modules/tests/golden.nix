@@ -272,6 +272,11 @@ let
         };
       };
       "Library/Preferences/com.example.removed.plist".settings = null;
+      "com.example.merge" = {
+        cfprefsdDomain = "com.example.merge";
+        settings.items = [ { name = "a"; } ];
+        mergeKeys = [ "items=name" ];
+      };
     };
     home.managedDirectory = {
       ".config/app/plugins" = {
@@ -329,12 +334,41 @@ let
         basePath = "/var/lib/worker/base.json";
       };
       "/etc/app/removed.json".settings = null;
+      "/etc/app/start.json" = {
+        systemdService = "app";
+        mode = "startPath";
+        followSymlinks = true;
+        settings.plugins = [ { name = "a"; } ];
+        mergeKeys = [ "plugins=name" ];
+      };
+      "/etc/app/start-removed.json" = {
+        systemdService = "app";
+        mode = "startPath";
+        settings = null;
+      };
+      "/etc/app/start-unpruned.json" = {
+        systemdService = "app";
+        mode = "startPath";
+        unprunedSettings.b = 2;
+      };
     };
     environment.managedYaml."/etc/app/config.yaml".settings.plugins = [ "git" ];
     environment.managedToml."/etc/app/config.toml".settings.theme = "dark";
-    environment.managedPlist."/etc/app/config.plist".settings.a = 1;
+    environment.managedPlist = {
+      "/etc/app/config.plist".settings.a = 1;
+      "/etc/app/start.plist" = {
+        systemdService = "app";
+        mode = "startPath";
+        binary = true;
+        settings.a = 1;
+      };
+    };
     environment.managedDirectory = {
       "/etc/app/plugins".source = pluginsTree linuxPkgs;
+      "/etc/app/watched" = {
+        source = pluginsTree linuxPkgs;
+        whileRunning.skip = [ "app" ];
+      };
       "/etc/app/root" = {
         source = pluginsTree linuxPkgs;
         manageRoot = true;
@@ -361,6 +395,15 @@ let
         whileRunning.skip = [ "Path" ];
       };
       "/Library/Preferences/com.example.file.plist".settings.a = 1;
+      "merge" = {
+        cfprefsdDomain = "com.example.merge";
+        settings.items = [ { name = "a"; } ];
+        mergeKeys = [ "items=name" ];
+      };
+      "removed" = {
+        cfprefsdDomain = "com.example.removed";
+        settings = null;
+      };
     };
     environment.managedJson."/etc/app/config.json".settings.a = 1;
     environment.managedDirectory."/etc/app/plugins" = {
