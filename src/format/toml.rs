@@ -8,8 +8,8 @@ use std::hash::{Hash, Hasher};
 use indexmap::IndexMap;
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, Value};
 
-use super::{Format, FormatKind, ParseFailure};
-use crate::error::Error;
+use super::{write_in_place, EditsInPlace, Format, FormatKind, ParseFailure, Written};
+use crate::error::{Error, Refusal};
 use crate::render::{quote, render_f64};
 use crate::value::{CanonicalF64, Leaf, Node};
 
@@ -107,32 +107,53 @@ impl Format for Toml {
 
     fn session(_current: &[u8], _flags: ()) {}
 
-    fn serialize(node: &Node<TomlLeaf>, current: &[u8], _session: &()) -> Result<Vec<u8>, Error> {
-        super::edit_in_place_or_emit(
-            current,
-            || Ok(write_canonical(node)),
-            |text| super::toml_edit_apply::apply(text, node),
-        )
+    fn serialize(
+        result: &Node<TomlLeaf>,
+        target: &Node<TomlLeaf>,
+        current: &[u8],
+        _session: &(),
+    ) -> Result<Vec<u8>, Error> {
+        write_in_place::<Toml>(current, target, result)
     }
 }
 
-/// Canonical TOML emission, used only when there is no original text to preserve.
-fn write_canonical(node: &Node<TomlLeaf>) -> String {
-    let mut doc = DocumentMut::new();
-    // Callers guarantee a map root (DESIRED must be a mapping); anything else
-    // would be a non-table the engine never produces here.
-    if let Node::Map(m) = node {
-        for (k, v) in m {
-            doc.insert(k, Toml::encode(v));
+impl EditsInPlace for Toml {
+    fn write_canonical(node: &Node<TomlLeaf>) -> String {
+        let mut doc = DocumentMut::new();
+        // Callers guarantee a map root (DESIRED must be a mapping); anything else
+        // would be a non-table the engine never produces here.
+        if let Node::Map(m) = node {
+            for (k, v) in m {
+                doc.insert(k, Toml::encode(v));
+            }
+        }
+        let mut out = doc.to_string();
+        // toml_edit ends a non-empty document with a newline; guarantee one anyway
+        // so the canonical form matches the other formats. An empty map writes "".
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out
+    }
+
+    fn edit(body: &str, target: &Node<TomlLeaf>, result: &Node<TomlLeaf>) -> Result<String, Error> {
+        super::toml_edit_apply::edit(body, target, result)
+    }
+
+    /// A canonical first apply is trusted as written and not read back.
+    fn reads_back(text: &str, result: &Node<TomlLeaf>, how: Written) -> Result<(), Refusal> {
+        if how == Written::Canonically {
+            return Ok(());
+        }
+        const WHY: &str = "the edited text does not read back as the result";
+        match Toml::parse(text.as_bytes()) {
+            Ok(got) => match result.first_difference(&got) {
+                None => Ok(()),
+                Some(path) => Err(Refusal::because(WHY).at(path)),
+            },
+            Err(_) => Err(Refusal::because(WHY)),
         }
     }
-    let mut out = doc.to_string();
-    // toml_edit ends a non-empty document with a newline; guarantee one anyway so
-    // the canonical form matches the other formats. An empty map writes "".
-    if !out.is_empty() && !out.ends_with('\n') {
-        out.push('\n');
-    }
-    out
 }
 
 /// toml_edit's message with its own line breaks joined by `; `. A line break
@@ -242,6 +263,27 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_table_is_written_as_an_empty_file() {
+        assert_eq!(Toml::write_canonical(&Node::empty_map()), "");
+        let one = Toml::parse(b"a = 1\n").unwrap();
+        assert_eq!(Toml::write_canonical(&one), "a = 1\n");
+    }
+
+    #[test]
+    fn only_an_edit_is_read_back() {
+        let result = Toml::parse(b"a = 1\n").unwrap();
+        assert!(Toml::reads_back("a = 2\n", &result, Written::Canonically).is_ok());
+        assert!(Toml::reads_back("a = 1\n", &result, Written::InPlace).is_ok());
+        let why = "the edited text does not read back as the result";
+        let changed = Toml::reads_back("a = 2\n", &result, Written::InPlace).unwrap_err();
+        assert_eq!(changed.why, why);
+        assert_eq!(changed.at.map(|at| at.render(".")).as_deref(), Some("a"));
+        let unparseable = Toml::reads_back("a = [\n", &result, Written::InPlace).unwrap_err();
+        assert_eq!(unparseable.why, why);
+        assert!(unparseable.at.is_none());
+    }
+
+    #[test]
     fn leaves_that_differ_hash_apart() {
         let date: toml_edit::Datetime = "1979-05-27".parse().unwrap();
         let time: toml_edit::Datetime = "07:32:00".parse().unwrap();
@@ -336,7 +378,7 @@ mod tests {
         // Canonical emit of a nested structure must itself be valid TOML that
         // parses back to the same node.
         let node = toml_to_node("a = 1\nb = \"x\"\narr = [1, 2]\n\n[m]\ndeep = true\n").unwrap();
-        let text = write_canonical(&node);
+        let text = Toml::write_canonical(&node);
         assert_eq!(toml_to_node(&text), Some(node));
     }
 

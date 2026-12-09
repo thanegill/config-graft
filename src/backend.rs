@@ -393,7 +393,7 @@ impl<F: Format> Backend for ByteBackend<F> {
             &F::refuse_on_write(result, target, session, emits)?,
             Self::PATH_SEP,
         );
-        let output = F::serialize(result, current, session)?;
+        let output = F::serialize(result, target, current, session)?;
         // A file in another layout than this writer's (compact JSON, an Apple plist
         // that shares objects) is not a change while its value is the result's; a
         // first apply has no value to compare, so its bytes decide.

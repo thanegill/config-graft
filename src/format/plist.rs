@@ -563,6 +563,7 @@ impl Format for Plist {
 
     fn serialize(
         node: &Node<PlistLeaf>,
+        _target: &Node<PlistLeaf>,
         _current: &[u8],
         session: &PlistSession,
     ) -> Result<Vec<u8>, Error> {
@@ -1362,7 +1363,7 @@ mod tests {
         if let Some(n) = Plist::normalize_for_run(&node, &session).unwrap() {
             node = n.node;
         }
-        Plist::serialize(&node, &[], &session).unwrap()
+        Plist::serialize(&node, &Node::empty_map(), &[], &session).unwrap()
     }
 
     #[test]

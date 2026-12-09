@@ -6,9 +6,11 @@
 //! -- byte-for-byte intact. saphyr's `MarkedYaml` gives the span of each key and
 //! value; we splice only the changed ranges.
 //!
-//! Safety: a wrong edit would corrupt a user's config, so we **re-parse the
-//! edited text and refuse to return it unless it parses back to exactly the
-//! reconciled `result`**. Any edit we can't make correctly aborts the write.
+//! Safety: a wrong edit would corrupt a user's config, so the edited text is
+//! **re-parsed and refused unless it parses back to exactly the reconciled
+//! `result`** (by [`EditsInPlace::reads_back`](super::EditsInPlace::reads_back),
+//! which [`write_in_place`](super::write_in_place) runs on every edit). Any edit
+//! we can't make correctly aborts the write.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -17,26 +19,28 @@ use indexmap::IndexMap;
 use saphyr::{LoadableYamlNode, MarkedYaml, Marker, Scalar, Yaml, YamlData};
 
 use super::yaml::{emit_without_marker, yaml_string, YamlLeaf, MAX_IMPLICIT_KEY_CHARS};
-use super::{mostly_crlf, Format, ParseFailure, Yaml as YamlCodec};
+use super::{mostly_crlf, Format, Yaml as YamlCodec};
 use crate::error::{Error, Refusal};
 use crate::value::Node;
 use crate::warning::{DiagnosticPath, Step};
 
-/// Apply `result` onto the original YAML `text`, preserving comments/formatting
-/// on untouched regions. Returns `Err(Error::UnsafeEdit)` (caller must not write)
-/// when the document can't be edited safely.
-pub fn apply(text: &str, result: &Node<YamlLeaf>) -> Result<String, Error> {
+/// Apply `result` onto the original YAML `text`, which parsed to `target`,
+/// preserving comments/formatting on untouched regions. Returns
+/// `Err(Error::UnsafeEdit)` (caller must not write) when the document can't be
+/// edited safely. The caller checks that the edited text reads back as `result`.
+pub(super) fn edit(
+    text: &str,
+    target: &Node<YamlLeaf>,
+    result: &Node<YamlLeaf>,
+) -> Result<String, Error> {
     let result_map = result
         .as_map()
         .ok_or_else(|| refuse("the result is not a mapping"))?;
-
-    // Re-parse the original for both the structural tree (authoritative target)
-    // and the marked tree (spans). Anything unsupported refuses here.
-    let target = parse_node(text).ok_or_else(|| refuse("the target no longer parses"))?;
     let target_map = target
         .as_map()
         .ok_or_else(|| refuse("the target is not a mapping"))?;
 
+    // Anything unsupported refuses here.
     let marked = MarkedYaml::load_from_str(text)
         .map_err(|_| refuse("the target's spans could not be read"))?;
     let mut edits = Vec::new();
@@ -74,28 +78,7 @@ pub fn apply(text: &str, result: &Node<YamlLeaf>) -> Result<String, Error> {
         }
         out = with_empty_mapping(&out, newline);
     }
-
-    // Backstop: the edited text must parse back to exactly the reconciled result.
-    const WHY: &str = "the edited text does not read back as the result, as when an \
-        edit changes a node an alias still refers to";
-    let refusal = match YamlCodec::parse(out.as_bytes()) {
-        Ok(got) => match result.first_difference(&got) {
-            None => return Ok(out),
-            Some(path) => Refusal::because(WHY).at(path),
-        },
-        Err(ParseFailure::TooLarge) => Refusal::because(
-            "the edited text would expand past the alias budget, as when an edit grows a \
-             node an alias still refers to",
-        ),
-        Err(_) => Refusal::because(
-            "the edited text does not parse, as when an edit removes or re-renders an \
-             anchored node an alias still refers to",
-        ),
-    };
-    Err(Error::UnsafeEdit {
-        kind: YamlCodec::KIND,
-        refusal,
-    })
+    Ok(out)
 }
 
 /// Why two edits of one line refuse: the second would rewrite text the first
@@ -184,11 +167,6 @@ fn splice(text: &str, mut edits: Vec<Edit>) -> Option<String> {
     }
     out.push_str(&text[copied_to..]);
     Some(out)
-}
-
-/// Parse YAML text into a `Node` by the same rules as reading a file.
-fn parse_node(text: &str) -> Option<Node<YamlLeaf>> {
-    YamlCodec::parse(text.as_bytes()).ok()
 }
 
 /// The edit that appends every entry of `rmap` to `text`, a target holding no
@@ -1462,12 +1440,31 @@ fn line_indent(src: &str, offsets: &ByteOffsets, idx: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::format::FormatKind;
+    use crate::format::{EditsInPlace, FormatKind, Written};
     use crate::test_support::within_a_minute;
+
+    /// Parse YAML text into a `Node` by the same rules as reading a file.
+    fn parse_node(text: &str) -> Option<Node<YamlLeaf>> {
+        YamlCodec::parse(text.as_bytes()).ok()
+    }
 
     /// The reconciled result expressed directly as a YAML document.
     fn result(yaml: &str) -> Node<YamlLeaf> {
         parse_node(yaml).unwrap()
+    }
+
+    /// `text` edited to read as `result`, as a run's write would edit it: the
+    /// editor, then the read-back check every edit must pass.
+    fn apply(text: &str, result: &Node<YamlLeaf>) -> Result<String, Error> {
+        let target = parse_node(text).ok_or_else(|| refuse("the target no longer parses"))?;
+        let out = edit(text, &target, result)?;
+        YamlCodec::reads_back(&out, result, Written::InPlace).map_err(|refusal| {
+            Error::UnsafeEdit {
+                kind: YamlCodec::KIND,
+                refusal,
+            }
+        })?;
+        Ok(out)
     }
 
     #[test]

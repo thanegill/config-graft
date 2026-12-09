@@ -7,10 +7,11 @@
 //! left byte-for-byte intact. This is simpler than the YAML editor's byte-span
 //! splicing because the document model tracks formatting for us.
 //!
-//! Safety: a wrong edit would corrupt a user's config, so we **re-parse the
-//! edited text and refuse to return it unless it parses back to exactly the
-//! reconciled `result`** (mirroring the YAML contract). Any edit we can't make
-//! correctly aborts the write with [`Error::UnsafeEdit`].
+//! Safety: a wrong edit would corrupt a user's config, so the edited text is
+//! **re-parsed and refused unless it parses back to exactly the reconciled
+//! `result`** (by [`EditsInPlace::reads_back`](super::EditsInPlace::reads_back),
+//! as for YAML); any edit this writer cannot make correctly is refused as an
+//! [`Error::UnsafeEdit`] before anything is written.
 
 use indexmap::IndexMap;
 use toml_edit::{DocumentMut, Item, Table};
@@ -20,14 +21,19 @@ use super::{mostly_crlf, Format};
 use crate::error::{Error, Refusal};
 use crate::value::Node;
 
-/// Apply `result` onto the original TOML `text`, preserving comments/formatting on
-/// untouched regions. Returns `Err(Error::UnsafeEdit)` (caller must not write)
-/// when the document can't be edited so that it round-trips to `result`.
-pub fn apply(text: &str, result: &Node<TomlLeaf>) -> Result<String, Error> {
+/// Apply `result` onto the original TOML `text`, which parsed to `target`,
+/// preserving comments/formatting on untouched regions. Returns
+/// `Err(Error::UnsafeEdit)` (caller must not write) when the document can't be
+/// edited; the caller checks that the edited text reads back as `result`.
+pub(super) fn edit(
+    text: &str,
+    target: &Node<TomlLeaf>,
+    result: &Node<TomlLeaf>,
+) -> Result<String, Error> {
     let rmap = result
         .as_map()
         .ok_or_else(|| refuse("the result is not a table"))?;
-    if Toml::parse(text.as_bytes()).ok().as_ref() == Some(result) {
+    if target == result {
         return Ok(text.to_string());
     }
     let mut doc = text
@@ -39,24 +45,10 @@ pub fn apply(text: &str, result: &Node<TomlLeaf>) -> Result<String, Error> {
     let out = doc.to_string();
     // `toml_edit` prints every line ending as LF but keeps a multi-line string's
     // source text, which may hold a CRLF already.
-    let out = if mostly_crlf(text) {
-        out.replace("\r\n", "\n").replace('\n', "\r\n")
-    } else {
-        out
-    };
-    // Backstop: the edited text must parse back to exactly the reconciled result.
-    const WHY: &str = "the edited text does not read back as the result";
-    let refusal = match Toml::parse(out.as_bytes()) {
-        Ok(got) => match result.first_difference(&got) {
-            None => return Ok(out),
-            Some(path) => Refusal::because(WHY).at(path),
-        },
-        Err(_) => Refusal::because(WHY),
-    };
-    Err(Error::UnsafeEdit {
-        kind: Toml::KIND,
-        refusal,
-    })
+    if mostly_crlf(text) {
+        return Ok(out.replace("\r\n", "\n").replace('\n', "\r\n"));
+    }
+    Ok(out)
 }
 
 fn refuse(why: &'static str) -> Error {
@@ -114,11 +106,25 @@ fn set_or_insert(table: &mut Table, key: &str, node: &Node<TomlLeaf>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::format::{EditsInPlace, Written};
     use crate::test_support::within_a_minute;
 
     /// The reconciled result expressed directly as a TOML document.
     fn result(toml: &str) -> Node<TomlLeaf> {
         Toml::parse(toml.as_bytes()).unwrap()
+    }
+
+    /// `text` edited to read as `result`, as a run's write would edit it: the
+    /// editor, then the read-back check every edit must pass.
+    fn apply(text: &str, result: &Node<TomlLeaf>) -> Result<String, Error> {
+        let target =
+            Toml::parse(text.as_bytes()).map_err(|_| refuse("the target no longer parses"))?;
+        let out = edit(text, &target, result)?;
+        Toml::reads_back(&out, result, Written::InPlace).map_err(|refusal| Error::UnsafeEdit {
+            kind: Toml::KIND,
+            refusal,
+        })?;
+        Ok(out)
     }
 
     #[test]

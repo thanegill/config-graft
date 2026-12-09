@@ -885,6 +885,27 @@ fn a_target_of_only_a_byte_order_mark_is_a_first_apply() {
     }
 }
 
+/// The reconcile reads a second byte-order mark as part of the first key, and the
+/// editor reads past it, so it finds no entry for the key it is asked to edit.
+#[test]
+fn a_second_byte_order_mark_is_refused_by_the_key_it_hides() {
+    let fx = Fixture::new("yaml");
+    let (target, desired) = (fx.target(), fx.desired());
+    let text = "\u{feff}\u{feff}a: 1\n";
+    fs::write(&target, text).unwrap();
+    for desired_text in ["a: 2\n", "a: 1\n"] {
+        fs::write(&desired, desired_text).unwrap();
+        let err = stderr_of(&["yaml", target.to_str().unwrap(), desired.to_str().unwrap()]);
+        assert_eq!(
+            err,
+            "config-graft: cannot safely edit this YAML at `a`: the key has no entry in \
+             the target's text; aborting rather than risk corrupting the file\n",
+            "{desired_text:?}"
+        );
+        assert_eq!(fs::read_to_string(&target).unwrap(), text);
+    }
+}
+
 #[test]
 fn a_byte_order_mark_before_a_comment_is_read() {
     yaml_golden(

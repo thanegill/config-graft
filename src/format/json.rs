@@ -203,6 +203,7 @@ impl Format for Json {
 
     fn serialize(
         node: &Node<JsonLeaf>,
+        _target: &Node<JsonLeaf>,
         _current: &[u8],
         &indent: &Indent,
     ) -> Result<Vec<u8>, Error> {

@@ -17,7 +17,7 @@ use std::fmt;
 use std::path::Path;
 use std::str::FromStr;
 
-use crate::error::{Error, Role};
+use crate::error::{Error, Refusal, Role};
 pub(crate) use crate::reconcile::collapse::Normalized;
 use crate::render::escape_debug;
 use crate::value::{Leaf, Node};
@@ -208,11 +208,13 @@ pub trait Format {
     ) -> Result<Option<Normalization<Self::Leaf>>, Error> {
         Ok(None)
     }
-    /// Serialize `node` to bytes, so plist can write binary. `current` is the
-    /// target's existing on-disk bytes, which YAML and TOML edit in place to keep
-    /// comments and JSON and plist ignore.
+    /// Serialize `result` to bytes, so plist can write binary. `current` is the
+    /// target's existing on-disk bytes and `target` what they parsed to: YAML and
+    /// TOML edit them in place through [`write_in_place`] to keep comments, and
+    /// JSON and plist ignore them.
     fn serialize(
-        node: &Node<Self::Leaf>,
+        result: &Node<Self::Leaf>,
+        target: &Node<Self::Leaf>,
         current: &[u8],
         session: &Self::Session,
     ) -> Result<Vec<u8>, Error>;
@@ -362,26 +364,61 @@ fn printable(message: &str) -> String {
     escape_debug(message.trim())
 }
 
-/// The `serialize` YAML and TOML share: an existing target is edited in place so
-/// its comments survive; an empty or whitespace-only one (a first apply) is written
-/// canonically by `emit`, and so is one that is not UTF-8. A leading byte-order
-/// mark is kept out of both and written back in front of the result: the YAML
-/// parser reads it as part of the first key, and the TOML editor drops it.
-fn edit_in_place_or_emit(
+/// How a [`write_in_place`] came by its text, which words a read-back refusal.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Written {
+    /// TARGET held nothing, so the result was written canonically.
+    Canonically,
+    /// TARGET's text was edited in place.
+    InPlace,
+}
+
+/// A format whose writer edits TARGET's text in place, so its comments and layout
+/// survive (YAML, TOML). [`write_in_place`] is the one frame they share: each such
+/// format implements these three and routes its [`Format::serialize`] to it.
+trait EditsInPlace: Format {
+    /// `result` written canonically, for a TARGET that holds nothing.
+    fn write_canonical(result: &Node<Self::Leaf>) -> String;
+    /// `body`, TARGET's text without a byte-order mark, edited so it reads as
+    /// `result`. `target` is what TARGET's whole bytes parsed to; the editor takes
+    /// it rather than re-deriving it from `body`, though it may still parse `body`
+    /// for spans or for a document it can edit.
+    fn edit(
+        body: &str,
+        target: &Node<Self::Leaf>,
+        result: &Node<Self::Leaf>,
+    ) -> Result<String, Error>;
+    /// Whether `text`, written `how`, reads back as exactly `result`: the backstop
+    /// between the writer and the disk, refused in the words of how it was written.
+    fn reads_back(text: &str, result: &Node<Self::Leaf>, how: Written) -> Result<(), Refusal>;
+}
+
+/// The `serialize` of every [`EditsInPlace`] format: a TARGET that holds something
+/// is edited in place so its comments survive; an empty or whitespace-only one (a
+/// first apply) is written canonically, and so is one that is not UTF-8. Either way
+/// the format's `reads_back` judges the text before it is written (TOML trusts its
+/// canonical first apply). A leading byte-order mark is kept out of both and
+/// written back in front of the result: the YAML parser reads it as part of the
+/// first key, and the TOML editor drops it.
+fn write_in_place<F: EditsInPlace>(
     current: &[u8],
-    emit: impl FnOnce() -> Result<String, Error>,
-    edit: impl FnOnce(&str) -> Result<String, Error>,
+    target: &Node<F::Leaf>,
+    result: &Node<F::Leaf>,
 ) -> Result<Vec<u8>, Error> {
     let current = std::str::from_utf8(current).unwrap_or("");
     let (bom, body) = match current.strip_prefix(BYTE_ORDER_MARK) {
         Some(body) => (BYTE_ORDER_MARK, body),
         None => ("", current),
     };
-    let text = if is_blank(body.as_bytes()) {
-        emit()?
+    let (text, how) = if is_blank(body.as_bytes()) {
+        (F::write_canonical(result), Written::Canonically)
     } else {
-        edit(body)?
+        (F::edit(body, target, result)?, Written::InPlace)
     };
+    F::reads_back(&text, result, how).map_err(|refusal| Error::UnsafeEdit {
+        kind: F::KIND,
+        refusal,
+    })?;
     Ok(format!("{bom}{text}").into_bytes())
 }
 
