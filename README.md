@@ -7,7 +7,7 @@ Three-way reconcile/merge for **JSON, plist, YAML, and TOML files** or a **direc
 It deep-merges a *managed subset* (DESIRED) into a file the application also writes to (TARGET), while:
 
 - **preserving** keys the app/user wrote that you don't manage,
-- **pruning** keys you used to manage but dropped — but only if the user hasn't changed them, using a **BASE** snapshot (the previously-applied config) as the merge ancestor.
+- **pruning** keys you used to manage but dropped — but only if the user hasn't changed them, using **BASE** (the previously-applied config) as the merge ancestor.
 
 ```
 TARGET  {"a":1,"b":5,"appOnly":true}
@@ -204,7 +204,7 @@ Applying it rewrites the hook as `0755`, adds `settings.toml` as `0600` and does
 
 ## Nix modules
 
-The flake ships modules for home-manager, NixOS and nix-darwin. Each entry reconciles its `settings` (or a `source` file) into a live file on every activation, with the previous generation's snapshot as BASE:
+The flake ships modules for home-manager, NixOS and nix-darwin. Each entry reconciles its `settings` (or a `source` file) into a live file on every activation, with BASE kept in the generation:
 
 ```nix
 # with config-graft.homeManagerModules.default in your modules

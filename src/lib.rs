@@ -103,13 +103,14 @@ fn path_allowing_empty() -> impl TypedValueParser<Value = PathBuf> {
 /// this flatten, so their help can say file or directory.
 #[derive(Args)]
 pub(crate) struct CommonArgs {
-    /// Previous snapshot (last applied); enables pruning. Optional. An empty
+    /// Path to the DESIRED applied last time; enables pruning. Optional. An empty
     /// value is treated the same as omitting it (no pruning), and so is one that
     /// cannot be read, which is reported on stderr.
     #[arg(value_parser = path_allowing_empty())]
     pub(crate) base: Option<PathBuf>,
 
-    /// Previous snapshot, as a flag (alternative to the positional BASE).
+    /// The DESIRED applied last time, as a flag (alternative to the positional
+    /// BASE).
     #[arg(
         long = "base",
         value_name = "PATH",

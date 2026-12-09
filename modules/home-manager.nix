@@ -149,7 +149,7 @@ let
     name: entry:
     let
       baseRel = "managed-directory/${
-        configGraftLib.snapshotName {
+        configGraftLib.baseName {
           inherit lib name;
           option = "home.managedDirectory";
         }
@@ -207,7 +207,7 @@ let
         name: entry:
         let
           baseRel = "managed-${format.name}/${
-            configGraftLib.snapshotName {
+            configGraftLib.baseName {
               inherit lib name;
               option = "home.${format.optionName}";
             }
@@ -354,7 +354,7 @@ in
         optionName = "managedDirectory";
         entries = config.home.managedDirectory;
       }
-      ++ configGraftLib.mkSnapshotAssertions {
+      ++ configGraftLib.mkBaseAssertions {
         inherit lib;
         entries =
           lib.concatMap (
@@ -362,13 +362,13 @@ in
             lib.mapAttrsToList (name: e: {
               option = "home.${x.format.optionName}";
               inherit name;
-              snapshot = "${baseTreeRel}/${e.baseRel}";
+              base = "${baseTreeRel}/${e.baseRel}";
             }) x.entries
           ) byFormat
           ++ lib.mapAttrsToList (name: e: {
             option = "home.managedDirectory";
             inherit name;
-            snapshot = "${baseTreeRel}/${e.baseRel}";
+            base = "${baseTreeRel}/${e.baseRel}";
           }) directoryEntries;
       }
       ++ map (e: {

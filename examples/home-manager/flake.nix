@@ -37,7 +37,7 @@
 
           # config-graft (1): graft a few keys into a JSON file the app rewrites;
           # keys the app owns are preserved, keys you drop here are pruned on the
-          # next switch (BASE is the previous generation's snapshot). The attribute
+          # next switch (BASE is kept in the previous generation). The attribute
           # name is the target path, relative to $HOME (override with `target`).
           {
             home.managedJson.".config/app/config.json".settings = {

@@ -1,9 +1,9 @@
 //! Pure three-way reconcile algorithm -- no I/O.
 //!
-//! TARGET (the live file), DESIRED (the managed subset), BASE (the snapshot of
-//! what we applied last time). Arrays and scalars are leaves of the managed path,
-//! so a managed list dropped from DESIRED is pruned as a whole; an array both sides
-//! hold is merged element by element, three-way against BASE (SPEC section 5).
+//! TARGET (the live file), DESIRED (the managed subset), BASE (what we applied
+//! last time). Arrays and scalars are leaves of the managed path, so a managed
+//! list dropped from DESIRED is pruned as a whole; an array both sides hold is
+//! merged element by element, three-way against BASE (SPEC section 5).
 
 use crate::value::{Leaf, Node};
 use crate::warning::{Step, Warning, WarningKind};

@@ -6,15 +6,15 @@
 # (`format.generator`; `format.name` is the format name, e.g. "json"); the entry's
 # `format` option defaults to that generator.
 let
-  # An entry's attribute name may be a path (e.g. ".config/app/config.json"). Its
-  # snapshot is named by systemd's path escaping: `/` becomes `-`, and a literal
-  # `-`, a leading `.` and other punctuation become `\xNN`, which is reversible, so
-  # two names that are different paths never share a snapshot. The path is
-  # simplified first, so `a//b`, `./a`, `a/` and `/a` name the same snapshot as
-  # `a/b`, `a`, `a` and `a` (`mkSnapshotAssertions` refuses two such entries); a
-  # `..` it cannot resolve is refused here, naming the entry, rather than in the
-  # escape's own message.
-  snapshotName =
+  # An entry's attribute name may be a path (e.g. ".config/app/config.json"). The
+  # path its BASE is kept at in the generation is named by systemd's path
+  # escaping: `/` becomes `-`, and a literal `-`, a leading `.` and other
+  # punctuation become `\xNN`, which is reversible, so two names that are
+  # different paths never share a BASE. The path is simplified first, so `a//b`,
+  # `./a`, `a/` and `/a` name the same BASE as `a/b`, `a`, `a` and `a`
+  # (`mkBaseAssertions` refuses two such entries); a `..` it cannot resolve is
+  # refused here, naming the entry, rather than in the escape's own message.
+  baseName =
     {
       lib,
       option,
@@ -26,7 +26,7 @@ let
     if escaped.success then
       escaped.value
     else
-      throw "${option}.\"${name}\": an entry's name must be a path without a `..` it cannot resolve, and not `.`, since it names the entry's snapshot.";
+      throw "${option}.\"${name}\": an entry's name must be a path without a `..` it cannot resolve, and not `.`, since it names where the entry's BASE is kept.";
 
   # The attribute *policy* flags of a directory entry, separate from `--manage-root`:
   # the policy says which attributes are reconciled at all, `--manage-root` says
@@ -55,14 +55,14 @@ let
     { lib, entry }: map (spec: "--merge-key=${lib.escapeShellArg spec}") entry.mergeKeys;
 
   # A directory entry's DESIRED: its `source` tree, or an empty one when `source`
-  # is null. It is also the entry's snapshot, so a later generation prunes nothing.
+  # is null. It is also the entry's BASE, so a later generation prunes nothing.
   directoryDesired =
     { pkgs, entry }:
     if entry.source != null then entry.source else pkgs.emptyDirectory;
 
   # The type of `source`: a path literal, which interpolation copies into the store,
   # or a string already inside the store (a derivation, or a file within one). An
-  # absolute string outside the store names a live file: the system snapshot would
+  # absolute string outside the store names a live file: the system BASE would
   # link it, so BASE would always equal DESIRED and nothing dropped would be pruned.
   sourceType =
     lib:
@@ -307,7 +307,7 @@ let
   # unconditional here, not `binary`-gated: XML would drop XML-illegal bytes and
   # sub-second dates that both `defaults` ends carry, and the flag keeps the write
   # from depending on what the export produced. A failed graft must not reach the
-  # import, which would rewrite the domain from a stale snapshot. The failed `run`
+  # import, which would rewrite the domain from a stale export. The failed `run`
   # sits in a condition, which neither home-manager's errexit nor the system
   # script's ERR trap sees, so `onFailure` is what reports it.
   domainRoundTrip =
@@ -403,23 +403,23 @@ let
       '';
 in
 {
-  inherit snapshotName directoryDesired;
+  inherit baseName directoryDesired;
 
-  # Build-time guard against two entries sharing a snapshot path, which happens
+  # Build-time guard against two entries sharing a BASE path, which happens
   # when their names are one path once simplified (`a` and `./a`, `a//b` and
   # `a/b`). home-manager would keep one link and reconcile the other entry against
   # its BASE, and the system toplevel fails to build on the second link. `entries`
-  # is a list of `{ option, name, snapshot }`, `option` the full option path.
-  mkSnapshotAssertions =
+  # is a list of `{ option, name, base }`, `option` the full option path.
+  mkBaseAssertions =
     { lib, entries }:
-    lib.mapAttrsToList (snapshot: sharing: {
+    lib.mapAttrsToList (base: sharing: {
       assertion = builtins.length sharing < 2;
       message = ''
         ${lib.concatMapStringsSep " and " (e: "${e.option}.\"${e.name}\"") sharing} share
-        the snapshot path `${snapshot}`: they name the same path once `.`, `//` and a
+        the BASE path `${base}`: they name the same path once `.`, `//` and a
         leading or trailing `/` are simplified. Rename one of them.
       '';
-    }) (builtins.groupBy (e: e.snapshot) entries);
+    }) (builtins.groupBy (e: e.base) entries);
 
   # Build-time guard against two entries reconciling one target (or one cfprefsd
   # domain), in one format or across formats. Each reconciles against its own BASE,
@@ -508,7 +508,7 @@ in
   # description (per-user vs system) and `package`'s default, which the caller
   # supplies; `parent` (`home` or `environment`) names that default in the docs.
   # `unitScoped` (NixOS) adds the options of an entry tied to a systemd unit
-  # (`systemdService`, `mode`, `createIfMissing`, `baseFile`, `unprunedSettings`),
+  # (`systemdService`, `mode`, `createIfMissing`, `basePath`, `unprunedSettings`),
   # and widens `source` to a runtime path, which the system module allows only for
   # an entry merged in the unit's start path (`mkUnitReconcileScript`).
   entryType =
@@ -592,9 +592,9 @@ in
                 `"startPath"` may name an absolute path outside the store instead,
                 such as a rendered sops-nix template. The file reaches the unit as
                 a credential, so one only root can read works for any unit user,
-                and its BASE is {option}`baseFile`, not a snapshot. A change to
-                such a file restarts nothing by itself; have its producer restart
-                the unit (sops-nix's `restartUnits`).
+                and its BASE is kept at {option}`basePath`. A change to such a
+                file restarts nothing by itself; have its producer restart the
+                unit (sops-nix's `restartUnits`).
               '';
             };
 
@@ -679,11 +679,11 @@ in
                 without {option}`systemdService`, and `"startPath"` without it
                 fails the build.
 
-                - `"activation"`: during system activation, as root, with the
-                  previous generation's snapshot as BASE. switch-to-configuration
-                  stops a unit whose DESIRED changed before activation and starts
-                  it after, so the unit must keep `stopIfChanged` and
-                  `restartIfChanged` true and `reloadIfChanged` false (asserted).
+                - `"activation"`: during system activation, as root, with BASE
+                  kept in the generation. switch-to-configuration stops a unit
+                  whose DESIRED changed before activation and starts it after, so
+                  the unit must keep `stopIfChanged` and `restartIfChanged` true
+                  and `reloadIfChanged` false (asserted).
                   While the unit is running, on a switch that changed nothing for
                   it, the entry is left alone; a boot merges it before the unit
                   starts. A unit with `DynamicUser`, or a {option}`target` under
@@ -692,7 +692,7 @@ in
                   sets those up for the unit at its start.
                 - `"startPath"`: at every start of the unit. An `ExecStartPre`,
                   after the unit's own `preStart`, runs config-graft as the unit's
-                  user, with DESIRED from `LoadCredential` and {option}`baseFile`
+                  user, with DESIRED from `LoadCredential` and {option}`basePath`
                   as BASE, which it replaces only after a merge succeeds. A failed
                   merge fails the start. A {option}`source` outside the store
                   needs this mode.
@@ -716,7 +716,7 @@ in
               '';
             };
 
-            baseFile = mkOption {
+            basePath = mkOption {
               type = types.str;
               default = "${dirOf config.target}/.${baseNameOf config.target}.config-graft-base";
               defaultText = literalExpression ''"''${dirOf target}/.''${baseNameOf target}.config-graft-base"'';
@@ -812,7 +812,7 @@ in
   # The per-entry reconcile script, shared by every platform. It uses `run` (run a
   # command), `_i` (info log) and `_iWarn` (warning): home-manager provides these
   # in its activation context, and the system module defines pass-through shims.
-  # The caller sets `_prev` (the BASE snapshot path) beforehand and passes the
+  # The caller sets `_prev` (the path BASE is kept at) beforehand and passes the
   # resolved `target`. `commands` replaces the system tools the script calls by
   # absolute path, for tests that run it against stubs; the modules never pass it.
   # `restartUser` is who `whileRunning.restart` quits and relaunches apps as: null
@@ -885,7 +885,7 @@ in
         lib.optional (unpruned != null)
           ''run ${lib.getExe entry.package} ${format.name} "$_target" ${lib.escapeShellArg "${unpruned}"} --no-prune${writeFlags}'';
 
-      # `leftoverBase` (NixOS) is the `baseFile` a start-path merge left. When the
+      # `leftoverBase` (NixOS) is the `basePath` a start-path merge left. When the
       # caller took it as BASE, it is deleted once both grafts succeed, and kept
       # for the retry otherwise.
       graft =
@@ -946,13 +946,13 @@ in
 
   # The `ExecStartPre` script of a unit-scoped entry (NixOS `systemdService`). It
   # runs as the unit's user with the app stopped, reads DESIRED from the
-  # credential named `credential`, and takes BASE from `entry.baseFile`, which it
+  # credential named `credential`, and takes BASE from `entry.basePath`, which it
   # replaces only after both grafts succeed, so a failed start retries against
-  # the old one. With no `baseFile`, BASE is the credential `<credential>-seed`,
-  # which holds the previous generation's snapshot when the entry has just
+  # the old one. With no `basePath`, BASE is the credential `<credential>-seed`,
+  # which holds the BASE kept in the previous generation when the entry has just
   # entered the start path, and `none` otherwise. `unpruned` is the store file of
   # `unprunedSettings`, or null; it is merged second, with `--no-prune` and no
-  # BASE, and never reaches `baseFile`. A missing or empty target is skipped
+  # BASE, and never reaches `basePath`. A missing or empty target is skipped
   # unless `entry.createIfMissing` is set.
   mkUnitReconcileScript =
     {
@@ -983,7 +983,7 @@ in
       set -euo pipefail
       umask 077
       _target=${lib.escapeShellArg entry.target}
-      _base=${lib.escapeShellArg entry.baseFile}
+      _base=${lib.escapeShellArg entry.basePath}
       _desired="$CREDENTIALS_DIRECTORY"/${lib.escapeShellArg credential}
       _seed="$CREDENTIALS_DIRECTORY"/${lib.escapeShellArg "${credential}-seed"}
       ${lib.optionalString (removing || !entry.createIfMissing) ''
@@ -1141,9 +1141,10 @@ in
     );
 
   # The per-entry directory reconcile script, shared by every platform (the sibling
-  # of `mkEntryReconcileScript` for the `directory` subcommand). The caller sets `_prev`
-  # (the BASE snapshot directory) beforehand and passes the resolved `target`; the
-  # DESIRED is the entry's `source` tree, or `directoryDesired`'s empty one.
+  # of `mkEntryReconcileScript` for the `directory` subcommand). The caller sets
+  # `_prev` (the directory BASE is kept at) beforehand and passes the resolved
+  # `target`; the DESIRED is the entry's `source` tree, or `directoryDesired`'s
+  # empty one.
   mkDirectoryReconcileScript =
     {
       lib,

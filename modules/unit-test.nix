@@ -6,7 +6,7 @@
 # - `app` is Music Assistant: a DynamicUser with a StateDirectory and nixpkgs'
 #   hardening for it, so its entries are merged in its start path, as its user.
 #   `secrets.json` comes from a root-only file outside the store, as a sops-nix
-#   template does, so a generation snapshot could never prune it.
+#   template does, so a BASE kept in the generation could never prune it.
 # - `hass` is Home Assistant: a static user, so its entries are merged during
 #   activation, while switch-to-configuration (or a boot) has it stopped,
 #   except `leave.json` and `enter-path.json`, which `changed` moves across the
@@ -421,11 +421,11 @@
         got = read(http)
         assert got == {**app_default, "data": {"server_port": 8123, "trusted_proxies": ["127.0.0.1"]}}, got
 
-    with subtest("leaving the start path prunes against its leftover baseFile, then deletes it"):
+    with subtest("leaving the start path prunes against its leftover basePath, then deletes it"):
         assert read(leave) == {"keep": 1}, read(leave)
         machine.fail(f"test -e {leave_base}")
 
-    with subtest("entering the start path prunes against the previous generation's snapshot"):
+    with subtest("entering the start path prunes against the BASE kept in the previous generation"):
         assert read(enter) == {"keep": 1}, read(enter)
         assert read(enter_base) == {"keep": 1}, read(enter_base)
         machine.succeed("journalctl -u hass.service | grep -F 'enter-path.json has no BASE yet'")
