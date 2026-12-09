@@ -8,6 +8,22 @@
   darwinPkgs,
 }:
 let
+  inherit
+    (import ./harness.nix {
+      t = {
+        inherit lib pkgs;
+        package = throw "golden.nix uses no harness helper that reads the package";
+      };
+    })
+    failedAssertions
+    homeModuleEval
+    systemSinkEval
+    nixosSinks
+    darwinSinks
+    moduleFile
+    nixosEval
+    ;
+
   standIn = hostPkgs: hostPkgs.writeShellScriptBin "config-graft" "exit 1";
 
   self.packages = {
@@ -36,8 +52,6 @@ let
     else
       value;
 
-  failedAssertions = config: map (a: a.message) (builtins.filter (a: !a.assertion) config.assertions);
-
   # The `managed*` options the manual shows, without where each is declared,
   # which a move between files changes.
   optionDocs =
@@ -59,55 +73,13 @@ let
         )
       );
 
-  sink =
-    type: default:
-    lib.mkOption {
-      inherit type default;
-    };
-
-  linkSink =
-    extraOptions:
-    lib.types.attrsOf (
-      lib.types.submodule (
-        { name, ... }:
-        {
-          freeformType = lib.types.attrsOf lib.types.raw;
-          options = {
-            target = lib.mkOption {
-              type = lib.types.str;
-              default = name;
-            };
-          }
-          // extraOptions;
-        }
-      )
-    );
-
-  homeLib = lib.extend (
-    _: _: {
-      hm.dag.entryAfter = after: data: { inherit after data; };
-    }
-  );
-
   homeConfig =
     hostPkgs: module:
-    homeLib.evalModules {
+    homeModuleEval {
+      pkgs = hostPkgs;
+      inherit self;
       modules = [
-        (import ./home-manager.nix { inherit self; })
-        {
-          options.home = {
-            file = sink (linkSink {
-              enable = lib.mkOption {
-                type = lib.types.bool;
-                default = true;
-              };
-            }) { };
-            activation = sink (lib.types.attrsOf lib.types.raw) { };
-            homeDirectory = sink lib.types.str "/home/golden";
-          };
-          options.assertions = sink (lib.types.listOf lib.types.raw) [ ];
-          config._module.args.pkgs = hostPkgs;
-        }
+        { home.homeDirectory = lib.mkDefault "/home/golden"; }
         module
       ];
     };
@@ -121,55 +93,31 @@ let
       failedAssertions = failedAssertions config;
     };
 
-  # Plain sinks for the options both system platforms write, and platformSinks.
-  sinkSystemConfig =
-    hostPkgs: platformSinks: modules:
-    lib.evalModules {
-      modules = [
-        {
-          options = {
-            system.activationScripts = sink (lib.types.attrsOf lib.types.raw) { };
-            system.systemBuilderCommands = sink lib.types.lines "";
-            assertions = sink (lib.types.listOf lib.types.raw) [ ];
-            warnings = sink (lib.types.listOf lib.types.str) [ ];
-            environment.etc = sink (linkSink { }) { };
-          };
-          config._module.args.pkgs = hostPkgs;
-        }
-        { options = platformSinks; }
-      ]
-      ++ modules;
-    };
-
-  darwinSinks.system.primaryUser = sink (lib.types.nullOr lib.types.str) null;
-
-  nixosSinks.systemd = {
-    services = sink (lib.types.attrsOf lib.types.anything) { };
-    packages = sink (lib.types.listOf lib.types.package) [ ];
-    package = sink lib.types.raw null;
-  };
-
   # The reconcile script a system wrapper hands its activation, which the
   # wrapper interpolates as a store path: `lib/system.nix` called as the wrapper
   # calls it, with the script returned as is. `scriptOf` checks it is the very
   # script the wrapper's own evaluation activates.
   systemScript =
     hostPkgs: platformSinks: wrapperArguments: module:
-    (sinkSystemConfig hostPkgs platformSinks [
-      (
-        { config, ... }:
-        import ./lib/system.nix (
-          {
-            inherit config lib;
-            pkgs = hostPkgs;
-            defaultPackage = self.packages.${hostPkgs.stdenv.hostPlatform.system}.default;
-            activationWiring = script: { config-graft-script = script; };
-          }
-          // wrapperArguments config
+    (systemSinkEval {
+      pkgs = hostPkgs;
+      inherit platformSinks;
+      modules = [
+        (
+          { config, ... }:
+          import ../lib/system.nix (
+            {
+              inherit config lib;
+              pkgs = hostPkgs;
+              defaultPackage = self.packages.${hostPkgs.stdenv.hostPlatform.system}.default;
+              activationWiring = script: { config-graft-script = script; };
+            }
+            // wrapperArguments config
+          )
         )
-      )
-      module
-    ]).config.system.activationScripts.config-graft-script;
+        module
+      ];
+    }).config.system.activationScripts.config-graft-script;
 
   scriptOf =
     wrapper: activated: script:
@@ -181,10 +129,14 @@ let
 
   darwinConfig =
     module:
-    sinkSystemConfig darwinPkgs darwinSinks [
-      (import ./darwin.nix { inherit self; })
-      module
-    ];
+    systemSinkEval {
+      pkgs = darwinPkgs;
+      platformSinks = darwinSinks;
+      modules = [
+        (import ../darwin.nix { inherit self; })
+        module
+      ];
+    };
 
   darwinFacts =
     { config, ... }:
@@ -194,8 +146,6 @@ let
       inherit (config) warnings;
       failedAssertions = failedAssertions config;
     };
-
-  moduleFile = "config-graft-module";
 
   nixosServices = {
     systemd.services.app = {
@@ -214,21 +164,10 @@ let
 
   nixosConfig =
     module:
-    import "${linuxPkgs.path}/nixos/lib/eval-config.nix" {
-      system = "x86_64-linux";
+    nixosEval {
+      pkgs = linuxPkgs;
+      inherit self;
       modules = [
-        {
-          _file = moduleFile;
-          imports = [ (import ./nixos.nix { inherit self; }) ];
-        }
-        {
-          boot.loader.grub.enable = false;
-          fileSystems."/" = {
-            device = "/dev/null";
-            fsType = "ext4";
-          };
-          system.stateVersion = "25.11";
-        }
         nixosServices
         module
       ];
@@ -663,11 +602,11 @@ let
 
   generated = (pkgs.formats.json { }).generate "golden.json" (withoutContext facts);
 
-  regenerate = ''cat "$(nix build --no-link --print-out-paths ".#checks.$(nix config show system).golden.json")" > modules/golden.json'';
+  regenerate = ''cat "$(nix build --no-link --print-out-paths ".#checks.$(nix config show system).golden.json")" > modules/tests/golden.json'';
 in
 pkgs.runCommand "config-graft-module-golden" { passthru.json = generated; } ''
   if ! diff -u ${./golden.json} ${generated}; then
-    echo "modules/golden.json does not match what the modules generate (diff above)."
+    echo "modules/tests/golden.json does not match what the modules generate (diff above)."
     echo "If the change is intended, regenerate it and commit the diff:"
     echo ${lib.escapeShellArg "  ${regenerate}"}
     exit 1
