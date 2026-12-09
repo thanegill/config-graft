@@ -1519,8 +1519,15 @@ fn a_byte_xml_cannot_carry_that_is_passed_through_is_reported() {
     let out = run(&["plist", target.to_str().unwrap(), desired.to_str().unwrap()]);
     assert!(out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("U+001B"), "the pass-through was silent: {err}");
-    assert!(err.contains("warning"), "got: {err}");
+    assert!(
+        err.contains(
+            "config-graft: warning: `a` holds U+001B, which XML 1.0 cannot represent; \
+             the file already holds it, so it is kept as it is, and an XML plist \
+             holding it will not load in a conforming parser -- pass --plist-format \
+             binary"
+        ),
+        "the pass-through was silent: {err}"
+    );
 
     // Moving the same value to another key is not introducing it either.
     let moved = fx.dir().join("moved.plist");
@@ -1648,7 +1655,10 @@ fn a_target_in_neither_encoding_passes_a_byte_through_only_while_nothing_is_writ
             let out = run_with(flags);
             assert_eq!(out.status.code(), Some(0), "{body:?} {flags:?}: {out:?}");
             let err = String::from_utf8_lossy(&out.stderr);
-            assert!(err.contains("U+001B"), "the pass-through was silent: {err}");
+            assert!(
+                err.contains("the file already holds it, so it is kept as it is"),
+                "the pass-through was silent: {err}"
+            );
             assert_eq!(fs::read_to_string(&target).unwrap(), body);
         }
         refused(&["--stdout"]);
