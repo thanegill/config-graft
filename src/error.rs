@@ -8,17 +8,32 @@ use crate::warning::DiagnosticPath;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+/// The run input a read is for; it picks the words of that read's errors. What is
+/// wrong with an unusable DESIRED or TARGET ends the run in that input's own
+/// refusal; an unusable BASE is only reported, through [`Error::what_is_wrong`],
+/// and set aside.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Role {
+    Target,
+    Desired,
+    Base,
+}
+
 /// A reconcile run that failed (always maps to exit code 1).
 ///
-/// DESIRED parse/shape errors carry the format, so each message names the
-/// concrete thing it expected (a JSON object, a plist dictionary, a YAML mapping)
-/// rather than a generic catch-all.
+/// Parse and shape errors carry the format, so each message names the concrete
+/// thing it expected (a JSON object, a plist dictionary, a YAML mapping) rather
+/// than a generic catch-all, and the [`Role`] of the input, which picks the words.
 #[derive(Debug)]
 pub enum Error {
-    /// DESIRED parsed but its root is not the format's mapping: a JSON object, a
-    /// plist dictionary or a YAML mapping. (Unreachable for TOML, whose parsed
-    /// document always has a table root.)
-    DesiredNotMapping { path: PathBuf, kind: FormatKind },
+    /// The input in `role` parsed, but its root is not the format's mapping: a JSON
+    /// object, a plist dictionary or a YAML mapping. (Unreachable for TOML, whose
+    /// parsed document always has a table root.)
+    NotMapping {
+        role: Role,
+        path: PathBuf,
+        kind: FormatKind,
+    },
     /// Writing the target failed.
     Write {
         path: PathBuf,
@@ -35,26 +50,18 @@ pub enum Error {
     },
     /// Writing to stdout (`--stdout` or `--diff`) failed.
     StdoutWrite(std::io::Error),
-    /// A file exists at `path` but does not parse as its format, or parses as
-    /// something that is not this format's mapping type. Distinct from "absent":
-    /// an absent TARGET is legitimately reconciled as empty, but treating an
-    /// unreadable one that way would replace a file full of app-owned data with
-    /// DESIRED alone.
+    /// The input in `role` exists at `path` but does not parse as its format.
+    /// Distinct from "absent": an absent TARGET is legitimately reconciled as empty,
+    /// but treating an unreadable one that way would replace a file full of
+    /// app-owned data with DESIRED alone.
     Unreadable {
+        role: Role,
         path: PathBuf,
         kind: FormatKind,
         failure: ParseFailure,
     },
     /// DESIRED is absent or empty, as opposed to present and unparseable.
     DesiredAbsent { path: PathBuf, kind: FormatKind },
-    /// DESIRED exists but could not be parsed.
-    UnreadableDesired {
-        path: PathBuf,
-        kind: FormatKind,
-        failure: ParseFailure,
-    },
-    /// TARGET parsed, but its root is not this format's mapping shape.
-    TargetNotMapping { path: PathBuf, kind: FormatKind },
     /// The plist serializer failed.
     PlistSerialize(plist::Error),
     /// A value at `path` holds a character XML 1.0 cannot represent, so writing
@@ -151,12 +158,13 @@ impl Error {
                 path,
                 kind,
                 failure,
+                ..
             } => fmt::from_fn(|f| {
                 write!(f, "{} ", path.display())?;
                 write_reason(f, *kind, failure, "exists but ")
             })
             .to_string(),
-            Error::TargetNotMapping { path, kind } => format!(
+            Error::NotMapping { path, kind, .. } => format!(
                 "{} is valid {} but its root is not {}",
                 path.display(),
                 kind.name(),
@@ -237,12 +245,29 @@ fn write_reason(
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::DesiredNotMapping { path, kind } => write!(
+            Error::NotMapping {
+                role: Role::Desired,
+                path,
+                kind,
+            } => write!(
                 f,
                 "DESIRED must be {}: {}",
                 kind.root_mapping(),
                 path.display()
             ),
+            Error::NotMapping {
+                role: Role::Target, ..
+            } => write!(
+                f,
+                "{}; refusing, because there is nothing to merge the managed keys into.",
+                self.what_is_wrong()
+            ),
+            Error::NotMapping {
+                role: Role::Base, ..
+            }
+            | Error::Unreadable {
+                role: Role::Base, ..
+            } => f.write_str(&self.what_is_wrong()),
             Error::Write { path, source } => write!(f, "writing {}: {source}", path.display()),
             Error::TargetKeptChanging { path, passes } => write!(
                 f,
@@ -253,7 +278,19 @@ impl fmt::Display for Error {
             ),
             Error::Read { path, source } => write!(f, "reading {}: {source}", path.display()),
             Error::StdoutWrite(e) => write!(f, "writing to stdout: {e}"),
-            Error::Unreadable { .. } => write!(
+            Error::Unreadable {
+                role: Role::Desired,
+                path,
+                kind,
+                failure,
+            } => {
+                write!(f, "DESIRED at {} ", path.display())?;
+                write_reason(f, *kind, failure, "")?;
+                f.write_str("; nothing was written.")
+            }
+            Error::Unreadable {
+                role: Role::Target, ..
+            } => write!(
                 f,
                 "{}; refusing to treat it as empty, which would replace it with \
                  DESIRED. Fix or remove the file.",
@@ -265,20 +302,6 @@ impl fmt::Display for Error {
                  reconcile toward.",
                 path.display(),
                 kind.name()
-            ),
-            Error::UnreadableDesired {
-                path,
-                kind,
-                failure,
-            } => {
-                write!(f, "DESIRED at {} ", path.display())?;
-                write_reason(f, *kind, failure, "")?;
-                f.write_str("; nothing was written.")
-            }
-            Error::TargetNotMapping { .. } => write!(
-                f,
-                "{}; refusing, because there is nothing to merge the managed keys into.",
-                self.what_is_wrong()
             ),
             Error::PlistSerialize(e) => write!(f, "serializing plist: {e}"),
             Error::PlistXmlUnrepresentable {
@@ -434,7 +457,7 @@ impl From<Outcome> for std::process::ExitCode {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{Error, Refusal};
+    use super::{Error, Refusal, Role};
     use crate::format::FormatKind;
     use crate::warning::Step;
 
@@ -467,7 +490,8 @@ mod tests {
     #[test]
     fn a_desired_root_of_the_wrong_shape_names_what_the_format_expected() {
         let rendered = |kind: FormatKind| {
-            Error::DesiredNotMapping {
+            Error::NotMapping {
+                role: Role::Desired,
                 path: PathBuf::from("d"),
                 kind,
             }

@@ -17,7 +17,7 @@ use std::fmt;
 use std::path::Path;
 use std::str::FromStr;
 
-use crate::error::Error;
+use crate::error::{Error, Role};
 pub(crate) use crate::reconcile::collapse::Normalized;
 use crate::render::escape_debug;
 use crate::value::{Leaf, Node};
@@ -402,14 +402,14 @@ fn mostly_crlf(text: &str) -> bool {
     text.matches("\r\n").count() * 2 > text.matches('\n').count()
 }
 
-/// Read and parse `path` with format `F`. `Ok(None)` means the file is not there
-/// (or is empty, which is how a caller stages a first apply); an `Err` means it is
-/// there and could not be understood. Keeping those apart matters: the run treats
-/// an absent TARGET as `{}`, which is right for a first apply and destructive for a
-/// file that merely failed to parse.
-pub fn read_file<F: Format>(path: &Path) -> Result<Option<Node<F::Leaf>>, Error> {
+/// Read and parse `path`, the run's input in `role`, with format `F`. `Ok(None)`
+/// means the file is not there (or is empty, which is how a caller stages a first
+/// apply); an `Err` means it is there and could not be understood, or its root is
+/// not `F`'s mapping. Keeping those apart matters: the run treats an absent TARGET
+/// as `{}`, right for a first apply and destructive for a file that failed to parse.
+pub fn read_file<F: Format>(role: Role, path: &Path) -> Result<Option<Node<F::Leaf>>, Error> {
     let bytes = read_bytes(path).map_err(|source| Error::read(path, source))?;
-    parse_file::<F>(path, bytes.as_deref())
+    parse_file::<F>(role, path, bytes.as_deref())
 }
 
 /// Whether `bytes` are only whitespace, as in a file staged for a first apply.
@@ -436,6 +436,7 @@ pub fn read_bytes(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
 
 /// [`read_file`] over bytes already read from `path`: `None` is a missing file.
 pub fn parse_file<F: Format>(
+    role: Role,
     path: &Path,
     bytes: Option<&[u8]>,
 ) -> Result<Option<Node<F::Leaf>>, Error> {
@@ -443,11 +444,17 @@ pub fn parse_file<F: Format>(
         return Ok(None);
     };
     match F::parse(bytes) {
-        Ok(node) => Ok(Some(node)),
+        Ok(node) if node.is_map() => Ok(Some(node)),
+        Ok(_) => Err(Error::NotMapping {
+            role,
+            path: path.to_path_buf(),
+            kind: F::KIND,
+        }),
         // Checked only after parsing fails, so a format whose empty document is
         // meaningful (TOML's empty table) still parses it.
         Err(_) if is_blank(bytes) => Ok(None),
         Err(failure) => Err(Error::Unreadable {
+            role,
             path: path.to_path_buf(),
             kind: F::KIND,
             failure,

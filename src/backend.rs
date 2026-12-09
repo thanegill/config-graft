@@ -11,14 +11,14 @@
 
 use std::io::Write;
 use std::marker::PhantomData;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use crate::error::{Error, Outcome};
+use crate::error::{Error, Outcome, Role};
 use crate::format::directory::{self, FsLeaf};
 use crate::format::{
     is_blank, parse_file, read_bytes, read_file, Format, Normalization, WriteOpts,
 };
-use crate::reconcile::collapse::{self, NormalizedInput};
+use crate::reconcile::collapse::{self, Normalized, NormalizedInput};
 use crate::reconcile::{reconcile, MergeKeys, Options};
 use crate::run::{deliver, run_passes, Disposition, Pass};
 use crate::value::{Leaf, Node};
@@ -72,18 +72,17 @@ pub(crate) trait Backend {
     fn merge_keys(_args: &RunArgs<Self::Flags>) -> MergeKeys {
         MergeKeys::default()
     }
-    /// Error for a DESIRED that is absent or empty, as opposed to unparseable.
-    fn error_desired_absent(path: PathBuf) -> Error;
-    /// Error for a DESIRED whose root is not this backend's mapping shape.
-    fn error_desired_not_mapping(path: PathBuf) -> Error;
-    /// Error for a TARGET that parsed but whose root is not this backend's mapping
-    /// shape -- a JSON array at the root, say. Distinct from an absent TARGET,
-    /// which is legitimately empty.
-    fn error_target_not_mapping(path: PathBuf) -> Error;
+    /// DESIRED, which must exist and be this backend's mapping: one absent (or, for
+    /// a file, empty), unreadable or of another shape is refused in DESIRED's words.
+    fn read_desired(args: &RunArgs<Self::Flags>) -> Result<Node<Self::Leaf>, Error>;
 
-    /// Read a path into a `Node`. `Ok(None)` means absent/coercible-to-empty; an
-    /// `Err` is a hard failure (e.g. a non-directory target for the tree backend).
-    fn read(args: &RunArgs<Self::Flags>, path: &Path) -> Result<Option<Node<Self::Leaf>>, Error>;
+    /// BASE at `path`, or `None` when it is absent (or, for a file, empty). An
+    /// error says what is wrong with a BASE that is there but unusable; the run
+    /// reports it and goes on without it.
+    fn read_base(
+        args: &RunArgs<Self::Flags>,
+        path: &Path,
+    ) -> Result<Option<Node<Self::Leaf>>, Error>;
 
     /// Take this pass's [`Backend::Snapshot`] of TARGET.
     fn snapshot(args: &RunArgs<Self::Flags>) -> Result<Self::Snapshot, Error>;
@@ -95,7 +94,10 @@ pub(crate) trait Backend {
         false
     }
 
-    /// TARGET as of `snapshot`, with [`Backend::read`]'s meaning of `Ok(None)`.
+    /// TARGET as of `snapshot`, or `None` when it is absent (or, for a file, empty),
+    /// which is a first apply. One that is there but unreadable, or not this
+    /// backend's mapping (a JSON array at the root, say), is refused: reconciling it
+    /// as empty would write DESIRED over a file of keys the app owns.
     fn read_target(
         args: &RunArgs<Self::Flags>,
         snapshot: &Self::Snapshot,
@@ -108,14 +110,13 @@ pub(crate) trait Backend {
     fn write_opts(args: &RunArgs<Self::Flags>, snapshot: &Self::Snapshot) -> Self::OutputOpts;
 
     /// Reduce a freshly read input to the precision this run's output encoding can
-    /// hold. [`Backend::pass`] calls it on each of TARGET, DESIRED and BASE, so all
+    /// hold. [`read_inputs`] calls it on each of TARGET, DESIRED and BASE, so all
     /// three agree with what lands on disk -- prune compares TARGET against BASE, and
     /// normalizing only one of them strands a managed key that can then never be
     /// pruned. `--diff` and change detection compare the result with TARGET as read,
     /// so a value normalization rewrites is a change to the file. Refuses when the
-    /// output encoding cannot carry a value at all, and reports any array whose
-    /// elements it made equal so [`Backend::pass`] can decide whether that actually
-    /// costs anything. Default: nothing to adjust.
+    /// output encoding cannot carry a value at all, and reports what it rewrote so
+    /// the collapse audit can judge what that costs. Default: nothing to adjust.
     fn normalize_for_run(
         _opts: Self::OutputOpts,
         _node: &Node<Self::Leaf>,
@@ -176,120 +177,33 @@ pub(crate) trait Backend {
         // encoding the write will use, so all three stay comparable to each other
         // and to what lands on disk.
         let write_opts = Self::write_opts(args, &snapshot);
-
-        // The unreadable-TARGET wording is about not mistaking it for empty, which
-        // says nothing about DESIRED.
-        let mut desired = Self::read(args, &args.desired)
-            .map_err(|e| match e {
-                Error::Unreadable {
-                    path,
-                    kind,
-                    failure,
-                } => Error::UnreadableDesired {
-                    path,
-                    kind,
-                    failure,
-                },
-                other => other,
-            })?
-            .ok_or_else(|| Self::error_desired_absent(args.desired.clone()))?;
-        if !desired.is_map() {
-            return Err(Self::error_desired_not_mapping(args.desired.clone()));
-        }
-        // Kept as read: what an array lost to normalization is only visible against
-        // what its elements held before.
-        let mut desired_as_read = None;
-        let desired_risks = match Self::normalize_for_run(write_opts, &desired)? {
-            Some(normalized) => {
-                desired_as_read = Some(std::mem::replace(&mut desired, normalized.node));
-                normalized.rewritten
-            }
-            None => Vec::new(),
-        };
-
-        // Only an *absent* TARGET is empty. Treating an unreadable or non-mapping
-        // one as empty would write DESIRED over a file of keys the app owns.
-        let mut target = match Self::read_target(args, &snapshot)? {
-            Some(node) if node.is_map() => node,
-            Some(_) => return Err(Self::error_target_not_mapping(args.target.clone())),
-            None => Node::empty_map(),
-        };
-        // Kept as read, as DESIRED is, and for `--diff`, which against the
-        // normalized node would show nothing and disagree with the `--check` that
-        // compares against the bytes on disk.
-        let mut target_as_read = None;
-        let target_risks = match Self::normalize_for_run(write_opts, &target)? {
-            Some(normalized) => {
-                target_as_read = Some(std::mem::replace(&mut target, normalized.node));
-                normalized.rewritten
-            }
-            None => Vec::new(),
-        };
-
-        // A missing or empty BASE is a first run. One that is there but unusable
-        // disables pruning too, but says so: otherwise a corrupt snapshot looks
-        // exactly like a first run, and a dropped key is silently never pruned.
-        let mut base = None;
-        if let Some(path) = args.base.as_deref() {
-            let unusable = match Self::read(args, path) {
-                Ok(None) => None,
-                Ok(Some(node)) if node.is_map() => {
-                    base = Some(node);
-                    None
-                }
-                Ok(Some(_)) => Some(Self::error_target_not_mapping(path.to_path_buf())),
-                Err(error) => Some(error),
-            };
-            if let Some(error) = unusable {
-                emit::<Self::Leaf>(
-                    &[Warning {
-                        path: DiagnosticPath::new(),
-                        kind: WarningKind::BaseUnusable {
-                            reason: error.what_is_wrong(),
-                        },
-                    }],
-                    Self::PATH_SEP,
-                );
-            }
-        }
-        // BASE must be normalized too, or a floored TARGET never equals it and a
-        // managed key can never be pruned. BASE is never written, so a failure here
-        // leaves it as read rather than failing the run.
-        if let Some(base) = base.as_mut() {
-            if let Ok(Some(normalized)) = Self::normalize_for_run(write_opts, base) {
-                *base = normalized.node;
-            }
-        }
+        let Inputs {
+            target,
+            desired,
+            base,
+        } = read_inputs::<Self>(args, &snapshot, write_opts)?;
 
         let opts = Options {
             prune: !args.no_prune,
             merge_keys: Self::merge_keys(args),
         };
-        let (result, mut warnings) = reconcile(&target, &desired, base.as_ref(), &opts);
-        let inputs = [Some(&target), Some(&desired), base.as_ref()];
+        let (result, mut warnings) = reconcile(&target.node, &desired.node, base.as_ref(), &opts);
+        let inputs = [Some(&target.node), Some(&desired.node), base.as_ref()];
         warnings.splice(
             0..0,
             opts.merge_keys.unused_scopes(inputs.into_iter().flatten()),
         );
         // Diagnostics only: none of these change the exit code.
         collapse::judge(
-            NormalizedInput {
-                seen: &target,
-                original: target_as_read.as_ref(),
-                rewritten: &target_risks,
-            },
-            NormalizedInput {
-                seen: &desired,
-                original: desired_as_read.as_ref(),
-                rewritten: &desired_risks,
-            },
+            target.for_audit(),
+            desired.for_audit(),
             &result,
             &opts,
             &mut warnings,
         );
         emit(&warnings, Self::PATH_SEP);
 
-        let before = target_as_read.as_ref().unwrap_or(&target);
+        let before = target.as_read();
         // Before `prepare`, which serializes and can refuse: `--diff` is a preview,
         // so it should still show what the run would do to a target the writer then
         // turns out to be unable to represent.
@@ -304,9 +218,109 @@ pub(crate) trait Backend {
             args.disposition,
             changed,
             || Self::print(&output),
-            || Self::apply(args, &snapshot, &target, &result, &output),
+            || Self::apply(args, &snapshot, &target.node, &result, &output),
         )
     }
+}
+
+/// One input as a pass read it: the node the reconcile works on and, when
+/// normalization rewrote it, the node as read and what was rewritten in it.
+struct ReadInput<L: Leaf> {
+    node: Node<L>,
+    original: Option<Node<L>>,
+    rewritten: Vec<Normalized<L>>,
+}
+
+impl<L: Leaf> ReadInput<L> {
+    /// `node` as read, with what normalizing it produced, if anything.
+    fn new(node: Node<L>, normalization: Option<Normalization<L>>) -> ReadInput<L> {
+        match normalization {
+            Some(normalized) => ReadInput {
+                node: normalized.node,
+                original: Some(node),
+                rewritten: normalized.rewritten,
+            },
+            None => ReadInput {
+                node,
+                original: None,
+                rewritten: Vec::new(),
+            },
+        }
+    }
+
+    /// The input as read, before any normalization: what a write would replace,
+    /// and what `--diff` and change detection compare the result against.
+    fn as_read(&self) -> &Node<L> {
+        self.original.as_ref().unwrap_or(&self.node)
+    }
+
+    /// This input as the collapse audit judges it.
+    fn for_audit(&self) -> NormalizedInput<'_, L> {
+        NormalizedInput {
+            seen: &self.node,
+            original: self.original.as_ref(),
+            rewritten: &self.rewritten,
+        }
+    }
+}
+
+/// A pass's three inputs, read and normalized.
+struct Inputs<L: Leaf> {
+    target: ReadInput<L>,
+    desired: ReadInput<L>,
+    base: Option<Node<L>>,
+}
+
+/// Read and normalize a pass's inputs, TARGET from `snapshot`: DESIRED, then
+/// TARGET, then BASE, each normalized for `write_opts` as it is read.
+///
+/// The first input that cannot be used ends the pass, so an unusable DESIRED is
+/// reported over an unreadable TARGET, and that TARGET ends the pass before BASE is
+/// read. An unusable BASE is reported at once, ahead of the reconcile's warnings,
+/// and the pass goes on without it, pruning nothing: a corrupt BASE must not look
+/// like a first run, or a dropped key is silently never pruned.
+///
+/// All three are normalized, so they stay comparable to each other and to what
+/// lands on disk: prune compares TARGET against BASE, and normalizing only one
+/// strands a managed key that can then never be pruned. BASE is never written, so
+/// a BASE that cannot be normalized is kept as read rather than failing the run.
+fn read_inputs<B: Backend + ?Sized>(
+    args: &RunArgs<B::Flags>,
+    snapshot: &B::Snapshot,
+    write_opts: B::OutputOpts,
+) -> Result<Inputs<B::Leaf>, Error> {
+    let desired = B::read_desired(args)?;
+    let normalization = B::normalize_for_run(write_opts, &desired)?;
+    let desired = ReadInput::new(desired, normalization);
+
+    let target = B::read_target(args, snapshot)?.unwrap_or_else(Node::empty_map);
+    let normalization = B::normalize_for_run(write_opts, &target)?;
+    let target = ReadInput::new(target, normalization);
+
+    let base = args.base.as_deref().and_then(|path| {
+        B::read_base(args, path).unwrap_or_else(|error| {
+            emit::<B::Leaf>(
+                &[Warning {
+                    path: DiagnosticPath::new(),
+                    kind: WarningKind::BaseUnusable {
+                        reason: error.what_is_wrong(),
+                    },
+                }],
+                B::PATH_SEP,
+            );
+            None
+        })
+    });
+    let base = base.map(|base| match B::normalize_for_run(write_opts, &base) {
+        Ok(Some(normalized)) => normalized.node,
+        _ => base,
+    });
+
+    Ok(Inputs {
+        target,
+        desired,
+        base,
+    })
 }
 
 /// Byte-format backend over any [`Format`]. A newtype (rather than a blanket
@@ -340,7 +354,19 @@ impl<F: Format> Backend for ByteBackend<F> {
         args: &RunArgs<ByteFlags>,
         snapshot: &Option<Vec<u8>>,
     ) -> Result<Option<Node<F::Leaf>>, Error> {
-        parse_file::<F>(&args.target, snapshot.as_deref())
+        parse_file::<F>(Role::Target, &args.target, snapshot.as_deref())
+    }
+
+    fn read_desired(args: &RunArgs<ByteFlags>) -> Result<Node<F::Leaf>, Error> {
+        let desired = read_file::<F>(Role::Desired, &args.desired)?;
+        desired.ok_or_else(|| Error::DesiredAbsent {
+            path: args.desired.clone(),
+            kind: F::KIND,
+        })
+    }
+
+    fn read_base(_args: &RunArgs<ByteFlags>, path: &Path) -> Result<Option<Node<F::Leaf>>, Error> {
+        read_file::<F>(Role::Base, path)
     }
 
     fn write_opts(args: &RunArgs<ByteFlags>, snapshot: &Option<Vec<u8>>) -> WriteOpts {
@@ -355,31 +381,6 @@ impl<F: Format> Backend for ByteBackend<F> {
         node: &Node<F::Leaf>,
     ) -> Result<Option<Normalization<F::Leaf>>, Error> {
         F::normalize_for_run(node, opts)
-    }
-
-    fn error_desired_absent(path: PathBuf) -> Error {
-        Error::DesiredAbsent {
-            path,
-            kind: F::KIND,
-        }
-    }
-
-    fn error_desired_not_mapping(path: PathBuf) -> Error {
-        Error::DesiredNotMapping {
-            path,
-            kind: F::KIND,
-        }
-    }
-
-    fn error_target_not_mapping(path: PathBuf) -> Error {
-        Error::TargetNotMapping {
-            path,
-            kind: F::KIND,
-        }
-    }
-
-    fn read(_args: &RunArgs<ByteFlags>, path: &Path) -> Result<Option<Node<F::Leaf>>, Error> {
-        read_file::<F>(path)
     }
 
     fn prepare(
@@ -474,23 +475,15 @@ impl Backend for Directory {
     type OutputOpts = ();
     const PATH_SEP: &'static str = "/";
 
-    fn error_desired_absent(path: PathBuf) -> Error {
-        Error::MissingDesiredDirectory(path)
+    /// A tree's root is always a map, and `read_tree` refuses a non-directory, so
+    /// the only shape left to refuse is an absent DESIRED.
+    fn read_desired(args: &RunArgs<DirFlags>) -> Result<Node<FsLeaf>, Error> {
+        let (manage_root, policy) = (args.flags.manage_root, args.flags.policy);
+        directory::read_tree(&args.desired, manage_root, policy)?
+            .ok_or_else(|| Error::MissingDesiredDirectory(args.desired.clone()))
     }
 
-    // `read_tree` refuses a non-directory DESIRED, so this is unreachable.
-    fn error_desired_not_mapping(path: PathBuf) -> Error {
-        Error::NotDirectory(path)
-    }
-
-    // A tree's root is always a map and `read_tree` already refuses a non-directory,
-    // so this is unreachable; it exists to keep the trait total.
-    fn error_target_not_mapping(path: PathBuf) -> Error {
-        Error::NotDirectory(path)
-    }
-
-    fn read(args: &RunArgs<DirFlags>, path: &Path) -> Result<Option<Node<FsLeaf>>, Error> {
-        // A tree is walked, not parsed, so nothing can be rewritten on the way in.
+    fn read_base(args: &RunArgs<DirFlags>, path: &Path) -> Result<Option<Node<FsLeaf>>, Error> {
         directory::read_tree(path, args.flags.manage_root, args.flags.policy)
     }
 

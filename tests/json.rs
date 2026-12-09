@@ -1474,3 +1474,48 @@ fn check_with_stdout_prints_the_canonical_layout_of_a_target_left_as_it_is() {
     );
     assert_eq!(fs::read_to_string(&target).unwrap(), compact);
 }
+
+/// The inputs are judged DESIRED first, then TARGET, then BASE, and the first that
+/// cannot be used ends the run alone: a DESIRED that cannot be reconciled toward is
+/// reported over a TARGET that cannot be read, and that TARGET ends the run before
+/// BASE is read, so an unusable BASE goes unreported.
+#[test]
+fn the_inputs_are_judged_desired_then_target_then_base() {
+    let fx = Fixture::new("json");
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
+    let (t, d, b) = (
+        target.to_str().unwrap(),
+        desired.to_str().unwrap(),
+        base.to_str().unwrap(),
+    );
+    fs::write(&target, "{ not valid").unwrap();
+    fs::write(&base, "[1]").unwrap();
+
+    for (desired_bytes, refusal) in [
+        (
+            "{ not valid",
+            format!("config-graft: DESIRED at {d} is not valid JSON ("),
+        ),
+        (
+            "[1]",
+            format!("config-graft: DESIRED must be a JSON object: {d}\n"),
+        ),
+        (
+            "",
+            format!("config-graft: DESIRED at {d} does not exist or is empty"),
+        ),
+    ] {
+        fs::write(&desired, desired_bytes).unwrap();
+        let err = stderr_of(&["json", t, d, b]);
+        assert!(err.starts_with(&refusal), "{desired_bytes:?}: {err}");
+        assert_eq!(err.lines().count(), 1, "{desired_bytes:?}: {err}");
+    }
+
+    fs::write(&desired, "{}").unwrap();
+    let err = stderr_of(&["json", t, d, b]);
+    assert!(
+        err.starts_with(&format!("config-graft: {t} exists but is not valid JSON (")),
+        "{err}"
+    );
+    assert_eq!(err.lines().count(), 1, "{err}");
+}

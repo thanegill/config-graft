@@ -1340,7 +1340,7 @@ mod tests {
     }
 
     /// A whole run's value path: decode, normalize for the chosen output
-    /// encoding (as `Backend::read` does), then serialize.
+    /// encoding (as `read_inputs` does), then serialize.
     fn run_to_bytes(value: &plist::Value, plist_format: PlistFormat) -> Vec<u8> {
         let opts = WriteOpts {
             indent: Indent::Spaces(2),

@@ -2865,3 +2865,38 @@ fn a_uid_in_an_xml_run_is_refused_naming_its_key_and_the_remedy() {
     assert!(out.status.success(), "{out:?}");
     assert_eq!(read_plist(&target), archived);
 }
+
+/// An unusable BASE is reported as it is read, before the warnings about what
+/// normalization rewrote in TARGET, which come once the reconcile has run.
+#[test]
+fn an_unusable_base_is_reported_before_what_normalization_rewrote() {
+    let fx = Fixture::new("plist");
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
+    pdict(vec![("SULastCheckTime", fractional_date()), ("a", pint(1))])
+        .to_file_binary(&target)
+        .unwrap();
+    pdict(vec![("a", pint(2))]).to_file_xml(&desired).unwrap();
+    fs::write(&base, "{ not valid").unwrap();
+
+    let out = run(&[
+        "plist",
+        "--plist-format",
+        "xml",
+        target.to_str().unwrap(),
+        desired.to_str().unwrap(),
+        base.to_str().unwrap(),
+    ]);
+
+    assert!(out.status.success(), "{out:?}");
+    let err = String::from_utf8_lossy(&out.stderr);
+    let lines: Vec<&str> = err.lines().collect();
+    assert_eq!(lines.len(), 2, "{err}");
+    assert!(
+        lines[0].starts_with("config-graft: warning: BASE cannot be used"),
+        "{err}"
+    );
+    assert!(
+        lines[1].starts_with("config-graft: warning: `SULastCheckTime` in TARGET:"),
+        "{err}"
+    );
+}
