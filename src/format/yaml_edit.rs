@@ -889,21 +889,32 @@ fn diff_map(
     Ok(())
 }
 
-/// Whether the last scalar in `src` is a literal or folded block scalar. One
-/// that ends the text with no line break after it has none at the end of its
-/// value, but saphyr reads one in regardless, so a line added after it would
-/// change the value for every other reader without the round trip seeing it.
-/// Only a stripped one (`|-`) would be safe; it is not told apart.
+/// Whether `src` ends inside a literal or folded block scalar. One that ends
+/// the text with no line break after it has none at the end of its value, but
+/// saphyr reads one in regardless, so a line added after it would change the
+/// value for every other reader without the round trip seeing it. Only a
+/// stripped one (`|-`) would be safe; it is not told apart.
+///
+/// A comment line can end the text after the scalar instead, when it is
+/// indented less than the scalar's content; indented as deep, the same line
+/// is content. Which it is shows in the value saphyr read: a line that is
+/// content ends it. So a last line that is a comment by its text ends the
+/// scalar only when the value does not end with that text; when the value
+/// does, it may be either, and is taken for content.
 fn ends_in_a_block_scalar(src: &str) -> bool {
     use saphyr_parser::{Event, Parser, ScalarStyle};
-    let mut last_style = None;
+    let mut last_scalar = None;
     for event in Parser::new_from_iter(src.chars()) {
-        let Ok((Event::Scalar(_, style, ..), _)) = event else {
+        let Ok((Event::Scalar(value, style, ..), _)) = event else {
             continue;
         };
-        last_style = Some(style);
+        last_scalar = Some((value, style));
     }
-    matches!(last_style, Some(ScalarStyle::Literal | ScalarStyle::Folded))
+    let Some((value, ScalarStyle::Literal | ScalarStyle::Folded)) = last_scalar else {
+        return false;
+    };
+    let last_line = src.rsplit('\n').next().unwrap_or(src).trim();
+    !last_line.starts_with('#') || value.trim_end().ends_with(last_line)
 }
 
 /// The edit that adds the `added` keys of `rmap` to a flow mapping whose
@@ -1351,6 +1362,8 @@ mod tests {
             "s: |\n  text",
             "m:\n  s: >\n    folded\n    text",
             "s: |+\n  text",
+            "m:\n  s: |\n    text\n    # c",
+            "m:\n  s: |\n    # c\n  # c",
         ] {
             let refusal = apply(text, &result(&format!("{text}\nb: 2\n")))
                 .unwrap_err()
@@ -1362,6 +1375,17 @@ mod tests {
         }
         let out = apply("s: |\n  text\n", &result("s: |\n  text\nb: 2\n")).unwrap();
         assert_eq!(out, "s: |\n  text\nb: 2\n");
+    }
+
+    #[test]
+    fn adds_after_a_comment_that_ends_the_file_below_a_block_scalar() {
+        for text in [
+            "m:\n  s: |\n    text\n  # c",
+            "m:\n  s: >-\n    a\n    b\n # c",
+        ] {
+            let out = apply(text, &result(&format!("{text}\nb: 2\n")));
+            assert_eq!(out.ok(), Some(format!("{text}\nb: 2\n")), "{text:?}");
+        }
     }
 
     #[test]
