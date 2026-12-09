@@ -2336,7 +2336,8 @@ fn a_document_at_the_depth_cap_reconciles_end_to_end() {
 }
 
 #[test]
-fn a_declared_negative_zero_replaces_zero_yaml() {
+fn a_negative_zero_is_written_in_place() {
+    // tests/matrix.rs checks the value; this pins the text the edit writes.
     let written = applies_then_settles(
         "yaml",
         b"z: 0.0  # keep\napp: true\n",
@@ -2347,20 +2348,5 @@ fn a_declared_negative_zero_replaces_zero_yaml() {
     assert_eq!(
         String::from_utf8(written).unwrap(),
         "z: -0.0  # keep\napp: true\n"
-    );
-}
-
-#[test]
-fn zero_and_negative_zero_are_two_array_members_yaml() {
-    let written = applies_then_settles(
-        "yaml",
-        b"a:\n  - 0.0\n",
-        b"a:\n  - -0.0\n",
-        &[],
-        "~ a: [0.0] => [0.0,-0.0]\n",
-    );
-    assert_yaml_eq(
-        &String::from_utf8(written).unwrap(),
-        "a:\n  - 0.0\n  - -0.0\n",
     );
 }

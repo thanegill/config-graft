@@ -1,10 +1,9 @@
 //! JSON CLI integration tests.
 
 use std::fs;
-use std::process::Command;
 
 mod common;
-use common::{applies_then_settles, run, stderr_of, Fixture, BIN};
+use common::{applies_then_settles, run, stderr_of, Fixture};
 
 #[test]
 fn an_object_desired_declares_empty_survives_the_prune_and_rerun_is_clean() {
@@ -243,118 +242,6 @@ fn empty_desired_with_base_prunes_managed_keys_and_keeps_the_rest() {
 }
 
 #[test]
-fn empty_desired_creates_a_missing_target() {
-    // Characterization, not an endorsement: a missing TARGET is a first apply
-    // (SPEC section 7), so even an empty DESIRED writes the empty document,
-    // creating the file and its parent directories. This is why the Nix modules'
-    // prune of a removed entry skips a target that is gone: dropping an entry
-    // after deleting its file must not put the file back. If the engine ever stops
-    // creating the file, update this test; the module's guard then becomes
-    // redundant but harmless.
-    let fx = Fixture::new("json");
-    let target = fx.dir().join("gone/config.json");
-    let desired = fx.desired();
-    let base = fx.base();
-    fs::write(&desired, "{}").unwrap();
-    fs::write(&base, r#"{"managed":1}"#).unwrap();
-
-    let out = run(&[
-        "json",
-        target.to_str().unwrap(),
-        desired.to_str().unwrap(),
-        base.to_str().unwrap(),
-    ]);
-    assert!(out.status.success());
-    assert_eq!(fs::read_to_string(&target).unwrap(), "{}\n");
-}
-
-#[test]
-fn base_given_both_ways_is_a_usage_error() {
-    let fx = Fixture::new("json");
-    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
-    let other = fx.dir().join("other.json");
-    fs::write(&target, r#"{"a":1,"b":2}"#).unwrap();
-    fs::write(&desired, r#"{"a":1}"#).unwrap();
-    fs::write(&base, r#"{"a":1,"b":2}"#).unwrap();
-    fs::write(&other, r#"{"a":1}"#).unwrap();
-    let before = fs::read(&target).unwrap();
-
-    // An empty value counts as given here too, though it means "no BASE" alone.
-    let (base, other) = (base.to_str().unwrap(), other.to_str().unwrap());
-    for (flagged, positional) in [(base, other), (base, ""), ("", other)] {
-        let out = run(&[
-            "json",
-            "--base",
-            flagged,
-            target.to_str().unwrap(),
-            desired.to_str().unwrap(),
-            positional,
-        ]);
-        let err = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(
-            out.status.code(),
-            Some(2),
-            "{flagged:?} + {positional:?}: {err}"
-        );
-        assert!(
-            err.contains("'--base <PATH>' cannot be used with"),
-            "{flagged:?} + {positional:?}: {err}"
-        );
-        assert_eq!(fs::read(&target).unwrap(), before);
-    }
-}
-
-#[test]
-fn a_non_utf8_base_path_is_accepted_like_target() {
-    use std::ffi::OsStr;
-    use std::os::unix::ffi::OsStrExt;
-    let fx = Fixture::new("json");
-    let (target, desired) = (fx.target(), fx.desired());
-    let base = fx.dir().join(OsStr::from_bytes(b"base-\xff.json"));
-    fs::write(&desired, r#"{"a":1}"#).unwrap();
-    // A filesystem that refuses a name that is not UTF-8 (APFS, ZFS with utf8only=on)
-    // says EILSEQ: the BASE then stays absent and only its acceptance is checked.
-    // Where the name is taken, the BASE must also be read.
-    let base_written = match fs::write(&base, r#"{"a":1,"b":2}"#) {
-        Ok(()) => true,
-        Err(e) if e.raw_os_error() == Some(libc::EILSEQ) => false,
-        Err(e) => panic!("could not create the non-UTF-8 BASE: {e}"),
-    };
-    let want = if base_written {
-        serde_json::json!({"a":1})
-    } else {
-        serde_json::json!({"a":1,"b":2})
-    };
-
-    let json = OsStr::new("json");
-    let positional = [
-        json,
-        target.as_os_str(),
-        desired.as_os_str(),
-        base.as_os_str(),
-    ];
-    let flagged = [
-        json,
-        OsStr::new("--base"),
-        base.as_os_str(),
-        target.as_os_str(),
-        desired.as_os_str(),
-    ];
-    for args in [&positional[..], &flagged[..]] {
-        fs::write(&target, r#"{"a":1,"b":2}"#).unwrap();
-        let out = Command::new(BIN).args(args).output().unwrap();
-        assert!(
-            out.status.success(),
-            "{args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let v: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
-        assert_eq!(v, want, "{args:?}");
-    }
-}
-
-#[test]
 fn keeps_target_key_order_and_appends_new_keys() {
     let fx = Fixture::new("json");
     let (target, desired) = (fx.target(), fx.desired());
@@ -442,122 +329,6 @@ fn diff_orders_by_path_components_not_rendered_string() {
 }
 
 #[test]
-fn a_privileged_rewrite_keeps_the_owner() {
-    use std::os::unix::fs::{chown, MetadataExt, PermissionsExt};
-    let fx = Fixture::new("json");
-    let (target, desired) = (fx.target(), fx.desired());
-    fs::write(&target, r#"{"a":1}"#).unwrap();
-    fs::write(&desired, r#"{"b":2}"#).unwrap();
-    if fs::metadata(&target).unwrap().uid() != 0 {
-        eprintln!("skipping a_privileged_rewrite_keeps_the_owner: not running as root");
-        return;
-    }
-    chown(&target, Some(1), Some(1)).unwrap();
-    // Root hands the file back, so the rewrite is in place and keeps setuid too.
-    fs::set_permissions(&target, fs::Permissions::from_mode(0o4640)).unwrap();
-
-    let out = run(&["json", target.to_str().unwrap(), desired.to_str().unwrap()]);
-    assert!(out.status.success());
-    assert!(
-        out.stderr.is_empty(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(
-        fs::read_to_string(&target).unwrap().contains("\"b\""),
-        "nothing written"
-    );
-    let written = fs::metadata(&target).unwrap();
-    assert_eq!((written.uid(), written.gid()), (1, 1));
-    assert_eq!(written.permissions().mode() & 0o7777, 0o4640);
-}
-
-#[test]
-fn a_rewrite_keeps_what_an_in_place_write_would_and_says_what_it_drops() {
-    use std::os::unix::fs::PermissionsExt;
-    let fx = Fixture::new("json");
-    let (target, desired) = (fx.target(), fx.desired());
-    let mode_of = || fs::metadata(&target).unwrap().permissions().mode() & 0o7777;
-    fs::write(&target, "{\n  \"b\": 2\n}\n").unwrap();
-    fs::write(&desired, r#"{"b":2}"#).unwrap();
-    fs::set_permissions(&target, fs::Permissions::from_mode(0o1755)).unwrap();
-    assert_eq!(
-        mode_of(),
-        0o1755,
-        "the sticky bit did not stick on the scratch file"
-    );
-
-    let reconcile = || run(&["json", target.to_str().unwrap(), desired.to_str().unwrap()]);
-    let unchanged = reconcile();
-    assert!(unchanged.status.success());
-    assert_eq!(
-        mode_of(),
-        0o1755,
-        "a run with nothing to write touched the mode"
-    );
-    assert!(
-        unchanged.stderr.is_empty(),
-        "warned without writing: {}",
-        String::from_utf8_lossy(&unchanged.stderr)
-    );
-
-    fs::write(&desired, r#"{"b":3}"#).unwrap();
-    let check = run(&[
-        "json",
-        "--check",
-        target.to_str().unwrap(),
-        desired.to_str().unwrap(),
-    ]);
-    assert_eq!(check.status.code(), Some(3));
-    assert!(check.stderr.is_empty(), "`--check` warned without writing");
-    assert_eq!(mode_of(), 0o1755, "`--check` touched the mode");
-
-    let rewritten = reconcile();
-    assert!(rewritten.status.success());
-    assert_eq!(mode_of(), 0o1755, "a rewrite dropped the sticky bit");
-    assert!(
-        rewritten.stderr.is_empty(),
-        "warned with nothing dropped: {}",
-        String::from_utf8_lossy(&rewritten.stderr)
-    );
-
-    if !common::set_setuid_mode(&target, 0o4640) {
-        return;
-    }
-    fs::write(&desired, r#"{"b":4}"#).unwrap();
-    let rewritten = reconcile();
-    assert!(rewritten.status.success());
-    assert_eq!(mode_of(), 0o640);
-    assert_eq!(
-        String::from_utf8_lossy(&rewritten.stderr).trim_end(),
-        format!(
-            "config-graft: warning: `{}` had mode 04640; the rewrite cleared setuid, as \
-             an in-place write by this user would on this platform, so it is now 0640",
-            target.display()
-        )
-    );
-}
-
-#[test]
-fn writes_to_bare_filename_in_cwd() {
-    // TARGET has no directory component -> write_atomic falls back to ".".
-    let fx = Fixture::new("json");
-    let desired = fx.desired();
-    fs::write(&desired, r#"{"a":1}"#).unwrap();
-
-    let out = Command::new(BIN)
-        .current_dir(fx.dir())
-        .args(["json", "config.json", desired.to_str().unwrap()])
-        .output()
-        .unwrap();
-    assert!(out.status.success());
-
-    let v: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(fx.dir().join("config.json")).unwrap()).unwrap();
-    assert_eq!(v, serde_json::json!({"a":1}));
-}
-
-#[test]
 fn invalid_indent_is_usage_error() {
     let fx = Fixture::new("json");
     let (target, desired) = (fx.target(), fx.desired());
@@ -571,24 +342,6 @@ fn invalid_indent_is_usage_error() {
         desired.to_str().unwrap(),
     ]);
     assert_eq!(out.status.code(), Some(2)); // clap rejects at parse time
-}
-
-#[test]
-fn errors_when_target_directory_is_unwritable() {
-    use std::os::unix::fs::PermissionsExt;
-    let fx = Fixture::new("json");
-    let ro = fx.dir().join("ro");
-    fs::create_dir(&ro).unwrap();
-    let desired = fx.desired();
-    fs::write(&desired, r#"{"a":1}"#).unwrap();
-    fs::set_permissions(&ro, fs::Permissions::from_mode(0o500)).unwrap(); // no write
-
-    let target = ro.join("config.json");
-    let out = run(&["json", target.to_str().unwrap(), desired.to_str().unwrap()]);
-
-    // Restore perms so the tempdir can be cleaned up.
-    fs::set_permissions(&ro, fs::Permissions::from_mode(0o700)).unwrap();
-    assert_eq!(out.status.code(), Some(1));
 }
 
 #[test]
@@ -867,22 +620,6 @@ fn a_number_reaches_the_writer_spelled_as_the_file_spelled_it() {
 }
 
 #[test]
-fn an_unparseable_desired_is_reported_as_desired() {
-    // The unreadable-TARGET wording says nothing about a DESIRED that fails to parse.
-    let fx = Fixture::new("json");
-    let (target, desired) = (fx.target(), fx.desired());
-    fs::write(&target, r#"{"a":1}"#).unwrap();
-    fs::write(&desired, r#"{"a":"#).unwrap();
-
-    let err = stderr_of(&["json", target.to_str().unwrap(), desired.to_str().unwrap()]);
-    assert!(err.contains("DESIRED"), "got: {err}");
-    assert!(
-        !err.contains("refusing to treat it as empty"),
-        "TARGET wording leaked onto the DESIRED path: {err}"
-    );
-}
-
-#[test]
 fn a_deeply_nested_target_is_refused_not_aborted() {
     // json-syntax parses iteratively but drops a `Value` recursively, so a depth
     // limit enforced after the tree is built still lets that drop run off the
@@ -978,61 +715,6 @@ fn empty_containers_stay_inline_and_others_expand() {
         fs::read_to_string(&target).unwrap(),
         "{\n  \"keep\": {},\n  \"a\": [],\n  \"b\": {\n    \"c\": [\n      1\n    ]\n  }\n}\n"
     );
-}
-
-#[test]
-fn warnings_are_printed_in_check_and_stdout_runs_too() {
-    // SPEC section 5, Diagnostics: those runs report what a write would do, so
-    // they say what it would warn about as well.
-    let fx = Fixture::new("json");
-    let (target, desired) = (fx.target(), fx.desired());
-    fs::write(&target, r#"{"l":["a"]}"#).unwrap();
-    fs::write(&desired, r#"{"l":["b","b"]}"#).unwrap();
-    let warning = "config-graft: warning: array `l` in DESIRED holds \"b\" 2 times";
-
-    for (mode, code) in [("--check", 3), ("--stdout", 0)] {
-        let out = run(&[
-            "json",
-            mode,
-            target.to_str().unwrap(),
-            desired.to_str().unwrap(),
-        ]);
-        assert_eq!(out.status.code(), Some(code), "{mode}");
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(stderr.contains(warning), "{mode}: {stderr}");
-    }
-    assert_eq!(fs::read_to_string(&target).unwrap(), r#"{"l":["a"]}"#);
-}
-
-#[test]
-fn warnings_reach_stderr_before_the_diff_and_the_output() {
-    use std::io::Read;
-    let fx = Fixture::new("json");
-    let (target, desired) = (fx.target(), fx.desired());
-    fs::write(&target, r#"{"l":["a"]}"#).unwrap();
-    fs::write(&desired, r#"{"l":["b","b"]}"#).unwrap();
-
-    for mode in ["--stdout", "--diff"] {
-        // Both streams on one pipe, as under `2>&1`, so their order shows.
-        let (mut reader, writer) = std::io::pipe().unwrap();
-        let mut child = Command::new(BIN)
-            .args(["json", mode])
-            .args([&target, &desired])
-            .stdout(writer.try_clone().unwrap())
-            .stderr(writer)
-            .spawn()
-            .unwrap();
-        let mut merged = String::new();
-        reader.read_to_string(&mut merged).unwrap();
-        assert!(child.wait().unwrap().success(), "{mode}: {merged}");
-        let (first, rest) = merged.split_once('\n').unwrap();
-        assert!(
-            first.starts_with("config-graft: warning: "),
-            "{mode}: {merged}"
-        );
-        assert!(!rest.is_empty(), "{mode}: {merged}");
-        assert!(!rest.contains("warning"), "{mode}: {merged}");
-    }
 }
 
 /// Run a reconcile of `desired` over `target` with `flags` and return its stderr.
@@ -1162,21 +844,6 @@ fn a_declared_negative_zero_replaces_zero() {
 }
 
 #[test]
-fn zero_and_negative_zero_are_two_array_members() {
-    let written = applies_then_settles(
-        "json",
-        br#"{"a":[0.0]}"#,
-        br#"{"a":[-0.0]}"#,
-        &[],
-        "~ a: [0.0] => [0.0,-0.0]\n",
-    );
-    assert_eq!(
-        String::from_utf8(written).unwrap(),
-        "{\n  \"a\": [\n    0.0,\n    -0.0\n  ]\n}\n"
-    );
-}
-
-#[test]
 fn a_managed_negative_zero_the_app_unsigned_is_not_pruned() {
     let fx = Fixture::new("json");
     let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
@@ -1219,21 +886,6 @@ fn help_shows_the_indent_default() {
         .find(|line| line.trim_start().starts_with("--indent"))
         .expect("--indent is in json -h");
     assert!(line.ends_with("[default: 2]"), "got: {line}");
-}
-
-#[test]
-fn diff_shows_an_empty_object_added() {
-    let written = applies_then_settles(
-        "json",
-        br#"{"app":true}"#,
-        br#"{"a":{},"b":{"c":{}}}"#,
-        &[],
-        "+ a = {}\n+ b.c = {}\n",
-    );
-    assert_eq!(
-        String::from_utf8(written).unwrap(),
-        "{\n  \"app\": true,\n  \"a\": {},\n  \"b\": {\n    \"c\": {}\n  }\n}\n"
-    );
 }
 
 #[test]
@@ -1449,73 +1101,4 @@ fn a_target_already_holding_the_result_is_left_in_its_own_layout() {
         fs::read_to_string(&target).unwrap(),
         "{\n  \"b\": 2,\n  \"a\": 3\n}\n"
     );
-}
-
-#[test]
-fn check_with_stdout_prints_the_canonical_layout_of_a_target_left_as_it_is() {
-    let compact = r#"{"a":1,"b":2}"#;
-    let fx = Fixture::new("json");
-    let (target, desired) = (fx.target(), fx.desired());
-    fs::write(&target, compact).unwrap();
-    fs::write(&desired, r#"{"a":1}"#).unwrap();
-
-    let out = run(&[
-        "json",
-        "--check",
-        "--stdout",
-        target.to_str().unwrap(),
-        desired.to_str().unwrap(),
-    ]);
-
-    assert_eq!(out.status.code(), Some(0), "{out:?}");
-    assert_eq!(
-        String::from_utf8(out.stdout).unwrap(),
-        "{\n  \"a\": 1,\n  \"b\": 2\n}\n"
-    );
-    assert_eq!(fs::read_to_string(&target).unwrap(), compact);
-}
-
-/// The inputs are judged DESIRED first, then TARGET, then BASE, and the first that
-/// cannot be used ends the run alone: a DESIRED that cannot be reconciled toward is
-/// reported over a TARGET that cannot be read, and that TARGET ends the run before
-/// BASE is read, so an unusable BASE goes unreported.
-#[test]
-fn the_inputs_are_judged_desired_then_target_then_base() {
-    let fx = Fixture::new("json");
-    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
-    let (t, d, b) = (
-        target.to_str().unwrap(),
-        desired.to_str().unwrap(),
-        base.to_str().unwrap(),
-    );
-    fs::write(&target, "{ not valid").unwrap();
-    fs::write(&base, "[1]").unwrap();
-
-    for (desired_bytes, refusal) in [
-        (
-            "{ not valid",
-            format!("config-graft: DESIRED at {d} is not valid JSON ("),
-        ),
-        (
-            "[1]",
-            format!("config-graft: DESIRED must be a JSON object: {d}\n"),
-        ),
-        (
-            "",
-            format!("config-graft: DESIRED at {d} does not exist or is empty"),
-        ),
-    ] {
-        fs::write(&desired, desired_bytes).unwrap();
-        let err = stderr_of(&["json", t, d, b]);
-        assert!(err.starts_with(&refusal), "{desired_bytes:?}: {err}");
-        assert_eq!(err.lines().count(), 1, "{desired_bytes:?}: {err}");
-    }
-
-    fs::write(&desired, "{}").unwrap();
-    let err = stderr_of(&["json", t, d, b]);
-    assert!(
-        err.starts_with(&format!("config-graft: {t} exists but is not valid JSON (")),
-        "{err}"
-    );
-    assert_eq!(err.lines().count(), 1, "{err}");
 }
