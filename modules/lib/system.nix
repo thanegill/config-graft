@@ -126,102 +126,105 @@ let
     };
   };
 
-  # Directory entries (all active -- `source` is required), each with its
-  # BASE path and reconcile script. `entry.target` is absolute.
-  directoryEntries = lib.mapAttrsToList (name: entry: {
-    inherit entry name;
-    option = "environment.managedDirectory";
-    baseRel = "config-graft/managed-directory/${
-      configGraftLib.baseName {
-        inherit lib name;
-        option = "environment.managedDirectory";
-      }
-    }";
-    script = configGraftLib.mkDirectoryReconcileScript {
-      inherit
-        lib
-        pkgs
-        entry
-        restartUser
-        ;
-      target = entry.target;
-    };
-  }) config.environment.managedDirectory;
-
-  # An entry with only `unprunedSettings` is active too.
-  isActiveEntry = entry: configGraftLib.isActive entry || (entry.unprunedSettings or { }) != { };
-
-  activeByFormat = map (format: {
-    inherit format;
-    active = lib.filterAttrs (_: isActiveEntry) config.environment.${format.optionName};
-  }) formats;
-
-  # The declared entries of every format, flattened, each carrying its BASE
-  # path and DESIRED. Values only; never used to build config *keys*. `allEntries`
-  # are the active ones: `entries` are reconciled in activation, `unitEntries`
-  # (NixOS `mode = "startPath"`) in their unit.
-  declaredEntries = lib.concatMap (
-    format:
-    lib.mapAttrsToList (name: entry: rec {
-      inherit format entry name;
-      option = "environment.${format.optionName}";
-      baseRel = "config-graft/managed-${format.name}/${
-        configGraftLib.baseName {
-          inherit lib name;
-          option = "environment.${format.optionName}";
+  # Directory entries (all active -- `source` is required), each as its plan, with
+  # its BASE path and reconcile script. `entry.target` is absolute.
+  directoryEntries = lib.mapAttrsToList (
+    name: entry:
+    let
+      option = "environment.managedDirectory";
+      plan =
+        configGraftLib.planDirectoryEntry {
+          inherit
+            lib
+            pkgs
+            option
+            name
+            entry
+            ;
         }
-      }";
-      # The credential a start-path entry's DESIRED is loaded as (NixOS).
-      credential = "config-graft-${format.name}-${
-        builtins.substring 0 16 (builtins.hashString "sha256" name)
-      }";
-      # Where activation leaves the BASE kept in the previous generation for an
-      # entry that has just entered the start path (NixOS). Named by the
-      # credential, never by `baseName`: systemd did not load a `LoadCredential=`
-      # path holding an escape's `\xNN` (the VM test's `enter-path.json`), and
-      # the seed silently fell back to `none`.
-      seed = "${seedRoot}/${credential}";
-      desired = configGraftLib.mkDesired {
+        // {
+          inherit (entry) target;
+          baseRel = "config-graft/managed-directory/${configGraftLib.baseName { inherit lib name option; }}";
+        };
+    in
+    plan
+    // {
+      script = configGraftLib.mkDirectoryReconcileScript {
         inherit
           lib
           pkgs
-          format
-          name
-          entry
+          plan
+          restartUser
           ;
       };
-      unpruned =
-        if (entry.unprunedSettings or { }) == { } then
-          null
-        else
-          configGraftLib.mkDesired {
-            inherit lib pkgs format;
-            name = "${name}-unpruned";
-            entry = entry // {
-              source = null;
-              settings = entry.unprunedSettings;
-            };
+    }
+  ) config.environment.managedDirectory;
+
+  # Every format's declared entries, each as its plan with what the system adds:
+  # its target and BASE path, and a domain addressed by path. Values only; never
+  # used to build config *keys*.
+  byFormat = map (
+    format:
+    let
+      option = "environment.${format.optionName}";
+    in
+    {
+      inherit format;
+      plans = lib.mapAttrs (
+        name: entry:
+        let
+          plan = configGraftLib.planFileEntry {
+            inherit
+              lib
+              pkgs
+              format
+              option
+              name
+              entry
+              ;
           };
-    }) config.environment.${format.optionName}
+        in
+        plan
+        // rec {
+          inherit (entry) target;
+          domain = if plan.kind == "domain" then configGraftLib.systemDomain entry.cfprefsdDomain else null;
+          baseRel = "config-graft/managed-${format.name}/${
+            configGraftLib.baseName { inherit lib name option; }
+          }";
+          # The credential a start-path entry's DESIRED is loaded as (NixOS).
+          credential = "config-graft-${format.name}-${
+            builtins.substring 0 16 (builtins.hashString "sha256" name)
+          }";
+          # Where activation leaves the BASE kept in the previous generation for
+          # an entry that has just entered the start path (NixOS). Named by the
+          # credential, never by `baseName`: systemd did not load a
+          # `LoadCredential=` path holding an escape's `\xNN` (the VM test's
+          # `enter-path.json`), and the seed silently fell back to `none`.
+          seed = "${seedRoot}/${credential}";
+          # A NixOS file entry's `basePath`, which a start-path merge leaves
+          # behind.
+          leftoverBase = if unitScoped && plan.kind == "file" then plan.basePath else null;
+        }
+      ) config.environment.${format.optionName};
+    }
   ) formats;
 
-  allEntries = builtins.filter (e: isActiveEntry e.entry) declaredEntries;
+  activeByFormat = map (set: {
+    inherit (set) format;
+    active = lib.mapAttrs (_: plan: plan.entry) (lib.filterAttrs (_: plan: plan.active) set.plans);
+  }) byFormat;
 
-  unitOf = e: e.entry.systemdService or null;
+  # `allEntries` are the active ones: `entries` are reconciled in activation,
+  # `unitEntries` (NixOS `mode = "startPath"`) in their unit.
+  declaredEntries = lib.concatMap (set: lib.attrValues set.plans) byFormat;
+
+  allEntries = builtins.filter (e: e.active) declaredEntries;
 
   seedRoot = "/run/config-graft/seeds";
 
-  # A NixOS file entry's `basePath`, which a start-path merge leaves behind.
-  leftoverBaseOf =
-    e: if unitScoped && (e.entry.cfprefsdDomain or null) == null then e.entry.basePath else null;
-
   # Every entry whose `basePath` is read: a start-path entry's, and the one
   # activation takes as BASE once an entry has left the start path.
-  basePathEntries = builtins.filter (e: leftoverBaseOf e != null) allEntries;
-
-  # Whether a `source` comes from a build, as `sourceType` requires of an entry
-  # that keeps BASE in the generation.
-  sourceInStore = source: builtins.isPath source || lib.types.pathInStore.check source;
+  basePathEntries = builtins.filter (e: e.leftoverBase != null) allEntries;
 
   serviceOf = unit: config.systemd.services.${unit} or { };
 
@@ -286,28 +289,18 @@ let
   # Whether a `systemdService` entry is merged in the unit's start path rather
   # than in activation: the entry's own `mode`, never worked out from the unit's
   # options, which only assertions and warnings read.
-  inStartPath = e: unitOf e != null && e.entry.mode == "startPath";
+  inStartPath = e: e.unit != null && e.mode == "startPath";
 
   entries = builtins.filter (e: !(inStartPath e)) allEntries;
 
-  # A start-path entry with its `ExecStartPre` script.
-  withStartScript =
-    e:
-    e
+  # Each start-path entry with its `ExecStartPre` script.
+  unitEntries = map (
+    plan:
+    plan
     // {
-      script = configGraftLib.mkUnitReconcileScript {
-        inherit lib pkgs;
-        inherit (e)
-          credential
-          format
-          entry
-          name
-          unpruned
-          ;
-      };
-    };
-
-  unitEntries = map withStartScript (builtins.filter inStartPath allEntries);
+      script = configGraftLib.mkUnitReconcileScript { inherit lib pkgs plan; };
+    }
+  ) (builtins.filter inStartPath allEntries);
 
   # The units named by any declared entry's `systemdService`, active or not, so
   # a unit whose entries all went inactive keeps a drop-in, now without
@@ -339,12 +332,10 @@ let
   unitDropins = map (
     unit:
     let
-      ofUnit = builtins.filter (e: unitOf e == unit) allEntries;
-      startPathEntries = map withStartScript (builtins.filter inStartPath ofUnit);
+      ofUnit = builtins.filter (e: e.unit == unit) allEntries;
+      startPathEntries = builtins.filter (e: e.unit == unit) unitEntries;
       triggers = lib.concatMap (
-        e:
-        lib.optional (e.entry.source == null || sourceInStore e.entry.source) e.desired
-        ++ lib.optional (e.unpruned != null) e.unpruned
+        e: lib.optional e.desiredInStore e.desired ++ lib.optional (e.unpruned != null) e.unpruned
       ) ofUnit;
       startScript = pkgs.writeShellScript "config-graft-${lib.strings.sanitizeDerivationName unit}" (
         ''
@@ -384,15 +375,7 @@ let
 
   # Every BASE, linked under `$out/config-graft`: into the toplevel, and on
   # NixOS into the etc tree as well.
-  baseLinks =
-    lib.concatMapStrings (e: linkBase e.desired e.baseRel) entries
-    + lib.concatMapStrings (
-      e:
-      linkBase (configGraftLib.directoryDesired {
-        inherit pkgs;
-        inherit (e) entry;
-      }) e.baseRel
-    ) directoryEntries;
+  baseLinks = lib.concatMapStrings (e: linkBase e.desired e.baseRel) (entries ++ directoryEntries);
 
   # Always holds `config-graft`, even with no entries: an empty one still marks a
   # generation activated with no entries, so the next one's new entries start from
@@ -465,14 +448,7 @@ let
       let
         reconcile = configGraftLib.mkEntryReconcileScript {
           inherit lib pkgs restartUser;
-          inherit (e) format desired unpruned;
-          leftoverBase = leftoverBaseOf e;
-          entry =
-            if e.entry.cfprefsdDomain or null != null then
-              e.entry // { cfprefsdDomain = configGraftLib.systemDomain e.entry.cfprefsdDomain; }
-            else
-              e.entry;
-          target = e.entry.target;
+          plan = e;
         };
       in
       prevBase e.baseRel
@@ -480,15 +456,15 @@ let
       # Its leftover `basePath` is what was last applied, so it is BASE until a
       # merge succeeds and deletes it; it is the unit user's file, so a symlink is
       # not followed. With none, a seed the start path never used is BASE.
-      + lib.optionalString (leftoverBaseOf e != null) ''
-        if [[ -f ${lib.escapeShellArg (leftoverBaseOf e)} && ! -L ${lib.escapeShellArg (leftoverBaseOf e)} ]]; then
-          _prev=${lib.escapeShellArg (leftoverBaseOf e)}
+      + lib.optionalString (e.leftoverBase != null) ''
+        if [[ -f ${lib.escapeShellArg e.leftoverBase} && ! -L ${lib.escapeShellArg e.leftoverBase} ]]; then
+          _prev=${lib.escapeShellArg e.leftoverBase}
         elif [[ -z "$_prev" && -e ${lib.escapeShellArg e.seed} ]]; then
           _prev=${lib.escapeShellArg e.seed}
         fi
       ''
       + (
-        if unitOf e == null then
+        if e.unit == null then
           reconcile
         else
           # switch-to-configuration stops a unit whose settings changed before
@@ -498,9 +474,9 @@ let
           # as the systemd initrd activates, systemctl ignores the request,
           # prints nothing and exits 0.
           ''
-            case "$(${config.systemd.package}/bin/systemctl is-active ${lib.escapeShellArg "${unitOf e}.service"} 2>/dev/null)" in
+            case "$(${config.systemd.package}/bin/systemctl is-active ${lib.escapeShellArg "${e.unit}.service"} 2>/dev/null)" in
               active | activating | deactivating | reloading | refreshing)
-                _i "Leaving %s alone: %s is running and its settings did not change" ${lib.escapeShellArg e.entry.target} ${lib.escapeShellArg (unitOf e)}
+                _i "Leaving %s alone: %s is running and its settings did not change" ${lib.escapeShellArg e.target} ${lib.escapeShellArg e.unit}
                 ;;
               *)
                 ${reconcile}
@@ -536,12 +512,12 @@ let
       e:
       prevBase e.baseRel
       + ''
-        if [[ -e ${lib.escapeShellArg e.entry.basePath} ]]; then
+        if [[ -e ${lib.escapeShellArg e.basePath} ]]; then
           ${pkgs.coreutils}/bin/rm -f -- ${lib.escapeShellArg e.seed}
         elif [[ -n "$_prev" ]]; then
           if ! { ${pkgs.coreutils}/bin/install -d -m 0700 ${seedRoot} \
             && ${pkgs.coreutils}/bin/install -m 0400 -- "$_prev" ${lib.escapeShellArg e.seed}; }; then
-            _iWarn "could not keep the BASE of %s for its first start, which prunes nothing" ${lib.escapeShellArg e.entry.target}
+            _iWarn "could not keep the BASE of %s for its first start, which prunes nothing" ${lib.escapeShellArg e.target}
           fi
         fi
       ''
@@ -683,7 +659,7 @@ in
             }) managedTargets
           )
           ++ map (e: {
-            assertion = e.entry.source == null || sourceInStore e.entry.source;
+            assertion = e.desiredInStore;
             message = ''
               ${e.option}."${e.name}".source is `${toString e.entry.source}`, a path outside
               the Nix store. An entry reconciled in activation keeps BASE in the
@@ -710,7 +686,7 @@ in
                 path merges it.
               '';
             }
-          ]) (builtins.filter (e: unitOf e == null) allEntries)
+          ]) (builtins.filter (e: e.unit == null) allEntries)
           ++ lib.concatMap (
             e:
             let
@@ -742,7 +718,7 @@ in
                 '';
               }
             ]
-          ) (builtins.filter (e: unitOf e != null) allEntries)
+          ) (builtins.filter (e: e.unit != null) allEntries)
           # An activation entry is merged while switch-to-configuration has the
           # unit stopped, which takes all three flags and a unit it may stop; a
           # reload or a restart after activation would let the app's save on stop
@@ -751,7 +727,7 @@ in
           ++ lib.concatMap (
             e:
             let
-              unit = unitOf e;
+              unit = e.unit;
               service = serviceOf unit;
               unitDirectory = lib.findFirst (dir: lib.hasPrefix "${dir}/" e.entry.target) null (
                 unitDirectories (service.serviceConfig or { })
@@ -803,7 +779,7 @@ in
                 '';
               }
             ]
-          ) (builtins.filter (e: unitOf e != null) entries)
+          ) (builtins.filter (e: e.unit != null) entries)
           ++ map (e: {
             assertion = lib.hasPrefix "/" e.entry.basePath;
             message = ''
@@ -814,10 +790,10 @@ in
           # Confinement binds into its chroot only what the unit's own options
           # name, never the drop-in's `ExecStartPre`.
           ++ map (e: {
-            assertion = !((serviceOf (unitOf e)).confinement.enable or false);
+            assertion = !((serviceOf e.unit).confinement.enable or false);
             message = ''
               ${e.option}."${e.name}" is merged in the start path of
-              `${unitOf e}`, which sets confinement.enable: its chroot holds only
+              `${e.unit}`, which sets confinement.enable: its chroot holds only
               what the unit's own options name, so the merge could not run. Set
               `mode = "activation"`, or turn confinement off.
             '';

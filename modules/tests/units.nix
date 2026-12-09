@@ -3,6 +3,8 @@
 { t }:
 let
   inherit (t)
+    unitReconcile
+    fileReconcile
     escSettings
     common
     configGraftLib
@@ -75,7 +77,7 @@ let
   # BASE untouched by a failed merge, and an empty target left alone.
   unitScript =
     createIfMissing:
-    common.mkUnitReconcileScript {
+    unitReconcile {
       inherit lib pkgs;
       format = {
         name = "json";
@@ -109,7 +111,7 @@ let
     ];
   };
 
-  mergeKeyUnitScript = common.mkUnitReconcileScript {
+  mergeKeyUnitScript = unitReconcile {
     inherit lib pkgs;
     format = {
       name = "json";
@@ -127,7 +129,7 @@ let
   };
 
   # A start-path entry with `settings = null`, removing what it last applied.
-  unitRemovingScript = common.mkUnitReconcileScript {
+  unitRemovingScript = unitReconcile {
     inherit lib pkgs;
     format = {
       name = "json";
@@ -445,7 +447,7 @@ let
         printf "$_fmt\n" "$@"
       }
       _prev=""
-      ${common.mkEntryReconcileScript {
+      ${fileReconcile {
         inherit lib pkgs;
         format = formatsByName.json;
         desired = pkgs.writeText "desired.json" ''{"theme": "dark"}'';

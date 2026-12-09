@@ -3,6 +3,8 @@
 { t }:
 let
   inherit (t)
+    directoryReconcile
+    fileReconcile
     assertionFailures
     common
     entry
@@ -80,7 +82,7 @@ let
         run() { "$@"; }
         _i() { :; }
         _prev=""
-        ${common.mkEntryReconcileScript {
+        ${fileReconcile {
           inherit lib pkgs;
           format.name = "json";
           entry = entry {
@@ -91,7 +93,7 @@ let
           target = "file.json";
         }}
         [ "$(jq -c . file.json)" = '{"a":1}' ] || { echo "the file entry was not reconciled"; exit 1; }
-        ${common.mkDirectoryReconcileScript {
+        ${directoryReconcile {
           inherit lib pkgs;
           entry = {
             inherit package;

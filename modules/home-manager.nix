@@ -143,100 +143,71 @@ let
     fi
   '';
 
-  # Active directory entries (all of them -- `source` is required), each with
-  # its path in the BASE tree and reconcile script.
+  # Active directory entries (all of them -- `source` is required), each as its
+  # plan, with its target, its path in the BASE tree and its reconcile script.
   directoryEntries = lib.mapAttrs (
     name: entry:
     let
-      baseRel = "managed-directory/${
-        configGraftLib.baseName {
-          inherit lib name;
-          option = "home.managedDirectory";
-        }
-      }";
-      target = "${config.home.homeDirectory}/${entry.target}";
-    in
-    {
-      inherit baseRel;
-      desired = configGraftLib.directoryDesired { inherit pkgs entry; };
-      script =
-        prevBase baseRel
-        + configGraftLib.mkDirectoryReconcileScript {
+      option = "home.managedDirectory";
+      plan =
+        configGraftLib.planDirectoryEntry {
           inherit
             lib
             pkgs
+            option
+            name
             entry
-            target
             ;
+        }
+        // {
+          target = "${config.home.homeDirectory}/${entry.target}";
+          baseRel = "managed-directory/${configGraftLib.baseName { inherit lib name option; }}";
         };
+    in
+    plan
+    // {
+      script =
+        prevBase plan.baseRel + configGraftLib.mkDirectoryReconcileScript { inherit lib pkgs plan; };
     }
   ) config.home.managedDirectory;
 
-  # All activation is handled here (unlike the system modules, which hand a text
-  # blob to their platform's activation phase).
-  mkScript =
-    {
-      format,
-      baseRel,
-      entry,
-      desired,
-    }:
-    let
-      target = "${config.home.homeDirectory}/${entry.target}";
-    in
-    prevBase baseRel
-    + configGraftLib.mkEntryReconcileScript {
-      inherit
-        lib
-        pkgs
-        format
-        entry
-        desired
-        target
-        ;
-    };
-
-  # Per-format active entries, each with its path in the BASE tree, DESIRED, and
-  # script.
+  # Per-format active entries, each as its plan, with its target, its path in the
+  # BASE tree and its script. A home-manager domain is the bare id, the user's own
+  # domain.
   byFormat = map (
     format:
     let
-      active = lib.filterAttrs (_: configGraftLib.isActive) config.home.${format.optionName};
-
-      entries = lib.mapAttrs (
+      option = "home.${format.optionName}";
+      plans = lib.mapAttrs (
         name: entry:
-        let
-          baseRel = "managed-${format.name}/${
-            configGraftLib.baseName {
-              inherit lib name;
-              option = "home.${format.optionName}";
-            }
-          }";
-          desired = configGraftLib.mkDesired {
-            inherit
-              lib
-              pkgs
-              format
-              name
-              entry
-              ;
-          };
-        in
-        {
-          inherit baseRel desired;
-          script = mkScript {
-            inherit
-              format
-              baseRel
-              entry
-              desired
-              ;
-          };
+        configGraftLib.planFileEntry {
+          inherit
+            lib
+            pkgs
+            format
+            option
+            name
+            entry
+            ;
         }
-      ) active;
+        // {
+          target = "${config.home.homeDirectory}/${entry.target}";
+          domain = entry.cfprefsdDomain or null;
+          baseRel = "managed-${format.name}/${configGraftLib.baseName { inherit lib name option; }}";
+        }
+      ) config.home.${format.optionName};
+      activePlans = lib.filterAttrs (_: plan: plan.active) plans;
     in
     {
-      inherit format active entries;
+      inherit format;
+      active = lib.mapAttrs (_: plan: plan.entry) activePlans;
+      entries = lib.mapAttrs (
+        _: plan:
+        plan
+        // {
+          script = prevBase plan.baseRel + configGraftLib.mkEntryReconcileScript { inherit lib pkgs plan; };
+        }
+      ) activePlans;
     }
   ) formats;
 
