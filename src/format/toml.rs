@@ -144,18 +144,26 @@ impl EditsInPlace for Toml {
         super::toml_edit_apply::edit(body, result)
     }
 
-    /// A canonical first apply is trusted as written and not read back.
+    /// A canonical first apply is read back too: it writes arrays of tables inline,
+    /// two levels of nesting for each `[[...]]` header, so a DESIRED the parser
+    /// accepts can come out deeper than it allows, and later runs would refuse it.
     fn reads_back(text: &str, result: &Node<TomlLeaf>, how: Written) -> Result<(), Refusal> {
-        if how == Written::Canonically {
-            return Ok(());
-        }
-        const WHY: &str = "the edited text does not read back as the result";
-        match Toml::parse(text.as_bytes()) {
-            Ok(got) => match result.first_difference(&got) {
+        const CANONICAL: &str = "what a first apply would write does not read back as the result";
+        const IN_PLACE: &str = "the edited text does not read back as the result";
+        let why = match how {
+            Written::Canonically => CANONICAL,
+            Written::InPlace => IN_PLACE,
+        };
+        match (how, Toml::parse(text.as_bytes())) {
+            (_, Ok(got)) => match result.first_difference(&got) {
                 None => Ok(()),
-                Some(path) => Err(Refusal::because(WHY).at(path)),
+                Some(path) => Err(Refusal::because(why).at(path)),
             },
-            Err(_) => Err(Refusal::because(WHY)),
+            (Written::Canonically, Err(_)) => Err(Refusal::because(
+                "what a first apply would write does not parse, as when arrays of tables \
+                 written inline nest deeper than the parser accepts",
+            )),
+            (Written::InPlace, Err(_)) => Err(Refusal::because(IN_PLACE)),
         }
     }
 }
@@ -274,17 +282,26 @@ mod tests {
     }
 
     #[test]
-    fn only_an_edit_is_read_back() {
+    fn a_write_is_read_back_however_it_was_made() {
         let result = Toml::parse(b"a = 1\n").unwrap();
-        assert!(Toml::reads_back("a = 2\n", &result, Written::Canonically).is_ok());
-        assert!(Toml::reads_back("a = 1\n", &result, Written::InPlace).is_ok());
-        let why = "the edited text does not read back as the result";
-        let changed = Toml::reads_back("a = 2\n", &result, Written::InPlace).unwrap_err();
-        assert_eq!(changed.why, why);
-        assert_eq!(changed.at.map(|at| at.render(".")).as_deref(), Some("a"));
-        let unparseable = Toml::reads_back("a = [\n", &result, Written::InPlace).unwrap_err();
-        assert_eq!(unparseable.why, why);
-        assert!(unparseable.at.is_none());
+        let edited = "the edited text does not read back as the result";
+        for (how, differs, does_not_parse) in [
+            (
+                Written::Canonically,
+                "what a first apply would write does not read back as the result",
+                "what a first apply would write does not parse, as when arrays of tables \
+                 written inline nest deeper than the parser accepts",
+            ),
+            (Written::InPlace, edited, edited),
+        ] {
+            assert!(Toml::reads_back("a = 1\n", &result, how).is_ok(), "{how:?}");
+            let changed = Toml::reads_back("a = 2\n", &result, how).unwrap_err();
+            assert_eq!(changed.why, differs);
+            assert_eq!(changed.at.map(|at| at.render(".")).as_deref(), Some("a"));
+            let unparseable = Toml::reads_back("a = [\n", &result, how).unwrap_err();
+            assert_eq!(unparseable.why, does_not_parse);
+            assert!(unparseable.at.is_none());
+        }
     }
 
     #[test]

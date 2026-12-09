@@ -212,6 +212,38 @@ fn a_deeply_nested_target_is_refused_not_aborted() {
     assert_eq!(fs::read_to_string(&target).unwrap(), deep);
 }
 
+/// Fifty nested `[[...]]` headers parse, but a first apply writes the arrays of
+/// tables inline, a hundred levels deep, past the nesting the parser accepts.
+#[test]
+fn a_first_apply_that_would_not_read_back_is_refused() {
+    let headers: Vec<String> = (1..=50)
+        .map(|depth| {
+            let path: Vec<String> = (1..=depth).map(|level| format!("k{level}")).collect();
+            format!("[[{}]]\n", path.join("."))
+        })
+        .collect();
+    let desired_text = format!("{}leaf = 1\n", headers.concat());
+    for existing in [None, Some("")] {
+        let fx = Fixture::new("toml");
+        let (target, desired) = (fx.target(), fx.desired());
+        fs::write(&desired, &desired_text).unwrap();
+        if let Some(text) = existing {
+            fs::write(&target, text).unwrap();
+        }
+
+        let out = run(&["toml", target.to_str().unwrap(), desired.to_str().unwrap()]);
+        assert_eq!(out.status.code(), Some(1), "{existing:?}: {out:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr),
+            "config-graft: cannot safely edit this TOML: what a first apply would write \
+             does not parse, as when arrays of tables written inline nest deeper than \
+             the parser accepts; aborting rather than risk corrupting the file\n",
+            "{existing:?}"
+        );
+        assert_eq!(fs::read_to_string(&target).ok().as_deref(), existing);
+    }
+}
+
 /// Prune `base` out of `target` towards `desired`, which declares a table that
 /// the prune empties: the write keeps it as `expected`, and the next run, with
 /// `desired` as its BASE, is `--check` clean.
