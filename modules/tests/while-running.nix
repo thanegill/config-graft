@@ -3,6 +3,8 @@
 { t }:
 let
   inherit (t)
+    formatsByName
+    filePlan
     directoryReconcile
     fileReconcile
     common
@@ -46,12 +48,26 @@ let
     }:
     map (a: a.message) (
       builtins.filter (a: !a.assertion) (
-        common.mkRestartAssertions {
+        common.mkEntryAssertions {
           inherit lib needsUser restartUser;
           pkgs = hostPkgs darwin;
-          parent = "environment";
-          optionName = "managedPlist";
-          entries.probe = entry { whileRunning.restart = [ "com.example.First" ]; };
+          fileGroups = [
+            {
+              format = formatsByName.plist;
+              plans = [
+                (filePlan {
+                  inherit lib;
+                  pkgs = hostPkgs darwin;
+                  format = formatsByName.plist;
+                  entry = entry { whileRunning.restart = [ "com.example.First" ]; };
+                  name = "probe";
+                  option = "environment.managedPlist";
+                })
+              ];
+            }
+          ];
+          directoryPlans = [ ];
+          basePlans = [ ];
         }
       )
     );

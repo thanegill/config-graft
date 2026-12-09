@@ -42,7 +42,7 @@ let
     // overrides;
 
   # `pkgs` as a Darwin or a Linux host sees it, for the decisions keyed on the
-  # platform: `mkAssertions`' cfprefsd guard and which `pgrep` the script runs.
+  # platform: `mkEntryAssertions`' cfprefsd guard and which `pgrep` the script runs.
   hostPkgs =
     darwin:
     pkgs
@@ -68,7 +68,7 @@ let
         format
         entry
         ;
-      option = "test";
+      option = args.option or "test";
       name = args.name or "test";
     }
     // {
@@ -441,7 +441,7 @@ let
     map (format: lib.nameValuePair format.name format) configGraftLib.formats
   );
 
-  # `mkAssertions` for one format's active entries, as a list of the messages of
+  # `mkEntryAssertions` for one format's entries, as a list of the messages of
   # the assertions that *failed* -- empty means the configuration is accepted.
   assertionFailures =
     {
@@ -451,18 +451,40 @@ let
     }:
     map (a: a.message) (
       builtins.filter (a: !a.assertion) (
-        common.mkAssertions {
-          inherit lib;
-          pkgs = hostPkgs darwin;
-          parent = "home";
-          format = {
-            name = formatName;
-            optionName = "managed${lib.toUpper (builtins.substring 0 1 formatName)}${
-              builtins.substring 1 (-1) formatName
-            }";
-          };
-          active = lib.mapAttrs (_: entry) entries;
-        }
+        common.mkEntryAssertions (
+          let
+            pkgs = hostPkgs darwin;
+            format = {
+              name = formatName;
+              optionName = "managed${lib.toUpper (builtins.substring 0 1 formatName)}${
+                builtins.substring 1 (-1) formatName
+              }";
+            };
+          in
+          {
+            inherit lib pkgs;
+            fileGroups = [
+              {
+                inherit format;
+                plans = lib.mapAttrsToList (
+                  name: overrides:
+                  filePlan {
+                    inherit
+                      lib
+                      format
+                      name
+                      pkgs
+                      ;
+                    entry = entry overrides;
+                    option = "home.${format.optionName}";
+                  }
+                ) entries;
+              }
+            ];
+            directoryPlans = [ ];
+            basePlans = [ ];
+          }
+        )
       )
     );
 
@@ -507,6 +529,7 @@ in
     configGraftLib
     entry
     whileRunning
+    filePlan
     fileReconcile
     unitReconcile
     directoryReconcile

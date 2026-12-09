@@ -128,7 +128,7 @@ let
 
   # Directory entries (all active -- `source` is required), each as its plan, with
   # its BASE path and reconcile script. `entry.target` is absolute.
-  directoryEntries = lib.mapAttrsToList (
+  directoryPlans = lib.mapAttrsToList (
     name: entry:
     let
       option = "environment.managedDirectory";
@@ -142,9 +142,10 @@ let
             entry
             ;
         }
-        // {
+        // rec {
           inherit (entry) target;
           baseRel = "config-graft/managed-directory/${configGraftLib.baseName { inherit lib name option; }}";
+          base = baseRel;
         };
     in
     plan
@@ -191,6 +192,7 @@ let
           baseRel = "config-graft/managed-${format.name}/${
             configGraftLib.baseName { inherit lib name option; }
           }";
+          base = baseRel;
           # The credential a start-path entry's DESIRED is loaded as (NixOS).
           credential = "config-graft-${format.name}-${
             builtins.substring 0 16 (builtins.hashString "sha256" name)
@@ -209,22 +211,22 @@ let
     }
   ) formats;
 
-  activeByFormat = map (set: {
-    inherit (set) format;
-    active = lib.mapAttrs (_: plan: plan.entry) (lib.filterAttrs (_: plan: plan.active) set.plans);
-  }) byFormat;
+  declaredPlans = lib.concatMap (set: lib.attrValues set.plans) byFormat;
 
-  # `allEntries` are the active ones: `entries` are reconciled in activation,
-  # `unitEntries` (NixOS `mode = "startPath"`) in their unit.
-  declaredEntries = lib.concatMap (set: lib.attrValues set.plans) byFormat;
-
-  allEntries = builtins.filter (e: e.active) declaredEntries;
+  # `activePlans` are the active ones: `activationPlans` are reconciled in
+  # activation, `unitPlans` (NixOS `mode = "startPath"`) in their unit.
+  activePlans = builtins.filter (e: e.active) declaredPlans;
 
   seedRoot = "/run/config-graft/seeds";
 
+  # The active plans, every directory's included, split by what each reconciles:
+  # its `target`, or a `cfprefsdDomain`, which ignores the target.
+  targetPlans = builtins.filter (e: e.kind != "domain") (activePlans ++ directoryPlans);
+  domainPlans = builtins.filter (e: e.kind == "domain") activePlans;
+
   # Every entry whose `basePath` is read: a start-path entry's, and the one
   # activation takes as BASE once an entry has left the start path.
-  basePathEntries = builtins.filter (e: e.leftoverBase != null) allEntries;
+  basePathPlans = builtins.filter (e: e.leftoverBase != null) activePlans;
 
   serviceOf = unit: config.systemd.services.${unit} or { };
 
@@ -291,28 +293,21 @@ let
   # options, which only assertions and warnings read.
   inStartPath = e: e.unit != null && e.mode == "startPath";
 
-  entries = builtins.filter (e: !(inStartPath e)) allEntries;
+  activationPlans = builtins.filter (e: !(inStartPath e)) activePlans;
 
   # Each start-path entry with its `ExecStartPre` script.
-  unitEntries = map (
+  unitPlans = map (
     plan:
     plan
     // {
       script = configGraftLib.mkUnitReconcileScript { inherit lib pkgs plan; };
     }
-  ) (builtins.filter inStartPath allEntries);
+  ) (builtins.filter inStartPath activePlans);
 
   # The units named by any declared entry's `systemdService`, active or not, so
   # a unit whose entries all went inactive keeps a drop-in, now without
   # triggers, whose change restarts it.
-  declaredUnits = lib.unique (
-    lib.concatMap (
-      format:
-      builtins.filter (unit: unit != null) (
-        map (entry: entry.systemdService or null) (lib.attrValues config.environment.${format.optionName})
-      )
-    ) formats
-  );
+  declaredUnits = lib.unique (builtins.filter (unit: unit != null) (map (e: e.unit) declaredPlans));
 
   # One systemd drop-in per declared unit,
   # `<unit>.service.d/zz-config-graft.conf`, holding all the module adds to the
@@ -332,8 +327,8 @@ let
   unitDropins = map (
     unit:
     let
-      ofUnit = builtins.filter (e: e.unit == unit) allEntries;
-      startPathEntries = builtins.filter (e: e.unit == unit) unitEntries;
+      ofUnit = builtins.filter (e: e.unit == unit) activePlans;
+      startPathPlans = builtins.filter (e: e.unit == unit) unitPlans;
       triggers = lib.concatMap (
         e: lib.optional e.desiredInStore e.desired ++ lib.optional (e.unpruned != null) e.unpruned
       ) ofUnit;
@@ -341,7 +336,7 @@ let
         ''
           set -euo pipefail
         ''
-        + lib.concatMapStrings (e: "${e.script}\n") startPathEntries
+        + lib.concatMapStrings (e: "${e.script}\n") startPathPlans
       );
     in
     pkgs.writeTextFile {
@@ -351,7 +346,7 @@ let
         [Unit]
         X-ConfigGraft-Triggers=${lib.concatMapStringsSep " " (trigger: "${trigger}") triggers}
       ''
-      + lib.optionalString (startPathEntries != [ ]) (
+      + lib.optionalString (startPathPlans != [ ]) (
         ''
 
           [Service]
@@ -362,7 +357,7 @@ let
           "LoadCredential=${e.credential}:${e.desired}\n"
           + "LoadCredential=${e.credential}-seed:${e.seed}\n"
           + "SetCredential=${e.credential}-seed:none\n"
-        ) startPathEntries
+        ) startPathPlans
       );
     }
   ) declaredUnits;
@@ -375,7 +370,9 @@ let
 
   # Every BASE, linked under `$out/config-graft`: into the toplevel, and on
   # NixOS into the etc tree as well.
-  baseLinks = lib.concatMapStrings (e: linkBase e.desired e.baseRel) (entries ++ directoryEntries);
+  baseLinks = lib.concatMapStrings (e: linkBase e.desired e.baseRel) (
+    activationPlans ++ directoryPlans
+  );
 
   # Always holds `config-graft`, even with no entries: an empty one still marks a
   # generation activated with no entries, so the next one's new entries start from
@@ -484,7 +481,7 @@ let
             esac
           ''
       )
-    ) entries
+    ) activationPlans
     # A start-path entry with no `basePath` takes the BASE kept in the previous
     # generation: the entry has just entered the start path, and its
     # `ExecStartPre` can no longer reach that generation. Activation copies it
@@ -494,7 +491,7 @@ let
     # clears the rest, and so does the first activation that finds `basePath`.
     + lib.optionalString unitScoped ''
       if [[ -d ${seedRoot} ]]; then
-        _seeds=(${lib.concatMapStringsSep " " (e: lib.escapeShellArg e.seed) unitEntries})
+        _seeds=(${lib.concatMapStringsSep " " (e: lib.escapeShellArg e.seed) unitPlans})
         while IFS= read -r -d "" _seedFile; do
           _current=0
           for _keep in "''${_seeds[@]}"; do
@@ -521,8 +518,8 @@ let
           fi
         fi
       ''
-    ) unitEntries
-    + lib.concatMapStringsSep "\n" (e: prevBase e.baseRel + e.script) directoryEntries
+    ) unitPlans
+    + lib.concatMapStringsSep "\n" (e: prevBase e.baseRel + e.script) directoryPlans
     + ''
       if (( _failed )); then
         printf "config-graft: a managed entry failed (see above); the others still ran\n" >&2
@@ -555,7 +552,7 @@ in
 
   config = lib.mkMerge (
     [
-      # Outside the condition below, which runs `isActive` on every entry: an entry
+      # Outside the condition below, which reads every plan's `active`: an entry
       # whose `source` or `settings` reads `environment.etc` would otherwise recurse
       # into itself while `environment.etc`'s names are worked out.
       {
@@ -565,7 +562,7 @@ in
       }
       # Always on NixOS, so a generation with no start-path entry left still
       # sweeps the seeds of entries that were.
-      (lib.mkIf (unitScoped || entries != [ ] || directoryEntries != [ ]) {
+      (lib.mkIf (unitScoped || activationPlans != [ ] || directoryPlans != [ ]) {
         # Embed each DESIRED into the toplevel closure at its BASE path (a
         # directory DESIRED is a symlink to its store tree, followed as BASE).
         system.systemBuilderCommands = baseLinks;
@@ -573,51 +570,25 @@ in
         # Each wrapper places the activation script its own way (`activationWiring`).
         system.activationScripts = activationWiring activationScript;
       })
-      (lib.mkIf (allEntries != [ ] || directoryEntries != [ ]) {
+      (lib.mkIf (activePlans != [ ] || directoryPlans != [ ]) {
         assertions =
-          lib.concatMap (
-            { format, active }:
-            configGraftLib.mkAssertions {
-              inherit
-                lib
-                pkgs
-                format
-                active
-                ;
-              parent = "environment";
-            }
-          ) activeByFormat
-          ++ lib.concatMap (
-            { format, active }:
-            configGraftLib.mkRestartAssertions {
-              inherit lib pkgs restartUser;
-              parent = "environment";
-              inherit (format) optionName;
-              entries = active;
-              needsUser = true;
-            }
-          ) activeByFormat
-          ++ configGraftLib.mkRestartAssertions {
+          configGraftLib.mkEntryAssertions {
             inherit lib pkgs restartUser;
-            parent = "environment";
-            optionName = "managedDirectory";
-            entries = config.environment.managedDirectory;
+            fileGroups = map (set: {
+              inherit (set) format;
+              plans = builtins.filter (plan: plan.active) (lib.attrValues set.plans);
+            }) byFormat;
+            inherit directoryPlans;
+            basePlans = activationPlans ++ directoryPlans;
             needsUser = true;
           }
-          ++ configGraftLib.mkBaseAssertions {
-            inherit lib;
-            entries = map (e: {
-              inherit (e) option name;
-              base = e.baseRel;
-            }) (entries ++ directoryEntries);
-          }
           ++ map (e: {
-            assertion = lib.hasPrefix "/" e.entry.target;
+            assertion = lib.hasPrefix "/" e.target;
             message = ''
-              ${e.option}."${e.name}".target is `${e.entry.target}`, which is not an
+              ${e.option}."${e.name}".target is `${e.target}`, which is not an
               absolute path. A system entry's target is used as given; start it with `/`.
             '';
-          }) ((builtins.filter (e: (e.entry.cfprefsdDomain or null) == null) allEntries) ++ directoryEntries)
+          }) targetPlans
           ++ map (e: {
             assertion = !(lib.hasInfix "/" e.entry.cfprefsdDomain) || lib.hasPrefix "/" e.entry.cfprefsdDomain;
             message = ''
@@ -625,20 +596,16 @@ in
               that is not absolute. A system domain holding a `/` is used as a path, as
               given; start it with `/`, or give a bare id such as `com.example.app`.
             '';
-          }) (builtins.filter (e: (e.entry.cfprefsdDomain or null) != null) allEntries)
+          }) domainPlans
           ++ configGraftLib.mkSharedTargetAssertions {
             inherit lib;
             what = "target";
-            entries = map (e: e // { target = e.entry.target; }) (
-              (builtins.filter (e: (e.entry.cfprefsdDomain or null) == null) allEntries) ++ directoryEntries
-            );
+            entries = targetPlans;
           }
           ++ configGraftLib.mkSharedTargetAssertions {
             inherit lib;
             what = "cfprefsd domain";
-            entries = map (e: e // { target = configGraftLib.systemDomain e.entry.cfprefsdDomain; }) (
-              builtins.filter (e: (e.entry.cfprefsdDomain or null) != null) allEntries
-            );
+            entries = map (e: e // { target = e.domain; }) domainPlans;
           }
           ++ (
             # config-graft reconciles a mutable file/tree in place; `environment.etc`
@@ -646,7 +613,7 @@ in
             # also an etc entry (byte formats and directories alike).
             let
               etcTargets = map (e: "/etc/${e.target}") (lib.attrValues config.environment.etc);
-              managedTargets = map (e: e.entry.target) (allEntries ++ directoryEntries);
+              managedTargets = map (e: e.target) (activePlans ++ directoryPlans);
             in
             map (target: {
               assertion = !(lib.elem target etcTargets);
@@ -668,10 +635,10 @@ in
               path, or set `systemdService` and `mode = "startPath"` to merge it
               in that unit's start path.
             '';
-          }) entries
+          }) activationPlans
           ++ lib.concatMap (e: [
             {
-              assertion = (e.entry.unprunedSettings or { }) == { };
+              assertion = e.unpruned == null;
               message = ''
                 ${e.option}."${e.name}".unprunedSettings is set without
                 `systemdService`. Set `systemdService`, or move the keys to
@@ -679,14 +646,14 @@ in
               '';
             }
             {
-              assertion = (e.entry.mode or "activation") == "activation";
+              assertion = e.mode == "activation";
               message = ''
                 ${e.option}."${e.name}".mode is "startPath" without
                 `systemdService`. Set `systemdService` to the service whose start
                 path merges it.
               '';
             }
-          ]) (builtins.filter (e: e.unit == null) allEntries)
+          ]) (builtins.filter (e: e.unit == null) activePlans)
           ++ lib.concatMap (
             e:
             let
@@ -694,14 +661,14 @@ in
             in
             [
               {
-                assertion = !(lib.hasSuffix ".service" e.entry.systemdService);
+                assertion = !(lib.hasSuffix ".service" e.unit);
                 message = ''
                   ${e.option}."${e.name}".systemdService is
-                  `${e.entry.systemdService}`; name the service without `.service`.
+                  `${e.unit}`; name the service without `.service`.
                 '';
               }
               {
-                assertion = e.entry.whileRunning.skip == [ ];
+                assertion = e.skip == [ ];
                 message = ''
                   ${e.option}."${e.name}" sets both `systemdService` and
                   `whileRunning.skip`; such an entry is merged while its app is
@@ -718,7 +685,7 @@ in
                 '';
               }
             ]
-          ) (builtins.filter (e: e.unit != null) allEntries)
+          ) (builtins.filter (e: e.unit != null) activePlans)
           # An activation entry is merged while switch-to-configuration has the
           # unit stopped, which takes all three flags and a unit it may stop; a
           # reload or a restart after activation would let the app's save on stop
@@ -729,7 +696,7 @@ in
             let
               unit = e.unit;
               service = serviceOf unit;
-              unitDirectory = lib.findFirst (dir: lib.hasPrefix "${dir}/" e.entry.target) null (
+              unitDirectory = lib.findFirst (dir: lib.hasPrefix "${dir}/" e.target) null (
                 unitDirectories (service.serviceConfig or { })
               );
             in
@@ -779,14 +746,14 @@ in
                 '';
               }
             ]
-          ) (builtins.filter (e: e.unit != null) entries)
+          ) (builtins.filter (e: e.unit != null) activationPlans)
           ++ map (e: {
-            assertion = lib.hasPrefix "/" e.entry.basePath;
+            assertion = lib.hasPrefix "/" e.basePath;
             message = ''
-              ${e.option}."${e.name}".basePath is `${e.entry.basePath}`, which is
+              ${e.option}."${e.name}".basePath is `${e.basePath}`, which is
               not an absolute path.
             '';
-          }) basePathEntries
+          }) basePathPlans
           # Confinement binds into its chroot only what the unit's own options
           # name, never the drop-in's `ExecStartPre`.
           ++ map (e: {
@@ -797,7 +764,7 @@ in
               what the unit's own options name, so the merge could not run. Set
               `mode = "activation"`, or turn confinement off.
             '';
-          }) unitEntries
+          }) unitPlans
           ++ lib.mapAttrsToList (basePath: sharing: {
             assertion = builtins.length sharing < 2;
             message = ''
@@ -805,14 +772,14 @@ in
               share the basePath `${basePath}`, so each would prune against the
               other's DESIRED. Give each its own.
             '';
-          }) (builtins.groupBy (e: e.entry.basePath) basePathEntries)
+          }) (builtins.groupBy (e: e.basePath) basePathPlans)
           ++ map (e: {
-            assertion = !(builtins.elem e.entry.basePath (map (other: other.entry.target) allEntries));
+            assertion = !(builtins.elem e.basePath (map (other: other.target) activePlans));
             message = ''
-              ${e.option}."${e.name}".basePath is `${e.entry.basePath}`, the target of
+              ${e.option}."${e.name}".basePath is `${e.basePath}`, the target of
               a managed entry. Give it a path of its own.
             '';
-          }) basePathEntries;
+          }) basePathPlans;
       })
     ]
     ++ lib.optional unitScoped {

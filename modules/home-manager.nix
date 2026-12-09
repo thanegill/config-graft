@@ -144,8 +144,10 @@ let
   '';
 
   # Active directory entries (all of them -- `source` is required), each as its
-  # plan, with its target, its path in the BASE tree and its reconcile script.
-  directoryEntries = lib.mapAttrs (
+  # plan, with its absolute target, its path in the BASE tree and its reconcile
+  # script. The entry's own `target`, relative to $HOME, is what the assertions
+  # name.
+  directoryPlans = lib.mapAttrs (
     name: entry:
     let
       option = "home.managedDirectory";
@@ -159,9 +161,10 @@ let
             entry
             ;
         }
-        // {
+        // rec {
           target = "${config.home.homeDirectory}/${entry.target}";
           baseRel = "managed-directory/${configGraftLib.baseName { inherit lib name option; }}";
+          base = "${baseTreeRel}/${baseRel}";
         };
     in
     plan
@@ -171,14 +174,15 @@ let
     }
   ) config.home.managedDirectory;
 
-  # Per-format active entries, each as its plan, with its target, its path in the
+  # Per-format active entries, each as its plan, with its absolute target (the
+  # entry's own, relative to $HOME, is what the assertions name), its path in the
   # BASE tree and its script. A home-manager domain is the bare id, the user's own
   # domain.
   byFormat = map (
     format:
     let
       option = "home.${format.optionName}";
-      plans = lib.mapAttrs (
+      declared = lib.mapAttrs (
         name: entry:
         configGraftLib.planFileEntry {
           inherit
@@ -190,24 +194,24 @@ let
             entry
             ;
         }
-        // {
+        // rec {
           target = "${config.home.homeDirectory}/${entry.target}";
           domain = entry.cfprefsdDomain or null;
           baseRel = "managed-${format.name}/${configGraftLib.baseName { inherit lib name option; }}";
+          base = "${baseTreeRel}/${baseRel}";
         }
       ) config.home.${format.optionName};
-      activePlans = lib.filterAttrs (_: plan: plan.active) plans;
+      activeByName = lib.filterAttrs (_: plan: plan.active) declared;
     in
     {
       inherit format;
-      active = lib.mapAttrs (_: plan: plan.entry) activePlans;
-      entries = lib.mapAttrs (
+      plans = lib.mapAttrs (
         _: plan:
         plan
         // {
           script = prevBase plan.baseRel + configGraftLib.mkEntryReconcileScript { inherit lib pkgs plan; };
         }
-      ) activePlans;
+      ) activeByName;
     }
   ) formats;
 
@@ -217,7 +221,7 @@ let
     map (e: {
       name = e.baseRel;
       path = e.desired;
-    }) (lib.concatMap (x: lib.attrValues x.entries) byFormat ++ lib.attrValues directoryEntries)
+    }) activePlans
   );
 
   # After `linkGeneration`, which removes the previous generation's stale
@@ -228,29 +232,13 @@ let
     "linkGeneration"
   ];
 
-  # Managed targets (relative to $HOME) across all formats + directories, for the
-  # overlap guard.
-  managedTargets =
-    lib.concatMap (x: lib.mapAttrsToList (_: entry: entry.target) x.active) byFormat
-    ++ lib.mapAttrsToList (_: entry: entry.target) config.home.managedDirectory;
+  # Every active plan, every directory's included.
+  activePlans = lib.concatMap (x: lib.attrValues x.plans) byFormat ++ lib.attrValues directoryPlans;
 
-  # Every active entry as `{ option, name, entry }`, split by what it reconciles:
-  # its `target`, or a `cfprefsdDomain`, which ignores the target.
-  activeEntries =
-    lib.concatMap (
-      x:
-      lib.mapAttrsToList (name: entry: {
-        option = "home.${x.format.optionName}";
-        inherit name entry;
-      }) x.active
-    ) byFormat
-    ++ lib.mapAttrsToList (name: entry: {
-      option = "home.managedDirectory";
-      inherit name entry;
-    }) config.home.managedDirectory;
-  isDomainEntry = e: (e.entry.cfprefsdDomain or null) != null;
-  targetEntries = builtins.filter (e: !isDomainEntry e) activeEntries;
-  domainEntries = builtins.filter isDomainEntry activeEntries;
+  # Split by what each reconciles: its `target`, or a `cfprefsdDomain`, which
+  # ignores the target.
+  targetPlans = builtins.filter (plan: plan.kind != "domain") activePlans;
+  domainPlans = builtins.filter (plan: plan.kind == "domain") activePlans;
 in
 {
   options.home =
@@ -283,18 +271,18 @@ in
     home.activation = builtins.listToAttrs (
       map (x: {
         name = x.format.optionName;
-        value = lib.mkIf (x.active != { }) (
+        value = lib.mkIf (x.plans != { }) (
           lib.hm.dag.entryAfter activationAfter (
-            lib.concatStringsSep "\n" (lib.mapAttrsToList (_: e: e.script) x.entries)
+            lib.concatStringsSep "\n" (lib.mapAttrsToList (_: e: e.script) x.plans)
           )
         );
       }) byFormat
       ++ [
         {
           name = "managedDirectory";
-          value = lib.mkIf (directoryEntries != { }) (
+          value = lib.mkIf (directoryPlans != { }) (
             lib.hm.dag.entryAfter activationAfter (
-              lib.concatStringsSep "\n" (lib.mapAttrsToList (_: e: e.script) directoryEntries)
+              lib.concatStringsSep "\n" (lib.mapAttrsToList (_: e: e.script) directoryPlans)
             )
           );
         }
@@ -302,45 +290,14 @@ in
     );
 
     assertions =
-      lib.concatMap (
-        x:
-        configGraftLib.mkAssertions {
-          inherit lib pkgs;
-          inherit (x) format active;
-          parent = "home";
-        }
-      ) byFormat
-      ++ lib.concatMap (
-        x:
-        configGraftLib.mkRestartAssertions {
-          inherit lib pkgs;
-          parent = "home";
-          inherit (x.format) optionName;
-          entries = x.active;
-        }
-      ) byFormat
-      ++ configGraftLib.mkRestartAssertions {
+      configGraftLib.mkEntryAssertions {
         inherit lib pkgs;
-        parent = "home";
-        optionName = "managedDirectory";
-        entries = config.home.managedDirectory;
-      }
-      ++ configGraftLib.mkBaseAssertions {
-        inherit lib;
-        entries =
-          lib.concatMap (
-            x:
-            lib.mapAttrsToList (name: e: {
-              option = "home.${x.format.optionName}";
-              inherit name;
-              base = "${baseTreeRel}/${e.baseRel}";
-            }) x.entries
-          ) byFormat
-          ++ lib.mapAttrsToList (name: e: {
-            option = "home.managedDirectory";
-            inherit name;
-            base = "${baseTreeRel}/${e.baseRel}";
-          }) directoryEntries;
+        fileGroups = map (x: {
+          inherit (x) format;
+          plans = lib.attrValues x.plans;
+        }) byFormat;
+        directoryPlans = lib.attrValues directoryPlans;
+        basePlans = activePlans;
       }
       ++ map (e: {
         assertion = !(lib.hasPrefix "/" e.entry.target);
@@ -349,16 +306,16 @@ in
           directory `${config.home.homeDirectory}`. A home-manager entry's target is
           relative to it; manage a file elsewhere from the NixOS or nix-darwin module.
         '';
-      }) targetEntries
+      }) targetPlans
       ++ configGraftLib.mkSharedTargetAssertions {
         inherit lib;
         what = "target";
-        entries = map (e: e // { target = e.entry.target; }) targetEntries;
+        entries = map (plan: plan // { target = plan.entry.target; }) targetPlans;
       }
       ++ configGraftLib.mkSharedTargetAssertions {
         inherit lib;
         what = "cfprefsd domain";
-        entries = map (e: e // { target = e.entry.cfprefsdDomain; }) domainEntries;
+        entries = map (plan: plan // { target = plan.domain; }) domainPlans;
       }
       # config-graft reconciles a mutable file/tree in place; `home.file` symlinks an
       # immutable store path. The same path can't be both, so reject the overlap
@@ -386,7 +343,7 @@ in
               while config-graft reconciles a mutable path in place; declare it in one.
             '';
           }
-        ) managedTargets
+        ) (map (plan: plan.entry.target) activePlans)
       );
   };
 }
