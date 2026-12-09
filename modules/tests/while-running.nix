@@ -3,15 +3,15 @@
 { t }:
 let
   inherit (t)
-    formatsByName
-    filePlan
-    directoryReconcile
-    fileReconcile
-    common
+    configGraftLib
     directoryFlags
+    directoryReconcile
     domainEntry
     domainScript
     entry
+    filePlan
+    fileReconcile
+    formatsByName
     hostPkgs
     lib
     package
@@ -48,7 +48,7 @@ let
     }:
     map (a: a.message) (
       builtins.filter (a: !a.assertion) (
-        common.mkEntryAssertions {
+        configGraftLib.mkEntryAssertions {
           inherit lib needsUser restartUser;
           pkgs = hostPkgs darwin;
           fileGroups = [

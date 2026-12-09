@@ -3,11 +3,11 @@
 { t }:
 let
   inherit (t)
-    fileReconcile
     assertionFailures
-    common
+    configGraftLib
     entry
     failedAssertions
+    fileReconcile
     lib
     package
     pkgs
@@ -43,7 +43,7 @@ let
         name = "plist";
       };
       entry = domainEntry;
-      desired = common.mkDesired {
+      desired = configGraftLib.mkDesired {
         inherit lib pkgs;
         format = {
           name = "plist";
@@ -215,7 +215,7 @@ in
         "/Library/Preferences/Custom/com.example.app"
         "relative/com.example.app"
       ];
-      actual = map common.systemDomain [
+      actual = map configGraftLib.systemDomain [
         "com.example.app"
         "NSGlobalDomain"
         "-g"

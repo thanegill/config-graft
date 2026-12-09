@@ -3,11 +3,11 @@
 { t }:
 let
   inherit (t)
-    fileReconcile
     assertionFailures
-    common
+    configGraftLib
     entry
     escSettings
+    fileReconcile
     lib
     package
     pkgs
@@ -21,7 +21,7 @@ let
   # building either.
   desiredDrv =
     overrides:
-    (common.mkDesired {
+    (configGraftLib.mkDesired {
       inherit lib pkgs;
       format = {
         name = "plist";
@@ -70,7 +70,7 @@ let
             name = "plist";
           };
           entry = fileEntry;
-          desired = common.mkDesired {
+          desired = configGraftLib.mkDesired {
             inherit lib pkgs;
             format = {
               name = "plist";
