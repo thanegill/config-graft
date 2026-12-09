@@ -1578,6 +1578,9 @@ let
         map (lib.removePrefix "${key}=") (
           builtins.filter (lib.hasPrefix "${key}=") (lib.splitString "\n" dropin.text)
         );
+      triggerPaths = builtins.filter (trigger: trigger != "") (
+        lib.concatMap (lib.splitString " ") (values "X-ConfigGraft-Triggers")
+      );
     in
     {
       sortsAfterOverrides = builtins.lessThan "overrides.conf" (baseNameOf dropin.destination);
@@ -1585,12 +1588,40 @@ let
       preStart = lib.last (values "ExecStartPre");
       credentials = values "LoadCredential";
       seedFallbacks = values "SetCredential";
-      triggers = builtins.length (
-        builtins.filter (trigger: trigger != "") (
-          lib.concatMap (lib.splitString " ") (values "X-ConfigGraft-Triggers")
-        )
-      );
+      inherit triggerPaths;
+      triggers = builtins.length triggerPaths;
     };
+
+  # A plist entry tied to `app` whose `unprunedSettings` hold an ESC, with
+  # `entryOptions` on top.
+  unprunedPlistConfig =
+    entryOptions:
+    nixosConfig (_: {
+      systemd.services.app.serviceConfig.ExecStart = "/bin/app";
+      environment.managedPlist."/etc/app.plist" = {
+        systemdService = "app";
+        settings.a = 1;
+        unprunedSettings = escSettings;
+      }
+      // entryOptions;
+    });
+
+  # A binary plist entry's `unprunedSettings` become a binary plist, as its
+  # `settings` do, rather than an XML file holding bytes XML forbids.
+  unprunedBinaryRun =
+    let
+      unpruned =
+        lib.findFirst (lib.hasSuffix "-unpruned") (throw "no unpruned DESIRED")
+          (dropinOf (unprunedPlistConfig { binary = true; }) "app").triggerPaths;
+    in
+    pkgs.runCommand "config-graft-module-unpruned-binary" { nativeBuildInputs = [ pkgs.libplist ]; } ''
+      [ "$(head -c 7 ${unpruned})" = "bplist0" ] \
+        || { echo "the unpruned DESIRED is not a binary plist:"; head -c 200 ${unpruned}; exit 1; }
+      plistutil -f xml -i ${unpruned} -o unpruned.xml
+      grep -qa "$(printf '\033')Window" unpruned.xml \
+        || { echo "the ESC did not survive"; cat unpruned.xml; exit 1; }
+      echo "binary unpruned ok" > $out
+    '';
 
   startPathEntry = unitEntry // {
     mode = "startPath";
@@ -2176,6 +2207,33 @@ let
           activation = config.system.activationScripts ? config-graft;
           unitInActivation = lib.hasInfix "srv-a.json" config.system.systemBuilderCommands;
         };
+    }
+    {
+      # A `source` stands in for `settings` alone, so it exempts no unprunedSettings.
+      name = "an XML-illegal character in unprunedSettings is rejected with `binary = false`, even beside a source, and accepted with `binary = true`";
+      expected = {
+        xml = true;
+        binary = false;
+        beside-source = true;
+      };
+      actual =
+        lib.mapAttrs
+          (
+            _: entryOptions:
+            builtins.any (lib.hasInfix "has `unprunedSettings` holding a") (
+              failedAssertions (unprunedPlistConfig entryOptions)
+            )
+          )
+          {
+            xml.binary = false;
+            binary.binary = true;
+            beside-source = {
+              binary = false;
+              mode = "startPath";
+              source = "/run/secrets/app.plist";
+              settings = { };
+            };
+          };
     }
     {
       # An entry is active with `unprunedSettings` alone, so it is merged rather
@@ -3534,4 +3592,5 @@ pkgs.runCommand "config-graft-module-tests" { } ''
   cat ${homeBaseRun} >> $out
   cat ${leftoverRun} >> $out
   cat ${seedRun} >> $out
+  cat ${unprunedBinaryRun} >> $out
 ''

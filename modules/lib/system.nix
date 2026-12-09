@@ -194,7 +194,14 @@ let
         if (entry.unprunedSettings or { }) == { } then
           null
         else
-          entry.format.generate (lib.strings.sanitizeDerivationName "managed-${format.name}-${name}-unpruned") entry.unprunedSettings;
+          configGraftLib.mkDesired {
+            inherit lib pkgs format;
+            name = "${name}-unpruned";
+            entry = entry // {
+              source = null;
+              settings = entry.unprunedSettings;
+            };
+          };
     }) config.environment.${format.optionName}
   ) formats;
 
