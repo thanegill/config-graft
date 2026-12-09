@@ -716,6 +716,9 @@ struct Walk {
     edits: Vec<Edit>,
     line_edit_starts: HashSet<usize>,
     path: DiagnosticPath,
+    /// Whether an addition already puts a line break at the end of a text
+    /// that has none there.
+    final_line_break: bool,
 }
 
 /// Diff `tmap` to `rmap` for one mapping (whose marked node is `node`), pushing
@@ -857,7 +860,20 @@ fn diff_map(
         }
         _ => {
             let ind = entry_indent(src, offsets, entries[0].key_start);
+            let unterminated_end = at == src.len() && !src.ends_with('\n');
+            if unterminated_end && ends_in_a_block_scalar(src) {
+                return Err(refuse_at(
+                    "the file ends in a block scalar with no line break after it, \
+                     whose value a line added after it would change for other readers",
+                    &walk.path,
+                    added[0],
+                ));
+            }
             let mut text = String::new();
+            if unterminated_end && !walk.final_line_break {
+                walk.final_line_break = true;
+                text.push('\n');
+            }
             for k in added {
                 text.push_str(&emit_entry(k, &rmap[k], ind));
                 text.push('\n');
@@ -871,6 +887,23 @@ fn diff_map(
     };
     walk.edits.push(edit);
     Ok(())
+}
+
+/// Whether the last scalar in `src` is a literal or folded block scalar. One
+/// that ends the text with no line break after it has none at the end of its
+/// value, but saphyr reads one in regardless, so a line added after it would
+/// change the value for every other reader without the round trip seeing it.
+/// Only a stripped one (`|-`) would be safe; it is not told apart.
+fn ends_in_a_block_scalar(src: &str) -> bool {
+    use saphyr_parser::{Event, Parser, ScalarStyle};
+    let mut last_style = None;
+    for event in Parser::new_from_iter(src.chars()) {
+        let Ok((Event::Scalar(_, style, ..), _)) = event else {
+            continue;
+        };
+        last_style = Some(style);
+    }
+    matches!(last_style, Some(ScalarStyle::Literal | ScalarStyle::Folded))
 }
 
 /// The edit that adds the `added` keys of `rmap` to a flow mapping whose
@@ -1296,6 +1329,39 @@ mod tests {
     fn adds_key_at_end_of_mapping() {
         let out = apply("a: 1  # c\n", &result("a: 1\nb: 2\n")).unwrap();
         assert_eq!(out, "a: 1  # c\nb: 2\n");
+    }
+
+    #[test]
+    fn adds_key_to_a_file_with_no_final_line_break() {
+        let out = apply("a: 1  # c", &result("a: 1\nb: 2\n")).unwrap();
+        assert_eq!(out, "a: 1  # c\nb: 2\n");
+        let out = apply("a: [1, 2]", &result("a: [3]\nb: 2\n")).unwrap();
+        assert_eq!(out, "a: [3]\nb: 2\n");
+        let out = apply("a: 1\r\nb:\r\n  x: 1", &result("a: 1\nb:\n  x: 1\nc: 3\n")).unwrap();
+        assert_eq!(out, "a: 1\r\nb:\r\n  x: 1\r\nc: 3\r\n");
+        let out = apply("m:\n  a: 1", &result("m:\n  a: 1\n  b: 2\nc: 3\n")).unwrap();
+        assert_eq!(out, "m:\n  a: 1\n  b: 2\nc: 3\n");
+        let out = apply("a: 1\n# tail", &result("a: 1\nb: 2\n")).unwrap();
+        assert_eq!(out, "a: 1\nb: 2\n# tail");
+    }
+
+    #[test]
+    fn refuses_to_add_after_a_block_scalar_that_ends_the_file() {
+        for text in [
+            "s: |\n  text",
+            "m:\n  s: >\n    folded\n    text",
+            "s: |+\n  text",
+        ] {
+            let refusal = apply(text, &result(&format!("{text}\nb: 2\n")))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                refusal.contains(" at `b`: the file ends in a block scalar with no line break"),
+                "{text:?}: {refusal}"
+            );
+        }
+        let out = apply("s: |\n  text\n", &result("s: |\n  text\nb: 2\n")).unwrap();
+        assert_eq!(out, "s: |\n  text\nb: 2\n");
     }
 
     #[test]

@@ -682,6 +682,11 @@ fn a_sequence_change_beside_a_prune_on_one_flow_line_is_refused() {
 }
 
 #[test]
+fn addition_to_a_file_with_no_final_line_break() {
+    yaml_golden_settles("a: 1  # c", "b: 2\n", None, "a: 1  # c\nb: 2\n");
+}
+
+#[test]
 fn top_level_addition_keeps_existing_comment() {
     yaml_golden("a: 1  # c\n", "z: 9\n", None, "a: 1  # c\nz: 9\n");
 }
