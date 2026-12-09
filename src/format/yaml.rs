@@ -22,6 +22,14 @@ use crate::warning::{DiagnosticPath, Step};
 /// YAML codec.
 pub struct Yaml;
 
+/// The most characters YAML 1.2 allows an implicit key in a block mapping, the
+/// space before its `:` included; a longer key must be written explicitly, as
+/// `? key`. PyYAML and libyaml hold a flow mapping's keys to it too.
+pub(super) const MAX_IMPLICIT_KEY_CHARS: usize = 1024;
+
+/// What a marker for a long key opens and closes with in [`Yaml::emit`].
+const LONG_KEY_MARK: char = '\u{1}';
+
 /// A YAML leaf value. saphyr resolves integers to `i64`, so there is no unsigned
 /// variant, and YAML has none of plist's exotic scalars.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -117,16 +125,61 @@ impl Yaml {
         }
     }
 
-    pub(super) fn encode(node: &Node<YamlLeaf>) -> saphyr::Yaml<'static> {
+    /// `node` as saphyr's emitter writes it in block style, minus the document
+    /// marker, except that a key whose text runs past
+    /// [`MAX_IMPLICIT_KEY_CHARS`] is written as an explicit `? key`, with its
+    /// `:` on the next line at the key's column. A block mapping allows no
+    /// longer implicit key and saphyr's reader enforces that, but its emitter
+    /// writes every scalar key implicitly, so such a write was refused.
+    ///
+    /// Each such key goes through the emitter as a marker written verbatim,
+    /// `\u{1}` and its index and `\u{1}`, then is swapped in. A string holding
+    /// U+0001 is always written escaped, so a marker can match only itself, and
+    /// the markers come out in the order they were made.
+    pub(super) fn emit(node: &Node<YamlLeaf>) -> String {
+        let mut long_keys = Vec::new();
+        let mut out = emit_without_marker(&Yaml::encode(node, &mut long_keys));
+        let mut search_from = 0;
+        for (index, key) in long_keys.iter().enumerate() {
+            let marker = format!("{LONG_KEY_MARK}{index}{LONG_KEY_MARK}:");
+            let at = search_from
+                + out[search_from..]
+                    .find(&marker)
+                    .expect("the emitter writes each marker");
+            let line_start = out[..at].rfind('\n').map_or(0, |i| i + 1);
+            let column = out[line_start..at].chars().count();
+            let explicit = format!("? {key}\n{}:", " ".repeat(column));
+            out.replace_range(at..at + marker.len(), &explicit);
+            search_from = at + explicit.len();
+        }
+        out
+    }
+
+    /// `node` as a saphyr tree, with each key too long to be implicit replaced
+    /// by a marker and its text pushed onto `long_keys` (see [`Yaml::emit`]).
+    fn encode(node: &Node<YamlLeaf>, long_keys: &mut Vec<String>) -> saphyr::Yaml<'static> {
         match node {
             Node::Map(m) => {
                 let mut map = saphyr::Mapping::new();
                 for (k, v) in m {
-                    map.insert(yaml_string(k.clone()), Yaml::encode(v));
+                    let mut key = yaml_string(k.clone());
+                    let text = emit_without_marker(&key);
+                    if text.chars().count() > MAX_IMPLICIT_KEY_CHARS {
+                        let marker = format!("{LONG_KEY_MARK}{}{LONG_KEY_MARK}", long_keys.len());
+                        key = saphyr::Yaml::Representation(
+                            Cow::Owned(marker),
+                            saphyr::ScalarStyle::Plain,
+                            None,
+                        );
+                        long_keys.push(text);
+                    }
+                    map.insert(key, Yaml::encode(v, long_keys));
                 }
                 saphyr::Yaml::Mapping(map)
             }
-            Node::Array(a) => saphyr::Yaml::Sequence(a.iter().map(Yaml::encode).collect()),
+            Node::Array(a) => {
+                saphyr::Yaml::Sequence(a.iter().map(|item| Yaml::encode(item, long_keys)).collect())
+            }
             Node::Leaf(l) => l.into(),
         }
     }
@@ -344,7 +397,7 @@ fn check_expansion(text: &str) -> Result<(), ParseFailure> {
 /// back as `node`: a value that came back as another type would land with
 /// exit 0 and then fail every later run.
 fn write_canonical(node: &Node<YamlLeaf>) -> Result<String, Error> {
-    let mut out = emit_without_marker(&Yaml::encode(node));
+    let mut out = Yaml::emit(node);
     if !out.ends_with('\n') {
         out.push('\n');
     }
@@ -653,6 +706,42 @@ mod tests {
                 .starts_with("k: \"");
             assert_eq!(quoted, s == "-", "{s:?}");
         }
+    }
+
+    /// YAML 1.2 caps an implicit key at 1024 characters, its quotes included,
+    /// and PyYAML and Psych refuse a longer one; it must be written `? key`.
+    #[test]
+    fn a_key_past_1024_characters_is_written_explicitly() {
+        let plain = |n: usize| "k".repeat(n);
+        let quoted = |n: usize| "0".repeat(n - 2);
+        for (key, text, explicit) in [
+            (plain(1024), plain(1024), false),
+            (plain(1025), plain(1025), true),
+            (quoted(1024), format!("\"{}\"", quoted(1024)), false),
+            (quoted(1025), format!("\"{}\"", quoted(1025)), true),
+        ] {
+            let written = write_canonical(&string_map(&[(&key, "v")])).unwrap();
+            let expected = if explicit {
+                format!("? {text}\n: v\n")
+            } else {
+                format!("{text}: v\n")
+            };
+            assert_eq!(written, expected, "{} characters", text.chars().count());
+        }
+        for (count, explicit) in [(1024, false), (1025, true)] {
+            let wide = "\u{e9}".repeat(count);
+            let written = write_canonical(&string_map(&[(&wide, "v")])).unwrap();
+            assert_eq!(written.starts_with("? "), explicit, "{count} characters");
+        }
+        let (first, second) = (plain(1025), "q".repeat(1025));
+        let both = write_canonical(&string_map(&[(&first, "1"), (&second, "2")])).unwrap();
+        assert_eq!(both, format!("? {first}\n: \"1\"\n? {second}\n: \"2\"\n"));
+        let long = plain(1025);
+        let nested = yaml_to_node(&format!("a:\n  - b: 1\n    ? {long}\n    : [1]\n")).unwrap();
+        assert_eq!(
+            write_canonical(&nested).unwrap(),
+            format!("a:\n  - b: 1\n    ? {long}\n    :\n      - 1\n")
+        );
     }
 
     #[test]

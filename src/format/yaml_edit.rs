@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 use indexmap::IndexMap;
 use saphyr::{LoadableYamlNode, MarkedYaml, Marker, Scalar, Yaml, YamlData};
 
-use super::yaml::{emit_without_marker, yaml_string, YamlLeaf};
+use super::yaml::{emit_without_marker, yaml_string, YamlLeaf, MAX_IMPLICIT_KEY_CHARS};
 use super::{mostly_crlf, Format, ParseFailure, Yaml as YamlCodec};
 use crate::error::{Error, Refusal};
 use crate::value::Node;
@@ -820,7 +820,7 @@ fn diff_map(
             }
             (Node::Leaf(_), Node::Leaf(_), Some(slot)) => {
                 walk.edits
-                    .push(slot.holding(&emit_fragment(&YamlCodec::encode(rv))));
+                    .push(slot.holding(YamlCodec::emit(rv).trim_end_matches('\n')));
             }
             _ => {
                 // A structural change (to/from a block): re-render the whole entry.
@@ -1072,8 +1072,18 @@ impl<'a> FlowStyle<'a> {
         style
     }
 
+    /// `key: value` in this style, or `? key : value` when the key with the
+    /// spaces before the colon runs past [`MAX_IMPLICIT_KEY_CHARS`]. YAML 1.2
+    /// sets no limit in a flow mapping, but PyYAML and libyaml refuse such a
+    /// key there too. That holds in JSON style as well, though JSON has no
+    /// other way to write the key: the file is read as YAML.
     fn entry(&self, key: &str, value: &Node<YamlLeaf>) -> String {
-        format!("{}{}{}", self.string(key), self.colon, self.value(value))
+        let key = self.string(key);
+        let spaces_before_colon = self.colon.len() - self.colon.trim_start().len();
+        if key.chars().count() + spaces_before_colon > MAX_IMPLICIT_KEY_CHARS {
+            return format!("? {key} : {}", self.value(value));
+        }
+        format!("{key}{}{}", self.colon, self.value(value))
     }
 
     /// `value` written in flow form, nested collections included.
@@ -1108,9 +1118,8 @@ impl<'a> FlowStyle<'a> {
 
 /// Render a single `key: value` entry as YAML, indented by `ind` spaces.
 fn emit_entry(key: &str, value: &Node<YamlLeaf>, ind: usize) -> String {
-    let mut m = saphyr::Mapping::new();
-    m.insert(yaml_string(key.to_string()), YamlCodec::encode(value));
-    indent_lines(&emit_fragment(&Yaml::Mapping(m)), ind)
+    let entry = Node::Map(IndexMap::from([(key.to_string(), value.clone())]));
+    indent_lines(YamlCodec::emit(&entry).trim_end_matches('\n'), ind)
 }
 
 /// Emit a YAML node as a fragment: no leading `---` marker, no trailing newline.
@@ -1389,6 +1398,34 @@ mod tests {
             let out = apply(text, &result(&format!("{text}\nb: 2\n")));
             assert_eq!(out.ok(), Some(format!("{text}\nb: 2\n")), "{text:?}");
         }
+    }
+
+    #[test]
+    fn adds_a_key_past_1024_characters_explicitly() {
+        let long = "k".repeat(1025);
+        let out = apply("a: 1\n", &result(&format!("a: 1\n? {long}\n: 1\n"))).unwrap();
+        assert_eq!(out, format!("a: 1\n? {long}\n: 1\n"));
+        let out = apply(
+            "x:\n  a: 1\n",
+            &result(&format!("x:\n  a: 1\n  ? {long}\n  : {{p: 1}}\n")),
+        )
+        .unwrap();
+        assert_eq!(out, format!("x:\n  a: 1\n  ? {long}\n  :\n    p: 1\n"));
+        let out = apply("{a: 1}\n", &result(&format!("a: 1\n? {long}\n: 1\n"))).unwrap();
+        assert_eq!(out, format!("{{a: 1, ? {long} : 1}}\n"));
+        let short = "k".repeat(1024);
+        let out = apply("{a : 1}\n", &result(&format!("a: 1\n{short}: 1\n"))).unwrap();
+        assert_eq!(out, format!("{{a : 1, ? {short} : 1}}\n"));
+        let out = apply("{a: 1}\n", &result(&format!("a: 1\n{short}: 1\n"))).unwrap();
+        assert_eq!(out, format!("{{a: 1, {short}: 1}}\n"));
+        let wide = "\u{e9}".repeat(1025);
+        let out = apply("{a: 1}\n", &result(&format!("a: 1\n? {wide}\n: 1\n"))).unwrap();
+        assert_eq!(out, format!("{{a: 1, ? {wide} : 1}}\n"));
+        let wide = "\u{e9}".repeat(1024);
+        let out = apply("{a: 1}\n", &result(&format!("a: 1\n{wide}: 1\n"))).unwrap();
+        assert_eq!(out, format!("{{a: 1, {wide}: 1}}\n"));
+        let out = apply("{\"a\": 1}\n", &result(&format!("a: 1\n? {long}\n: 1\n"))).unwrap();
+        assert_eq!(out, format!("{{\"a\": 1, ? \"{long}\" : 1}}\n"));
     }
 
     #[test]
