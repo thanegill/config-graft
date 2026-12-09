@@ -1,0 +1,460 @@
+# The module tests' shared helpers: the entry stub, the stub `defaults` and
+# `pgrep` (never the real ones), and the home-manager, system and NixOS
+# evaluators, which golden.nix shares.
+{ t }:
+let
+  inherit (t)
+    common
+    lib
+    package
+    pkgs
+    ;
+
+  configGraftLib = import ../lib;
+
+  # An entry as the submodule would produce it, so `mkEntryReconcileScript` and
+  # `mkDesired` see the same shape they see in a real module.
+  entry =
+    overrides:
+    {
+      package = pkgs.hello;
+      source = null;
+      settings = { };
+      format = pkgs.formats.plist { };
+      cfprefsdDomain = null;
+      binary = false;
+      followSymlinks = false;
+      mergeKeys = [ ];
+    }
+    // overrides
+    // {
+      whileRunning = whileRunning (overrides.whileRunning or { });
+    };
+
+  # `whileRunning` as the submodule would fill it in.
+  whileRunning =
+    overrides:
+    {
+      skip = [ ];
+      restart = [ ];
+      quitTimeout = 10;
+    }
+    // overrides;
+
+  # `pkgs` as a Darwin or a Linux host sees it, for the decisions keyed on the
+  # platform: `mkAssertions`' cfprefsd guard and which `pgrep` the script runs.
+  hostPkgs =
+    darwin:
+    pkgs
+    // {
+      stdenv = pkgs.stdenv // {
+        hostPlatform = pkgs.stdenv.hostPlatform // {
+          isDarwin = darwin;
+          system = if darwin then "aarch64-darwin" else "x86_64-linux";
+        };
+      };
+    };
+
+  scriptOn =
+    darwin: overrides:
+    common.mkEntryReconcileScript {
+      inherit lib;
+      pkgs = hostPkgs darwin;
+      format = {
+        name = "plist";
+      };
+      entry = entry overrides;
+      desired = "/desired.plist";
+      target = "/target.plist";
+    };
+
+  script = scriptOn true;
+
+  plistEntryType =
+    parent:
+    common.entryType {
+      inherit lib pkgs parent;
+      defaultPackage = pkgs.hello;
+      format = {
+        name = "plist";
+        generator = "plist";
+        fileExtension = "plist";
+        settingsExample = { };
+      };
+      targetOption = lib.mkOption { type = lib.types.str; };
+      cfprefsdDescription = "test";
+    };
+
+  # An entry's option defaults, `binary`'s computed from `cfprefsdDomain` among
+  # them, observed through an evaluated submodule rather than the plain attrset above.
+  resolvedEntry =
+    parent: overrides:
+    let
+      evaluated = lib.evalModules {
+        modules = [
+          {
+            options.entries = lib.mkOption {
+              type = plistEntryType parent;
+              default = { };
+            };
+          }
+          { entries.probe = overrides; }
+        ];
+      };
+    in
+    evaluated.config.entries.probe;
+
+  # A failing export still leaves a well-formed empty plist behind, so the exit
+  # status is the only thing that can tell it from a missing domain.
+  stubDefaults = pkgs.writeShellScript "stub-defaults" ''
+    echo "$*" >> "$STUB_LOG"
+    case "$1:$STUB_EXPORT" in
+      export:fail)
+        cp "$STUB_DIR/empty.plist" "$3"
+        echo "stub: export failed" >&2
+        exit 1
+        ;;
+      export:nothing) ;;
+      export:missing) cp "$STUB_DIR/empty.plist" "$3" ;;
+      read:missing) exit 1 ;;
+      export:existing) cp "$STUB_DIR/existing.plist" "$3" ;;
+      export:corrupt) echo "not a plist" > "$3" ;;
+      export:importfails) cp "$STUB_DIR/existing.plist" "$3" ;;
+      import:importfails)
+        echo "stub: import failed" >&2
+        exit 1
+        ;;
+      import:*) cp "$3" "$STUB_DIR/imported.plist" ;;
+    esac
+  '';
+
+  # A generated reconcile script as an activation runs it: with the helpers
+  # home-manager provides, under `set -euo pipefail` when `STRICT=1` (home-manager)
+  # and without errexit otherwise (the system script), and followed by a marker
+  # that only prints if nothing aborted the run.
+  scenario =
+    name: reconcile:
+    pkgs.writeShellScript name ''
+      if [[ $STRICT == 1 ]]; then set -euo pipefail; fi
+      run() { "$@"; }
+      _i() { :; }
+      _iWarn() {
+        _fmt="$1"
+        shift
+        printf "warning: $_fmt\n" "$@"
+      }
+      _prev=""
+      ${reconcile}
+      echo "reached the next entry"
+    '';
+
+  sink =
+    type: default:
+    lib.mkOption {
+      inherit type default;
+    };
+
+  # `home.file` or `environment.etc`: links by name, each with a `target` of the
+  # type the platform gives it.
+  linkSink =
+    targetType: extraOptions:
+    lib.types.attrsOf (
+      lib.types.submodule (
+        { name, ... }:
+        {
+          freeformType = lib.types.attrsOf lib.types.raw;
+          options = {
+            target = lib.mkOption {
+              type = targetType;
+              default = name;
+            };
+          }
+          // extraOptions;
+        }
+      )
+    );
+
+  # The home-manager module evaluated without a home-manager input:
+  # `lib.hm.dag.entryAfter` and the few options the module writes are stubbed,
+  # which is enough to read each activation entry's ordering. golden.nix uses it
+  # too, with its own `pkgs` and stand-in package.
+  homeModuleEval =
+    {
+      pkgs,
+      self,
+      modules,
+    }:
+    (lib.extend (
+      _: _: {
+        hm.dag.entryAfter = after: data: { inherit after data; };
+      }
+    )).evalModules
+      {
+        modules = [
+          (import ../home-manager.nix { inherit self; })
+          {
+            options.home = {
+              file = sink (linkSink lib.types.nonEmptyStr {
+                enable = lib.mkOption {
+                  type = lib.types.bool;
+                  default = true;
+                };
+              }) { };
+              activation = sink (lib.types.attrsOf lib.types.raw) { };
+              homeDirectory = lib.mkOption { type = lib.types.str; };
+            };
+            options.assertions = sink (lib.types.listOf lib.types.raw) [ ];
+            config._module.args.pkgs = pkgs;
+          }
+        ]
+        ++ modules;
+      };
+
+  # `home` is the `home` settings, or a whole module when it is a function.
+  hmConfig =
+    home:
+    (homeModuleEval {
+      inherit pkgs;
+      self.packages.${pkgs.stdenv.hostPlatform.system}.default = package;
+      modules = [
+        { home.homeDirectory = lib.mkDefault "/home/probe"; }
+        (if builtins.isFunction home then home else { inherit home; })
+      ];
+    }).config;
+
+  # An evaluated home-manager configuration's BASE tree, as DESIRED by path.
+  homeBaseLinks = config: config.home.file.".local/state/config-graft/base".source.entries;
+
+  # The messages of the assertions that fail for a configuration.
+  failedAssertions = config: map (a: a.message) (builtins.filter (a: !a.assertion) config.assertions);
+
+  # A `pgrep` answering `STUB_FIRST` for `MeetingBar` and `STUB_SECOND` for any
+  # other name, and logging each call.
+  stubPgrep = pkgs.writeShellScript "stub-pgrep" ''
+    echo "$*" >> "$STUB_DIR/pgrep.log"
+    case "$3" in
+      MeetingBar) exit "$STUB_FIRST" ;;
+      *) exit "$STUB_SECOND" ;;
+    esac
+  '';
+
+  # A system module over plain sinks for the options both system platforms write,
+  # and `platformSinks` (`nixosSinks` or `darwinSinks`) for its platform's own.
+  # golden.nix uses it too, with its own `pkgs`.
+  systemSinkEval =
+    {
+      pkgs,
+      platformSinks,
+      modules,
+    }:
+    lib.evalModules {
+      modules = [
+        {
+          options = {
+            system.activationScripts = sink (lib.types.attrsOf lib.types.raw) { };
+            system.systemBuilderCommands = sink lib.types.lines "";
+            assertions = sink (lib.types.listOf lib.types.raw) [ ];
+            warnings = sink (lib.types.listOf lib.types.str) [ ];
+            environment.etc = sink (linkSink lib.types.str { }) { };
+          };
+          config._module.args.pkgs = pkgs;
+        }
+        { options = platformSinks; }
+      ]
+      ++ modules;
+    };
+
+  nixosSinks.systemd = {
+    services = sink (lib.types.attrsOf lib.types.anything) { };
+    packages = sink (lib.types.listOf lib.types.package) [ ];
+    package = sink lib.types.raw "/systemd";
+  };
+
+  darwinSinks.system.primaryUser = sink (lib.types.nullOr lib.types.str) null;
+
+  # A system module evaluated with `managed` as its `environment` settings, or as a
+  # whole module when it is a function, over the NixOS sinks.
+  systemModuleConfig =
+    module: managed:
+    (systemSinkEval {
+      inherit pkgs;
+      platformSinks = nixosSinks;
+      modules = [
+        module
+        (if builtins.isFunction managed then managed else { environment = managed; })
+      ];
+    }).config;
+
+  # The system module's activation script, from a real evaluation of
+  # `lib/system.nix`, so what runs is the wiring around the shared reconcile
+  # bodies: the shims, the BASE probe and the failure handling.
+  systemConfig = systemModuleConfig (
+    { config, ... }:
+    import ../lib/system.nix {
+      inherit config lib pkgs;
+      defaultPackage = package;
+      activationWiring = script: { config-graft = script; };
+    }
+  );
+
+  # The NixOS module itself, wired into activation as nixos.nix wires it.
+  nixosConfig = systemModuleConfig (
+    import ../nixos.nix {
+      self.packages.${pkgs.stdenv.hostPlatform.system}.default = package;
+    }
+  );
+
+  # What the NixOS module's own definitions are tagged with, so golden.nix can
+  # tell them from every other module's.
+  moduleFile = "config-graft-module";
+
+  # The NixOS module inside a real x86_64-linux NixOS evaluation with `modules`.
+  # Only evaluated, never built. golden.nix uses it too, with its own stand-in
+  # package.
+  nixosEval =
+    {
+      pkgs,
+      self,
+      modules,
+    }:
+    import "${pkgs.path}/nixos/lib/eval-config.nix" {
+      system = "x86_64-linux";
+      modules = [
+        {
+          _file = moduleFile;
+          imports = [ (import ../nixos.nix { inherit self; }) ];
+        }
+        {
+          boot.loader.grub.enable = false;
+          fileSystems."/" = {
+            device = "/dev/null";
+            fsType = "ext4";
+          };
+          system.stateVersion = "25.11";
+        }
+      ]
+      ++ modules;
+    };
+
+  realNixosConfig =
+    module:
+    (nixosEval {
+      inherit pkgs;
+      self.packages.x86_64-linux.default = package;
+      modules = [ module ];
+    }).config;
+
+  # The script before and after the headline activation-script.nix gives `etc`.
+  splitAtEtc =
+    script:
+    let
+      parts = lib.splitString "#### Activation script snippet etc:" (
+        builtins.unsafeDiscardStringContext script
+      );
+    in
+    {
+      count = builtins.length parts;
+      before = builtins.head parts;
+      after = lib.last parts;
+    };
+
+  formatsByName = builtins.listToAttrs (
+    map (format: lib.nameValuePair format.name format) configGraftLib.formats
+  );
+
+  # `mkAssertions` for one format's active entries, as a list of the messages of
+  # the assertions that *failed* -- empty means the configuration is accepted.
+  assertionFailures =
+    {
+      entries,
+      formatName ? "plist",
+      darwin ? true,
+    }:
+    map (a: a.message) (
+      builtins.filter (a: !a.assertion) (
+        common.mkAssertions {
+          inherit lib;
+          pkgs = hostPkgs darwin;
+          parent = "home";
+          format = {
+            name = formatName;
+            optionName = "managed${lib.toUpper (builtins.substring 0 1 formatName)}${
+              builtins.substring 1 (-1) formatName
+            }";
+          };
+          active = lib.mapAttrs (_: entry) entries;
+        }
+      )
+    );
+
+  # A settings value carrying the ESC 0x1B separator, built via fromJSON so no
+  # control byte appears in this file.
+  escSettings = {
+    NSUserKeyEquivalents = {
+      "${builtins.fromJSON ''"\u001b"''}Window" = "@~n";
+    };
+  };
+
+  # What the drop-in the module gives `unit` holds: how many `ExecStartPre`
+  # lines, the `LoadCredential` values and the store paths it triggers on, and
+  # whether systemd reads it after NixOS's `overrides.conf`.
+  dropinOf =
+    config: unit:
+    let
+      dropin = lib.findFirst (
+        package: package.name == "config-graft-${unit}-dropin"
+      ) (throw "no config-graft drop-in for ${unit}") config.systemd.packages;
+      values =
+        key:
+        map (lib.removePrefix "${key}=") (
+          builtins.filter (lib.hasPrefix "${key}=") (lib.splitString "\n" dropin.text)
+        );
+      triggerPaths = builtins.filter (trigger: trigger != "") (
+        lib.concatMap (lib.splitString " ") (values "X-ConfigGraft-Triggers")
+      );
+    in
+    {
+      sortsAfterOverrides = builtins.lessThan "overrides.conf" (baseNameOf dropin.destination);
+      preStarts = builtins.length (values "ExecStartPre");
+      preStart = lib.last (values "ExecStartPre");
+      credentials = values "LoadCredential";
+      seedFallbacks = values "SetCredential";
+      inherit triggerPaths;
+      triggers = builtins.length triggerPaths;
+    };
+in
+{
+  inherit
+    configGraftLib
+    entry
+    whileRunning
+    hostPkgs
+    scriptOn
+    script
+    plistEntryType
+    resolvedEntry
+    stubDefaults
+    scenario
+    sink
+    linkSink
+    homeModuleEval
+    hmConfig
+    homeBaseLinks
+    failedAssertions
+    stubPgrep
+    systemSinkEval
+    nixosSinks
+    darwinSinks
+    systemModuleConfig
+    systemConfig
+    nixosConfig
+    moduleFile
+    nixosEval
+    realNixosConfig
+    splitAtEtc
+    formatsByName
+    assertionFailures
+    escSettings
+    dropinOf
+    ;
+}
