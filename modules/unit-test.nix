@@ -8,17 +8,20 @@
 #   `secrets.json` comes from a root-only file outside the store, as a sops-nix
 #   template does, so a generation snapshot could never prune it.
 # - `hass` is Home Assistant: a static user, so its entries are merged during
-#   activation, while switch-to-configuration (or a boot) has it stopped.
+#   activation, while switch-to-configuration (or a boot) has it stopped,
+#   except `leave.json` and `enter-path.json`, which `changed` moves across the
+#   start path.
 # - `pkgapp` is a unit a package ships, so NixOS puts its `preStart` in an
 #   `overrides.conf` drop-in, which the module's own drop-in must follow. `app`
 #   and `pkgapp` each have a `preStart` that overwrites a managed file.
 #
-# `app` and `hass` each have one entry the app creates (`createIfMissing` off,
+# `app` and `hass` each have an entry the app creates (`createIfMissing` off,
 # the default) and one config-graft creates (`createIfMissing` on). Generations,
 # switched with `switch-to-configuration test`: the default one, `same` (an
 # unrelated change), and `changed`, which drops a key from both apps' `settings`
 # and the identity record from `unprunedSettings`, and a key from the runtime
-# secret's file.
+# secret's file. `changed` also moves hass's `leave.json` out of the start path
+# and `enter-path.json` into it, dropping a key from each in the same switch.
 { self }:
 {
   name = "config-graft-unit";
@@ -219,6 +222,27 @@
           createIfMissing = true;
           settings.theme = "dark";
         };
+
+        # `changed` moves these across the start path, dropping a key in the
+        # same switch.
+        "/var/lib/hass/leave.json" = {
+          systemdService = "hass";
+          mode = "startPath";
+          createIfMissing = true;
+          settings = {
+            keep = 1;
+            drop = 1;
+          };
+        };
+
+        "/var/lib/hass/enter-path.json" = {
+          systemdService = "hass";
+          createIfMissing = true;
+          settings = {
+            keep = 1;
+            drop = 1;
+          };
+        };
       };
 
       specialisation.same.configuration.environment.etc.marker.text = "same";
@@ -231,6 +255,14 @@
           };
           "/var/lib/hass/.storage/http".settings = lib.mkForce {
             data = removeAttrs hassHttp [ "use_x_forwarded_for" ];
+          };
+          "/var/lib/hass/leave.json" = {
+            mode = lib.mkForce "activation";
+            settings = lib.mkForce { keep = 1; };
+          };
+          "/var/lib/hass/enter-path.json" = {
+            mode = "startPath";
+            settings = lib.mkForce { keep = 1; };
           };
         };
         system.activationScripts.fakeSops.text = lib.mkForce (fakeSops {
@@ -249,6 +281,10 @@
     settings_base = "/var/lib/app/.settings.json.config-graft-base"
     secrets_base = "/var/lib/app/.secrets.json.config-graft-base"
     http = "/var/lib/hass/.storage/http"
+    leave = "/var/lib/hass/leave.json"
+    leave_base = "/var/lib/hass/.leave.json.config-graft-base"
+    enter = "/var/lib/hass/enter-path.json"
+    enter_base = "/var/lib/hass/.enter-path.json.config-graft-base"
     hass_created = "/var/lib/hass/created.json"
     app_default = {"theme": "light", "app": {"own": 1}}
     http_data = {"server_port": 8123, "use_x_forwarded_for": True, "trusted_proxies": ["127.0.0.1"]}
@@ -368,7 +404,7 @@
         assert {unit: invocation(unit) for unit in ("app", "hass", "pkgapp")} == before
         script = machine.succeed("grep -o '/nix/store/[^ ]*-config-graft-activation' /run/current-system/activate").strip()
         machine.succeed(f"grep -F {http} {script}")
-        machine.fail(f"grep -F /var/lib/app/ {script}")
+        machine.fail(f"grep -F _target=/var/lib/app/ {script}")
 
     with subtest("a settings change restarts both apps and prunes what was dropped"):
         before = {unit: invocation(unit) for unit in ("app", "hass")}
@@ -384,6 +420,15 @@
         }, got
         got = read(http)
         assert got == {**app_default, "data": {"server_port": 8123, "trusted_proxies": ["127.0.0.1"]}}, got
+
+    with subtest("leaving the start path prunes against its leftover baseFile, then deletes it"):
+        assert read(leave) == {"keep": 1}, read(leave)
+        machine.fail(f"test -e {leave_base}")
+
+    with subtest("entering the start path prunes against the previous generation's snapshot"):
+        assert read(enter) == {"keep": 1}, read(enter)
+        assert read(enter_base) == {"keep": 1}, read(enter_base)
+        machine.succeed("journalctl -u hass.service | grep -F 'enter-path.json has no BASE yet'")
 
     with subtest("start path: a key dropped from a runtime source outside the store is pruned"):
         got = read(secrets)

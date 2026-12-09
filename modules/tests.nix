@@ -8,15 +8,16 @@
 # read as plain expected/actual. `binaryTargetRun`, `homeFileMigrationRun`,
 # `homeBaseRun`, `mergeKeyRun`, `domainRuns`, `runningRuns`, `restartRuns`,
 # `failingSystemRun`, `bootBaseRun`, `spacedSourceRun`, `removeRuns`, `unitRun`,
-# `createRuns` and `guardRun` are the exceptions: they run the generated script,
-# with the real binary, against files the builder makes. `yamlDefaultRun` runs the
-# real binary itself, on the DESIRED the module generates, `patternRuns` runs the
-# script against a logging `pgrep` alone, and `spacedNameRun` only runs the system
-# builder's commands. A `systemdService` entry inside systemd is unit-test.nix's, a
-# VM test. `hmActivation` evaluates the home-manager module itself, with
-# home-manager's own pieces stubbed, `homeBaseRun` runs its activation,
-# `failingSystemRun` the system module itself, `bootBaseRun` the NixOS module, and
-# `realNixosConfig` the NixOS module in a real NixOS evaluation.
+# `createRuns`, `guardRun`, `leftoverRun` and `seedRun` are the exceptions: they
+# run the generated script, with the real binary, against files the builder
+# makes. `yamlDefaultRun` runs the real binary itself, on the DESIRED the module
+# generates, `patternRuns` runs the script against a logging `pgrep` alone, and
+# `spacedNameRun` only runs the system builder's commands. A `systemdService` entry
+# inside systemd is unit-test.nix's, a VM test. `hmActivation` evaluates the
+# home-manager module itself, with home-manager's own pieces stubbed, `homeBaseRun`
+# runs its activation, `failingSystemRun` the system module itself, `bootBaseRun`
+# the NixOS module, and `realNixosConfig` the NixOS module in a real NixOS
+# evaluation.
 {
   lib,
   pkgs,
@@ -1583,6 +1584,7 @@ let
       preStarts = builtins.length (values "ExecStartPre");
       preStart = lib.last (values "ExecStartPre");
       credentials = values "LoadCredential";
+      seedFallbacks = values "SetCredential";
       triggers = builtins.length (
         builtins.filter (trigger: trigger != "") (
           lib.concatMap (lib.splitString " ") (values "X-ConfigGraft-Triggers")
@@ -1759,6 +1761,29 @@ let
     [ "$(json servers.json)" = '{"my servers":[{"-id":"a","app":true,"domain":"demo","port":2}]}' ] \
       || fail "mergeKeys: the record was not merged by its key in both grafts: $(cat servers.json)"
 
+    rm .app.json.config-graft-base
+    echo '{"theme": "dark"}' > creds/desired
+    echo none > creds/desired-seed
+    echo '{"theme": "dark", "gone": 1, "app": 1}' > app.json
+    ${unitScript false} > out 2>&1 || fail "seed: the merge failed with no seed"
+    [ "$(json app.json)" = '{"app":1,"gone":1,"providers":{"p1":{"domain":"demo"}},"theme":"dark"}' ] \
+      || fail "seed: a seed of none was taken as BASE: $(cat app.json)"
+    ! grep -q "has no BASE yet" out || fail "seed: a seed of none was taken as BASE"
+    rm .app.json.config-graft-base
+    echo '{"theme": "dark", "gone": 1}' > creds/desired-seed
+    echo '{"theme": "dark", "gone": 1, "app": 1}' > app.json
+    ${unitScript false} > out 2>&1 || fail "seed: the merge failed"
+    [ "$(json app.json)" = '{"app":1,"providers":{"p1":{"domain":"demo"}},"theme":"dark"}' ] \
+      || fail "seed: with no baseFile, a key the seed held was not pruned: $(cat app.json)"
+    grep -q "has no BASE yet" out || fail "seed: the seed was used silently"
+    [ "$(json .app.json.config-graft-base)" = '{"theme":"dark"}' ] || fail "seed: BASE was not written"
+    echo '{"theme": "dark", "kept": 1}' > creds/desired-seed
+    echo '{"theme": "dark", "kept": 1}' > app.json
+    ${unitScript false} > out 2>&1 || fail "seed: the second merge failed"
+    [ "$(json app.json)" = '{"kept":1,"providers":{"p1":{"domain":"demo"}},"theme":"dark"}' ] \
+      || fail "seed: the seed was taken over baseFile: $(cat app.json)"
+    rm creds/desired-seed
+
     rm -r creds app.json .app.json.config-graft-base
     mkdir creds
     for spec in ${lib.escapeShellArgs unitStartDropin.credentials}; do
@@ -1817,6 +1842,122 @@ let
     expect "" 0 "$merged"
     expect "" 1 "$merged"
     echo "unit activation guard ok" > $out
+  '';
+
+  # An entry that left the start path: activation takes the `baseFile` it left
+  # as BASE, deletes it after a merge, and keeps it after a failure or while
+  # the unit runs; it never follows a symlinked `baseFile`. With no `baseFile`
+  # and no snapshot, a seed the start path never used is BASE, and the sweep then
+  # removes it. A snapshot BASE is left alone. The script is `guardScript`'s, so
+  # `$FAKE_STATE` decides whether the unit runs.
+  leftoverRun =
+    pkgs.runCommand "config-graft-module-leftover-base" { nativeBuildInputs = [ pkgs.jq ]; }
+      ''
+        fail() { echo "$1"; cat out; exit 1; }
+        sed "s|/run/config-graft/seeds|$PWD/seeds|g" ${guardScript} > activate
+        activate() { FAKE_STATE=$1 FAKE_STATUS=$2 bash ./activate "" "''${3-}" > out 2>&1; }
+        base=.app.json.config-graft-base
+        echo '{"theme": "dark", "gone": 1}' > $base
+        echo '{"theme": "dark", "gone": 1, "app": 1}' > app.json
+        activate "" 3 || fail "the merge failed"
+        [ "$(jq -cS . app.json)" = '{"app":1,"theme":"dark"}' ] || fail "the leftover baseFile was not BASE: $(cat app.json)"
+        [ ! -e $base ] || fail "the leftover baseFile was not deleted after the merge"
+        grep -q "Removed .*the BASE left from its start path" out || fail "the deletion was silent"
+
+        echo '{"theme": "dark", "gone": 1}' > $base
+        echo 'not json' > app.json
+        ! activate "" 3 || fail "a refused merge did not fail the activation"
+        [ -e $base ] || fail "a failed merge deleted the leftover baseFile"
+
+        echo '{"theme": "dark", "gone": 1, "app": 1}' > app.json
+        activate active 0 || fail "a skipped entry failed"
+        [ -e $base ] || fail "a skipped entry deleted the leftover baseFile"
+        rm $base
+
+        echo '{"theme": "dark", "gone": 1}' > elsewhere.json
+        ln -s elsewhere.json $base
+        activate "" 3 || fail "the merge with a symlinked baseFile failed"
+        [ "$(jq -cS . app.json)" = '{"app":1,"gone":1,"theme":"dark"}' ] || fail "a symlinked baseFile was followed: $(cat app.json)"
+        [ -L $base ] && [ -e elsewhere.json ] || fail "a symlinked baseFile was deleted"
+        rm $base
+
+        mkdir -p seeds
+        echo '{"theme": "dark", "gone": 1}' > seeds/${appSeed}
+        activate "" 3 || fail "the merge with an unused seed failed"
+        [ "$(jq -cS . app.json)" = '{"app":1,"theme":"dark"}' ] || fail "an unused seed was not BASE: $(cat app.json)"
+        [ ! -e seeds/${appSeed} ] || fail "the seed of an entry outside the start path was kept"
+
+        mkdir -p last/config-graft/managed-json
+        echo '{"theme": "dark", "gone": 1}' > snapshot.json
+        ln -s $PWD/snapshot.json last/config-graft/${appSnapshotRel}
+        echo '{"theme": "dark", "gone": 1, "app": 1}' > app.json
+        activate "" 3 last || fail "the merge with a snapshot BASE failed"
+        [ "$(jq -cS . app.json)" = '{"app":1,"theme":"dark"}' ] || fail "the snapshot was not BASE: $(cat app.json)"
+        [ -L last/config-graft/${appSnapshotRel} ] || fail "a snapshot BASE was deleted"
+        echo "leftover baseFile ok" > $out
+      '';
+
+  # The system activation script with one start-path entry, `app.json`, whose
+  # seed goes to the build directory instead of /run.
+  seedScript =
+    (systemModuleConfig
+      (
+        { config, ... }:
+        import ./lib/system.nix {
+          inherit config lib pkgs;
+          defaultPackage = package;
+          unitScoped = true;
+          activationWiring = script: { config-graft = script; };
+        }
+      )
+      (_: {
+        environment.managedJson."app.json" = startPathEntry;
+      })
+    ).system.activationScripts.config-graft;
+
+  appSnapshotRel = "managed-json/${
+    configGraftLib.snapshotName {
+      inherit lib;
+      option = "environment.managedJson";
+      name = "app.json";
+    }
+  }";
+
+  # `app.json`'s credential, which names its seed.
+  appSeed = "config-graft-json-${builtins.substring 0 16 (builtins.hashString "sha256" "app.json")}";
+
+  # An entry entering the start path: activation copies the previous
+  # generation's snapshot to its seed while `baseFile` is absent, leaves a seed
+  # alone when there is no snapshot, and removes it once `baseFile` exists.
+  seedRun = pkgs.runCommand "config-graft-module-seed" { } ''
+    fail() { echo "$1"; exit 1; }
+    sed "s|/run/config-graft/seeds|$PWD/seeds|g" ${seedScript} > activate
+    seed=seeds/${appSeed}
+    mkdir -p last/config-graft/managed-json
+    echo '{"theme": "light"}' > snapshot.json
+    ln -s $PWD/snapshot.json last/config-graft/${appSnapshotRel}
+
+    bash ./activate "" $PWD/last > out 2>&1 || { cat out; fail "the activation failed"; }
+    [ "$(cat $seed)" = '{"theme": "light"}' ] || fail "the previous snapshot was not seeded"
+    [ "$(stat -c %a $seed)" = 400 ] || fail "the seed is not private"
+    [ "$(stat -c %a seeds)" = 700 ] || fail "the seed directory is not private"
+
+    mkdir empty
+    echo '{"theme": "kept"}' > snapshot.json
+    bash ./activate "" $PWD/empty > out 2>&1 || { cat out; fail "the activation failed"; }
+    mkdir -p empty/config-graft
+    bash ./activate "" $PWD/empty > out 2>&1 || { cat out; fail "the activation failed"; }
+    [ "$(cat $seed)" = '{"theme": "light"}' ] || fail "a seed was replaced with no snapshot to take"
+
+    echo '{"stale": 1}' > seeds/config-graft-json-gone
+    bash ./activate "" $PWD/empty > out 2>&1 || { cat out; fail "the activation failed"; }
+    [ ! -e seeds/config-graft-json-gone ] || fail "the seed of an entry outside the start path was kept"
+    [ -e $seed ] || fail "the sweep removed a current entry's seed"
+
+    echo '{}' > .app.json.config-graft-base
+    bash ./activate "" $PWD/last > out 2>&1 || { cat out; fail "the activation failed"; }
+    [ ! -e $seed ] || fail "a seed was kept once baseFile existed"
+    echo "start-path seed ok" > $out
   '';
 
   # An activation entry's script with `createIfMissing` off or on, as a NixOS
@@ -1925,9 +2066,10 @@ let
 
   cases = [
     {
-      name = "a start-path entry is merged in its unit's start path, and activation skips it";
+      # Activation only seeds it (`seedRun`); it takes no snapshot.
+      name = "a start-path entry is merged in its unit's start path, with no snapshot";
       expected = {
-        activation = false;
+        seeds = true;
         snapshots = "";
         preStarts = 1;
         credentials = [
@@ -1938,6 +2080,8 @@ let
         triggers = 1;
         serviceUntouched = [ "ExecStart" ];
         sortsAfterOverrides = true;
+        seedCredentials = 2;
+        seedFallbacks = 2;
       };
       actual =
         let
@@ -1952,9 +2096,13 @@ let
           dropin = dropinOf config "app";
         in
         {
-          activation = config.system.activationScripts ? config-graft;
+          seeds = config.system.activationScripts ? config-graft;
           snapshots = config.system.systemBuilderCommands;
           inherit (dropin) preStarts triggers sortsAfterOverrides;
+          seedCredentials = builtins.length (
+            builtins.filter (lib.hasInfix "-seed:/run/config-graft/seeds/config-graft-json-") dropin.credentials
+          );
+          seedFallbacks = builtins.length (builtins.filter (lib.hasSuffix "-seed:none") dropin.seedFallbacks);
           credentials = builtins.filter (lib.hasInfix "/run/secrets") dropin.credentials;
           serviceUntouched = builtins.attrNames config.systemd.services.app.serviceConfig;
         };
@@ -2036,7 +2184,7 @@ let
       expected = {
         startPath = {
           preStarts = 1;
-          credentials = 1;
+          credentials = 2;
           triggers = 2;
         };
         activation = {
@@ -3261,15 +3409,21 @@ let
     {
       # An empty /etc/config-graft marks a generation activated with no entries, so
       # the next generation's new entries start from an empty BASE.
-      name = "NixOS links /etc/config-graft even with no entries, and nix-darwin never does";
+      # NixOS activates with no entries too, to sweep the seeds of entries that
+      # left the start path.
+      name = "NixOS links /etc/config-graft and activates even with no entries, and nix-darwin never does";
       expected = {
         nixos = true;
         darwin = false;
+        nixosActivates = true;
+        darwinActivates = false;
       };
       actual = {
         nixos = (nixosConfig { }).environment.etc ? config-graft;
         darwin =
           (systemConfig { managedJson."/srv/app.json".settings.a = 1; }).environment.etc ? config-graft;
+        nixosActivates = (nixosConfig { }).system.activationScripts ? config-graft;
+        darwinActivates = (systemConfig { }).system.activationScripts ? config-graft;
       };
     }
     {
@@ -3378,4 +3532,6 @@ pkgs.runCommand "config-graft-module-tests" { } ''
   cat ${createRuns} >> $out
   cat ${guardRun} >> $out
   cat ${homeBaseRun} >> $out
+  cat ${leftoverRun} >> $out
+  cat ${seedRun} >> $out
 ''
