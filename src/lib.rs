@@ -63,10 +63,13 @@ enum Command {
     /// Reconcile a YAML file, keeping its comments.
     ///
     /// The file is edited in place, so comments and formatting survive
-    /// wherever nothing changes. Custom tags, non-string keys and
-    /// multi-document files are refused, as is an edit that would change what
-    /// an alias resolves to. Aliases to non-empty mappings and sequences can't
-    /// be edited inside.
+    /// wherever nothing changes. A key that is a number or bool is read as a
+    /// string (`200` as `"200"`) and keeps its spelling; a key added beside
+    /// keys that are all numbers or bools of one kind is written as one of
+    /// them, and otherwise as a string. Custom tags, null and collection keys
+    /// and multi-document files are refused, as is an edit that would change
+    /// what an alias resolves to. Aliases to non-empty mappings and sequences
+    /// can't be edited inside.
     #[command(mut_args(byte_help(FormatKind::Yaml)))]
     Yaml(ByteArgs),
     /// Reconcile a TOML file, keeping its comments.

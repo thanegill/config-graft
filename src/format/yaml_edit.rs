@@ -12,13 +12,17 @@
 //! which [`write_in_place`](super::write_in_place) runs on every edit). Any edit
 //! we can't make correctly aborts the write.
 
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use indexmap::IndexMap;
-use saphyr::{LoadableYamlNode, MarkedYaml, Marker, Scalar, Yaml, YamlData};
+use saphyr::{LoadableYamlNode, MarkedYaml, Marker, Yaml, YamlData};
 
-use super::yaml::{emit_without_marker, yaml_string, YamlLeaf, MAX_IMPLICIT_KEY_CHARS};
+use super::yaml::{
+    emit_without_marker, key_string, read_key, reads_as_plain_key, yaml_string, KeyKind, YamlLeaf,
+    MAX_IMPLICIT_KEY_CHARS,
+};
 use super::{mostly_crlf, Format, Yaml as YamlCodec};
 use crate::error::{Error, Refusal};
 use crate::value::Node;
@@ -181,7 +185,7 @@ fn append_to_empty(text: &str, rmap: &IndexMap<String, Node<YamlLeaf>>) -> Optio
         String::from("\n")
     };
     for (key, value) in rmap {
-        insert.push_str(&emit_entry(key, value, 0));
+        insert.push_str(&emit_entry(key, value, 0, &KeySpellings::default()));
         insert.push('\n');
     }
     Some(Edit {
@@ -211,7 +215,7 @@ fn fill_empty_root(
     let end = content_end(root, src, offsets).ok_or_else(outside)?;
     let entries: Vec<String> = rmap
         .iter()
-        .map(|(key, value)| emit_entry(key, value, 0))
+        .map(|(key, value)| emit_entry(key, value, 0, &KeySpellings::default()))
         .collect();
     let line_start = offsets.line_start(start);
     let marker = src[line_start..start].trim_end_matches([' ', '\t']);
@@ -275,6 +279,8 @@ impl ByteOffsets {
 /// One entry of a marked mapping, with its spans as byte offsets into the text.
 struct MarkedEntry<'a> {
     key: String,
+    /// What the key is: a string, or a number or bool named as one.
+    key_kind: KeyKind,
     key_start: usize,
     key_end: usize,
     value: &'a MarkedYaml<'a>,
@@ -290,8 +296,9 @@ struct MarkedEntry<'a> {
     end_with_comments: usize,
 }
 
-/// Ordered entries of a marked mapping, or `None` if the node is not a
-/// string-keyed mapping or a marker lies outside the text.
+/// Ordered entries of a marked mapping, each named by [`key_string`] as the
+/// reader names it, or `None` if the node is not a mapping of scalar keys or a
+/// marker lies outside the text.
 fn marked_entries<'a>(
     node: &'a MarkedYaml<'a>,
     src: &str,
@@ -302,9 +309,11 @@ fn marked_entries<'a>(
     };
     let mut out = Vec::with_capacity(m.len());
     for (k, v) in m {
-        let YamlData::Value(Scalar::String(s)) = &k.data else {
+        let YamlData::Value(scalar) = &k.data else {
             return None;
         };
+        let key = key_string(scalar).ok()?;
+        let key_kind = KeyKind::of(scalar);
         let key_start = offsets.of(k.span.start)?;
         let content_end = entry_content_end(k, v, src, offsets)?;
         let end = line_after(src, offsets, content_end);
@@ -314,7 +323,8 @@ fn marked_entries<'a>(
             end
         };
         out.push(MarkedEntry {
-            key: s.to_string(),
+            key,
+            key_kind,
             key_start,
             key_end: offsets.of(k.span.end)?,
             value: v,
@@ -750,6 +760,14 @@ struct Walk {
     /// Whether an addition already puts a line break at the end of a text
     /// that has none there.
     final_line_break: bool,
+    /// The text's [`scalar_tags`], read once some key's tag is asked about.
+    key_tags: OnceCell<HashMap<usize, bool>>,
+}
+
+impl Walk {
+    fn key_tags(&self, src: &str, offsets: &ByteOffsets) -> &HashMap<usize, bool> {
+        self.key_tags.get_or_init(|| scalar_tags(src, offsets))
+    }
 }
 
 /// Diff `tmap` to `rmap` for one mapping (whose marked node is `node`), pushing
@@ -841,6 +859,16 @@ fn diff_map(
     for (k, rv) in rmap {
         let Some(tv) = tmap.get(k) else { continue };
         let entry = find(k).ok_or_else(|| missing(k, &walk.path))?;
+        let rewritten = tv != rv
+            && !matches!((tv, rv), (Node::Map(tc), Node::Map(rc)) if !tc.is_empty() && !rc.is_empty());
+        let keys = if rewritten {
+            KeySpellings::of(entry.value, src, offsets, walk.key_tags(src, offsets))
+        } else {
+            KeySpellings::default()
+        };
+        if rewritten && keys.cannot_spell(rv, &mut Vec::new()) {
+            return Err(refuse_at(KEY_OF_UNKNOWN_TYPE, &walk.path, k));
+        }
         match (tv, rv, ScalarSlot::of(entry, src, offsets)) {
             _ if tv == rv => {}
             (Node::Map(tc), Node::Map(rc), _) if !tc.is_empty() && !rc.is_empty() => {
@@ -856,7 +884,7 @@ fn diff_map(
                 walk.path.pop();
             }
             (_, _, Some(slot)) if is_flow_mapping(node, src, offsets) => {
-                let value = FlowStyle::of(&entries, src).value(rv);
+                let value = FlowStyle::of(&entries, src).value(rv, &keys, &mut Vec::new());
                 walk.edits
                     .push(flow_value_slot(entry, slot, src, offsets).holding(&value));
             }
@@ -864,7 +892,11 @@ fn diff_map(
                 if is_flow_collection(entry.value, src, offsets)
                     && !fills_an_empty_collection(tv, rv) =>
             {
-                let value = FlowStyle::of_value(entry.value, src, offsets).value(rv);
+                let value = FlowStyle::of_value(entry.value, src, offsets).value(
+                    rv,
+                    &keys,
+                    &mut Vec::new(),
+                );
                 walk.edits
                     .push(flow_value_slot(entry, slot, src, offsets).holding(&value));
             }
@@ -875,7 +907,10 @@ fn diff_map(
             _ => {
                 // A structural change (to/from a block): re-render the whole entry.
                 let ind = line_indent(src, offsets, entry.key_start);
-                let frag = emit_entry(k, rv, ind);
+                let frag = emit_entry(k, rv, ind, &keys.under(k));
+                let tags = walk.key_tags(src, offsets);
+                let frag = with_the_key_as_written(entry, frag, ind, src, tags)
+                    .map_err(|why| refuse_at(why, &walk.path, k))?;
                 let re_render = Edit {
                     start: offsets.line_start(entry.key_start),
                     end: entry.end,
@@ -893,7 +928,13 @@ fn diff_map(
     if added.is_empty() {
         return Ok(());
     }
+    let siblings = KeySpellings::of_entries(&entries, src, walk.key_tags(src, offsets));
     if let Some(flow) = &flow {
+        let style = FlowStyle::of(&entries, src);
+        let added: Vec<String> = added
+            .iter()
+            .map(|key| style.entry(key, &rmap[*key], &siblings, &mut Vec::new()))
+            .collect();
         let additions = flow.additions(&entries, &flow_removals, &added, rmap, src, offsets);
         walk.edits.extend(additions);
         return Ok(());
@@ -921,7 +962,7 @@ fn diff_map(
         text.push('\n');
     }
     for k in added {
-        text.push_str(&emit_entry(k, &rmap[k], ind));
+        text.push_str(&emit_entry(k, &rmap[k], ind, &siblings));
         text.push('\n');
     }
     walk.edits.push(Edit {
@@ -1054,8 +1095,8 @@ impl FlowMapping {
         Ok(removals)
     }
 
-    /// The edits that add the `added` keys of `rmap` after the last entry the
-    /// result keeps, in the mapping's own style (see [`FlowStyle::of`]), once
+    /// The edits that add the `added` entries, written in the mapping's own
+    /// style (see [`FlowStyle::of`]), after the last entry `rmap` keeps, once
     /// `removals` are made. Where the closing bracket then follows that entry
     /// on its line, they go there, before any trailing comma (`{a: 1, b: 2}`).
     /// Otherwise each goes on a line of its own after that entry's line,
@@ -1066,13 +1107,12 @@ impl FlowMapping {
         &self,
         entries: &[MarkedEntry],
         removals: &[Range<usize>],
-        added: &[&String],
+        added: &[String],
         rmap: &IndexMap<String, Node<YamlLeaf>>,
         src: &str,
         offsets: &ByteOffsets,
     ) -> Vec<Edit> {
         let style = FlowStyle::of(entries, src);
-        let flow_entries = added.iter().map(|key| style.entry(key, &rmap[*key]));
         let insert = |at: usize, text: String| Edit {
             start: at,
             end: at,
@@ -1082,13 +1122,13 @@ impl FlowMapping {
             .iter()
             .rposition(|entry| rmap.contains_key(&entry.key))
         else {
-            let text: Vec<String> = flow_entries.collect();
-            return vec![insert(self.open + 1, text.join(style.comma))];
+            return vec![insert(self.open + 1, added.join(style.comma))];
         };
         let anchor = entries[kept].content_end;
         let surviving = Surviving { src, removals };
         let Some(line_break) = surviving.find(anchor, self.close, |c| c == '\n') else {
-            let text: String = flow_entries
+            let text: String = added
+                .iter()
                 .map(|entry| format!("{}{entry}", style.comma))
                 .collect();
             return vec![insert(anchor, text)];
@@ -1110,7 +1150,8 @@ impl FlowMapping {
             " ".repeat(src[line_start..start].chars().count())
         };
         let count = added.len();
-        let text: String = flow_entries
+        let text: String = added
+            .iter()
             .enumerate()
             .map(|(i, entry)| {
                 let comma = if i + 1 < count || trailing_comma {
@@ -1344,24 +1385,59 @@ impl<'a> FlowStyle<'a> {
     /// sets no limit in a flow mapping, but PyYAML and libyaml refuse such a
     /// key there too. That holds in JSON style as well, though JSON has no
     /// other way to write the key: the file is read as YAML.
-    fn entry(&self, key: &str, value: &Node<YamlLeaf>) -> String {
+    ///
+    /// The key, in a mapping at `path`, is written as `keys` spells it there,
+    /// and as a string otherwise.
+    fn entry(
+        &self,
+        key: &str,
+        value: &Node<YamlLeaf>,
+        keys: &KeySpellings,
+        path: &mut Vec<Option<String>>,
+    ) -> String {
+        let spelled = keys.spell(path, key);
+        path.push(Some(key.to_string()));
+        let value = self.value(value, keys, path);
+        path.pop();
+        if let Some(spelled) = spelled {
+            let space = if self.colon.ends_with([' ', '\t']) {
+                ""
+            } else {
+                " "
+            };
+            return format!("{spelled}{}{space}{value}", self.colon);
+        }
         let key = self.string(key);
         let spaces_before_colon = self.colon.len() - self.colon.trim_start().len();
         if key.chars().count() + spaces_before_colon > MAX_IMPLICIT_KEY_CHARS {
-            return format!("? {key} : {}", self.value(value));
+            return format!("? {key} : {value}");
         }
-        format!("{key}{}{}", self.colon, self.value(value))
+        format!("{key}{}{value}", self.colon)
     }
 
-    /// `value` written in flow form, nested collections included.
-    fn value(&self, value: &Node<YamlLeaf>) -> String {
+    /// `value`, at `path`, written in flow form, nested collections included,
+    /// its keys spelled as `keys` spells them.
+    fn value(
+        &self,
+        value: &Node<YamlLeaf>,
+        keys: &KeySpellings,
+        path: &mut Vec<Option<String>>,
+    ) -> String {
         match value {
             Node::Map(map) => {
-                let entries: Vec<String> = map.iter().map(|(k, v)| self.entry(k, v)).collect();
+                let entries: Vec<String> = map
+                    .iter()
+                    .map(|(k, v)| self.entry(k, v, keys, path))
+                    .collect();
                 format!("{{{}}}", entries.join(self.comma))
             }
             Node::Array(items) => {
-                let items: Vec<String> = items.iter().map(|item| self.value(item)).collect();
+                path.push(None);
+                let items: Vec<String> = items
+                    .iter()
+                    .map(|item| self.value(item, keys, path))
+                    .collect();
+                path.pop();
                 format!("[{}]", items.join(self.comma))
             }
             Node::Leaf(YamlLeaf::String(s)) => self.string(s),
@@ -1383,10 +1459,274 @@ impl<'a> FlowStyle<'a> {
     }
 }
 
-/// Render a single `key: value` entry as YAML, indented by `ind` spaces.
-fn emit_entry(key: &str, value: &Node<YamlLeaf>, ind: usize) -> String {
+/// `frag`, an entry [`emit_entry`] rendered at `ind` for `entry`, with the
+/// key written as the target has it when that key is not a string (`200:`),
+/// so a re-render does not turn it into one (`"200":`). A re-render drops a
+/// tag before the key, which only `!!str` survives: the key is written as a
+/// string anyway. Any other tag is refused, since the key's type may rest on
+/// it (`!!int "200"` is an integer to PyYAML, a string to saphyr).
+fn with_the_key_as_written(
+    entry: &MarkedEntry,
+    frag: String,
+    ind: usize,
+    src: &str,
+    tags: &HashMap<usize, bool>,
+) -> Result<String, &'static str> {
+    match tags.get(&entry.key_start) {
+        None => {}
+        Some(true) => return Ok(frag),
+        Some(false) => return Err("the key has a tag, which re-rendering the entry would drop"),
+    }
+    let written = &src[entry.key_start..entry.key_end];
+    if entry.key_kind == KeyKind::String {
+        return Ok(frag);
+    }
+    if read_key(written) != Some((entry.key.clone(), entry.key_kind)) {
+        return Err("the key's text does not read as the key on its own");
+    }
+    let emitted_key = emit_fragment(&yaml_string(entry.key.clone()));
+    let rest = frag
+        .get(ind..)
+        .and_then(|after_indent| after_indent.strip_prefix(emitted_key.as_str()))
+        .ok_or("the re-rendered entry does not open with its key")?;
+    Ok(format!("{}{written}{rest}", " ".repeat(ind)))
+}
+
+/// Why a value is refused when it is written again from the result and holds a
+/// key whose type the target does not settle: one the target writes as two
+/// kinds at the same position (`200:` in one record, `"200":` in another),
+/// behind a tag other than `!!str`, which writing the key without it may
+/// change the type of (`!!int "200"` is a string to saphyr, an integer to
+/// PyYAML), or as an alias to a number or bool.
+const KEY_OF_UNKNOWN_TYPE: &str =
+    "the value holds a key the target writes as two types, behind a tag or as an alias, which \
+     rewriting the value cannot keep";
+
+/// How the target writes keys, so a value written again from the result keeps
+/// each key's type, and a key new to a mapping takes its siblings' kind.
+///
+/// Mappings are found by the key path to them from the value written, a
+/// sequence's element counting as `None`, so the records of one sequence
+/// share an entry: a new record's keys take the kind its fellow records'
+/// keys share. There each key the target has is kept as its text and kind;
+/// one the target writes as two kinds, or behind a tag other than `!!str`, is
+/// [`Spelled::Unknown`].
+#[derive(Default)]
+struct KeySpellings {
+    maps: HashMap<Vec<Option<String>>, HashMap<String, Spelled>>,
+}
+
+/// How the target writes one key (see [`KeySpellings`]).
+#[derive(Clone, PartialEq)]
+enum Spelled {
+    As { text: String, kind: KeyKind },
+    Unknown,
+}
+
+impl Spelled {
+    /// The key spanning `start..end` in `src`, of `kind`, whose tag `tags`
+    /// gives (see [`scalar_tags`]). A number or bool written as an alias is
+    /// [`Spelled::Unknown`]: its text is `*name`, which is not the key's.
+    fn of(src: &str, start: usize, end: usize, kind: KeyKind, tags: &HashMap<usize, bool>) -> Self {
+        let text = &src[start..end];
+        if tags.get(&start) == Some(&false) || (kind != KeyKind::String && text.starts_with('*')) {
+            return Spelled::Unknown;
+        }
+        Spelled::As {
+            text: text.to_string(),
+            kind,
+        }
+    }
+
+    fn kind(&self) -> Option<KeyKind> {
+        match self {
+            Spelled::As { kind, .. } => Some(*kind),
+            Spelled::Unknown => None,
+        }
+    }
+}
+
+impl KeySpellings {
+    /// The keys of `node`, a value in the target, at and below the empty path.
+    fn of(
+        node: &MarkedYaml,
+        src: &str,
+        offsets: &ByteOffsets,
+        tags: &HashMap<usize, bool>,
+    ) -> Self {
+        let mut keys = KeySpellings::default();
+        keys.add(node, &mut Vec::new(), src, offsets, tags);
+        keys
+    }
+
+    /// The keys of the target mapping whose `entries` these are, at the empty
+    /// path, for the keys added to it.
+    fn of_entries(entries: &[MarkedEntry], src: &str, tags: &HashMap<usize, bool>) -> Self {
+        let known = entries
+            .iter()
+            .map(|entry| {
+                let spelled =
+                    Spelled::of(src, entry.key_start, entry.key_end, entry.key_kind, tags);
+                (entry.key.clone(), spelled)
+            })
+            .collect();
+        KeySpellings {
+            maps: HashMap::from([(Vec::new(), known)]),
+        }
+    }
+
+    /// `self` with every path under a key `key`, for a value written as the
+    /// value of an entry with that key.
+    fn under(&self, key: &str) -> Self {
+        let maps = self
+            .maps
+            .iter()
+            .map(|(path, keys)| {
+                let mut under = vec![Some(key.to_string())];
+                under.extend(path.iter().cloned());
+                (under, keys.clone())
+            })
+            .collect();
+        KeySpellings { maps }
+    }
+
+    fn add(
+        &mut self,
+        node: &MarkedYaml,
+        path: &mut Vec<Option<String>>,
+        src: &str,
+        offsets: &ByteOffsets,
+        tags: &HashMap<usize, bool>,
+    ) {
+        match &node.data {
+            YamlData::Mapping(m) => {
+                self.maps.entry(path.clone()).or_default();
+                for (key, value) in m {
+                    let YamlData::Value(scalar) = &key.data else {
+                        continue;
+                    };
+                    let Ok(name) = key_string(scalar) else {
+                        continue;
+                    };
+                    let spelled = match (offsets.of(key.span.start), offsets.of(key.span.end)) {
+                        (Some(start), Some(end)) => {
+                            Spelled::of(src, start, end, KeyKind::of(scalar), tags)
+                        }
+                        _ => Spelled::Unknown,
+                    };
+                    let known = self.maps.entry(path.clone()).or_default();
+                    let seen = known.entry(name.clone()).or_insert_with(|| spelled.clone());
+                    if seen.kind() != spelled.kind() {
+                        *seen = Spelled::Unknown;
+                    }
+                    path.push(Some(name));
+                    self.add(value, path, src, offsets, tags);
+                    path.pop();
+                }
+            }
+            YamlData::Sequence(items) => {
+                path.push(None);
+                for item in items {
+                    self.add(item, path, src, offsets, tags);
+                }
+                path.pop();
+            }
+            _ => {}
+        }
+    }
+
+    /// The text to write `key`, in a mapping at `path`, as: the target's own
+    /// text when it has the key as a number or bool there; for a key new
+    /// there, its own text when it is the canonical spelling of the kind
+    /// every key the target has there shares, and that kind is a number or a
+    /// bool (`500` among `200` and `404`), and no float key there has its value
+    /// (`-0.0` beside `0.0`, which would be one key twice); otherwise `None`,
+    /// a string.
+    fn spell(&self, path: &[Option<String>], key: &str) -> Option<String> {
+        let known = self.maps.get(path)?;
+        if let Some(spelled) = known.get(key) {
+            return match spelled {
+                Spelled::As { text, kind } if *kind != KeyKind::String => Some(text.clone()),
+                _ => None,
+            };
+        }
+        let mut kinds = known.values().map(Spelled::kind);
+        let kind = kinds.next()??;
+        let equals_a_sibling = kind == KeyKind::Float
+            && key
+                .parse::<f64>()
+                .is_ok_and(|value| known.keys().any(|other| other.parse() == Ok(value)));
+        (kinds.all(|other| other == Some(kind))
+            && !equals_a_sibling
+            && reads_as_plain_key(key, kind))
+        .then(|| key.to_string())
+    }
+
+    /// Whether `node`, at `path`, holds a key that is [`Spelled::Unknown`]
+    /// where it stands, which writing it would give a type the target does not.
+    fn cannot_spell(&self, node: &Node<YamlLeaf>, path: &mut Vec<Option<String>>) -> bool {
+        match node {
+            Node::Map(map) => map.iter().any(|(key, value)| {
+                let unknown = self
+                    .maps
+                    .get(path.as_slice())
+                    .is_some_and(|known| known.get(key) == Some(&Spelled::Unknown));
+                path.push(Some(key.clone()));
+                let below = self.cannot_spell(value, path);
+                path.pop();
+                unknown || below
+            }),
+            Node::Array(items) => {
+                path.push(None);
+                let found = items.iter().any(|item| self.cannot_spell(item, path));
+                path.pop();
+                found
+            }
+            Node::Leaf(_) => false,
+        }
+    }
+}
+
+/// Where each tagged scalar in `src` starts, as a byte offset, and whether its
+/// tag is `!!str`, and likewise each alias to one, which the marked tree
+/// spans as the alias itself. The marked tree holds keys already resolved,
+/// so only the parser's events still carry their tags, a tag on the `?` line
+/// above a key included.
+fn scalar_tags(src: &str, offsets: &ByteOffsets) -> HashMap<usize, bool> {
+    use saphyr_parser::{Event, Parser};
+    let mut anchored_tags = HashMap::new();
+    let mut tags = HashMap::new();
+    for (event, span) in Parser::new_from_iter(src.chars()).filter_map(Result::ok) {
+        let (start, is_str) = match event {
+            Event::Scalar(_, _, anchor, Some(tag)) => {
+                let is_str = tag.is_yaml_core_schema() && tag.suffix == "str";
+                if anchor != 0 {
+                    anchored_tags.insert(anchor, is_str);
+                }
+                (span.start, is_str)
+            }
+            Event::Alias(anchor) => match anchored_tags.get(&anchor) {
+                Some(&is_str) => (span.start, is_str),
+                None => continue,
+            },
+            _ => continue,
+        };
+        if let Some(start) = offsets.of(start) {
+            tags.insert(start, is_str);
+        }
+    }
+    tags
+}
+
+/// Render a single `key: value` entry as YAML, indented by `ind` spaces, its
+/// keys spelled as `keys` spells them, the entry's own at the empty path.
+fn emit_entry(key: &str, value: &Node<YamlLeaf>, ind: usize, keys: &KeySpellings) -> String {
     let entry = Node::Map(IndexMap::from([(key.to_string(), value.clone())]));
-    indent_lines(YamlCodec::emit(&entry).trim_end_matches('\n'), ind)
+    let spell = |path: &[Option<String>], key: &str| keys.spell(path, key);
+    indent_lines(
+        YamlCodec::emit_spelled(&entry, &spell).trim_end_matches('\n'),
+        ind,
+    )
 }
 
 /// Emit a YAML node as a fragment: no leading `---` marker, no trailing newline.

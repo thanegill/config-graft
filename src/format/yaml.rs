@@ -3,7 +3,7 @@
 //! first-apply targets are emitted canonically here.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::hash::Hash;
 
@@ -26,6 +26,32 @@ pub struct Yaml;
 /// space before its `:` included; a longer key must be written explicitly, as
 /// `? key`. PyYAML and libyaml hold a flow mapping's keys to it too.
 pub(super) const MAX_IMPLICIT_KEY_CHARS: usize = 1024;
+
+/// What gives a key its written text in [`Yaml::emit_spelled`]: from the key
+/// path of its mapping and its name, the text to write it as, plain, or `None`
+/// to write it as a string.
+pub(super) type KeySpeller<'a> = dyn Fn(&[Option<String>], &str) -> Option<String> + 'a;
+
+/// What a mapping key is, as the reader resolves it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum KeyKind {
+    String,
+    Int,
+    Float,
+    Bool,
+}
+
+impl KeyKind {
+    /// The kind of a non-null key `scalar`.
+    pub(super) fn of(scalar: &saphyr::Scalar) -> Self {
+        match scalar {
+            saphyr::Scalar::Integer(_) => KeyKind::Int,
+            saphyr::Scalar::FloatingPoint(_) => KeyKind::Float,
+            saphyr::Scalar::Boolean(_) => KeyKind::Bool,
+            saphyr::Scalar::String(_) | saphyr::Scalar::Null => KeyKind::String,
+        }
+    }
+}
 
 /// What a marker for a long key opens and closes with in [`Yaml::emit`].
 const LONG_KEY_MARK: char = '\u{1}';
@@ -56,35 +82,82 @@ impl fmt::Display for YamlLeaf {
 impl Leaf for YamlLeaf {}
 
 impl Yaml {
-    /// Refuses what `Node` cannot hold, such as a non-string key, a tag, an
-    /// alias or an integer outside `i64`.
+    /// Refuses what `Node` cannot hold, such as a null or collection key, a
+    /// tag, an alias or an integer outside `i64`. A key that is an integer,
+    /// float or bool becomes a string (see [`key_string`]).
     ///
     /// Scalars arrive unresolved (`Representation`), so an integer literal can
     /// be told apart from a float: saphyr would resolve one past `i64` to the
     /// nearest float, or a hex or octal one to a string, and the value it stood
     /// for would be lost.
     fn decode(value: &saphyr::Yaml<'_>) -> Result<Node<YamlLeaf>, ParseFailure> {
+        if let Some(literal) = integer_outside_i64(value) {
+            return Err(ParseFailure::IntegerOutOfRange {
+                literal: literal.to_string(),
+                path: DiagnosticPath::new(),
+            });
+        }
         match value {
             saphyr::Yaml::Mapping(m) => {
-                // Keys are resolved before any value is decoded, so a key
-                // written twice in two spellings (`a`, `"a"`) keeps only its
-                // last entry, in that entry's place, as when saphyr resolves
-                // keys while loading: the entry it overrides is never read.
-                let mut entries = IndexMap::with_capacity(m.len());
+                // Keys are resolved before any value is decoded, so a string
+                // key written twice in two spellings (`a`, `"a"`) keeps only
+                // its last entry, in that entry's place, as when saphyr
+                // resolves keys while loading: the entry it overrides is never
+                // read. A key that reads as the same string as another, where
+                // either is not a string (`200`, `"200"`; `0x10`, `16`), is
+                // refused: they are different keys, or one written two ways, to
+                // every other reader. So are two numbers of one value (`1`,
+                // `1.0`; `0.0`, `-0.0`), which other readers take for one key.
+                let mut entries: IndexMap<String, (&saphyr::Yaml, bool)> =
+                    IndexMap::with_capacity(m.len());
+                let mut numbers = HashSet::new();
                 for (k, val) in m {
-                    // Only string keys: config maps are string-keyed, and the
-                    // engine's paths are key sequences.
-                    let saphyr::Yaml::Value(saphyr::Scalar::String(key)) = &*resolved(k) else {
-                        return Err(ParseFailure::Unsupported(
-                            "a mapping key that is not a string",
-                        ));
+                    if let Some(literal) = integer_outside_i64(k) {
+                        let failure = ParseFailure::IntegerOutOfRange {
+                            literal: literal.to_string(),
+                            path: DiagnosticPath::new(),
+                        };
+                        return Err(failure.within(|| Step::Key(literal.to_string())));
+                    }
+                    let (key, is_string) = match &*resolved(k) {
+                        saphyr::Yaml::Value(scalar) => {
+                            if let Some(number) = numeric_identity(scalar) {
+                                if !numbers.insert(number) {
+                                    return Err(ParseFailure::Unsupported(TWICE));
+                                }
+                                let read_otherwise_in_yaml_1_1 = matches!(
+                                    k,
+                                    saphyr::Yaml::Representation(text, saphyr::ScalarStyle::Plain, tag)
+                                        if tag.as_ref().is_none_or(|tag| tag.suffix == "int")
+                                            && !reads_alike_in_yaml_1_1(text)
+                                );
+                                if read_otherwise_in_yaml_1_1 {
+                                    return Err(ParseFailure::Unsupported(
+                                        "a number key YAML 1.1 reads as another key",
+                                    ));
+                                }
+                            }
+                            (
+                                key_string(scalar).map_err(ParseFailure::Unsupported)?,
+                                matches!(scalar, saphyr::Scalar::String(_)),
+                            )
+                        }
+                        saphyr::Yaml::Mapping(_) | saphyr::Yaml::Sequence(_) => {
+                            return Err(ParseFailure::Unsupported(
+                                "a mapping key that is a mapping or sequence",
+                            ))
+                        }
+                        _ => return Err(ParseFailure::Unsupported("a tagged mapping key")),
                     };
-                    let key = key.to_string();
-                    entries.shift_remove(&key);
-                    entries.insert(key, val);
+                    if let Some((_, was_string)) = entries.shift_remove(&key) {
+                        if !(was_string && is_string) {
+                            return Err(ParseFailure::Unsupported(TWICE));
+                        }
+                    }
+                    entries.insert(key, (val, is_string));
                 }
                 let mut map = IndexMap::with_capacity(entries.len());
-                for (key, val) in entries {
+                for (key, (val, _)) in entries {
                     let decoded = Yaml::decode(val)
                         .map_err(|failure| failure.within(|| Step::Key(key.clone())))?;
                     map.insert(key, decoded);
@@ -99,17 +172,6 @@ impl Yaml {
                     );
                 }
                 Ok(Node::Array(out))
-            }
-            saphyr::Yaml::Representation(text, saphyr::ScalarStyle::Plain, tag)
-                if tag
-                    .as_ref()
-                    .is_none_or(|tag| tag.is_yaml_core_schema() && tag.suffix == "int")
-                    && is_integer_outside_i64(text) =>
-            {
-                Err(ParseFailure::IntegerOutOfRange {
-                    literal: text.to_string(),
-                    path: DiagnosticPath::new(),
-                })
             }
             saphyr::Yaml::Representation(..) => Yaml::decode(&resolved(value)),
             saphyr::Yaml::Value(scalar) => Ok(Node::Leaf(match scalar {
@@ -137,8 +199,16 @@ impl Yaml {
     /// U+0001 is always written escaped, so a marker can match only itself, and
     /// the markers come out in the order they were made.
     pub(super) fn emit(node: &Node<YamlLeaf>) -> String {
+        Yaml::emit_spelled(node, &|_, _| None)
+    }
+
+    /// [`Yaml::emit`], with each key `spell` gives a text for (by the key
+    /// path of its mapping, `None` for a sequence's element, and its name)
+    /// written as that text, plain, instead of as a string.
+    pub(super) fn emit_spelled(node: &Node<YamlLeaf>, spell: &KeySpeller) -> String {
         let mut long_keys = Vec::new();
-        let mut out = emit_without_marker(&Yaml::encode(node, &mut long_keys));
+        let encoded = Yaml::encode(node, &mut Vec::new(), spell, &mut long_keys);
+        let mut out = emit_without_marker(&encoded);
         let mut search_from = 0;
         for (index, key) in long_keys.iter().enumerate() {
             let marker = format!("{LONG_KEY_MARK}{index}{LONG_KEY_MARK}:");
@@ -155,13 +225,30 @@ impl Yaml {
         out
     }
 
-    /// `node` as a saphyr tree, with each key too long to be implicit replaced
+    /// `node`, at `path`, as a saphyr tree: each key `spell` gives a text for
+    /// written as that text, each other key too long to be implicit replaced
     /// by a marker and its text pushed onto `long_keys` (see [`Yaml::emit`]).
-    fn encode(node: &Node<YamlLeaf>, long_keys: &mut Vec<String>) -> saphyr::Yaml<'static> {
+    fn encode(
+        node: &Node<YamlLeaf>,
+        path: &mut Vec<Option<String>>,
+        spell: &KeySpeller,
+        long_keys: &mut Vec<String>,
+    ) -> saphyr::Yaml<'static> {
         match node {
             Node::Map(m) => {
                 let mut map = saphyr::Mapping::new();
                 for (k, v) in m {
+                    if let Some(text) = spell(path, k) {
+                        let key = saphyr::Yaml::Representation(
+                            Cow::Owned(text),
+                            saphyr::ScalarStyle::Plain,
+                            None,
+                        );
+                        path.push(Some(k.clone()));
+                        map.insert(key, Yaml::encode(v, path, spell, long_keys));
+                        path.pop();
+                        continue;
+                    }
                     let mut key = yaml_string(k.clone());
                     let text = emit_without_marker(&key);
                     if text.chars().count() > MAX_IMPLICIT_KEY_CHARS {
@@ -173,12 +260,20 @@ impl Yaml {
                         );
                         long_keys.push(text);
                     }
-                    map.insert(key, Yaml::encode(v, long_keys));
+                    path.push(Some(k.clone()));
+                    map.insert(key, Yaml::encode(v, path, spell, long_keys));
+                    path.pop();
                 }
                 saphyr::Yaml::Mapping(map)
             }
             Node::Array(a) => {
-                saphyr::Yaml::Sequence(a.iter().map(|item| Yaml::encode(item, long_keys)).collect())
+                path.push(None);
+                let items = a
+                    .iter()
+                    .map(|item| Yaml::encode(item, path, spell, long_keys))
+                    .collect();
+                path.pop();
+                saphyr::Yaml::Sequence(items)
             }
             Node::Leaf(l) => l.into(),
         }
@@ -285,6 +380,126 @@ fn resolved<'a, 'input>(value: &'a saphyr::Yaml<'input>) -> Cow<'a, saphyr::Yaml
         ),
         _ => Cow::Borrowed(value),
     }
+}
+
+/// Why a mapping is refused for one key written twice (see [`Yaml::decode`]).
+const TWICE: &str = "a mapping key written twice, not both times as a string";
+
+/// The string a scalar mapping key `scalar` is to the reconcile, whose keys
+/// are strings: a string's own text, an integer in decimal (`0x10` is `16`),
+/// a bool as `true` or `false`, a finite float as [`render_f64`] spells it and
+/// any other as YAML does (`.inf`, `-.inf`, `.nan`); or, for a null key, what
+/// to refuse it as. kubectl's YAML layer (sigs.k8s.io/yaml) keys a map by such
+/// strings too, though it spells floats in 32-bit precision, so a DESIRED
+/// whose names are strings, as a Nix attrset's are, manages an app's `200:` as
+/// `"200"`. The reader and the in-place writer both name entries through it,
+/// so they agree.
+pub(super) fn key_string(scalar: &saphyr::Scalar) -> Result<String, &'static str> {
+    match scalar {
+        saphyr::Scalar::String(s) => Ok(s.to_string()),
+        saphyr::Scalar::Integer(i) => Ok(i.to_string()),
+        saphyr::Scalar::Boolean(b) => Ok(b.to_string()),
+        saphyr::Scalar::FloatingPoint(f) if f.is_finite() => Ok(render_f64(f.into_inner())),
+        saphyr::Scalar::FloatingPoint(f) => Ok(yaml_float(f.into_inner()).into_owned()),
+        saphyr::Scalar::Null => Err("a null mapping key"),
+    }
+}
+
+/// What a number key is equal to as a number, for the readers that compare
+/// keys by value: an integer, or a float with no fraction, in decimal (`1` and
+/// `1.0` are `"1"`, `0.0` and `-0.0` are `"0"`), any other float as
+/// [`key_string`] spells it. `None` for a key that is not a number.
+fn numeric_identity(scalar: &saphyr::Scalar) -> Option<String> {
+    const I64_RANGE: f64 = 9_223_372_036_854_775_808.0;
+    match scalar {
+        saphyr::Scalar::Integer(i) => Some(i.to_string()),
+        saphyr::Scalar::FloatingPoint(f)
+            if f.fract() == 0.0 && (-I64_RANGE..I64_RANGE).contains(&f.into_inner()) =>
+        {
+            Some((f.into_inner() as i64).to_string())
+        }
+        saphyr::Scalar::FloatingPoint(_) => key_string(scalar).ok(),
+        _ => None,
+    }
+}
+
+/// Whether `text`, a plain number key YAML 1.2 reads, is a number of the same
+/// value to a YAML 1.1 reader (PyYAML, or go-yaml v2, which sigs.k8s.io/yaml
+/// uses): a decimal integer that is the same in octal when it has a leading
+/// zero (`07`), hex, a float with a `.`, a digit before it when signed and a
+/// signed exponent if any, or `.inf` and `.nan`. YAML 1.1 reads `0o17`, `1e3`
+/// and `-.5` as strings and `017` as octal, so such a key would name another
+/// entry there.
+fn reads_alike_in_yaml_1_1(text: &str) -> bool {
+    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+    if unsigned.bytes().all(|b| b.is_ascii_digit()) {
+        let octal = unsigned
+            .starts_with('0')
+            .then(|| u64::from_str_radix(unsigned, 8).ok());
+        return octal.is_none_or(|octal| octal.is_some() && octal == unsigned.parse().ok());
+    }
+    if unsigned.starts_with("0x")
+        || matches!(
+            unsigned,
+            ".inf" | ".Inf" | ".INF" | ".nan" | ".NaN" | ".NAN"
+        )
+    {
+        return true;
+    }
+    let (mantissa, exponent) = match unsigned.find(['e', 'E']) {
+        Some(at) => (&unsigned[..at], Some(&unsigned[at + 1..])),
+        None => (unsigned, None),
+    };
+    let signed = unsigned.len() < text.len();
+    mantissa.contains('.')
+        && !(signed && mantissa.starts_with('.'))
+        && exponent.is_none_or(|exponent| exponent.starts_with(['+', '-']))
+}
+
+/// `text`, one scalar with any tag and anchor before it, as a mapping key
+/// [`Yaml::decode`] reads it: its [`key_string`], and its kind.
+/// `None` when it is not one such key. The in-place writer asks this of a key
+/// that is not a string when it re-renders the entry without the key's tags,
+/// to check the key's own text still reads as the same key.
+pub(super) fn read_key(text: &str) -> Option<(String, KeyKind)> {
+    let mut parser = saphyr_parser::Parser::new_from_iter(text.chars());
+    let mut loader = saphyr::YamlLoader::<saphyr::Yaml>::default();
+    loader.early_parse(false);
+    parser.load(&mut loader, false).ok()?;
+    let documents = loader.into_documents();
+    let [document] = documents.as_slice() else {
+        return None;
+    };
+    if integer_outside_i64(document).is_some() {
+        return None;
+    }
+    let saphyr::Yaml::Value(scalar) = &*resolved(document) else {
+        return None;
+    };
+    let key = key_string(scalar).ok()?;
+    Some((key, KeyKind::of(scalar)))
+}
+
+/// Whether `key`, written plain, reads back as itself and as a key of `kind`
+/// other than a string, to a YAML 1.2 reader and a YAML 1.1 one alike: it is
+/// that kind's canonical spelling ([`key_string`]), so `500`, `1.5` and `true`
+/// do, and `1e+300` (a string to YAML 1.1) and `007` do not.
+pub(super) fn reads_as_plain_key(key: &str, kind: KeyKind) -> bool {
+    kind != KeyKind::String
+        && read_key(key) == Some((key.to_string(), kind))
+        && (kind == KeyKind::Bool || reads_alike_in_yaml_1_1(key))
+}
+
+/// The literal of `value` when it is a plain scalar the core schema reads as
+/// an integer (untagged or `!!int`) and it does not fit in an `i64`.
+fn integer_outside_i64<'a>(value: &'a saphyr::Yaml<'_>) -> Option<&'a str> {
+    let saphyr::Yaml::Representation(text, saphyr::ScalarStyle::Plain, tag) = value else {
+        return None;
+    };
+    let read_as_integer = tag
+        .as_ref()
+        .is_none_or(|tag| tag.is_yaml_core_schema() && tag.suffix == "int");
+    (read_as_integer && is_integer_outside_i64(text)).then_some(text)
 }
 
 /// Whether `text` is a YAML 1.2 core-schema integer (`[-+]?[0-9]+`, `0o[0-7]+`
@@ -948,8 +1163,102 @@ mod tests {
     }
 
     #[test]
-    fn from_yaml_refuses_non_string_key() {
-        assert!(yaml_to_node("1: a\n").is_none());
+    fn a_scalar_key_is_read_as_its_canonical_string() {
+        let node =
+            yaml_to_node("1: a\n0x10: b\ntrue: c\n1.50: d\n-0.0: e\n.inf: f\n-.Inf: g\n").unwrap();
+        let keys: Vec<&String> = node.as_map().unwrap().keys().collect();
+        assert_eq!(keys, ["1", "16", "true", "1.5", "-0.0", ".inf", "-.inf"]);
+        let node = yaml_to_node(
+            "07: a\n00: b\n.5: c\n-1.5: d\n1.5e+3: e\n!!float 1e3: f\n1.0e+300: g\n.NaN: h\n",
+        )
+        .unwrap();
+        let keys: Vec<&String> = node.as_map().unwrap().keys().collect();
+        assert_eq!(
+            keys,
+            ["7", "0", "0.5", "-1.5", "1500.0", "1000.0", "1e+300", ".nan"]
+        );
+    }
+
+    #[test]
+    fn a_null_or_collection_key_or_one_key_written_two_ways_is_refused() {
+        for (text, what) in [
+            ("~: a\n", "a null mapping key"),
+            ("null: a\n", "a null mapping key"),
+            (": a\n", "a null mapping key"),
+            (
+                "? [a]\n: b\n",
+                "a mapping key that is a mapping or sequence",
+            ),
+            ("{a: 1}: b\n", "a mapping key that is a mapping or sequence"),
+            (
+                "200: a\n\"200\": b\n",
+                "a mapping key written twice, not both times as a string",
+            ),
+            (
+                "\"200\": a\n200: b\n",
+                "a mapping key written twice, not both times as a string",
+            ),
+            (
+                "0x10: a\n16: b\n",
+                "a mapping key written twice, not both times as a string",
+            ),
+            ("1: a\n1.0: b\n", TWICE),
+            ("0.0: a\n-0.0: b\n", TWICE),
+            (".nan: a\n.NaN: b\n", TWICE),
+            ("0o17: a\n", "a number key YAML 1.1 reads as another key"),
+            ("017: a\n", "a number key YAML 1.1 reads as another key"),
+            ("1e3: a\n", "a number key YAML 1.1 reads as another key"),
+            ("1.5e3: a\n", "a number key YAML 1.1 reads as another key"),
+            ("-.5: a\n", "a number key YAML 1.1 reads as another key"),
+            ("010: a\n", "a number key YAML 1.1 reads as another key"),
+            ("08: a\n", "a number key YAML 1.1 reads as another key"),
+            (
+                "!!int 017: a\n",
+                "a number key YAML 1.1 reads as another key",
+            ),
+            (
+                "-9223372036854775808: a\n-9223372036854775808.0: b\n",
+                TWICE,
+            ),
+            ("!foo x: a\n", "a tagged mapping key"),
+            (
+                "true: a\n\"true\": b\n",
+                "a mapping key written twice, not both times as a string",
+            ),
+        ] {
+            let refusal = Yaml::parse(text.as_bytes()).unwrap_err();
+            assert!(
+                matches!(refusal, ParseFailure::Unsupported(got) if got == what),
+                "{text:?}: {refusal:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_integer_key_outside_i64_is_refused_naming_it() {
+        let refusal = Yaml::parse(b"m:\n  99999999999999999999: a\n").unwrap_err();
+        let ParseFailure::IntegerOutOfRange { literal, path } = refusal else {
+            panic!("got {refusal:?}");
+        };
+        assert_eq!(literal, "99999999999999999999");
+        assert_eq!(path.render(Yaml::KIND.path_sep()), "m.99999999999999999999");
+    }
+
+    #[test]
+    fn a_key_is_read_alone_as_the_document_reads_it() {
+        assert_eq!(read_key("200"), Some(("200".to_string(), KeyKind::Int)));
+        assert_eq!(read_key("0x10"), Some(("16".to_string(), KeyKind::Int)));
+        assert_eq!(read_key("1.50"), Some(("1.5".to_string(), KeyKind::Float)));
+        assert_eq!(read_key("true"), Some(("true".to_string(), KeyKind::Bool)));
+        assert_eq!(
+            read_key("\"200\""),
+            Some(("200".to_string(), KeyKind::String))
+        );
+        assert_eq!(read_key("a"), Some(("a".to_string(), KeyKind::String)));
+        assert_eq!(read_key("~"), None);
+        assert_eq!(read_key("[a]"), None);
+        assert_eq!(read_key("99999999999999999999"), None);
+        assert_eq!(read_key("a: b"), None);
     }
 
     #[test]
