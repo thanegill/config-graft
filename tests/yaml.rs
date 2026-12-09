@@ -697,6 +697,25 @@ fn addition_after_a_comment_closing_a_file_that_ends_in_a_block_scalar() {
 }
 
 #[test]
+fn a_key_past_1024_characters_is_added_explicitly_and_settles() {
+    let long = "k".repeat(1025);
+    let fx = Fixture::new("yaml");
+    let (target, desired) = (fx.target(), fx.desired());
+    fs::write(&target, "a: 1  # keep\n").unwrap();
+    fs::write(&desired, format!("? {long}\n: [1]\n")).unwrap();
+    let args = ["yaml", target.to_str().unwrap(), desired.to_str().unwrap()];
+    assert!(run(&args).status.success());
+    let expected = format!("a: 1  # keep\n? {long}\n:\n  - 1\n");
+    assert_eq!(fs::read_to_string(&target).unwrap(), expected);
+    assert!(run(&args).status.success());
+    assert_eq!(fs::read_to_string(&target).unwrap(), expected);
+    assert_eq!(
+        run(&[&args[..], &["--check"]].concat()).status.code(),
+        Some(0)
+    );
+}
+
+#[test]
 fn top_level_addition_keeps_existing_comment() {
     yaml_golden("a: 1  # c\n", "z: 9\n", None, "a: 1  # c\nz: 9\n");
 }
