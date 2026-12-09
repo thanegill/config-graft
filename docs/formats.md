@@ -5,7 +5,7 @@ config-graft reads and writes JSON, plist, YAML and TOML. The subcommand picks t
 What differs between the formats is how they write:
 
 - **JSON** and **plist** rewrite the whole file in a canonical layout. Comments and formatting are not kept. A file whose value already matches the result is left alone in whatever layout it has (compact JSON, an Apple-written plist), so a run that changes nothing never reformats it; forcing the other plist encoding with `--plist-format` does rewrite it, and so does any change to an OpenStep plist, which is then written in the run's encoding (XML unless `--plist-format binary`).
-- **YAML** and **TOML** edit the existing text in place, so comments, blank lines and formatting survive on everything config-graft doesn't change. They refuse an edit they can't make safely, and say why and, where they can, at which key.
+- **YAML** and **TOML** edit the existing text in place, so comments, blank lines and formatting survive on everything config-graft doesn't change. They refuse an edit they can't make safely, and say why and, where they can, at which key. A run that changes nothing makes no edit, so the editor never refuses it.
 
 In every format, keys keep TARGET's order and keys new to it are appended in DESIRED's order; in TOML, `[table]` sections always follow the plain keys, so a new plain key goes before them. `--indent` is JSON-only, and passing it to another subcommand is a usage error (exit 2). The sign of a zero counts in every format, so `-0.0` and `0.0` are different values.
 

@@ -136,8 +136,12 @@ impl EditsInPlace for Toml {
         out
     }
 
-    fn edit(body: &str, target: &Node<TomlLeaf>, result: &Node<TomlLeaf>) -> Result<String, Error> {
-        super::toml_edit_apply::edit(body, target, result)
+    fn edit(
+        body: &str,
+        _target: &Node<TomlLeaf>,
+        result: &Node<TomlLeaf>,
+    ) -> Result<String, Error> {
+        super::toml_edit_apply::edit(body, result)
     }
 
     /// A canonical first apply is trusted as written and not read back.

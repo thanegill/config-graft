@@ -21,21 +21,14 @@ use super::{mostly_crlf, Format};
 use crate::error::{Error, Refusal};
 use crate::value::Node;
 
-/// Apply `result` onto the original TOML `text`, which parsed to `target`,
-/// preserving comments/formatting on untouched regions. Returns
-/// `Err(Error::UnsafeEdit)` (caller must not write) when the document can't be
-/// edited; the caller checks that the edited text reads back as `result`.
-pub(super) fn edit(
-    text: &str,
-    target: &Node<TomlLeaf>,
-    result: &Node<TomlLeaf>,
-) -> Result<String, Error> {
+/// Apply `result` onto the original TOML `text`, preserving comments/formatting
+/// on untouched regions. Returns `Err(Error::UnsafeEdit)` (caller must not write)
+/// when the document can't be edited; the caller checks that the edited text
+/// reads back as `result`.
+pub(super) fn edit(text: &str, result: &Node<TomlLeaf>) -> Result<String, Error> {
     let rmap = result
         .as_map()
         .ok_or_else(|| refuse("the result is not a table"))?;
-    if target == result {
-        return Ok(text.to_string());
-    }
     let mut doc = text
         .parse::<DocumentMut>()
         .map_err(|_| refuse("the target no longer parses"))?;
@@ -106,7 +99,6 @@ fn set_or_insert(table: &mut Table, key: &str, node: &Node<TomlLeaf>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::format::{EditsInPlace, Written};
     use crate::test_support::within_a_minute;
 
     /// The reconciled result expressed directly as a TOML document.
@@ -114,17 +106,12 @@ mod tests {
         Toml::parse(toml.as_bytes()).unwrap()
     }
 
-    /// `text` edited to read as `result`, as a run's write would edit it: the
-    /// editor, then the read-back check every edit must pass.
+    /// `text` written as a run writes it, through `Toml::serialize`: unchanged when
+    /// it already reads as `result`, else edited and read back.
     fn apply(text: &str, result: &Node<TomlLeaf>) -> Result<String, Error> {
-        let target =
-            Toml::parse(text.as_bytes()).map_err(|_| refuse("the target no longer parses"))?;
-        let out = edit(text, &target, result)?;
-        Toml::reads_back(&out, result, Written::InPlace).map_err(|refusal| Error::UnsafeEdit {
-            kind: Toml::KIND,
-            refusal,
-        })?;
-        Ok(out)
+        let target = Toml::parse(text.as_bytes()).unwrap();
+        let written = Toml::serialize(result, &target, text.as_bytes(), &())?;
+        Ok(String::from_utf8(written).unwrap())
     }
 
     #[test]
