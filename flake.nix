@@ -107,6 +107,12 @@
             common = import ./modules/lib/common.nix;
             package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
           };
+          golden = import ./modules/golden.nix {
+            inherit pkgs;
+            inherit (pkgs) lib;
+            linuxPkgs = nixpkgs.legacyPackages.x86_64-linux;
+            darwinPkgs = nixpkgs.legacyPackages.aarch64-darwin;
+          };
           corpus = import ./tests/corpus.nix {
             inherit pkgs;
             package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
