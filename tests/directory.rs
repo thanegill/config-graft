@@ -898,6 +898,31 @@ fn diff_labels_a_bracketed_directory_with_its_separator() {
 }
 
 #[test]
+fn diff_quotes_a_name_holding_a_space_but_not_the_separator_after_it() {
+    let fx = Fixture::tree();
+    let (target, desired) = (fx.target(), fx.desired());
+    write(&desired.join("d/my dir/f.txt"), "x");
+    write(&desired.join("my file"), "x");
+    fs::set_permissions(desired.join("d/my dir"), fs::Permissions::from_mode(0o700)).unwrap();
+    write(&target.join("d/my dir/f.txt"), "x");
+    fs::set_permissions(target.join("d/my dir"), fs::Permissions::from_mode(0o755)).unwrap();
+
+    let out = graft(&[
+        "--diff",
+        "--check",
+        target.to_str().unwrap(),
+        desired.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(3));
+    let diff = String::from_utf8(out.stdout).unwrap();
+    assert!(diff.starts_with("~ d/\"my dir\"/: "), "diff was: {diff:?}");
+    assert!(
+        diff.contains("\n+ \"my file\" = file("),
+        "diff was: {diff:?}"
+    );
+}
+
+#[test]
 fn diff_reports_root_mode_change_with_manage_root() {
     let fx = Fixture::tree();
     let (target, desired) = (fx.target(), fx.desired());

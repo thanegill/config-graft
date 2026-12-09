@@ -204,10 +204,10 @@ impl<L: Leaf> Node<L> {
     /// separator, which would be indistinguishable from a directory line.
     pub(crate) fn diff(&self, new: &Node<L>, sep: &str) -> String {
         use std::collections::HashSet;
-        // Each entry is (key path, formatted line). Ordering is by the path's *segments*
-        // (not the rendered string), so a key that itself contains the format separator
-        // can't reorder against a nested path that renders identically; it also keeps a
-        // directory's own line (its final segment empty) just before its children.
+        // Each entry is (key path, formatted line). Ordering is by the path's *segments*,
+        // not the rendered string, in which a quoted `"a.b"` would sort before `a.z`; it
+        // also keeps a directory's own line (its final segment empty) just before its
+        // children.
         let mut lines: Vec<(ManagedPath, String)> = Vec::new();
 
         let old_leaves: HashSet<ManagedPath> = self.diff_paths().into_iter().collect();
@@ -259,16 +259,27 @@ impl<L: Leaf> Node<L> {
 
     /// The `--diff` label for a leaf path. When the leaf at `path` is a directory's
     /// own attributes (`is_dir_attrs`), the empty-string component renders as `sep`,
-    /// giving the bare-`/` root line or a trailing-`/` subdirectory line. Any other
-    /// empty component is quoted (`""`) so an empty-named key is unambiguous rather
-    /// than reading as a directory line.
+    /// giving the bare-`/` root line or a trailing-`/` subdirectory line.
+    ///
+    /// Any other key is shown bare only when it is not empty and holds no space, no
+    /// `sep` and nothing [`escape_debug`] would escape, and is otherwise JSON-quoted.
+    /// A bare label then ends at the first space, so a key cannot pass for the ` = `
+    /// or `: ` that ends it, a key holding the separator cannot pass for a nested
+    /// path, and an empty one cannot pass for a directory line. That makes labels
+    /// unambiguous as bytes, not to the eye: printable non-ASCII stays bare, so a
+    /// key holding a look-alike of `sep` or of a space can still read like another
+    /// path.
     fn diff_label(path: &ManagedPath, sep: &str, is_dir_attrs: bool) -> String {
         let label = fmt::from_fn(|f| {
             write_separated(f, path.iter(), sep, |key| {
-                if key.is_empty() && !is_dir_attrs {
-                    quote(key)
+                let bare = !key.is_empty()
+                    && !key.contains(' ')
+                    && !key.contains(sep)
+                    && key.escape_debug().eq(key.chars());
+                if bare || (key.is_empty() && is_dir_attrs) {
+                    key.clone()
                 } else {
-                    escape_debug(key)
+                    quote_key(key)
                 }
             })
         })
@@ -510,7 +521,53 @@ mod tests {
         assert_eq!(selector.render(":"), r#"s[n\u{202e}="w\u0085\u007f"]:tags"#);
 
         let diff = json(&format!(r#"{{"k{override_}":1}}"#)).diff(&json("{}"), ".");
-        assert_eq!(diff, "- k\\u{202e} = 1\n");
+        assert_eq!(diff, format!("- \"k{}u202e\" = 1\n", '\\'));
+    }
+
+    /// A `--diff` label is unambiguous: a bare key holds no space, separator or
+    /// escape, so the label ends at the first space and any other key is a JSON
+    /// string.
+    #[test]
+    fn diff_labels_tell_apart_keys_that_would_otherwise_render_alike() {
+        let backslash = '\\';
+        let cases = [
+            (r#"{"a":{"b":1}}"#.to_string(), "+ a.b = 1\n".to_string()),
+            (r#"{"a.b":1}"#.to_string(), "+ \"a.b\" = 1\n".to_string()),
+            (
+                r#"{"a = 1":2}"#.to_string(),
+                "+ \"a = 1\" = 2\n".to_string(),
+            ),
+            (r#"{"a ":1}"#.to_string(), "+ \"a \" = 1\n".to_string()),
+            (r#"{"a: b":1}"#.to_string(), "+ \"a: b\" = 1\n".to_string()),
+            (
+                r#"{"\"a\"":1}"#.to_string(),
+                format!("+ \"{backslash}\"a{backslash}\"\" = 1\n"),
+            ),
+            (
+                format!(r#"{{"a{backslash}{backslash}b":1}}"#),
+                format!("+ \"a{backslash}{backslash}b\" = 1\n"),
+            ),
+            (
+                format!(r#"{{"a{backslash}u001b":1}}"#),
+                format!("+ \"a{backslash}u001b\" = 1\n"),
+            ),
+            (
+                r#"{"don't":1}"#.to_string(),
+                "+ \"don't\" = 1\n".to_string(),
+            ),
+            (r#"{"x":{"":1}}"#.to_string(), "+ x.\"\" = 1\n".to_string()),
+            (
+                r#"{"plain_key-1":{"a=b":1}}"#.to_string(),
+                "+ plain_key-1.a=b = 1\n".to_string(),
+            ),
+        ];
+        for (new, expected) in cases {
+            assert_eq!(json("{}").diff(&json(&new), "."), expected, "{new}");
+        }
+        assert_eq!(
+            json(r#"{"a:b":1,"c.d":2}"#).diff(&json("{}"), ":"),
+            "- \"a:b\" = 1\n- c.d = 2\n"
+        );
     }
 
     /// A selector field holding a bracket would read as the selector's own end, so
