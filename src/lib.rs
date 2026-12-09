@@ -13,6 +13,7 @@ mod mode;
 mod number;
 mod reconcile;
 mod render;
+mod run;
 mod symlink;
 #[cfg(test)]
 mod test_support;

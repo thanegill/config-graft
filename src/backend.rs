@@ -21,25 +21,11 @@ use crate::format::{
 };
 use crate::reconcile::{key_of, merge_key_fields, reconcile, ManagedPath, MergeKeys, Options};
 use crate::render::render_selector;
+use crate::run::{run_passes, Pass};
 use crate::value::{Leaf, Node};
 use crate::warning::{DiagnosticPath, Source, Step, Warning, WarningKind};
 use crate::write::WriteOutcome;
 use crate::{symlink, ByteFlags, DirFlags, RunArgs};
-
-/// How many times a run reconciles before giving up on a TARGET that changes under
-/// every write. One retry covers an app saving once in the window and a second a
-/// save in two steps; a target still changing after that is being written
-/// continuously, and racing it longer only widens the window.
-const PASSES: usize = 3;
-
-/// How one reconcile pass ended.
-pub(crate) enum Pass {
-    Done(Outcome),
-    /// TARGET changed before the write could replace it; nothing was written.
-    TargetChanged,
-    /// TARGET was vacant after an earlier pass saw content, so the pass was not run.
-    TargetEmptied,
-}
 
 /// What the engine matched an array element by: `(None, element)` for its whole
 /// value, or `(Some(field), value)` for the merge-key field it carries.
@@ -683,58 +669,22 @@ pub(crate) trait Backend {
         Ok(())
     }
 
-    /// The reconcile-run driver: read the three inputs, reconcile, then `--diff` /
-    /// `--check` / `--stdout` / apply. Provided -- backends supply only the I/O ends
-    /// above; every format shares this spine. Dispatched as `Backend::run`, e.g.
+    /// The reconcile-run driver: [`Backend::pass`], repeated by [`run_passes`] while
+    /// TARGET changes under it. Provided -- backends supply only the I/O ends above;
+    /// every format shares this spine. Dispatched as `Backend::run`, e.g.
     /// `ByteBackend::<Json>::run(args)` / `Directory::run(args)`.
-    ///
-    /// A pass whose write finds TARGET changed since it was read starts over from
-    /// the new contents, for up to [`PASSES`] passes in all, then refuses. A later
-    /// pass that finds TARGET vacant after an earlier one saw it hold something
-    /// writes nothing and counts as another change: that is an app caught between
-    /// truncating its file and refilling it, and reconciling it as a first apply
-    /// would write DESIRED alone over every key the app owns. Such a pass does no
-    /// work, so the next follows at once and usually ends the same way.
     fn run(args: &RunArgs<Self::Flags>) -> Result<Outcome, Error> {
-        let mut seen_content = false;
-        for pass in 1..=PASSES {
-            let snapshot = Self::snapshot(args)?;
-            let vacant = Self::is_vacant(&snapshot);
-            let ended = if seen_content && vacant {
-                Pass::TargetEmptied
-            } else {
-                Self::pass(args, snapshot)?
-            };
-            seen_content |= !vacant;
-            let file = args.target.clone();
-            let kind = match ended {
-                Pass::Done(outcome) => return Ok(outcome),
-                Pass::TargetChanged => WarningKind::TargetChanged {
-                    file,
-                    pass,
-                    passes: PASSES,
-                },
-                Pass::TargetEmptied => WarningKind::TargetEmptied {
-                    file,
-                    pass,
-                    passes: PASSES,
-                },
-            };
-            emit::<Self::Leaf>(
-                &[Warning {
-                    path: DiagnosticPath::new(),
-                    kind,
-                }],
-                Self::PATH_SEP,
-            );
-        }
-        Err(Error::TargetKeptChanging {
-            path: args.target.clone(),
-            passes: PASSES,
-        })
+        run_passes::<Self::Leaf, _>(
+            &args.target,
+            Self::PATH_SEP,
+            || Self::snapshot(args),
+            Self::is_vacant,
+            |snapshot| Self::pass(args, snapshot),
+        )
     }
 
-    /// One read-reconcile-write pass of [`Backend::run`], from `snapshot`.
+    /// One pass of [`Backend::run`], from `snapshot`: read the three inputs,
+    /// reconcile, then `--diff` / `--check` / `--stdout` / apply.
     fn pass(args: &RunArgs<Self::Flags>, snapshot: Self::Snapshot) -> Result<Pass, Error> {
         // Settled before any input is parsed: every input is normalized for the
         // encoding the write will use, so all three stay comparable to each other
@@ -1144,6 +1094,7 @@ impl Backend for Directory {
 mod tests {
     use super::*;
     use crate::format::json::JsonLeaf;
+    use crate::format::Json;
 
     fn rendered_normalization_warnings(count: i64) -> Vec<String> {
         let rewritten: Vec<Normalized<JsonLeaf>> = (0..count)
@@ -1216,291 +1167,15 @@ mod tests {
         assert_eq!(reasons.under(&[key("b")]), None);
     }
 
-    mod race {
-        use std::cell::Cell;
-        use std::fs;
-        use std::os::unix::fs::symlink;
-        use std::path::{Path, PathBuf};
+    #[test]
+    fn a_vacant_target_is_one_a_pass_would_reconcile_as_a_first_apply() {
+        let vacant =
+            |bytes: Option<&[u8]>| ByteBackend::<Json>::is_vacant(&bytes.map(<[u8]>::to_vec));
 
-        use clap::Parser;
-        use serde_json::{json, Value};
-
-        use super::super::{Backend, ByteBackend, Prepared};
-        use crate::error::{Error, Outcome};
-        use crate::format::{Json, Normalization, WriteOpts};
-        use crate::reconcile::MergeKeys;
-        use crate::value::Node;
-        use crate::write::WriteOutcome;
-        use crate::{ByteFlags, Cli, Command, RunArgs};
-
-        type JsonBackend = ByteBackend<Json>;
-        type Leaf = <JsonBackend as Backend>::Leaf;
-        type Snapshot = <JsonBackend as Backend>::Snapshot;
-
-        thread_local! {
-            static SAVES_LEFT: Cell<usize> = const { Cell::new(0) };
-            static SAVE: Cell<Save> = const { Cell::new(Save::NewValue) };
-            static WRITES: Cell<usize> = const { Cell::new(0) };
-            static SNAPSHOTS: Cell<usize> = const { Cell::new(0) };
-        }
-
-        /// What the app's save does to the file TARGET resolves to.
-        #[derive(Clone, Copy)]
-        enum Save {
-            NewValue,
-            /// A new file holding the same bytes, renamed into its place.
-            SameBytes,
-            /// The first half of a save that truncates the file, then refills it.
-            Truncate,
-        }
-
-        /// The JSON backend with an app that saves TARGET just before each write
-        /// replaces it, until it has made `SAVES_LEFT` saves of kind `SAVE`.
-        struct AppSavesDuringWrite;
-
-        impl Backend for AppSavesDuringWrite {
-            type Leaf = Leaf;
-            type Snapshot = Snapshot;
-            type Output = Vec<u8>;
-            type Flags = ByteFlags;
-            type OutputOpts = WriteOpts;
-            const PATH_SEP: &'static str = JsonBackend::PATH_SEP;
-
-            fn merge_keys(args: &RunArgs<ByteFlags>) -> MergeKeys {
-                JsonBackend::merge_keys(args)
-            }
-
-            fn error_desired_absent(path: PathBuf) -> Error {
-                JsonBackend::error_desired_absent(path)
-            }
-
-            fn error_desired_not_mapping(path: PathBuf) -> Error {
-                JsonBackend::error_desired_not_mapping(path)
-            }
-
-            fn error_target_not_mapping(path: PathBuf) -> Error {
-                JsonBackend::error_target_not_mapping(path)
-            }
-
-            fn read(args: &RunArgs<ByteFlags>, path: &Path) -> Result<Option<Node<Leaf>>, Error> {
-                JsonBackend::read(args, path)
-            }
-
-            fn snapshot(args: &RunArgs<ByteFlags>) -> Result<Snapshot, Error> {
-                SNAPSHOTS.set(SNAPSHOTS.get() + 1);
-                JsonBackend::snapshot(args)
-            }
-
-            fn is_vacant(snapshot: &Snapshot) -> bool {
-                JsonBackend::is_vacant(snapshot)
-            }
-
-            fn read_target(
-                args: &RunArgs<ByteFlags>,
-                snapshot: &Snapshot,
-            ) -> Result<Option<Node<Leaf>>, Error> {
-                JsonBackend::read_target(args, snapshot)
-            }
-
-            fn write_opts(args: &RunArgs<ByteFlags>, snapshot: &Snapshot) -> WriteOpts {
-                JsonBackend::write_opts(args, snapshot)
-            }
-
-            fn normalize_for_run(
-                opts: WriteOpts,
-                node: &Node<Leaf>,
-            ) -> Result<Option<Normalization<Leaf>>, Error> {
-                JsonBackend::normalize_for_run(opts, node)
-            }
-
-            fn prepare(
-                args: &RunArgs<ByteFlags>,
-                opts: WriteOpts,
-                snapshot: &Snapshot,
-                target: &Node<Leaf>,
-                result: &Node<Leaf>,
-                base: Option<&Node<Leaf>>,
-            ) -> Result<Prepared<Vec<u8>>, Error> {
-                JsonBackend::prepare(args, opts, snapshot, target, result, base)
-            }
-
-            fn apply(
-                args: &RunArgs<ByteFlags>,
-                snapshot: &Snapshot,
-                target: &Node<Leaf>,
-                result: &Node<Leaf>,
-                output: &Vec<u8>,
-            ) -> Result<WriteOutcome, Error> {
-                let writes = WRITES.get() + 1;
-                WRITES.set(writes);
-                if SAVES_LEFT.get() > 0 {
-                    SAVES_LEFT.set(SAVES_LEFT.get() - 1);
-                    let saved = fs::canonicalize(&args.target).unwrap();
-                    match SAVE.get() {
-                        Save::NewValue => {
-                            fs::write(&saved, format!("{{\"app\": {writes}}}\n")).unwrap();
-                        }
-                        Save::SameBytes => {
-                            let replacement = saved.with_extension("app-save");
-                            fs::copy(&saved, &replacement).unwrap();
-                            fs::rename(&replacement, &saved).unwrap();
-                        }
-                        Save::Truncate => fs::write(&saved, "").unwrap(),
-                    }
-                }
-                JsonBackend::apply(args, snapshot, target, result, output)
-            }
-
-            fn write_stdout(args: &RunArgs<ByteFlags>, output: &Vec<u8>) -> Result<bool, Error> {
-                JsonBackend::write_stdout(args, output)
-            }
-
-            fn preflight_write(args: &RunArgs<ByteFlags>) -> Result<(), Error> {
-                JsonBackend::preflight_write(args)
-            }
-        }
-
-        /// A `json` run over a TARGET holding `{"app": 0}` and a DESIRED that
-        /// manages one key, with the app set to make `saves` saves of kind `save`.
-        fn race(saves: usize, save: Save) -> (tempfile::TempDir, PathBuf, Result<Outcome, Error>) {
-            race_from(Some("{\"app\": 0}\n"), saves, save)
-        }
-
-        /// [`race`] over a TARGET holding `initial` (`None`: no file).
-        fn race_from(
-            initial: Option<&str>,
-            saves: usize,
-            save: Save,
-        ) -> (tempfile::TempDir, PathBuf, Result<Outcome, Error>) {
-            let dir = tempfile::tempdir().unwrap();
-            let target = dir.path().join("t.json");
-            if let Some(initial) = initial {
-                fs::write(&target, initial).unwrap();
-            }
-            let outcome = run(dir.path(), &target, &[], saves, save);
-            (dir, target, outcome)
-        }
-
-        fn run(
-            dir: &Path,
-            target: &Path,
-            flags: &[&str],
-            saves: usize,
-            save: Save,
-        ) -> Result<Outcome, Error> {
-            SAVES_LEFT.set(saves);
-            SAVE.set(save);
-            WRITES.set(0);
-            SNAPSHOTS.set(0);
-            let desired = dir.join("d.json");
-            fs::write(&desired, "{\"managed\": true}\n").unwrap();
-            let mut argv = vec!["config-graft".into(), "json".into()];
-            argv.extend(flags.iter().map(Into::into));
-            argv.push(target.as_os_str().to_owned());
-            argv.push(desired.as_os_str().to_owned());
-            let Command::Json(json) = Cli::parse_from::<_, std::ffi::OsString>(argv).command else {
-                unreachable!("parsed as the json subcommand")
-            };
-            let args = RunArgs::json(json);
-            AppSavesDuringWrite::run(&args)
-        }
-
-        fn json_at(path: &Path) -> Value {
-            serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
-        }
-
-        fn names(dir: &Path) -> Vec<String> {
-            let mut names: Vec<String> = fs::read_dir(dir)
-                .unwrap()
-                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-                .collect();
-            names.sort();
-            names
-        }
-
-        #[test]
-        fn a_save_during_the_write_is_reconciled_rather_than_lost() {
-            let (dir, target, outcome) = race(2, Save::NewValue);
-
-            assert_eq!(outcome.unwrap(), Outcome::Applied);
-            assert_eq!(WRITES.get(), 3);
-            assert_eq!(json_at(&target), json!({"app": 2, "managed": true}));
-            assert_eq!(names(dir.path()), ["d.json", "t.json"]);
-        }
-
-        #[test]
-        fn an_app_that_keeps_saving_is_refused_after_the_last_pass() {
-            let (dir, target, outcome) = race(usize::MAX, Save::NewValue);
-
-            assert!(
-                matches!(outcome, Err(Error::TargetKeptChanging { passes: 3, .. })),
-                "{outcome:?}"
-            );
-            assert_eq!(WRITES.get(), 3);
-            assert_eq!(json_at(&target), json!({"app": 3}));
-            assert_eq!(names(dir.path()), ["d.json", "t.json"]);
-        }
-
-        #[test]
-        fn a_new_file_holding_the_same_bytes_is_not_a_change() {
-            let (_dir, target, outcome) = race(1, Save::SameBytes);
-
-            assert_eq!(outcome.unwrap(), Outcome::Applied);
-            assert_eq!(WRITES.get(), 1);
-            assert_eq!(json_at(&target), json!({"app": 0, "managed": true}));
-        }
-
-        #[test]
-        fn a_save_to_the_file_a_followed_link_names_is_reconciled_too() {
-            let dir = tempfile::tempdir().unwrap();
-            let real = dir.path().join("real.json");
-            let link = dir.path().join("t.json");
-            fs::write(&real, "{\"app\": 0}\n").unwrap();
-            symlink("real.json", &link).unwrap();
-
-            let outcome = run(dir.path(), &link, &["--follow-symlinks"], 1, Save::NewValue);
-
-            assert_eq!(outcome.unwrap(), Outcome::Applied);
-            assert_eq!(WRITES.get(), 2);
-            assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
-            assert_eq!(json_at(&real), json!({"app": 1, "managed": true}));
-            assert_eq!(names(dir.path()), ["d.json", "real.json", "t.json"]);
-        }
-
-        #[test]
-        fn a_target_caught_mid_save_empty_is_not_reconciled_as_a_first_apply() {
-            let (dir, target, outcome) = race(1, Save::Truncate);
-
-            assert!(
-                matches!(outcome, Err(Error::TargetKeptChanging { passes: 3, .. })),
-                "{outcome:?}"
-            );
-            assert_eq!(WRITES.get(), 1);
-            assert_eq!(SNAPSHOTS.get(), 3);
-            assert_eq!(fs::read(&target).unwrap(), b"");
-            assert_eq!(names(dir.path()), ["d.json", "t.json"]);
-        }
-
-        #[test]
-        fn a_target_vacant_from_the_start_is_a_first_apply_in_one_pass() {
-            for initial in [None, Some(""), Some("\n")] {
-                let (_dir, target, outcome) = race_from(initial, 0, Save::NewValue);
-
-                assert_eq!(outcome.unwrap(), Outcome::Applied, "{initial:?}");
-                assert_eq!(SNAPSHOTS.get(), 1, "{initial:?}");
-                assert_eq!(json_at(&target), json!({"managed": true}), "{initial:?}");
-            }
-        }
-
-        #[test]
-        fn a_vacant_target_is_one_a_pass_would_reconcile_as_a_first_apply() {
-            let vacant = |bytes: Option<&[u8]>| JsonBackend::is_vacant(&bytes.map(<[u8]>::to_vec));
-
-            assert!(vacant(None));
-            assert!(vacant(Some(b"")));
-            assert!(vacant(Some(b" \n\t")));
-            assert!(!vacant(Some(b"{}")));
-            assert!(!vacant(Some(b" {")));
-        }
+        assert!(vacant(None));
+        assert!(vacant(Some(b"")));
+        assert!(vacant(Some(b" \n\t")));
+        assert!(!vacant(Some(b"{}")));
+        assert!(!vacant(Some(b" {")));
     }
 }
