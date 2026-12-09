@@ -88,15 +88,77 @@ fn value_merge<L: Leaf>(
     base: &[Node<L>],
     prune: bool,
 ) -> (Vec<Node<L>>, Vec<Warning<L>>) {
-    let verts = membership_merge(target, desired, base, prune);
-    let vertex_of: HashMap<&Node<L>, usize> =
-        verts.iter().enumerate().map(|(i, &v)| (v, i)).collect();
-    let id_of = |e: &Node<L>| vertex_of.get(e).copied();
-    let survivors = verts.into_iter().map(Cow::Borrowed).collect();
-    let (out, mut warnings) = assemble(id_of, survivors, target, desired, base);
-    warnings.extend(value_duplicates(target, &out, Source::Target));
-    warnings.extend(value_duplicates(desired, &out, Source::Desired));
+    let values = Interned::new(target, desired, base);
+    let survivors = membership_merge(&values, prune);
+    let mut survivor_index = vec![None; values.distinct.len()];
+    for (index, &value) in survivors.iter().enumerate() {
+        survivor_index[value] = Some(index);
+    }
+    let position = |&value: &usize| survivor_index[value];
+    let merged = survivors
+        .iter()
+        .map(|&value| Cow::Borrowed(values.distinct[value]))
+        .collect();
+    let (out, mut warnings) = assemble(
+        merged,
+        values.target.iter().map(position),
+        values.desired.iter().map(position),
+        values.base.iter().map(position),
+    );
+    warnings.extend(value_duplicates(
+        target,
+        &values.target,
+        &survivor_index,
+        Source::Target,
+    ));
+    warnings.extend(value_duplicates(
+        desired,
+        &values.desired,
+        &survivor_index,
+        Source::Desired,
+    ));
     (out, warnings)
+}
+
+/// The three inputs of a value merge with each element replaced by the index of
+/// its value among the distinct values they hold, numbered in the order TARGET,
+/// DESIRED, then BASE first holds each. `distinct` keeps that first copy, so where
+/// two inputs spell one value differently (`1.0` and `1`) it is TARGET's, then
+/// DESIRED's, then BASE's. Hashing an element is what a long array spends its
+/// time on (a JSON number hashes by the value its literal denotes), so each
+/// element is hashed here once and the merge works on the indexes.
+struct Interned<'a, L: Leaf> {
+    distinct: Vec<&'a Node<L>>,
+    target: Vec<usize>,
+    desired: Vec<usize>,
+    base: Vec<usize>,
+}
+
+impl<'a, L: Leaf> Interned<'a, L> {
+    fn new(target: &'a [Node<L>], desired: &'a [Node<L>], base: &'a [Node<L>]) -> Self {
+        // An upper bound on the distinct values, so the map never grows: growing
+        // hashes every entry again.
+        let mut index_of: HashMap<&'a Node<L>, usize> =
+            HashMap::with_capacity(target.len() + desired.len() + base.len());
+        let mut distinct = Vec::new();
+        let mut intern = |seq: &'a [Node<L>]| -> Vec<usize> {
+            seq.iter()
+                .map(|element| {
+                    *index_of.entry(element).or_insert_with(|| {
+                        distinct.push(element);
+                        distinct.len() - 1
+                    })
+                })
+                .collect()
+        };
+        let (target, desired, base) = (intern(target), intern(desired), intern(base));
+        Interned {
+            distinct,
+            target,
+            desired,
+            base,
+        }
+    }
 }
 
 /// Key-identity merge: elements are matched by the first present `keys` field.
@@ -184,8 +246,13 @@ fn keyed_merge<'a, L: Leaf>(
         merged.push(value);
     }
 
-    let id_of = |e: &Node<L>| key_of(e, keys).and_then(|k| by_key.get(&k)?.survivor_index);
-    let (out, mut conflicts) = assemble(id_of, merged, target, desired, base);
+    let position = |e: &Node<L>| key_of(e, keys).and_then(|k| by_key.get(&k)?.survivor_index);
+    let (out, mut conflicts) = assemble(
+        merged,
+        target.iter().map(position),
+        desired.iter().map(position),
+        base.iter().map(position),
+    );
     conflicts.append(&mut nested);
     conflicts.extend(key_duplicates(target, keys, &out, Source::Target));
     conflicts.extend(key_duplicates(desired, keys, &out, Source::Desired));
@@ -213,28 +280,33 @@ impl<L: Leaf> Default for KeyedRecords<'_, L> {
     }
 }
 
-/// Warn for each element `seq` holds more than once under value identity, saying
-/// how many survived in `out`. Membership is a set, so repeats cannot all survive,
-/// and where the value was pruned as well none do.
-///
-/// Borrows throughout: an array with no repeats -- almost all of them -- costs a
-/// pass and a `HashSet`, `out` is counted only once there is a repeat, and nothing
-/// is cloned unless there is something to report. The path is empty, relative to
-/// this array, as callers expect.
-fn value_duplicates<L: Leaf>(seq: &[Node<L>], out: &[Node<L>], source: Source) -> Vec<Warning<L>> {
-    let held = tally(seq);
-    let mut kept_counts = None;
-    let mut reported: HashSet<&Node<L>> = HashSet::new();
+/// Warn for each value `input` holds more than once, saying how many survived.
+/// `values` is `input` as interned, element for element. Membership is a set, so
+/// one copy survives at most, and none where the value was pruned. The warning
+/// names the value as this input spells it, which another input's equal copy may
+/// not. Nothing is cloned unless there is something to report. The path is empty,
+/// relative to this array, as callers expect.
+fn value_duplicates<L: Leaf>(
+    input: &[Node<L>],
+    values: &[usize],
+    survivor_index: &[Option<usize>],
+    source: Source,
+) -> Vec<Warning<L>> {
+    let mut held = vec![0usize; survivor_index.len()];
+    let mut repeats = false;
+    for &value in values {
+        held[value] += 1;
+        repeats |= held[value] == 2;
+    }
+    if !repeats {
+        return Vec::new();
+    }
+    let mut reported = vec![false; survivor_index.len()];
     let mut warnings = Vec::new();
-    for element in seq {
-        if held[element] < 2 || !reported.insert(element) {
+    for (element, &value) in input.iter().zip(values) {
+        if held[value] < 2 || std::mem::replace(&mut reported[value], true) {
             continue;
         }
-        let kept = kept_counts
-            .get_or_insert_with(|| tally(out))
-            .get(element)
-            .copied()
-            .unwrap_or(0);
         warnings.push(Warning {
             path: DiagnosticPath::new(),
             kind: WarningKind::DuplicateCollapsed {
@@ -242,8 +314,8 @@ fn value_duplicates<L: Leaf>(seq: &[Node<L>], out: &[Node<L>], source: Source) -
                 identity: element.to_string(),
                 matched: element.clone(),
                 key: None,
-                held: held[element],
-                kept,
+                held: held[value],
+                kept: usize::from(survivor_index[value].is_some()),
             },
         });
     }
@@ -297,19 +369,18 @@ fn tally<T: Hash + Eq>(items: impl IntoIterator<Item = T>) -> HashMap<T, usize> 
     counts
 }
 
-/// Shared GTS assembly: given a map from an input element to its survivor index
-/// (`id_of`) and the output value per survivor (`merged`), order the survivors
-/// move-aware and report any contradictory reorder as a single warning at this
-/// array (empty path -- callers prepend the array's own key).
+/// Shared GTS assembly: given the output value per survivor (`merged`) and, for
+/// each element of TARGET, DESIRED and BASE in turn, its survivor index, order the
+/// survivors move-aware and report any contradictory reorder as a single warning at
+/// this array (empty path -- callers prepend the array's own key).
 ///
 /// Each survivor is moved into the result, or copied there if it is borrowed from
 /// an input, so the array is held once while it is assembled.
 fn assemble<L: Leaf>(
-    id_of: impl Fn(&Node<L>) -> Option<usize>,
     merged: Vec<Cow<'_, Node<L>>>,
-    target: &[Node<L>],
-    desired: &[Node<L>],
-    base: &[Node<L>],
+    target: impl IntoIterator<Item = Option<usize>>,
+    desired: impl IntoIterator<Item = Option<usize>>,
+    base: impl IntoIterator<Item = Option<usize>>,
 ) -> (Vec<Node<L>>, Vec<Warning<L>>) {
     let n = merged.len();
     if n <= 1 {
@@ -320,20 +391,19 @@ fn assemble<L: Leaf>(
     }
     // Restrict each input to the survivors, in its own order (deduped), as an
     // index sequence.
-    let restrict = |seq: &[Node<L>]| -> Vec<usize> {
+    fn restrict(n: usize, seq: impl IntoIterator<Item = Option<usize>>) -> Vec<usize> {
         let mut seen = vec![false; n];
-        let mut out: Vec<usize> = Vec::new();
-        for e in seq {
-            if let Some(i) = id_of(e) {
-                if !std::mem::replace(&mut seen[i], true) {
-                    out.push(i);
-                }
-            }
-        }
-        out
-    };
-    let (order, conflict_ids) =
-        gts_order(n, &restrict(target), &restrict(desired), &restrict(base));
+        seq.into_iter()
+            .flatten()
+            .filter(|&i| !std::mem::replace(&mut seen[i], true))
+            .collect()
+    }
+    let (order, conflict_ids) = gts_order(
+        n,
+        &restrict(n, target),
+        &restrict(n, desired),
+        &restrict(n, base),
+    );
     let conflicts = if conflict_ids.is_empty() {
         Vec::new()
     } else {
@@ -794,32 +864,37 @@ fn all_keyed<L: Leaf>(seq: &[Node<L>], keys: &[String]) -> bool {
 /// and an insertion on either side is kept. Without `prune` nothing TARGET holds is
 /// dropped. Survivors are emitted in TARGET order, then DESIRED-only insertions
 /// appended. Membership is by value equality, so duplicate values collapse (an
-/// ordered set, not a bag).
-fn membership_merge<'a, L: Leaf>(
-    target: &'a [Node<L>],
-    desired: &'a [Node<L>],
-    base: &[Node<L>],
-    prune: bool,
-) -> Vec<&'a Node<L>> {
-    let in_base: HashSet<&Node<L>> = base.iter().collect();
-    let in_target: HashSet<&Node<L>> = target.iter().collect();
-    let in_desired: HashSet<&Node<L>> = desired.iter().collect();
+/// ordered set, not a bag). Returns the survivors as indexes into
+/// `values.distinct`.
+fn membership_merge<L: Leaf>(values: &Interned<'_, L>, prune: bool) -> Vec<usize> {
+    let held_in = |seq: &[usize]| {
+        let mut held = vec![false; values.distinct.len()];
+        for &value in seq {
+            held[value] = true;
+        }
+        held
+    };
+    let (in_target, in_desired, in_base) = (
+        held_in(&values.target),
+        held_in(&values.desired),
+        held_in(&values.base),
+    );
 
-    let mut kept: HashSet<&Node<L>> = HashSet::new();
-    let mut out: Vec<&Node<L>> = Vec::new();
+    let mut kept = vec![false; values.distinct.len()];
+    let mut out = Vec::new();
     // TARGET order first: keep each element unless pruning and it is a BASE element
     // that DESIRED dropped (a managed deletion).
-    for e in target {
-        let dropped_from_desired = prune && in_base.contains(e) && !in_desired.contains(e);
-        if !dropped_from_desired && kept.insert(e) {
+    for &e in &values.target {
+        let dropped_from_desired = prune && in_base[e] && !in_desired[e];
+        if !dropped_from_desired && !std::mem::replace(&mut kept[e], true) {
             out.push(e);
         }
     }
     // Then DESIRED-only insertions, in DESIRED order -- but a BASE element the user
     // already removed from TARGET stays removed (don't resurrect it).
-    for e in desired {
-        let removed_from_target = in_base.contains(e) && !in_target.contains(e);
-        if !removed_from_target && kept.insert(e) {
+    for &e in &values.desired {
+        let removed_from_target = in_base[e] && !in_target[e];
+        if !removed_from_target && !std::mem::replace(&mut kept[e], true) {
             out.push(e);
         }
     }
@@ -903,8 +978,58 @@ fn order_scc(
 
 #[cfg(test)]
 mod tests {
-    use super::{gts_order, order_scc, strongly_connected_components, tie_break_key};
+    use super::{gts_order, order_scc, strongly_connected_components, tie_break_key, value_merge};
+    use crate::value::{Leaf, Node};
+    use std::cell::Cell;
     use std::collections::HashSet;
+    use std::hash::{Hash, Hasher};
+
+    thread_local! {
+        static LEAVES_HASHED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// A leaf that counts how often it is hashed, on this thread.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct Counted(usize);
+
+    impl Hash for Counted {
+        fn hash<H: Hasher>(&self, state: &mut H) {
+            LEAVES_HASHED.with(|hashed| hashed.set(hashed.get() + 1));
+            self.0.hash(state);
+        }
+    }
+
+    impl std::fmt::Display for Counted {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "{}", self.0)
+        }
+    }
+
+    impl Leaf for Counted {}
+
+    /// Hashing an element is the costly part of a long array's merge, so a value
+    /// merge hashes each element of each input exactly once, however the inputs
+    /// disagree: here DESIRED reverses TARGET, and TARGET repeats an element that
+    /// BASE held and DESIRED dropped, so it is pruned.
+    #[test]
+    fn a_value_merge_hashes_each_element_once() {
+        let n = 1000;
+        let leaves = |values: Vec<usize>| -> Vec<Node<Counted>> {
+            values.into_iter().map(|v| Node::Leaf(Counted(v))).collect()
+        };
+        let target = leaves((0..n).chain([0]).collect());
+        let desired = leaves((1..n).rev().collect());
+        let base = leaves((0..n).collect());
+        LEAVES_HASHED.with(|hashed| hashed.set(0));
+
+        let (merged, warnings) = value_merge(&target, &desired, &base, true);
+
+        let hashed = LEAVES_HASHED.with(Cell::get);
+        assert_eq!(hashed, target.len() + desired.len() + base.len());
+        assert_eq!(merged, leaves((1..n).rev().collect()));
+        let rendered: Vec<String> = warnings.iter().map(|w| w.render(".")).collect();
+        assert_eq!(rendered.len(), 1, "only the repeat: {rendered:?}");
+    }
 
     /// The components by brute force, numbered the same way: a Warshall
     /// reachability closure, grouping vertices that reach each other.

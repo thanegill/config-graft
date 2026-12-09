@@ -1262,6 +1262,19 @@ mod tests {
     }
 
     #[test]
+    fn a_repeat_is_named_as_the_input_that_repeats_it_spells_it() {
+        // TARGET spells the value `1.0`; DESIRED's repeat is its own `1`.
+        let warnings = warnings_of(json!({"l": [1.0]}), json!({"l": [1, 1]}), &[]);
+        assert_eq!(
+            warnings,
+            [
+                "array `l` in DESIRED holds 1 2 times; array membership is a set, so one is in \
+              the result"
+            ],
+        );
+    }
+
+    #[test]
     fn keyed_merge_warns_when_one_side_repeats_a_key() {
         // Two records with the same key: only the first survives, so the second
         // record's fields are dropped entirely.
