@@ -469,6 +469,12 @@ fn an_unusable_base_disables_pruning_and_says_why() {
             (Broken::Holds(b"{ not valid"), "exists but is not valid"),
             (Broken::NoReadPermission, "Permission denied"),
         ];
+        // A form feed is content, not whitespace: YAML reads it as a plain scalar.
+        let form_feed = match format {
+            Format::Yaml => "its root is not",
+            _ => "exists but is not valid",
+        };
+        cases.push((Broken::Holds(b"\x0c"), form_feed));
         let not_a_mapping: Option<&'static [u8]> = match format {
             Format::Json => Some(b"[1]"),
             Format::Yaml => Some(b"- 1\n"),
@@ -635,6 +641,35 @@ fn an_empty_target_file_is_a_first_apply() {
         fs::write(case.fx.target(), "").unwrap();
         case.applies(&[]);
         assert_eq!(case.written(), json!({"a": 1}), "{format:?}");
+    }
+}
+
+#[test]
+fn a_target_of_whitespace_alone_is_a_first_apply() {
+    for format in FORMATS {
+        let case = Case::new(format, None, &json!({"a": 1}), None);
+        fs::write(case.fx.target(), " \t\r\n\n").unwrap();
+        case.applies(&[]);
+        assert_eq!(case.written(), json!({"a": 1}), "{format:?}");
+    }
+}
+
+#[test]
+fn a_target_holding_a_form_feed_is_refused_not_a_first_apply() {
+    for format in FORMATS {
+        for content in ["\x0c", "\n\x0c\n"] {
+            let case = Case::new(format, None, &json!({"a": 1}), None);
+            fs::write(case.fx.target(), content).unwrap();
+            for flags in [&["--check"][..], &[]] {
+                let out = case.run(flags);
+                assert_eq!(
+                    out.status.code(),
+                    Some(1),
+                    "{format:?} {content:?}: {out:?}"
+                );
+                assert_eq!(case.target_bytes(), content.as_bytes(), "{format:?}");
+            }
+        }
     }
 }
 
