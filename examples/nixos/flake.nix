@@ -74,6 +74,32 @@
           {
             environment.managedDirectory."/etc/app/plugins".source = ./plugins;
           }
+
+          # config-graft (4): `systemdService` ties an entry to the service that
+          # owns its file, for an app that rewrites the file from memory. With
+          # `mode = "startPath"` it merges in the service's start path, as its
+          # dynamic user, before the app reads the file, and a change to
+          # `settings` restarts the service. `sleep` stands in for the app here.
+          # `createIfMissing` is off for such an entry, so the app creates the
+          # file at its first start, and each later start merges into it.
+          (
+            { lib, pkgs, ... }:
+            {
+              systemd.services.example-app = {
+                wantedBy = [ "multi-user.target" ];
+                serviceConfig = {
+                  ExecStart = "${lib.getExe' pkgs.coreutils "sleep"} infinity";
+                  DynamicUser = true;
+                  StateDirectory = "example-app";
+                };
+              };
+              environment.managedJson."/var/lib/example-app/settings.json" = {
+                systemdService = "example-app";
+                mode = "startPath";
+                settings.theme = "dark";
+              };
+            }
+          )
         ];
       };
     };
