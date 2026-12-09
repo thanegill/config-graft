@@ -4,7 +4,8 @@
 { t }:
 let
   inherit (t)
-    common
+    directoryReconcile
+    fileReconcile
     entry
     hmActivation
     hmConfig
@@ -25,7 +26,7 @@ let
   # reads as a value only when joined to its flag by `=`.
   mergeKeyRun =
     let
-      reconcile = common.mkEntryReconcileScript {
+      reconcile = fileReconcile {
         inherit lib pkgs;
         format = {
           name = "json";
@@ -84,7 +85,7 @@ let
 
   directoryFlags =
     overrides:
-    common.mkDirectoryReconcileScript {
+    directoryReconcile {
       inherit lib pkgs;
       entry = {
         package = pkgs.hello;

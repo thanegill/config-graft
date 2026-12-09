@@ -3,6 +3,7 @@
 { t }:
 let
   inherit (t)
+    fileReconcile
     assertionFailures
     common
     entry
@@ -36,7 +37,7 @@ let
 
   domainScript =
     domainEntry:
-    common.mkEntryReconcileScript {
+    fileReconcile {
       inherit lib pkgs;
       format = {
         name = "plist";
@@ -162,15 +163,15 @@ in
     {
       name = "a cfprefsd entry quotes a source path holding a space";
       expected = true;
-      actual = lib.hasInfix (builtins.unsafeDiscardStringContext "_desired='${spacedSourceFile}'") (
-        common.mkEntryReconcileScript {
-          inherit lib pkgs;
-          format.name = "plist";
-          entry = entry { cfprefsdDomain = "com.example.app"; };
-          desired = spacedSourceFile;
-          target = "/target.plist";
-        }
-      );
+      actual =
+        lib.hasInfix (builtins.unsafeDiscardStringContext "_desired='${spacedSourceFile}'")
+          (fileReconcile {
+            inherit lib pkgs;
+            format.name = "plist";
+            entry = entry { cfprefsdDomain = "com.example.app"; };
+            desired = spacedSourceFile;
+            target = "/target.plist";
+          });
     }
     {
       name = "cfprefsd path writes binary even when `binary` is false";

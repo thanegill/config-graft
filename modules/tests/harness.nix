@@ -55,9 +55,88 @@ let
       };
     };
 
+  # The plan of a hand-built `entry` (`planFileEntry`), with what a platform module
+  # adds: `target` (the entry's own by default), `domain` (its `cfprefsdDomain`
+  # as given) and whatever else `args` fixes (`desired`, `unpruned`, `credential`,
+  # `leftoverBase`).
+  filePlan =
+    args:
+    common.planFileEntry {
+      inherit (args)
+        lib
+        pkgs
+        format
+        entry
+        ;
+      option = "test";
+      name = args.name or "test";
+    }
+    // {
+      target = args.entry.target;
+      domain = args.entry.cfprefsdDomain or null;
+    }
+    // lib.getAttrs (builtins.filter (name: args ? ${name}) [
+      "target"
+      "desired"
+      "unpruned"
+      "credential"
+      "leftoverBase"
+    ]) args;
+
+  # A renderer's own arguments, out of a test's `args`, which may name nothing
+  # the adapters don't know, as a renderer's own arguments could not.
+  rendererArgs =
+    args:
+    let
+      unknown = lib.subtractLists [
+        "lib"
+        "pkgs"
+        "format"
+        "entry"
+        "name"
+        "target"
+        "desired"
+        "unpruned"
+        "credential"
+        "leftoverBase"
+        "commands"
+        "restartUser"
+      ] (builtins.attrNames args);
+    in
+    assert lib.assertMsg (unknown == [ ]) "unknown renderer arguments: ${toString unknown}";
+    {
+      inherit (args) lib pkgs;
+    }
+    // lib.getAttrs (builtins.filter (name: args ? ${name}) [
+      "commands"
+      "restartUser"
+    ]) args;
+
+  fileReconcile =
+    args: common.mkEntryReconcileScript (rendererArgs args // { plan = filePlan args; });
+
+  unitReconcile = args: common.mkUnitReconcileScript (rendererArgs args // { plan = filePlan args; });
+
+  directoryReconcile =
+    args:
+    common.mkDirectoryReconcileScript (
+      rendererArgs args
+      // {
+        plan =
+          common.planDirectoryEntry {
+            inherit (args) lib pkgs entry;
+            option = "test";
+            name = "test";
+          }
+          // {
+            inherit (args) target;
+          };
+      }
+    );
+
   scriptOn =
     darwin: overrides:
-    common.mkEntryReconcileScript {
+    fileReconcile {
       inherit lib;
       pkgs = hostPkgs darwin;
       format = {
@@ -428,6 +507,9 @@ in
     configGraftLib
     entry
     whileRunning
+    fileReconcile
+    unitReconcile
+    directoryReconcile
     hostPkgs
     scriptOn
     script

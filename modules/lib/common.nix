@@ -401,9 +401,153 @@ let
           _iWarn "Skipping %s: pgrep exited %s looking for %s (whileRunning.skip)" ${label} "$_pgrepStatus" "$_running"
         fi
       '';
+
+  # Whether a byte-format entry does anything: one with `settings = {}` and no
+  # `source` is inert. `settings = null` is active: it removes what was applied.
+  isActive = entry: entry.settings != { } || entry.source != null;
+
+  # DESIRED store path for one entry: a pre-built `source` when given, the format's
+  # empty document when `settings` is null, otherwise generated from `settings` by
+  # the entry's `pkgs.formats` generator. A plist entry with `binary = true` runs
+  # that same generator and converts its output to a binary plist with libplist's
+  # `plistutil`, so the entry's `format` override still decides how `settings` is
+  # serialized. `-s` sorts keys for byte-stable output; key order is irrelevant to
+  # reconcile.
+  #
+  # The intermediate is XML holding raw bytes that XML 1.0 forbids (the ESC 0x1B
+  # separators in `NSUserKeyEquivalents`), which `plistutil` accepts. It exists only
+  # inside this build and is consumed immediately, so a stricter parser some day
+  # fails the build loudly rather than corrupting a DESIRED at activation time.
+  mkDesired =
+    {
+      lib,
+      pkgs,
+      format,
+      name,
+      entry,
+    }:
+    let
+      storeName = lib.strings.sanitizeDerivationName "managed-${format.name}-${name}";
+      generated = entry.format.generate storeName entry.settings;
+    in
+    if entry.source != null then
+      entry.source
+    else if entry.settings == null then
+      pkgs.writeText storeName format.emptyDocument
+    else if format.name == "plist" && entry.binary then
+      pkgs.runCommand storeName { nativeBuildInputs = [ pkgs.libplist ]; } ''
+        ${lib.getExe pkgs.libplist} -f bin -s -i ${generated} -o $out
+      ''
+    else
+      generated;
+
 in
 {
-  inherit baseName directoryDesired;
+  inherit
+    baseName
+    directoryDesired
+    mkDesired
+    ;
+
+  # One byte-format entry's facts, worked out once and read by every renderer: what
+  # kind of entry it is, whether it does anything, its DESIRED, and the flags each
+  # of its grafts takes. A platform module adds where the entry lives (`target`,
+  # `domain`, `baseRel`, and on NixOS `credential`, `seed` and `leftoverBase`).
+  # Every field is lazy, so reading `unit` never forces `settings`.
+  planFileEntry =
+    {
+      lib,
+      pkgs,
+      format,
+      option,
+      name,
+      entry,
+    }:
+    let
+      unprunedSettings = entry.unprunedSettings or { };
+    in
+    {
+      inherit
+        format
+        option
+        name
+        entry
+        ;
+      kind = if format.name == "plist" && entry.cfprefsdDomain != null then "domain" else "file";
+      # An entry with only `unprunedSettings` (NixOS) is active too.
+      active = isActive entry || unprunedSettings != { };
+      removing = entry.source == null && entry.settings == null;
+      desired = mkDesired {
+        inherit
+          lib
+          pkgs
+          format
+          name
+          entry
+          ;
+      };
+      # Whether DESIRED comes from a build, as `sourceType` requires of an entry
+      # that keeps BASE in the generation.
+      desiredInStore =
+        entry.source == null || builtins.isPath entry.source || lib.types.pathInStore.check entry.source;
+      unpruned =
+        if unprunedSettings == { } then
+          null
+        else
+          mkDesired {
+            inherit lib pkgs format;
+            name = "${name}-unpruned";
+            entry = entry // {
+              source = null;
+              settings = unprunedSettings;
+            };
+          };
+      # Every graft of a file takes these, the main one and the unpruned one, in
+      # activation and in the start path alike.
+      flags = fileWriteFlags { inherit lib format entry; } ++ mergeKeyFlags { inherit lib entry; };
+      # A domain's graft writes a scratch file of its own, so it takes only the
+      # merge keys.
+      domainFlags = mergeKeyFlags { inherit lib entry; };
+      createIfMissing = entry.createIfMissing or true;
+      unit = entry.systemdService or null;
+      # NixOS: where a `systemdService` entry is merged, and where its start path
+      # keeps BASE.
+      mode = entry.mode or "activation";
+      basePath = entry.basePath or null;
+      inherit (entry.whileRunning) skip restart quitTimeout;
+      exe = lib.getExe entry.package;
+    };
+
+  # A directory entry's facts, as `planFileEntry` gives a byte-format entry's; the
+  # platform module adds `target` and `baseRel`.
+  planDirectoryEntry =
+    {
+      lib,
+      pkgs,
+      option,
+      name,
+      entry,
+    }:
+    let
+      removing = entry.source == null;
+    in
+    {
+      inherit
+        option
+        name
+        entry
+        removing
+        ;
+      kind = "directory";
+      desired = directoryDesired { inherit pkgs entry; };
+      # The empty tree is a store directory, so managing the root would stamp its
+      # mode and ownership onto the target.
+      flags =
+        lib.optional (entry.manageRoot && !removing) "--manage-root"
+        ++ directoryPolicyFlags { inherit lib entry; };
+      inherit (entry.whileRunning) skip restart quitTimeout;
+      exe = lib.getExe entry.package;
+    };
 
   # Build-time guard against two entries sharing a BASE path, which happens
   # when their names are one path once simplified (`a` and `./a`, `a//b` and
@@ -444,10 +588,6 @@ in
       '';
     }) (builtins.groupBy (e: e.target) entries);
 
-  # Whether a byte-format entry does anything: one with `settings = {}` and no
-  # `source` is inert. `settings = null` is active: it removes what was applied.
-  isActive = entry: entry.settings != { } || entry.source != null;
-
   # What the system modules hand `defaults` for a `cfprefsdDomain`. As root,
   # `defaults <id>` addresses root's own user domain, which only root's processes
   # read (/private/var/root/Library/Preferences); the system-wide (any-user) domain
@@ -467,41 +607,6 @@ in
       "/Library/Preferences/.GlobalPreferences"
     else
       "/Library/Preferences/${domain}";
-
-  # DESIRED store path for one entry: a pre-built `source` when given, the format's
-  # empty document when `settings` is null, otherwise generated from `settings` by
-  # the entry's `pkgs.formats` generator. A plist entry with `binary = true` runs
-  # that same generator and converts its output to a binary plist with libplist's
-  # `plistutil`, so the entry's `format` override still decides how `settings` is
-  # serialized. `-s` sorts keys for byte-stable output; key order is irrelevant to
-  # reconcile.
-  #
-  # The intermediate is XML holding raw bytes that XML 1.0 forbids (the ESC 0x1B
-  # separators in `NSUserKeyEquivalents`), which `plistutil` accepts. It exists only
-  # inside this build and is consumed immediately, so a stricter parser some day
-  # fails the build loudly rather than corrupting a DESIRED at activation time.
-  mkDesired =
-    {
-      lib,
-      pkgs,
-      format,
-      name,
-      entry,
-    }:
-    let
-      storeName = lib.strings.sanitizeDerivationName "managed-${format.name}-${name}";
-      generated = entry.format.generate storeName entry.settings;
-    in
-    if entry.source != null then
-      entry.source
-    else if entry.settings == null then
-      pkgs.writeText storeName format.emptyDocument
-    else if format.name == "plist" && entry.binary then
-      pkgs.runCommand storeName { nativeBuildInputs = [ pkgs.libplist ]; } ''
-        ${lib.getExe pkgs.libplist} -f bin -s -i ${generated} -o $out
-      ''
-    else
-      generated;
 
   # The `attrsOf submodule` type for one format's entries. Every option is the same
   # on every platform except `target` (relative vs absolute), the `cfprefsdDomain`
@@ -809,15 +914,17 @@ in
       )
     );
 
-  # The per-entry reconcile script, shared by every platform. It uses `run` (run a
-  # command), `_i` (info log) and `_iWarn` (warning): home-manager provides these
-  # in its activation context, and the system module defines pass-through shims.
-  # The caller sets `_prev` (the path BASE is kept at) beforehand and passes the
-  # resolved `target`. `commands` replaces the system tools the script calls by
-  # absolute path, for tests that run it against stubs; the modules never pass it.
-  # `restartUser` is who `whileRunning.restart` quits and relaunches apps as: null
-  # (home-manager) runs them as the activating user, a name (the system modules)
-  # goes through `launchctl asuser` and `sudo --user`.
+  # The per-entry reconcile script of a `planFileEntry` plan, shared by every
+  # platform. It uses `run` (run a command), `_i` (info log) and `_iWarn` (warning):
+  # home-manager provides these in its activation context, and the system module
+  # defines pass-through shims. The caller sets `_prev` (the path BASE is kept at)
+  # beforehand; the plan carries the resolved `target`, the `domain` as `defaults`
+  # addresses it on that platform, and on NixOS `leftoverBase`. `commands` replaces
+  # the system tools the script calls by absolute path, for tests that run it
+  # against stubs; the modules never pass it. `restartUser` is who
+  # `whileRunning.restart` quits and relaunches apps as: null (home-manager) runs
+  # them as the activating user, a name (the system modules) goes through `launchctl
+  # asuser` and `sudo --user`.
   #
   # Shell vars are `_`-prefixed because home-manager runs this inline in its
   # activation shell, shared with every other module's activation code, so bare
@@ -827,35 +934,31 @@ in
     {
       lib,
       pkgs,
-      format,
-      entry,
-      desired,
-      target,
+      plan,
       commands ? { },
       restartUser ? null,
-      unpruned ? null,
-      leftoverBase ? null,
     }:
     let
+      inherit (plan) removing unpruned;
+      leftoverBase = plan.leftoverBase or null;
       defaults = commands.defaults or "/usr/bin/defaults";
-      isDomain = format.name == "plist" && entry.cfprefsdDomain != null;
-      label = if isDomain then entry.cfprefsdDomain else target;
-      removing = entry.source == null && entry.settings == null;
+      isDomain = plan.kind == "domain";
+      label = if isDomain then plan.domain else plan.target;
       verb = if removing then "Removing what was last applied to" else "Reconciling";
 
       roundTrip = domainRoundTrip {
         inherit lib commands;
-        exe = lib.getExe entry.package;
+        inherit (plan) exe;
         onFailure = "false";
-        flags = mergeKeyFlags { inherit lib entry; };
+        flags = plan.domainFlags;
       };
 
       # `defaults export` writes an empty dictionary for a domain that does not
       # exist, and importing it would create one, so a null entry asks first.
       domainScript = ''
-        _domain=${lib.escapeShellArg entry.cfprefsdDomain}
+        _domain=${lib.escapeShellArg plan.domain}
         _i "${verb} managed plist domain %s" "$_domain"
-        _desired=${lib.escapeShellArg "${desired}"}
+        _desired=${lib.escapeShellArg "${plan.desired}"}
       ''
       + (
         if removing then
@@ -870,20 +973,15 @@ in
           roundTrip
       );
 
-      writeFlags = lib.concatMapStrings (flag: " ${flag}") (
-        fileWriteFlags {
-          inherit lib format entry;
-        }
-        ++ mergeKeyFlags { inherit lib entry; }
-      );
+      writeFlags = lib.concatMapStrings (flag: " ${flag}") plan.flags;
 
       # `unpruned` (NixOS `unprunedSettings`) goes second, never against BASE.
       grafts = [
-        ''run ${lib.getExe entry.package} ${format.name} "$_target" ${lib.escapeShellArg "${desired}"} "$_prev"${writeFlags}''
+        ''run ${plan.exe} ${plan.format.name} "$_target" ${lib.escapeShellArg "${plan.desired}"} "$_prev"${writeFlags}''
       ]
       ++
         lib.optional (unpruned != null)
-          ''run ${lib.getExe entry.package} ${format.name} "$_target" ${lib.escapeShellArg "${unpruned}"} --no-prune${writeFlags}'';
+          ''run ${plan.exe} ${plan.format.name} "$_target" ${lib.escapeShellArg "${unpruned}"} --no-prune${writeFlags}'';
 
       # `leftoverBase` (NixOS) is the `basePath` a start-path merge left. When the
       # caller took it as BASE, it is deleted once both grafts succeed, and kept
@@ -907,8 +1005,8 @@ in
       # unless the entry removes or leaves the file for its app to create
       # (NixOS `createIfMissing`).
       fileScript = ''
-        _target=${lib.escapeShellArg target}
-        _i "${verb} managed ${format.name} file %s" "$_target"
+        _target=${lib.escapeShellArg plan.target}
+        _i "${verb} managed ${plan.format.name} file %s" "$_target"
       ''
       + (
         if removing then
@@ -919,7 +1017,7 @@ in
             ${graft}
             fi
           ''
-        else if !(entry.createIfMissing or true) then
+        else if !plan.createIfMissing then
           ''
             if [[ ! -s "$_target" ]]; then
               _i "Leaving %s for its app to create: it does not exist yet or is empty" "$_target"
@@ -933,60 +1031,51 @@ in
     in
     guardRunning {
       inherit lib pkgs commands;
-      names = map lib.escapeShellArg entry.whileRunning.skip;
+      names = map lib.escapeShellArg plan.skip;
       label = lib.escapeShellArg label;
       body = guardRestart {
         inherit lib label commands;
-        inherit (entry.whileRunning) quitTimeout;
-        ids = entry.whileRunning.restart;
+        inherit (plan) quitTimeout;
+        ids = plan.restart;
         user = restartUser;
         body = if isDomain then domainScript else fileScript;
       };
     };
 
-  # The `ExecStartPre` script of a unit-scoped entry (NixOS `systemdService`). It
-  # runs as the unit's user with the app stopped, reads DESIRED from the
-  # credential named `credential`, and takes BASE from `entry.basePath`, which it
-  # replaces only after both grafts succeed, so a failed start retries against
-  # the old one. With no `basePath`, BASE is the credential `<credential>-seed`,
-  # which holds the BASE kept in the previous generation when the entry has just
-  # entered the start path, and `none` otherwise. `unpruned` is the store file of
-  # `unprunedSettings`, or null; it is merged second, with `--no-prune` and no
-  # BASE, and never reaches `basePath`. A missing or empty target is skipped
-  # unless `entry.createIfMissing` is set.
+  # The `ExecStartPre` script of a unit-scoped entry's plan (NixOS
+  # `systemdService`). It runs as the unit's user with the app stopped, reads
+  # DESIRED from the credential named `plan.credential`, and takes BASE from
+  # `basePath`, which it replaces only after both grafts succeed, so a failed start
+  # retries against the old one. With no `basePath`, BASE is the credential
+  # `<credential>-seed`, which holds the BASE kept in the previous generation when
+  # the entry has just entered the start path, and `none` otherwise. The unpruned
+  # DESIRED is merged second, with `--no-prune` and no BASE, and never reaches
+  # `basePath`. A missing or empty target is skipped unless `createIfMissing` is
+  # set.
   mkUnitReconcileScript =
     {
       lib,
       pkgs,
-      format,
-      entry,
-      name,
-      credential,
-      unpruned,
+      plan,
     }:
     let
+      inherit (plan) credential removing unpruned;
       coreutils = "${pkgs.coreutils}/bin";
-      removing = entry.source == null && entry.settings == null;
       graft =
         lib.escapeShellArgs [
-          (lib.getExe entry.package)
-          format.name
+          plan.exe
+          plan.format.name
         ]
-        + lib.concatMapStrings (flag: " ${flag}") (
-          fileWriteFlags {
-            inherit lib format entry;
-          }
-          ++ mergeKeyFlags { inherit lib entry; }
-        );
+        + lib.concatMapStrings (flag: " ${flag}") plan.flags;
     in
-    pkgs.writeShellScript "config-graft-unit-${lib.strings.sanitizeDerivationName name}" ''
+    pkgs.writeShellScript "config-graft-unit-${lib.strings.sanitizeDerivationName plan.name}" ''
       set -euo pipefail
       umask 077
-      _target=${lib.escapeShellArg entry.target}
-      _base=${lib.escapeShellArg entry.basePath}
+      _target=${lib.escapeShellArg plan.target}
+      _base=${lib.escapeShellArg plan.basePath}
       _desired="$CREDENTIALS_DIRECTORY"/${lib.escapeShellArg credential}
       _seed="$CREDENTIALS_DIRECTORY"/${lib.escapeShellArg "${credential}-seed"}
-      ${lib.optionalString (removing || !entry.createIfMissing) ''
+      ${lib.optionalString (removing || !plan.createIfMissing) ''
         if [[ ! -s "$_target" ]]; then
           printf 'config-graft: %s does not exist yet or is empty; ${
             if removing then "nothing to remove" else "the app creates it, and the next start merges"
@@ -1140,40 +1229,33 @@ in
       )
     );
 
-  # The per-entry directory reconcile script, shared by every platform (the sibling
-  # of `mkEntryReconcileScript` for the `directory` subcommand). The caller sets
-  # `_prev` (the directory BASE is kept at) beforehand and passes the resolved
-  # `target`; the DESIRED is the entry's `source` tree, or `directoryDesired`'s
-  # empty one.
+  # The per-entry directory reconcile script of a `planDirectoryEntry` plan, shared
+  # by every platform (the sibling of `mkEntryReconcileScript` for the `directory`
+  # subcommand). The caller sets `_prev` (the directory BASE is kept at) beforehand;
+  # the plan carries the resolved `target`, and its DESIRED is the entry's `source`
+  # tree, or `directoryDesired`'s empty one.
   mkDirectoryReconcileScript =
     {
       lib,
       pkgs,
-      entry,
-      target,
+      plan,
       commands ? { },
       restartUser ? null,
     }:
     let
-      removing = entry.source == null;
-      # The empty tree is a store directory, so managing the root would stamp its
-      # mode and ownership onto the target.
-      flags = lib.concatStringsSep " " (
-        lib.optional (entry.manageRoot && !removing) "--manage-root"
-        ++ directoryPolicyFlags { inherit lib entry; }
-      );
+      inherit (plan) removing target;
       graft = ''
-        run ${lib.getExe entry.package} directory ${flags} "$_target" ${lib.escapeShellArg "${directoryDesired { inherit pkgs entry; }}"} "$_prev"
+        run ${plan.exe} directory ${lib.concatStringsSep " " plan.flags} "$_target" ${lib.escapeShellArg "${plan.desired}"} "$_prev"
       '';
     in
     guardRunning {
       inherit lib pkgs commands;
-      names = map lib.escapeShellArg entry.whileRunning.skip;
+      names = map lib.escapeShellArg plan.skip;
       label = lib.escapeShellArg target;
       body = guardRestart {
         inherit lib commands;
-        inherit (entry.whileRunning) quitTimeout;
-        ids = entry.whileRunning.restart;
+        inherit (plan) quitTimeout;
+        ids = plan.restart;
         label = target;
         user = restartUser;
         body = ''

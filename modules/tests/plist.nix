@@ -3,6 +3,7 @@
 { t }:
 let
   inherit (t)
+    fileReconcile
     assertionFailures
     common
     entry
@@ -63,7 +64,7 @@ let
         run() { "$@"; }
         _i() { :; }
         _prev=""
-        ${common.mkEntryReconcileScript {
+        ${fileReconcile {
           inherit lib pkgs;
           format = {
             name = "plist";

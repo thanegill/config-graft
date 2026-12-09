@@ -3,6 +3,8 @@
 { t }:
 let
   inherit (t)
+    directoryReconcile
+    fileReconcile
     common
     directoryFlags
     domainEntry
@@ -23,7 +25,7 @@ let
   # (null for home-manager).
   restartScript =
     user:
-    common.mkEntryReconcileScript {
+    fileReconcile {
       inherit lib pkgs;
       format = {
         name = "plist";
@@ -63,44 +65,40 @@ let
     "Other App"
   ];
 
-  fileScenario = scenario "running-file-scenario" (
-    common.mkEntryReconcileScript {
-      inherit lib pkgs;
-      format = {
-        name = "json";
-      };
-      entry = entry {
-        inherit package;
-        whileRunning.skip = watched;
-      };
-      desired = pkgs.writeText "desired.json" ''{"a": 1}'';
-      target = "target.json";
-      commands.pgrep = stubPgrep;
-    }
-  );
+  fileScenario = scenario "running-file-scenario" (fileReconcile {
+    inherit lib pkgs;
+    format = {
+      name = "json";
+    };
+    entry = entry {
+      inherit package;
+      whileRunning.skip = watched;
+    };
+    desired = pkgs.writeText "desired.json" ''{"a": 1}'';
+    target = "target.json";
+    commands.pgrep = stubPgrep;
+  });
 
   runningDomainScenario = scenario "running-cfprefsd-scenario" (
     domainScript (domainEntry // { whileRunning = whileRunning { skip = watched; }; })
   );
 
-  directoryScenario = scenario "running-directory-scenario" (
-    common.mkDirectoryReconcileScript {
-      inherit lib pkgs;
-      entry = {
-        inherit package;
-        source = pkgs.runCommand "running-directory-source" { } ''
-          mkdir $out
-          echo managed > $out/managed.txt
-        '';
-        manageRoot = false;
-        noOwner = true;
-        xattrs = "none";
-        whileRunning = whileRunning { skip = watched; };
-      };
-      target = "target-dir";
-      commands.pgrep = stubPgrep;
-    }
-  );
+  directoryScenario = scenario "running-directory-scenario" (directoryReconcile {
+    inherit lib pkgs;
+    entry = {
+      inherit package;
+      source = pkgs.runCommand "running-directory-source" { } ''
+        mkdir $out
+        echo managed > $out/managed.txt
+      '';
+      manageRoot = false;
+      noOwner = true;
+      xattrs = "none";
+      whileRunning = whileRunning { skip = watched; };
+    };
+    target = "target-dir";
+    commands.pgrep = stubPgrep;
+  });
 
   # The pgrep pattern `whileRunning.skip` builds at run time, for each name, must
   # be what `lib.escapeRegex` makes of it: the whole name on macOS, whose pgrep
@@ -135,7 +133,7 @@ let
         );
       guarded =
         darwin:
-        common.mkEntryReconcileScript {
+        fileReconcile {
           inherit lib;
           pkgs = hostPkgs darwin;
           format = {
@@ -293,33 +291,31 @@ let
     echo true > "$STUB_DIR/app.''${*: -1}"
   '';
 
-  restartScenario = scenario "restart-scenario" (
-    common.mkEntryReconcileScript {
-      inherit lib pkgs;
-      format = {
-        name = "json";
+  restartScenario = scenario "restart-scenario" (fileReconcile {
+    inherit lib pkgs;
+    format = {
+      name = "json";
+    };
+    entry = entry {
+      inherit package;
+      whileRunning = {
+        skip = [ "MeetingBar" ];
+        restart = [
+          "com.example.First"
+          "com.example.Second"
+        ];
+        quitTimeout = 1;
       };
-      entry = entry {
-        inherit package;
-        whileRunning = {
-          skip = [ "MeetingBar" ];
-          restart = [
-            "com.example.First"
-            "com.example.Second"
-          ];
-          quitTimeout = 1;
-        };
-      };
-      desired = pkgs.writeText "desired.json" ''{"a": 1}'';
-      target = "target.json";
-      commands = {
-        pgrep = stubPgrep;
-        osascript = stubOsascript;
-        open = stubOpen;
-        sleep = pkgs.writeShellScript "stub-sleep" ''touch "$STUB_DIR/slept"'';
-      };
-    }
-  );
+    };
+    desired = pkgs.writeText "desired.json" ''{"a": 1}'';
+    target = "target.json";
+    commands = {
+      pgrep = stubPgrep;
+      osascript = stubOsascript;
+      open = stubOpen;
+      sleep = pkgs.writeShellScript "stub-sleep" ''touch "$STUB_DIR/slept"'';
+    };
+  });
 
   # One case per line: name, then each app's state before the run and how it
   # answers a quit, then what must happen. `relaunched` lists the apps `open` must

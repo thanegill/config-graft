@@ -3,7 +3,7 @@
 { t }:
 let
   inherit (t)
-    common
+    fileReconcile
     entry
     hmConfig
     lib
@@ -35,7 +35,7 @@ let
   homeFileMigrationRun =
     let
       oldHomeFile = pkgs.writeText "old-home-file.json" ''{"a":0}'';
-      reconcile = common.mkEntryReconcileScript {
+      reconcile = fileReconcile {
         inherit lib pkgs;
         format = {
           name = "json";

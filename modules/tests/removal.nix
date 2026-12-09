@@ -3,6 +3,8 @@
 { t }:
 let
   inherit (t)
+    directoryReconcile
+    fileReconcile
     common
     entry
     formatsByName
@@ -46,7 +48,7 @@ let
         _i() { :; }
         _iWarn() { :; }
         _prev=''${PREV-}
-        ${common.mkEntryReconcileScript {
+        ${fileReconcile {
           inherit
             lib
             pkgs
@@ -71,7 +73,7 @@ let
       run() { "$@"; }
       _i() { :; }
       _prev=''${PREV-}
-      ${common.mkDirectoryReconcileScript {
+      ${directoryReconcile {
         inherit lib pkgs;
         entry = {
           inherit package;
