@@ -4,7 +4,7 @@
 //! Three format-agnostic primitives -- `quote` (a JSON-escaped string),
 //! `render_f64` (a float as JSON spells it, or as TOML spells NaN and the
 //! infinities) and `write_separated` (a `Display`-based join) -- then
-//! `escape_debug`, shared by every path label and parser message, and
+//! `escape_debug`, for a selector field and a parser's message, and
 //! [`DiagnosticPath::render`], the paths that warnings and refusals name; and the
 //! two renderings of a whole [`Node`]: its `Display` (the compact single-line
 //! token) and [`Node::diff`], the leaf-level `+`/`-`/`~` listing behind `--diff`.
@@ -84,12 +84,12 @@ pub fn write_separated<T, D: std::fmt::Display>(
     items.try_for_each(|item| write!(f, "{sep}{}", display(item)))
 }
 
-/// `text` as Rust's `str::escape_debug` writes it, so rendering a path or a parser's
-/// message cannot write to the reader's terminal: a control, format, unassigned or
-/// private-use character, and any space but U+0020, becomes `\u{1b}`, and `"`, `\`,
-/// `'`, tab, newline and carriage return become `\"`, `\\`, `\'`, `\t`, `\n` and
-/// `\r`. Only *rendering* escapes: a segment stays the real key, or a path built for
-/// display could no longer be looked up.
+/// `text` as Rust's `str::escape_debug` writes it, so rendering a selector field or
+/// a parser's message cannot write to the reader's terminal: a control, format,
+/// unassigned or private-use character, and any space but U+0020, becomes
+/// `\u{1b}`, and `"`, `\`, `'`, tab, newline and carriage return become `\"`,
+/// `\\`, `\'`, `\t`, `\n` and `\r`. Only *rendering* escapes: a field stays the
+/// real one, or a path built for display could no longer be looked up.
 pub(crate) fn escape_debug(text: &str) -> String {
     text.escape_debug().to_string()
 }
@@ -106,7 +106,7 @@ fn escaped_by_debug(c: char) -> bool {
 /// C0 controls, so those are left as they are rather than escaped twice, and so is
 /// `'`, which needs nothing inside a JSON string. The first character of each
 /// string is judged as `escape_debug` judges the start of a text, so a combining
-/// mark there is escaped as it would be in a plain key.
+/// mark there is escaped as it would be at the start of any text.
 fn escape_debug_json(token: &str) -> String {
     let mut out = String::with_capacity(token.len());
     let (mut in_string, mut after_backslash, mut string_start) = (false, false, false);
@@ -140,6 +140,21 @@ fn quote_key(key: &str) -> String {
     escape_debug_json(&quote(key))
 }
 
+/// Whether a path shows `key` as written rather than [`quote_key`]d: only when it
+/// is not empty and holds no space, no `sep` and nothing [`escape_debug`] would
+/// escape. A bare key then ends at the first space or `sep`, so a key holding the
+/// separator cannot pass for a nested path, an empty one cannot pass for nothing
+/// at all, and a quote that opens a segment always opens a quoted key. That makes
+/// paths unambiguous as bytes, not to the eye: printable non-ASCII stays bare, so
+/// a key holding a look-alike of `sep` or of a space can still read like another
+/// path.
+fn shows_bare(key: &str, sep: &str) -> bool {
+    !key.is_empty()
+        && !key.contains(' ')
+        && !key.contains(sep)
+        && key.escape_debug().eq(key.chars())
+}
+
 /// A keyed record's selector, `[field=value]`, wherever a diagnostic names one: in
 /// a path, or as the identity a merge key matched. A field holding a bracket would
 /// read as the selector's own end, so it is quoted, as a key is, and so is one
@@ -154,18 +169,20 @@ pub(crate) fn render_selector(field: &str, value: impl fmt::Display) -> String {
     format!("[{field}={value}]")
 }
 
+/// How a path names the document itself, the empty path.
+const ROOT: &str = "<root>";
+
 impl DiagnosticPath {
     /// Render as a user-facing string: steps joined by `sep` (format-specific), or
-    /// `<root>` for the empty path. An index or a selector attaches directly to the
+    /// [`ROOT`] for the empty path. An index or a selector attaches directly to the
     /// preceding key with no separator (`checks[0]:when`, `servers[name="web"]`),
-    /// so a key holding a `[` is quoted (`x."[b]"`) or it would read as one -- as is
-    /// a key opening with `"`, so a quote that opens a step always opens a quoted
-    /// key. An empty key is quoted too (`l.""`, as `--diff` shows it), since it would
-    /// otherwise show as nothing at all. A selector renders through
-    /// [`render_selector`].
+    /// so a key holding a `[` is quoted (`x."[b]"`) or it would read as one, and so
+    /// is a key named `<root>`, or it would read as the empty path. Any other key
+    /// is quoted as a `--diff` label quotes it, unless [`shows_bare`] (`"a.b"`,
+    /// `"my key"`, `l.""`). A selector renders through [`render_selector`].
     pub fn render(&self, sep: &str) -> String {
         if self.is_empty() {
-            return "<root>".to_string();
+            return ROOT.to_string();
         }
         let mut out = String::new();
         for (i, step) in self.iter().enumerate() {
@@ -174,10 +191,10 @@ impl DiagnosticPath {
                     if i > 0 {
                         out.push_str(sep);
                     }
-                    if key.is_empty() || key.contains('[') || key.starts_with('"') {
-                        out.push_str(&quote_key(key));
+                    if shows_bare(key, sep) && !key.contains('[') && key != ROOT {
+                        out.push_str(key);
                     } else {
-                        out.push_str(&escape_debug(key));
+                        out.push_str(&quote_key(key));
                     }
                 }
                 Step::Index(index) => write!(out, "[{index}]").expect("writing to a String"),
@@ -261,22 +278,14 @@ impl<L: Leaf> Node<L> {
     /// own attributes (`is_dir_attrs`), the empty-string component renders as `sep`,
     /// giving the bare-`/` root line or a trailing-`/` subdirectory line.
     ///
-    /// Any other key is shown bare only when it is not empty and holds no space, no
-    /// `sep` and nothing [`escape_debug`] would escape, and is otherwise JSON-quoted.
-    /// A bare label then ends at the first space, so a key cannot pass for the ` = `
-    /// or `: ` that ends it, a key holding the separator cannot pass for a nested
-    /// path, and an empty one cannot pass for a directory line. That makes labels
-    /// unambiguous as bytes, not to the eye: printable non-ASCII stays bare, so a
-    /// key holding a look-alike of `sep` or of a space can still read like another
-    /// path.
+    /// Any other key is shown bare only when [`shows_bare`] says so, and is otherwise
+    /// JSON-quoted. A bare label then ends at the first space, so a key cannot pass
+    /// for the ` = ` or `: ` that ends it, and an empty one cannot pass for a
+    /// directory line.
     fn diff_label(path: &ManagedPath, sep: &str, is_dir_attrs: bool) -> String {
         let label = fmt::from_fn(|f| {
             write_separated(f, path.iter(), sep, |key| {
-                let bare = !key.is_empty()
-                    && !key.contains(' ')
-                    && !key.contains(sep)
-                    && key.escape_debug().eq(key.chars());
-                if bare || (key.is_empty() && is_dir_attrs) {
+                if shows_bare(key, sep) || (key.is_empty() && is_dir_attrs) {
                     key.clone()
                 } else {
                     quote_key(key)
@@ -402,20 +411,24 @@ mod tests {
 
     #[test]
     fn path_render_leaves_other_punctuation_unquoted() {
-        assert_eq!(keys(&["a]", "b=c", "d'e"]).render("."), r"a].b=c.d\'e");
-        // A plain key escapes as `escape_debug` does, quotes and backslashes too.
-        assert_eq!(keys(&[r#"d"e\f"#]).render("."), r#"d\"e\\f"#);
+        assert_eq!(keys(&["a]", "b=c", "d-e"]).render("."), "a].b=c.d-e");
+        // A key holding a quote, an apostrophe or a backslash is JSON-quoted.
+        assert_eq!(keys(&["d'e"]).render("."), r#""d'e""#);
+        assert_eq!(keys(&[r#"d"e\f"#]).render("."), r#""d\"e\\f""#);
     }
 
-    /// A quoted key escapes a control byte the JSON way, not as the
-    /// `escape_debug` form an unquoted key gets.
+    /// A key holding a control byte is quoted, and the byte escaped the JSON way.
     #[test]
     fn path_render_escapes_a_control_byte_in_a_quoted_key_as_json_does() {
         let escape = char::from(0x1b_u8);
-        let quoted = format!("{escape}[b]");
-        let plain = format!("{escape}b");
-        assert_eq!(keys(&["x", &quoted]).render("."), r#"x."\u001b[b]""#);
-        assert_eq!(keys(&["x", &plain]).render("."), r"x.\u{1b}b");
+        let backslash = '\\';
+        let bracketed = format!("{escape}[b]");
+        let no_bracket = format!("{escape}b");
+        assert_eq!(keys(&["x", &bracketed]).render("."), r#"x."\u001b[b]""#);
+        assert_eq!(
+            keys(&["x", &no_bracket]).render("."),
+            format!(r#"x."{backslash}u001bb""#)
+        );
     }
 
     /// JSON leaves DEL raw, which would reach the terminal, so a quoted key
@@ -455,7 +468,7 @@ mod tests {
 
     /// Inside a quoted token JSON's own escapes stand, so `\` and `"` are not escaped
     /// twice and `'` is left alone; and a combining mark that starts a string is
-    /// escaped there as `escape_debug` escapes one at the start of a plain key.
+    /// escaped there as `escape_debug` escapes one at the start of any text.
     #[test]
     fn a_quoted_token_is_escaped_once_and_judges_a_string_start_as_escape_debug_does() {
         assert_eq!(keys(&[r"[a\b'c"]).render("."), r#""[a\\b'c""#);
@@ -498,17 +511,21 @@ mod tests {
     }
 
     /// A key a terminal would act on -- a C1 control, a bidi override -- is escaped
-    /// wherever a path shows it: plain, quoted, in a selector, and in `--diff`.
+    /// wherever a path shows it: in a key, a key holding `[`, a selector and `--diff`.
     #[test]
     fn path_render_escapes_c1_and_bidi_characters() {
         let next_line = char::from_u32(0x85).unwrap();
         let override_ = char::from_u32(0x202e).unwrap();
         let tag = char::from_u32(0xe0041).unwrap();
-        let plain = format!("a{next_line}b{override_}");
-        assert_eq!(keys(&["x", &plain]).render("."), r"x.a\u{85}b\u{202e}");
-        let quoted = format!("[{next_line}{override_}{tag}");
+        let no_bracket = format!("a{next_line}b{override_}");
+        let backslash = '\\';
         assert_eq!(
-            keys(&["x", &quoted]).render("."),
+            keys(&["x", &no_bracket]).render("."),
+            format!(r#"x."a{backslash}u0085b{backslash}u202e""#)
+        );
+        let bracketed = format!("[{next_line}{override_}{tag}");
+        assert_eq!(
+            keys(&["x", &bracketed]).render("."),
             r#"x."[\u0085\u202e\udb40\udc41""#
         );
 
@@ -522,6 +539,29 @@ mod tests {
 
         let diff = json(&format!(r#"{{"k{override_}":1}}"#)).diff(&json("{}"), ".");
         assert_eq!(diff, format!("- \"k{}u202e\" = 1\n", '\\'));
+    }
+
+    /// A path in a warning or refusal is unambiguous the same way as a `--diff`
+    /// label: a key holding the separator, a space or an escape is JSON-quoted.
+    #[test]
+    fn path_render_tells_apart_keys_that_would_otherwise_render_alike() {
+        let backslash = '\\';
+        assert_eq!(keys(&["a", "b"]).render("."), "a.b");
+        assert_eq!(keys(&["a.b"]).render("."), r#""a.b""#);
+        assert_eq!(keys(&["a:b", "c.d"]).render(":"), r#""a:b":c.d"#);
+        assert_eq!(keys(&["my key", "x"]).render("."), r#""my key".x"#);
+        assert_eq!(keys(&["a ", "x"]).render("."), r#""a ".x"#);
+        assert_eq!(
+            keys(&["it's", "a\"b"]).render("."),
+            format!(r#""it's"."a{backslash}"b""#)
+        );
+        assert_eq!(
+            keys(&["k\u{1b}"]).render("."),
+            format!(r#""k{backslash}u001b""#)
+        );
+        assert_eq!(keys(&["plain_key-1", "a=b"]).render("."), "plain_key-1.a=b");
+        assert_eq!(keys(&["<root>"]).render("."), r#""<root>""#);
+        assert_eq!(keys(&["x", "<root>"]).render("."), r#"x."<root>""#);
     }
 
     /// A `--diff` label is unambiguous: a bare key holds no space, separator or

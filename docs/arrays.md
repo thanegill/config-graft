@@ -54,7 +54,7 @@ Forms of `--merge-key`, which can be repeated:
 
 - `--merge-key name` applies to every array of objects.
 - `--merge-key name,id` gives candidate fields; the first one present wins.
-- `--merge-key servers=name` applies only to the array at that path. The path runs from the document root (or, inside a matched record, from that record), with segments joined by `.` (or `:` for plist), so `--merge-key spec.containers=name` and `--merge-key spec.template.containers=name` can differ. Write each key in the path unquoted, even one a warning prints quoted (`x.[b]`, not `x."[b]"`); a scoped key whose path names no array in any input is reported on stderr.
+- `--merge-key servers=name` applies only to the array at that path. The path runs from the document root (or, inside a matched record, from that record), with segments joined by `.` (or `:` for plist), so `--merge-key spec.containers=name` and `--merge-key spec.template.containers=name` can differ. Write each key in the path unquoted and unescaped, as the file spells it, even one a warning prints quoted (`x.[b]`, not `x."[b]"`); a scoped key whose path names no array in any input is reported on stderr.
 
 A `--merge-key` that names no field (`servers=`), or whose path is empty or has an empty key (`.=name`, or `:=name` for plist), is a usage error (exit 2). A spec splits at its first `=`, the path at the separator, and fields and path keys are trimmed, so a path can't name a key that is empty, has leading or trailing spaces, or holds the separator or `=`; key such an array with an unscoped `--merge-key FIELD` instead.
 

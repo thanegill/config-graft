@@ -657,7 +657,10 @@ fn a_value_xml_cannot_represent_is_refused_not_mangled() {
     assert!(err.contains("--plist-format binary"), "got: {err}");
     // The message names the key, with the control byte escaped rather than echoed.
     assert!(
-        err.contains(r"NSUserKeyEquivalents:\u{1b}Window\u{1b}New Window"),
+        err.contains(&format!(
+            r#"NSUserKeyEquivalents:"{bs}u001bWindow{bs}u001bNew Window""#,
+            bs = '\\'
+        )),
         "got: {err}"
     );
     assert!(
@@ -1007,7 +1010,10 @@ fn a_control_bearing_key_keeps_its_collapse_diagnostic() {
         err.contains("that normalizing made identical"),
         "the collapse diagnostic was lost: {err}"
     );
-    assert!(err.contains(r"a\u{7f}b"), "path not escaped: {err}");
+    assert!(
+        err.contains(&format!(r#""a{}u007fb""#, '\\')),
+        "path not escaped: {err}"
+    );
     assert!(!stderr.contains(&127u8), "raw byte reached stderr");
 }
 
@@ -1607,7 +1613,7 @@ fn a_value_the_run_introduces_is_still_refused_and_names_the_key() {
     let err = stderr_of(&["plist", target.to_str().unwrap(), desired.to_str().unwrap()]);
     assert!(err.contains("U+001B"), "got: {err}");
     assert!(
-        err.contains(r"\u{1b}New"),
+        err.contains(&format!(r#""{}u001bNew""#, '\\')),
         "the key should be named with the byte escaped, got: {err}"
     );
     assert!(
