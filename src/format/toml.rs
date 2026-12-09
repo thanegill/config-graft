@@ -88,7 +88,6 @@ impl Toml {
 impl Format for Toml {
     type Leaf = TomlLeaf;
     const KIND: FormatKind = FormatKind::Toml;
-    const PATH_SEP: &'static str = ".";
 
     fn parse(bytes: &[u8]) -> Result<Node<TomlLeaf>, ParseFailure> {
         let text =

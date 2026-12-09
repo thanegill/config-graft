@@ -183,7 +183,6 @@ fn number_leaf(literal: &str) -> JsonLeaf {
 impl Format for Json {
     type Leaf = JsonLeaf;
     const KIND: FormatKind = FormatKind::Json;
-    const PATH_SEP: &'static str = ".";
 
     fn parse(bytes: &[u8]) -> Result<Node<JsonLeaf>, ParseFailure> {
         let text =

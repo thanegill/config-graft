@@ -188,7 +188,6 @@ impl Yaml {
 impl Format for Yaml {
     type Leaf = YamlLeaf;
     const KIND: FormatKind = FormatKind::Yaml;
-    const PATH_SEP: &'static str = ".";
 
     fn parse(bytes: &[u8]) -> Result<Node<YamlLeaf>, ParseFailure> {
         let text =
@@ -414,7 +413,10 @@ fn reads_back_as(text: String, node: &Node<YamlLeaf>) -> Result<String, Error> {
         },
         Err(_) => Refusal::because(WHY),
     };
-    Err(Error::YamlUnsafe(refusal))
+    Err(Error::UnsafeEdit {
+        kind: Yaml::KIND,
+        refusal,
+    })
 }
 
 /// `yaml` as saphyr emits it, minus the leading `---\n` document marker it always
@@ -846,7 +848,7 @@ mod tests {
             panic!("got {refusal:?}");
         };
         assert_eq!(literal, "99999999999999999999");
-        assert_eq!(path.render(Yaml::PATH_SEP), "a.b[1]");
+        assert_eq!(path.render(Yaml::KIND.path_sep()), "a.b[1]");
         for text in [
             "k: 0xffffffffffffffffff\n",
             "k: !!int 99999999999999999999\n",

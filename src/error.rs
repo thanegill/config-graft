@@ -2,7 +2,7 @@
 //! magic exit codes.
 
 use crate::format::plist::CurrentBytes;
-use crate::format::{Format, FormatKind, ParseFailure, Toml, Yaml, MAX_DEPTH, MAX_EXPANDED_BYTES};
+use crate::format::{FormatKind, ParseFailure, MAX_DEPTH, MAX_EXPANDED_BYTES};
 use crate::mode::{special_bit_names, SETGID};
 use crate::warning::DiagnosticPath;
 use std::fmt;
@@ -73,12 +73,10 @@ pub enum Error {
     /// parsers; refused rather than emitted as the fractional date an XML parser
     /// rejects.
     PlistDateOutOfRange { path: String },
-    /// The YAML target can't be written without risking corruption, so the write
-    /// was refused.
-    YamlUnsafe(Refusal),
-    /// The TOML target can't be written without risking corruption, so the write
-    /// was refused.
-    TomlUnsafe(Refusal),
+    /// A target that `kind`'s writer edits in place can't be written without
+    /// risking corruption, so the write was refused. One variant serves every
+    /// in-place format, so their refusals read alike.
+    UnsafeEdit { kind: FormatKind, refusal: Refusal },
     /// A directory-mode tree entry is a type we can't reconcile (FIFO, socket,
     /// device, ...).
     UnsupportedFileType(PathBuf),
@@ -169,8 +167,7 @@ impl Error {
     }
 }
 
-/// Why a YAML or TOML writer refused a write, and the key path it refused at,
-/// when it knows one.
+/// Why an in-place writer refused, and the key path it refused at, if it knows one.
 #[derive(Debug)]
 pub struct Refusal {
     pub why: &'static str,
@@ -189,11 +186,11 @@ impl Refusal {
         }
     }
 
-    /// The refusal of a `kind` write, with the key path joined by `sep`.
-    fn write(&self, f: &mut fmt::Formatter<'_>, kind: FormatKind, sep: &str) -> fmt::Result {
+    /// The refusal of a `kind` write.
+    fn write(&self, f: &mut fmt::Formatter<'_>, kind: FormatKind) -> fmt::Result {
         write!(f, "cannot safely edit this {}", kind.name())?;
         if let Some(path) = &self.at {
-            write!(f, " at `{}`", path.render(sep))?;
+            write!(f, " at `{}`", path.render(kind.path_sep()))?;
         }
         write!(
             f,
@@ -232,7 +229,7 @@ fn write_reason(
             f,
             "is valid {name} but its integer {literal} at `{}` is outside the 64-bit \
              range config-graft holds integers in",
-            path.render(Yaml::PATH_SEP)
+            path.render(kind.path_sep())
         ),
     }
 }
@@ -324,8 +321,7 @@ impl fmt::Display for Error {
                 "the date at `{path}` falls outside the years an XML plist can \
                  render (0 to 9999); pass --plist-format binary to write it unchanged"
             ),
-            Error::YamlUnsafe(refusal) => refusal.write(f, FormatKind::Yaml, Yaml::PATH_SEP),
-            Error::TomlUnsafe(refusal) => refusal.write(f, FormatKind::Toml, Toml::PATH_SEP),
+            Error::UnsafeEdit { kind, refusal } => refusal.write(f, *kind),
             Error::UnsupportedFileType(p) => write!(
                 f,
                 "unsupported file type (not a regular file, directory, or symlink): {}",
@@ -449,12 +445,20 @@ mod tests {
             .into_iter()
             .collect();
         assert_eq!(
-            Error::TomlUnsafe(Refusal::because("x happened").at(path)).to_string(),
+            Error::UnsafeEdit {
+                kind: FormatKind::Toml,
+                refusal: Refusal::because("x happened").at(path)
+            }
+            .to_string(),
             "cannot safely edit this TOML at `a.b`: x happened; aborting rather than risk \
              corrupting the file"
         );
         assert_eq!(
-            Error::YamlUnsafe(Refusal::because("y happened")).to_string(),
+            Error::UnsafeEdit {
+                kind: FormatKind::Yaml,
+                refusal: Refusal::because("y happened")
+            }
+            .to_string(),
             "cannot safely edit this YAML: y happened; aborting rather than risk \
              corrupting the file"
         );

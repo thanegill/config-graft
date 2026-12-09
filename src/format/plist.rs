@@ -435,7 +435,6 @@ fn shared_copies(bytes: &[u8]) -> Option<u64> {
 impl Format for Plist {
     type Leaf = PlistLeaf;
     const KIND: FormatKind = FormatKind::Plist;
-    const PATH_SEP: &'static str = ":";
 
     fn parse(bytes: &[u8]) -> Result<Node<PlistLeaf>, ParseFailure> {
         if bytes.starts_with(b"bplist00")
@@ -531,7 +530,7 @@ impl Format for Plist {
         let needs_floor = scan_dates(node).map_err(|steps| {
             let path: DiagnosticPath = steps.into_iter().rev().collect();
             Error::PlistDateOutOfRange {
-                path: path.render(Plist::PATH_SEP),
+                path: path.render(Plist::KIND.path_sep()),
             }
         })?;
         if !needs_floor {
@@ -611,7 +610,7 @@ fn floor_dates_to_whole_seconds(
                 return Ok(());
             };
             let floored = floor_date(*date).ok_or_else(|| Error::PlistDateOutOfRange {
-                path: path.render(Plist::PATH_SEP),
+                path: path.render(Plist::KIND.path_sep()),
             })?;
             if floored == *date {
                 return Ok(());
@@ -803,7 +802,7 @@ fn check_xml_representable(
             return Ok(());
         }
         Err(Error::PlistXmlUnrepresentable {
-            path: path.render(Plist::PATH_SEP),
+            path: path.render(Plist::KIND.path_sep()),
             character,
             current,
         })
@@ -827,7 +826,7 @@ fn check_xml_representable(
         Node::Leaf(PlistLeaf::String(text)) => judge(text, false, path, kept)?,
         Node::Leaf(PlistLeaf::Uid(_)) => {
             return Err(Error::PlistUidInXml {
-                path: path.render(Plist::PATH_SEP),
+                path: path.render(Plist::KIND.path_sep()),
             })
         }
         Node::Leaf(_) => {}

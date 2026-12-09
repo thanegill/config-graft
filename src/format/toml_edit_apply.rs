@@ -10,7 +10,7 @@
 //! Safety: a wrong edit would corrupt a user's config, so we **re-parse the
 //! edited text and refuse to return it unless it parses back to exactly the
 //! reconciled `result`** (mirroring the YAML contract). Any edit we can't make
-//! correctly aborts the write with [`Error::TomlUnsafe`].
+//! correctly aborts the write with [`Error::UnsafeEdit`].
 
 use indexmap::IndexMap;
 use toml_edit::{DocumentMut, Item, Table};
@@ -21,7 +21,7 @@ use crate::error::{Error, Refusal};
 use crate::value::Node;
 
 /// Apply `result` onto the original TOML `text`, preserving comments/formatting on
-/// untouched regions. Returns `Err(Error::TomlUnsafe)` (caller must not write)
+/// untouched regions. Returns `Err(Error::UnsafeEdit)` (caller must not write)
 /// when the document can't be edited so that it round-trips to `result`.
 pub fn apply(text: &str, result: &Node<TomlLeaf>) -> Result<String, Error> {
     let rmap = result
@@ -53,11 +53,17 @@ pub fn apply(text: &str, result: &Node<TomlLeaf>) -> Result<String, Error> {
         },
         Err(_) => Refusal::because(WHY),
     };
-    Err(Error::TomlUnsafe(refusal))
+    Err(Error::UnsafeEdit {
+        kind: Toml::KIND,
+        refusal,
+    })
 }
 
 fn refuse(why: &'static str) -> Error {
-    Error::TomlUnsafe(Refusal::because(why))
+    Error::UnsafeEdit {
+        kind: Toml::KIND,
+        refusal: Refusal::because(why),
+    }
 }
 
 /// Reconcile one TOML table toward `desired`, mutating it in place. Recurses into

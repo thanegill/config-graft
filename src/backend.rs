@@ -569,8 +569,8 @@ pub(crate) trait Backend {
     type OutputOpts: Copy;
     /// Separator between key-path components in diagnostics (`--diff` lines and
     /// `merge` conflict warnings) and, for byte formats, in a `--merge-key` scope:
-    /// the format's own separator for byte formats (`.` for JSON/YAML/TOML, `:` for
-    /// plist), `/` for a directory tree.
+    /// the format's [`FormatKind::path_sep`](crate::format::FormatKind::path_sep)
+    /// for byte formats, `/` for a directory tree.
     const PATH_SEP: &'static str;
 
     /// The parsed `--merge-key` specs, which byte formats parse against their own
@@ -864,7 +864,7 @@ impl<F: Format> Backend for ByteBackend<F> {
     type Output = Vec<u8>;
     type Flags = ByteFlags;
     type OutputOpts = WriteOpts;
-    const PATH_SEP: &'static str = F::PATH_SEP;
+    const PATH_SEP: &'static str = F::KIND.path_sep();
 
     fn merge_keys(args: &RunArgs<ByteFlags>) -> MergeKeys {
         args.flags.merge_keys.clone()
