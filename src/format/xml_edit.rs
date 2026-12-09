@@ -1,0 +1,973 @@
+//! The comment-preserving XML writer. The reconciled result is compared with
+//! TARGET element by element, and only what differs is rewritten, as byte-span
+//! edits to TARGET's own text: an attribute value in its own quotes, an
+//! element's text, an element added beside its siblings or removed with its
+//! line. Everything the result leaves alone (comments, processing instructions,
+//! indentation, attribute order and quoting, the order of differently named
+//! siblings) stays as the app wrote it. The caller re-reads what this writes and
+//! refuses a write that would not read back as the result.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::ops::Range;
+
+use indexmap::IndexMap;
+
+use super::xml::{
+    canonical, decode_element, escape_attribute, escape_text, is_xml_space, scan_prolog, start_tag,
+    write_element, written_name, Empty, StartTag, Style, XmlLeaf, ATTRIBUTE_PREFIX, TEXT_KEY,
+};
+use crate::error::{Error, Refusal};
+use crate::value::Node;
+use crate::warning::{DiagnosticPath, Step};
+
+/// `text`, TARGET without its byte-order mark, edited to hold `result`.
+pub(super) fn apply(text: &str, result: &Node<XmlLeaf>) -> Result<String, Error> {
+    let options = roxmltree::ParsingOptions {
+        allow_dtd: scan_prolog(text).map_err(|_| refuse("TARGET would not read again"))?,
+        ..roxmltree::ParsingOptions::default()
+    };
+    let document = roxmltree::Document::parse_with_options(text, options)
+        .map_err(|_| refuse("TARGET would not read again"))?;
+    let root = document.root_element();
+    let name = written_name(text, root);
+    // A document needs a root element, so a result that pruned away TARGET's
+    // keeps it, emptied.
+    let emptied = Node::Leaf(XmlLeaf(String::new()));
+    let result_root = match result.as_map() {
+        Some(map) if map.is_empty() => &emptied,
+        Some(map) if map.len() == 1 => map
+            .get(name)
+            .ok_or_else(|| refuse("the result's root element is not TARGET's"))?,
+        _ => return Err(refuse("the result has more than one root element")),
+    };
+    let lines = Lines::new(text);
+    let mut editor = Editor {
+        text,
+        style: Style::of(&lines, &document),
+        lines,
+        edits: Vec::new(),
+        removed: HashSet::new(),
+    };
+    let mut path = DiagnosticPath::new();
+    path.push(Step::Key(name.to_owned()));
+    editor.element(root, result_root, &mut path)?;
+    editor.finish()
+}
+
+fn refuse(why: &'static str) -> Error {
+    Error::XmlUnsafe(Refusal::because(why))
+}
+
+fn refuse_at(why: &'static str, path: &DiagnosticPath) -> Error {
+    Error::XmlUnsafe(Refusal::because(why).at(path.clone()))
+}
+
+/// One element of the result taken apart, as a start tag and content would
+/// hold it.
+struct Parts<'r> {
+    attributes: Vec<(&'r str, &'r str)>,
+    text: &'r str,
+    /// Child elements by name, in the result's order, an empty list left out.
+    children: Vec<(&'r str, Vec<&'r Node<XmlLeaf>>)>,
+}
+
+impl<'r> Parts<'r> {
+    fn of(node: &'r Node<XmlLeaf>, path: &DiagnosticPath) -> Result<Parts<'r>, Error> {
+        let mut parts = Parts {
+            attributes: Vec::new(),
+            text: "",
+            children: Vec::new(),
+        };
+        let map = match node {
+            Node::Leaf(XmlLeaf(text)) => {
+                parts.text = text;
+                return Ok(parts);
+            }
+            Node::Array(_) => {
+                return Err(refuse_at(
+                    "a list directly inside a list has no XML form",
+                    path,
+                ))
+            }
+            Node::Map(map) => map,
+        };
+        for (key, value) in map {
+            if let Some(attribute) = key.strip_prefix(ATTRIBUTE_PREFIX) {
+                let Node::Leaf(XmlLeaf(value)) = value else {
+                    return Err(refuse_at("an attribute holds a list or an element", path));
+                };
+                parts.attributes.push((attribute, value));
+            } else if key == TEXT_KEY {
+                let Node::Leaf(XmlLeaf(text)) = value else {
+                    return Err(refuse_at(
+                        "an element's text holds a list or an element",
+                        path,
+                    ));
+                };
+                parts.text = text;
+            } else {
+                let elements: Vec<&Node<XmlLeaf>> = match value {
+                    Node::Array(elements) => elements.iter().collect(),
+                    element => vec![element],
+                };
+                if !elements.is_empty() {
+                    parts.children.push((key, elements));
+                }
+            }
+        }
+        if !parts.children.is_empty() && !parts.text.chars().all(is_xml_space) {
+            return Err(refuse_at(
+                "the element would hold text beside child elements (mixed content)",
+                path,
+            ));
+        }
+        Ok(parts)
+    }
+
+    fn has_content(&self) -> bool {
+        !self.children.is_empty() || !self.text.is_empty()
+    }
+}
+
+/// The edits to one document, applied together by [`Editor::finish`].
+struct Editor<'t> {
+    text: &'t str,
+    style: Style,
+    lines: Lines<'t>,
+    /// Replacements of byte ranges of `text`, in the order they were made.
+    edits: Vec<(Range<usize>, String)>,
+    /// Where each element [`Editor::remove`] removed started, so nothing new
+    /// is placed after one.
+    removed: HashSet<usize>,
+}
+
+impl<'t> Editor<'t> {
+    fn replace(&mut self, range: Range<usize>, with: String) {
+        self.edits.push((range, with));
+    }
+
+    fn insert(&mut self, at: usize, with: String) {
+        self.replace(at..at, with);
+    }
+
+    /// `text` with every edit made. Edits at one offset are made in the order
+    /// they were asked for, an insertion before a replacement starting there.
+    fn finish(mut self) -> Result<String, Error> {
+        self.edits
+            .sort_by_key(|(range, _)| (range.start, range.end));
+        let mut out = String::with_capacity(self.text.len());
+        let mut cursor = 0;
+        for (range, with) in &self.edits {
+            if range.start < cursor {
+                return Err(refuse("two edits would overlap"));
+            }
+            out.push_str(&self.text[cursor..range.start]);
+            out.push_str(with);
+            cursor = range.end;
+        }
+        out.push_str(&self.text[cursor..]);
+        Ok(out)
+    }
+
+    /// Edits `element` to hold `result`, leaving it alone where it already
+    /// does.
+    fn element(
+        &mut self,
+        element: roxmltree::Node<'_, 't>,
+        result: &Node<XmlLeaf>,
+        path: &mut DiagnosticPath,
+    ) -> Result<(), Error> {
+        let text = self.text;
+        let original = decode_element(text, element)
+            .map_err(|_| refuse_at("an element of TARGET would not read again", path))?;
+        if canonical(&original) == canonical(result) {
+            return Ok(());
+        }
+        let tag = start_tag(text, element)
+            .map_err(|_| refuse_at("an element of TARGET would not read again", path))?;
+        let parts = Parts::of(result, path)?;
+        self.attributes(&tag, &parts);
+        let indent = self.lines.indent(element.range().start);
+        if tag.self_closing {
+            if parts.has_content() {
+                let content = self.content(&parts, &indent, path)?;
+                self.replace(
+                    tag.attributes_end..tag.end,
+                    format!(">{content}</{}>", tag.name),
+                );
+            }
+            return Ok(());
+        }
+        let end_tag = text[..element.range().end]
+            .rfind("</")
+            .filter(|&at| at >= tag.end)
+            .ok_or_else(|| refuse_at("an element of TARGET has no end tag", path))?;
+        if !parts.has_content() {
+            let empty = self.style.empty_tail(tag.name);
+            self.replace(tag.attributes_end..element.range().end, empty);
+            return Ok(());
+        }
+        let children: Vec<roxmltree::Node<'_, 't>> = element
+            .children()
+            .filter(roxmltree::Node::is_element)
+            .collect();
+        if parts.children.is_empty() {
+            if children.is_empty() && text_of(&original) == parts.text {
+                return Ok(());
+            }
+            let mut escaped = String::new();
+            escape_text(&mut escaped, parts.text);
+            self.replace(tag.end..end_tag, escaped);
+            return Ok(());
+        }
+        if children.is_empty() {
+            let content = self.content(&parts, &indent, path)?;
+            self.replace(tag.end..end_tag, content);
+            return Ok(());
+        }
+        self.children(&children, end_tag, &parts, &indent, path)
+    }
+
+    /// Edits `tag`'s attributes to `parts`': a changed value in its own quotes,
+    /// a dropped one with the whitespace before it, a new one after the last.
+    fn attributes(&mut self, tag: &StartTag<'_>, parts: &Parts<'_>) {
+        for attribute in &tag.attributes {
+            match parts
+                .attributes
+                .iter()
+                .find(|(name, _)| *name == attribute.name)
+            {
+                Some((_, value)) if *value != attribute.value => {
+                    let mut escaped = String::new();
+                    escape_attribute(&mut escaped, value, attribute.quote);
+                    self.replace(attribute.value_span.clone(), escaped);
+                }
+                Some(_) => {}
+                None => self.replace(attribute.span.clone(), String::new()),
+            }
+        }
+        let quote = tag
+            .attributes
+            .first()
+            .map_or(self.style.quote, |attribute| attribute.quote);
+        for (name, value) in &parts.attributes {
+            if tag
+                .attributes
+                .iter()
+                .any(|attribute| attribute.name == *name)
+            {
+                continue;
+            }
+            let mut written = format!(" {name}={quote}");
+            escape_attribute(&mut written, value, quote);
+            written.push(quote);
+            self.insert(tag.attributes_end, written);
+        }
+    }
+
+    /// `parts`' content as it goes between a start and an end tag indented by
+    /// `indent`: its text, or its child elements a level deeper, one per line.
+    fn content(
+        &self,
+        parts: &Parts<'_>,
+        indent: &str,
+        path: &mut DiagnosticPath,
+    ) -> Result<String, Error> {
+        let mut content = String::new();
+        if parts.children.is_empty() {
+            escape_text(&mut content, parts.text);
+            return Ok(content);
+        }
+        let child_indent = format!("{indent}{}", self.style.unit);
+        content.push_str(self.style.newline);
+        for (name, elements) in &parts.children {
+            for element in elements {
+                write_element(
+                    &mut content,
+                    name,
+                    element,
+                    &child_indent,
+                    &self.style,
+                    path,
+                )?;
+            }
+        }
+        content.push_str(indent);
+        Ok(content)
+    }
+
+    /// Edits the child elements of an element that keeps some, name by name.
+    /// A name new to TARGET goes after the last child that stays, or before
+    /// `end_tag` when none does.
+    fn children(
+        &mut self,
+        children: &[roxmltree::Node<'_, 't>],
+        end_tag: usize,
+        parts: &Parts<'_>,
+        indent: &str,
+        path: &mut DiagnosticPath,
+    ) -> Result<(), Error> {
+        let text = self.text;
+        // Children written on one line with their parent take a new sibling on
+        // that line too.
+        let (child_indent, separator) = match children
+            .iter()
+            .find(|child| self.lines.starts_line(child.range().start))
+        {
+            Some(child) => {
+                let child_indent = self.lines.indent(child.range().start);
+                let separator = format!("{}{child_indent}", self.style.newline);
+                (child_indent, separator)
+            }
+            None => (format!("{indent}{}", self.style.unit), String::new()),
+        };
+        let mut groups: IndexMap<&str, Vec<roxmltree::Node<'_, 't>>> = IndexMap::new();
+        for child in children {
+            groups
+                .entry(written_name(text, *child))
+                .or_default()
+                .push(*child);
+        }
+        let kept: HashSet<&str> = parts.children.iter().map(|(name, _)| *name).collect();
+        for (name, results) in &parts.children {
+            if let Some(originals) = groups.get(name) {
+                path.push(Step::Key((*name).to_owned()));
+                self.group(name, originals, results, &child_indent, &separator, path)?;
+                path.pop();
+            }
+        }
+        for (name, originals) in &groups {
+            if !kept.contains(name) {
+                for original in originals {
+                    self.remove(*original);
+                }
+            }
+        }
+        let last_kept = children
+            .iter()
+            .rev()
+            .find(|child| !self.removed.contains(&child.range().start))
+            .map(|child| self.after(child.range().end));
+        for (name, results) in &parts.children {
+            if groups.contains_key(name) {
+                continue;
+            }
+            path.push(Step::Key((*name).to_owned()));
+            for result in results {
+                let written = self.render(name, result, &child_indent, path)?;
+                match last_kept {
+                    Some(at) => self.insert(at, format!("{separator}{written}")),
+                    None if self.lines.starts_line(end_tag) => {
+                        let line = self.lines.start_of(end_tag);
+                        self.insert(
+                            line,
+                            format!("{child_indent}{written}{}", self.style.newline),
+                        );
+                    }
+                    None => self.insert(end_tag, format!("{separator}{written}")),
+                }
+            }
+            path.pop();
+        }
+        Ok(())
+    }
+
+    /// Edits the elements TARGET holds of one name to the result's. An equal
+    /// one stays where it is. One left over is paired with a result element
+    /// left over between the same neighbours, and edited in place; one that
+    /// finds no pair is removed, and a result element that finds none goes
+    /// after the one before it in the result. A result that orders the ones it
+    /// keeps otherwise than TARGET is written as a whole, in place of the first.
+    fn group(
+        &mut self,
+        name: &str,
+        originals: &[roxmltree::Node<'_, 't>],
+        results: &[&Node<XmlLeaf>],
+        child_indent: &str,
+        separator: &str,
+        path: &mut DiagnosticPath,
+    ) -> Result<(), Error> {
+        let text = self.text;
+        let original_forms = originals
+            .iter()
+            .map(|original| {
+                decode_element(text, *original)
+                    .map(|node| canonical(&node))
+                    .map_err(|_| refuse_at("an element of TARGET would not read again", path))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let result_forms: Vec<Node<XmlLeaf>> = results.iter().map(|node| canonical(node)).collect();
+        let mut equal: HashMap<&Node<XmlLeaf>, VecDeque<usize>> = HashMap::new();
+        for (i, form) in original_forms.iter().enumerate() {
+            equal.entry(form).or_default().push_back(i);
+        }
+        // Of equal originals, the first after the last one paired, so TARGET's
+        // repeats keep their order.
+        let mut last = None;
+        let mut paired: Vec<Option<usize>> = result_forms
+            .iter()
+            .map(|form| {
+                let equals = equal.get_mut(form)?;
+                let next = equals
+                    .iter()
+                    .position(|&i| last.is_none_or(|last| i > last))
+                    .unwrap_or(0);
+                let found = equals.remove(next);
+                if found.is_some() {
+                    last = found;
+                }
+                found
+            })
+            .collect();
+        let mut taken = vec![false; originals.len()];
+        for &i in paired.iter().flatten() {
+            taken[i] = true;
+        }
+        for i in 0..results.len() {
+            if paired[i].is_some() {
+                continue;
+            }
+            let after = paired[..i]
+                .iter()
+                .rev()
+                .flatten()
+                .next()
+                .map_or(0, |&j| j + 1);
+            let before = paired[i + 1..]
+                .iter()
+                .flatten()
+                .next()
+                .copied()
+                .unwrap_or(originals.len());
+            if let Some(j) = (after..before).find(|&j| !taken[j]) {
+                taken[j] = true;
+                paired[i] = Some(j);
+            }
+        }
+        let order: Vec<usize> = paired.iter().flatten().copied().collect();
+        if !order.is_sorted() {
+            let mut written = String::new();
+            for (i, result) in results.iter().enumerate() {
+                if i > 0 {
+                    written.push_str(separator);
+                }
+                written.push_str(&self.render(name, result, child_indent, path)?);
+            }
+            self.replace(originals[0].range(), written);
+            for original in &originals[1..] {
+                self.remove(*original);
+            }
+            return Ok(());
+        }
+        for (i, result) in results.iter().enumerate() {
+            match paired[i] {
+                Some(original) => {
+                    if original_forms[original] != result_forms[i] {
+                        path.push(Step::Index(i));
+                        self.element(originals[original], result, path)?;
+                        path.pop();
+                    }
+                }
+                None => {
+                    let written = self.render(name, result, child_indent, path)?;
+                    match paired[..i].iter().rev().flatten().next() {
+                        Some(&before) => {
+                            let at = self.after(originals[before].range().end);
+                            self.insert(at, format!("{separator}{written}"));
+                        }
+                        None => {
+                            let after = paired[i..].iter().flatten().next().copied().unwrap_or(0);
+                            self.insert(
+                                originals[after].range().start,
+                                format!("{written}{separator}"),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        for (i, original) in originals.iter().enumerate() {
+            if !taken[i] {
+                self.remove(*original);
+            }
+        }
+        Ok(())
+    }
+
+    /// `node` written as the element `name` at `indent`, without that first
+    /// indent or the last line end, for splicing beside an element already on
+    /// its line.
+    fn render(
+        &self,
+        name: &str,
+        node: &Node<XmlLeaf>,
+        indent: &str,
+        path: &mut DiagnosticPath,
+    ) -> Result<String, Error> {
+        let mut written = String::new();
+        write_element(&mut written, name, node, indent, &self.style, path)?;
+        let written = written.strip_prefix(indent).unwrap_or(&written);
+        Ok(written
+            .strip_suffix(self.style.newline)
+            .unwrap_or(written)
+            .to_owned())
+    }
+
+    /// Where something placed after an element ending at `end` goes: after the
+    /// comments that close its line, which are about it, or at `end`.
+    fn after(&self, end: usize) -> usize {
+        let line_rest = self.lines.rest_of_line(end);
+        let mut rest = line_rest;
+        let mut at = end;
+        while let Some(comment) = rest.trim_start_matches([' ', '\t']).strip_prefix("<!--") {
+            let Some(close) = comment.find("-->") else {
+                break;
+            };
+            rest = &comment[close + 3..];
+            at = end + line_rest.len() - rest.len();
+        }
+        at
+    }
+
+    /// Removes `element`. Alone on its line, it goes with the line; first on
+    /// its line with a comment after it, with the space up to the comment,
+    /// which keeps the line; otherwise with the whitespace before it.
+    fn remove(&mut self, element: roxmltree::Node<'_, 't>) {
+        let text = self.text;
+        let Range { start, end } = element.range();
+        self.removed.insert(start);
+        if self.lines.starts_line(start) {
+            let line_rest = self.lines.rest_of_line(end);
+            if let Some(next_line) = self
+                .lines
+                .next_start(end)
+                .filter(|_| line_rest.chars().all(is_xml_space))
+            {
+                self.replace(self.lines.start_of(start)..next_line, String::new());
+                return;
+            }
+            let after_space = line_rest.trim_start_matches([' ', '\t']);
+            if after_space.starts_with("<!--") {
+                let space = line_rest.len() - after_space.len();
+                self.replace(start..end + space, String::new());
+                return;
+            }
+        }
+        let before = text[..start].trim_end_matches(is_xml_space).len();
+        self.replace(before..end, String::new());
+    }
+}
+
+/// The text an element as `decode_element` reads it holds: a leaf's, or a
+/// map's `#text`.
+fn text_of(element: &Node<XmlLeaf>) -> &str {
+    match element {
+        Node::Leaf(XmlLeaf(text)) => text,
+        Node::Map(map) => match map.get(TEXT_KEY) {
+            Some(Node::Leaf(XmlLeaf(text))) => text,
+            _ => "",
+        },
+        Node::Array(_) => "",
+    }
+}
+
+/// Where each line of a text starts, so the line an offset is on is found
+/// without scanning back through the text.
+struct Lines<'t> {
+    text: &'t str,
+    starts: Vec<usize>,
+}
+
+impl<'t> Lines<'t> {
+    fn new(text: &'t str) -> Lines<'t> {
+        let starts = std::iter::once(0)
+            .chain(text.match_indices('\n').map(|(at, _)| at + 1))
+            .collect();
+        Lines { text, starts }
+    }
+
+    /// Where the line `at` is on starts.
+    fn start_of(&self, at: usize) -> usize {
+        self.starts[self.starts.partition_point(|&start| start <= at) - 1]
+    }
+
+    /// Where the line after the one `at` is on starts, if there is one.
+    fn next_start(&self, at: usize) -> Option<usize> {
+        self.starts
+            .get(self.starts.partition_point(|&start| start <= at))
+            .copied()
+    }
+
+    /// The text from `at` through the end of its line, line feed included.
+    fn rest_of_line(&self, at: usize) -> &'t str {
+        &self.text[at..self.next_start(at).unwrap_or(self.text.len())]
+    }
+
+    /// Whether only whitespace stands between the start of `at`'s line and
+    /// `at`.
+    fn starts_line(&self, at: usize) -> bool {
+        self.text[self.start_of(at)..at].chars().all(is_xml_space)
+    }
+
+    /// The spaces and tabs the line `at` is on opens with.
+    fn indent(&self, at: usize) -> String {
+        self.text[self.start_of(at)..]
+            .chars()
+            .take_while(|&c| c == ' ' || c == '\t')
+            .collect()
+    }
+}
+
+impl Style {
+    /// How `text` is already written, for what an edit adds to it: the
+    /// indentation one level adds, its line ending, how it closes an empty
+    /// element and how it quotes an attribute.
+    fn of(lines: &Lines<'_>, document: &roxmltree::Document<'_>) -> Style {
+        let text = lines.text;
+        let mut style = Style {
+            newline: if super::mostly_crlf(text) {
+                "\r\n"
+            } else {
+                "\n"
+            },
+            ..Style::default()
+        };
+        let elements = || document.descendants().filter(roxmltree::Node::is_element);
+        // A document whose elements all share a line, minified, takes what is
+        // added on that line too.
+        let below_root = || elements().skip(1);
+        if below_root().next().is_some()
+            && !below_root().any(|element| lines.starts_line(element.range().start))
+        {
+            style.newline = "";
+            style.unit = String::new();
+        } else if let Some(unit) = elements().find_map(|element| {
+            let child = element.first_element_child()?;
+            let (start, child_start) = (element.range().start, child.range().start);
+            if !lines.starts_line(start) || !lines.starts_line(child_start) {
+                return None;
+            }
+            let (outer, inner) = (lines.indent(start), lines.indent(child_start));
+            inner
+                .strip_prefix(outer.as_str())
+                .filter(|unit| !unit.is_empty())
+                .map(str::to_owned)
+        }) {
+            style.unit = unit;
+        }
+        let tags: Vec<(StartTag<'_>, usize)> = elements()
+            .filter_map(|element| Some((start_tag(text, element).ok()?, element.range().end)))
+            .collect();
+        if let Some(quote) = tags
+            .iter()
+            .find_map(|(tag, _)| tag.attributes.first().map(|attribute| attribute.quote))
+        {
+            style.quote = quote;
+        }
+        let paired_empty = tags
+            .iter()
+            .any(|(tag, end)| !tag.self_closing && text[tag.end..*end].starts_with("</"));
+        style.empty = match tags.iter().find(|(tag, _)| tag.self_closing) {
+            Some((tag, _)) if text[..tag.end - 2].ends_with(' ') => Empty::SpaceSlash,
+            Some(_) => Empty::Slash,
+            None if paired_empty => Empty::Pair,
+            None => Empty::Slash,
+        };
+        style
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::format::{Format, Xml};
+
+    /// `target` edited to hold what `result` reads as.
+    fn edited(target: &str, result: &str) -> String {
+        let result = Xml::parse(result.as_bytes()).unwrap();
+        apply(target, &result).unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    const SYNCTHING: &str = "<configuration version=\"37\">\n    \
+        <!-- written by syncthing -->\n    \
+        <folder id=\"a\" label='Sync' path=\"~/Sync\">\n        \
+        <device id=\"D1\"></device>\n        \
+        <minDiskFree unit=\"%\">1</minDiskFree>\n    \
+        </folder>\n    \
+        <device id=\"D1\" name=\"laptop\"></device>\n    \
+        <options>\n        \
+        <listenAddress>default</listenAddress>\n    \
+        </options>\n\
+        </configuration>\n";
+
+    #[test]
+    fn an_unchanged_document_is_left_byte_for_byte() {
+        assert_eq!(edited(SYNCTHING, SYNCTHING), SYNCTHING);
+    }
+
+    #[test]
+    fn a_changed_attribute_keeps_its_quotes_and_everything_else() {
+        let result = SYNCTHING
+            .replace("label='Sync'", "label='Mine'")
+            .replace("unit=\"%\">1<", "unit=\"%\">2<");
+        assert_eq!(edited(SYNCTHING, &result), result);
+        let quoted = SYNCTHING.replace("label='Sync'", "label=\"it's\"");
+        assert_eq!(
+            edited(SYNCTHING, &quoted),
+            SYNCTHING.replace("label='Sync'", "label='it&apos;s'")
+        );
+    }
+
+    #[test]
+    fn attributes_are_added_after_the_last_and_removed_with_their_space() {
+        let result = SYNCTHING
+            .replace(" label='Sync'", "")
+            .replace("name=\"laptop\">", "name=\"laptop\" paused=\"true\">");
+        assert_eq!(edited(SYNCTHING, &result), result);
+    }
+
+    #[test]
+    fn a_new_element_takes_its_siblings_indent_and_a_removed_one_its_line() {
+        let added = SYNCTHING.replace(
+            "<listenAddress>default</listenAddress>\n",
+            "<listenAddress>default</listenAddress>\n        <relays>true</relays>\n",
+        );
+        assert_eq!(edited(SYNCTHING, &added), added);
+        let removed = SYNCTHING.replace("    <device id=\"D1\" name=\"laptop\"></device>\n", "");
+        assert_eq!(edited(SYNCTHING, &removed), removed);
+    }
+
+    #[test]
+    fn a_new_record_goes_after_the_one_before_it_and_new_children_indent_a_level() {
+        let target = "<r>\n\t<f id=\"a\"/>\n\t<x/>\n\t<f id=\"c\"/>\n</r>";
+        assert_eq!(
+            edited(target, "<r><f id=\"a\"/><f id=\"b\"/><x/><f id=\"c\"/></r>"),
+            "<r>\n\t<f id=\"a\"/>\n\t<f id=\"b\"/>\n\t<x/>\n\t<f id=\"c\"/>\n</r>"
+        );
+        assert_eq!(
+            edited(target, "<r><f id=\"a\"><d/></f><x/><f id=\"c\"/></r>"),
+            "<r>\n\t<f id=\"a\">\n\t\t<d/>\n\t</f>\n\t<x/>\n\t<f id=\"c\"/>\n</r>"
+        );
+    }
+
+    #[test]
+    fn a_reordered_group_is_written_whole_in_place_of_the_first() {
+        let target = "<r>\n  <f id=\"a\"/>\n  <!-- c -->\n  <x/>\n  <f id=\"b\"/>\n</r>";
+        assert_eq!(
+            edited(target, "<r><f id=\"b\"/><f id=\"a\"/><x/></r>"),
+            "<r>\n  <f id=\"b\"/>\n  <f id=\"a\"/>\n  <!-- c -->\n  <x/>\n</r>"
+        );
+    }
+
+    #[test]
+    fn text_is_replaced_and_an_empty_element_takes_the_documents_style() {
+        let target = "<r>\n  <a x=\"1\" />\n  <b><![CDATA[<old>]]></b>\n  <c>full</c>\n</r>";
+        assert_eq!(
+            edited(target, "<r><a x=\"1\">new</a><b>&lt;new&gt;</b><c/></r>"),
+            "<r>\n  <a x=\"1\">new</a>\n  <b>&lt;new&gt;</b>\n  <c />\n</r>"
+        );
+        let go = "<r>\n    <a></a>\n    <b>x</b>\n</r>\n";
+        assert_eq!(
+            edited(go, "<r><a/><b/><n><m/></n></r>"),
+            "<r>\n    <a></a>\n    <b></b>\n    <n>\n        <m></m>\n    </n>\n</r>\n"
+        );
+    }
+
+    #[test]
+    fn crlf_documents_get_crlf_lines() {
+        let target = "<r>\r\n  <a>1</a>\r\n</r>\r\n";
+        assert_eq!(
+            edited(target, "<r><a>1</a><b>2</b></r>"),
+            "<r>\r\n  <a>1</a>\r\n  <b>2</b>\r\n</r>\r\n"
+        );
+    }
+
+    #[test]
+    fn a_one_line_document_stays_on_one_line() {
+        assert_eq!(
+            edited("<r><a>1</a></r>", "<r><a>1</a><b><c/></b></r>"),
+            "<r><a>1</a><b><c/></b></r>"
+        );
+    }
+
+    #[test]
+    fn interleaved_names_keep_their_places() {
+        let target = "<r>\n  <a>1</a>\n  <b/>\n  <a>2</a>\n</r>";
+        assert_eq!(
+            edited(target, "<r><a>1</a><b/><a>3</a></r>"),
+            "<r>\n  <a>1</a>\n  <b/>\n  <a>3</a>\n</r>"
+        );
+    }
+
+    #[test]
+    fn a_result_with_no_root_empties_targets() {
+        assert_eq!(
+            apply("<!-- k -->\n<r>\n  <a>1</a>\n</r>\n", &Node::empty_map()).unwrap(),
+            "<!-- k -->\n<r/>\n"
+        );
+    }
+
+    #[test]
+    fn what_the_result_leaves_alone_keeps_its_spelling() {
+        let target = "<r>\n  <a x=\"&#65;\" y=\"1\"><![CDATA[<v>]]></a>\n</r>";
+        assert_eq!(
+            edited(target, "<r><a x=\"A\" y=\"2\">&lt;v&gt;</a></r>"),
+            "<r>\n  <a x=\"&#65;\" y=\"2\"><![CDATA[<v>]]></a>\n</r>"
+        );
+    }
+
+    #[test]
+    fn a_value_is_escaped_for_the_quotes_it_sits_in() {
+        let target = "<r a='1' b=\"1\"/>";
+        assert_eq!(
+            edited(target, "<r a=\"x&quot;y&apos;z\" b=\"x&quot;y&apos;z\"/>"),
+            "<r a='x\"y&apos;z' b=\"x&quot;y'z\"/>"
+        );
+    }
+
+    #[test]
+    fn a_removed_element_takes_the_whitespace_before_it_and_leaves_its_neighbours() {
+        let target = "<r>\n  <a/><b/>\n  <c/>  <!-- c -->\n  <d/>\n</r>";
+        assert_eq!(
+            edited(target, "<r><a/><d/></r>"),
+            "<r>\n  <a/>\n  <!-- c -->\n  <d/>\n</r>"
+        );
+    }
+
+    #[test]
+    fn a_new_child_of_an_empty_element_indents_by_the_documents_unit() {
+        let target = "<r><p>\n      <c/>\n  </p>\n  <e/>\n</r>";
+        assert_eq!(
+            edited(target, "<r><p><c/></p><e><f/></e></r>"),
+            "<r><p>\n      <c/>\n  </p>\n  <e>\n    <f/>\n  </e>\n</r>"
+        );
+    }
+
+    #[test]
+    fn same_line_siblings_removed_together_take_their_line() {
+        assert_eq!(
+            edited("<r>\n  <k/>\n  <a/> <b/>\n</r>", "<r><k/></r>"),
+            "<r>\n  <k/>\n</r>"
+        );
+        assert_eq!(
+            edited("<r>\n  <k/>\n  <b/></r>", "<r><k/></r>"),
+            "<r>\n  <k/></r>"
+        );
+        assert_eq!(
+            edited(
+                "<r>\n  <x>1</x> <!--c--> <x>2</x>\n  <k/>\n</r>",
+                "<r><k/></r>"
+            ),
+            "<r>\n  <!--c-->\n  <k/>\n</r>"
+        );
+    }
+
+    #[test]
+    fn a_repeated_original_is_paired_in_order() {
+        assert_eq!(
+            edited(
+                "<r>\n  <x>1</x>\n  <x>2</x>\n  <x>1<!--k--></x>\n</r>",
+                "<r><x>2</x><x>1</x></r>"
+            ),
+            "<r>\n  <x>2</x>\n  <x>1<!--k--></x>\n</r>"
+        );
+    }
+
+    #[test]
+    fn a_line_removed_whole_takes_its_trailing_spaces() {
+        assert_eq!(
+            edited("<r>\n  <a/>\n  <b/>  \n</r>", "<r><a/></r>"),
+            "<r>\n  <a/>\n</r>"
+        );
+    }
+
+    #[test]
+    fn a_result_with_two_roots_is_refused() {
+        let two_roots = Node::Map(
+            [
+                ("r".to_owned(), Node::Leaf(XmlLeaf(String::new()))),
+                ("s".to_owned(), Node::Leaf(XmlLeaf(String::new()))),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        assert!(apply("<r/>", &two_roots).is_err());
+    }
+
+    #[test]
+    fn a_new_name_goes_after_the_last_child_that_stays() {
+        assert_eq!(
+            edited("<r>\n  <a/>\n  <b/>\n</r>", "<r><a/><c/></r>"),
+            "<r>\n  <a/>\n  <c/>\n</r>"
+        );
+        assert_eq!(
+            edited(
+                "<channel name=\"x\">\n  <property name=\"a\"/>\n</channel>",
+                "<channel name=\"x\"><other/></channel>"
+            ),
+            "<channel name=\"x\">\n  <other/>\n</channel>"
+        );
+        assert_eq!(edited("<r><a/></r>", "<r><b/></r>"), "<r><b/></r>");
+    }
+
+    #[test]
+    fn a_record_pruned_while_another_is_added_leaves_the_rest_untouched() {
+        let target = "<s>\n  <x id=\"a\">1</x>\n  <!-- b -->\n  <x id=\"b\"><!-- in -->2</x>\n  \
+                      <x id=\"c\"><![CDATA[<z>]]></x>\n</s>";
+        assert_eq!(
+            edited(
+                target,
+                "<s><x id=\"b\">2</x><x id=\"c\">&lt;z&gt;</x><x id=\"d\">4</x></s>"
+            ),
+            "<s>\n  <!-- b -->\n  <x id=\"b\"><!-- in -->2</x>\n  \
+             <x id=\"c\"><![CDATA[<z>]]></x>\n  <x id=\"d\">4</x>\n</s>"
+        );
+    }
+
+    #[test]
+    fn a_comment_closing_an_elements_line_stays_with_it() {
+        let target = "<r>\n  <a>1</a> <!-- one -->\n  <b>2</b> <!-- about b -->\n</r>";
+        assert_eq!(
+            edited(target, "<r><a>1</a><a>2</a></r>"),
+            "<r>\n  <a>1</a> <!-- one -->\n  <a>2</a>\n  <!-- about b -->\n</r>"
+        );
+    }
+
+    #[test]
+    fn what_follows_a_comment_closing_an_elements_line_stays_after_it() {
+        assert_eq!(
+            edited(
+                "<r>\n  <a>1</a> <!-- one -->  \n</r>",
+                "<r><a>1</a><a>2</a></r>"
+            ),
+            "<r>\n  <a>1</a> <!-- one -->\n  <a>2</a>  \n</r>"
+        );
+    }
+
+    #[test]
+    fn an_end_tag_on_its_own_line_takes_new_children_above_it() {
+        assert_eq!(
+            edited("<r>\n  <p><a/>\n  </p>\n</r>", "<r><p><b/></p></r>"),
+            "<r>\n  <p>\n    <b/>\n  </p>\n</r>"
+        );
+    }
+
+    #[test]
+    fn a_parent_written_on_one_line_keeps_its_children_there() {
+        assert_eq!(
+            edited("<r>\n  <p><a/></p>\n</r>", "<r><p><a/><b/></p></r>"),
+            "<r>\n  <p><a/><b/></p>\n</r>"
+        );
+    }
+
+    #[test]
+    fn a_root_alone_on_its_line_takes_children_on_lines_of_their_own() {
+        assert_eq!(
+            edited(
+                "<Preferences a=\"1\"/>",
+                "<Preferences a=\"1\"><x/></Preferences>"
+            ),
+            "<Preferences a=\"1\">\n  <x/>\n</Preferences>"
+        );
+    }
+}
