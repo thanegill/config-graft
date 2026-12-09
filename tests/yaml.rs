@@ -1677,8 +1677,250 @@ fn refuses_multi_document_target() {
 }
 
 #[test]
-fn refuses_non_string_key_target() {
-    yaml_refuses("1: a\nb: 2\n", "b: 3\n");
+fn refuses_null_key_target() {
+    yaml_refuses("~: a\nb: 2\n", "b: 3\n");
+}
+
+#[test]
+fn a_desired_string_key_manages_a_targets_integer_key() {
+    yaml_golden_settles(
+        "paths:\n  /x:\n    responses:\n      200:  # ok\n        description: OK\n      404:\n        description: no\n",
+        "paths:\n  /x:\n    responses:\n      \"200\":\n        description: Fine\n      \"500\":\n        description: err\n",
+        None,
+        "paths:\n  /x:\n    responses:\n      200:  # ok\n        description: Fine\n      404:\n        description: no\n      500:\n        description: err\n",
+    );
+}
+
+#[test]
+fn a_key_that_is_not_a_string_keeps_its_spelling() {
+    yaml_golden_settles(
+        "a: 1\n0x10: x  # c\ntrue: w\n1.50: z\n",
+        "\"16\": [1, 2]\n\"true\": v\n\"1.5\": {p: 1}\n",
+        None,
+        "a: 1\n0x10:\n  - 1\n  - 2\ntrue: v\n1.50:\n  p: 1\n",
+    );
+    yaml_golden_settles(
+        "m:\n  n:\n    x: a !b\n    200: c\n",
+        "m:\n  n:\n    x: a !b\n    \"200\": [1]\n",
+        None,
+        "m:\n  n:\n    x: a !b\n    200:\n      - 1\n",
+    );
+    yaml_golden_settles(
+        "{200: a, 300: b}  # keep\n",
+        "\"300\": c\n",
+        Some("\"200\": a\n\"300\": b\n"),
+        "{300: c}  # keep\n",
+    );
+}
+
+#[test]
+fn a_rewritten_value_keeps_the_types_of_the_keys_in_it() {
+    yaml_golden_settles(
+        "x:\n  - 200: a\n    0x12C: b\n  - c\n",
+        "x: [d]\n",
+        None,
+        "x:\n  - 200: a\n    0x12C: b\n  - c\n  - d\n",
+    );
+    yaml_golden_settles(
+        "x: [{200: a}]  # c\n",
+        "x: [d, {\"300\": e}]\n",
+        None,
+        "x: [{200: a}, d, {300: e}]  # c\n",
+    );
+    yaml_golden_settles(
+        "x: {200: {true: a}}  # c\n",
+        "x: {\"200\": {\"true\": [b], \"false\": c}}\n",
+        None,
+        "x: {200: {true: [b], false: c}}  # c\n",
+    );
+    yaml_golden_settles(
+        "x:\n  - \"200\": a\n  - c\n",
+        "x: [d]\n",
+        None,
+        "x:\n  - \"200\": a\n  - c\n  - d\n",
+    );
+    yaml_golden_settles(
+        "x:\n  - !!str 200: a\n",
+        "x: [d]\n",
+        None,
+        "x:\n  - \"200\": a\n  - d\n",
+    );
+    yaml_golden_settles(
+        "{\"x\":[{200: \"a\"}],\"y\":1}\n",
+        "x: [\"d\"]\n",
+        None,
+        "{\"x\":[{200: \"a\"},\"d\"],\"y\":1}\n",
+    );
+}
+
+#[test]
+fn a_merged_record_keeps_its_keys_types_and_a_new_one_takes_its_fellows_kind() {
+    let written = applies_then_settles(
+        "yaml",
+        b"rules:\n  - name: a\n    codes:\n      200: ok\n      404: missing\n  - name: b\n    codes:\n      200: fine\n",
+        b"rules:\n  - name: a\n    codes:\n      \"404\": gone\n      \"500\": err\n  - name: c\n    codes:\n      \"301\": moved\n",
+        &["--merge-key", "name"],
+        "~ rules: [{\"name\":\"a\",\"codes\":{\"200\":\"ok\",\"404\":\"missing\"}},{\"name\":\"b\",\"codes\":{\"200\":\"fine\"}}] => [{\"name\":\"a\",\"codes\":{\"200\":\"ok\",\"404\":\"gone\",\"500\":\"err\"}},{\"name\":\"b\",\"codes\":{\"200\":\"fine\"}},{\"name\":\"c\",\"codes\":{\"301\":\"moved\"}}]\n",
+    );
+    assert_eq!(
+        String::from_utf8(written).unwrap(),
+        "rules:\n  - name: a\n    codes:\n      200: ok\n      404: gone\n      500: err\n  - name: b\n    codes:\n      200: fine\n  - name: c\n    codes:\n      301: moved\n"
+    );
+}
+
+#[test]
+fn a_rewrite_that_cannot_keep_a_keys_type_is_refused() {
+    for target in [
+        "x:\n  - 200: a\n  - \"200\": b\n",
+        "x:\n  - !!int \"200\": a\n",
+        "x:\n  - ? !!float\n      200\n    : a\n",
+        "b: {&a !!int \"200\": p}\nx:\n  - *a : q\n",
+        "b: {&a 200: p}\nx: [{*a : q}]\n",
+    ] {
+        let err = yaml_refuses(target, "x: [d]\n");
+        assert!(
+            err.contains(
+                " at `x`: the value holds a key the target writes as two types, behind a tag or \
+                 as an alias, which rewriting the value cannot keep"
+            ),
+            "{target:?}: {err}"
+        );
+    }
+}
+
+#[test]
+fn a_string_key_written_as_an_alias_is_rewritten_as_its_value() {
+    yaml_golden_settles(
+        "b: {&a k: p}\nx: [{*a : q}]\n",
+        "x: [z]\n",
+        None,
+        "b: {&a k: p}\nx: [{k: q}, z]\n",
+    );
+}
+
+#[test]
+fn a_value_holding_such_a_key_is_replaced_when_the_key_goes() {
+    yaml_golden_settles("x: [{200: a}]  # c\n", "x: 5\n", None, "x: 5  # c\n");
+    yaml_golden_settles(
+        "x: {200: a}  # c\n",
+        "x: [{\"200\": a}]\n",
+        None,
+        "x: [{\"200\": a}]  # c\n",
+    );
+}
+
+#[test]
+fn a_string_key_a_lone_line_would_read_otherwise_is_re_rendered_as_before() {
+    yaml_golden_settles(
+        "m:\n  ---: a\n  b: 1\n",
+        "m: {\"---\": [1]}\n",
+        None,
+        "m:\n  \"---\":\n    - 1\n  b: 1\n",
+    );
+}
+
+#[test]
+fn a_key_config_graft_adds_takes_the_kind_its_siblings_share() {
+    for (target, desired, expected) in [
+        (
+            "m:\n  200: a\n  404: b\n",
+            "m: {\"500\": c, \"-5\": d}\n",
+            "m:\n  200: a\n  404: b\n  500: c\n  -5: d\n",
+        ),
+        (
+            "m: {200: a}\n",
+            "m: {\"500\": c}\n",
+            "m: {200: a, 500: c}\n",
+        ),
+        (
+            "m:\n  true: a\n",
+            "m: {\"false\": c}\n",
+            "m:\n  true: a\n  false: c\n",
+        ),
+        (
+            "m:\n  1.5: a\n",
+            "m: {\"2.5\": c, \"1e+300\": d}\n",
+            "m:\n  1.5: a\n  2.5: c\n  \"1e+300\": d\n",
+        ),
+        (
+            "m:\n  0.0: a\n  1.5: b\n",
+            "m: {\"-0.0\": c, \"-1.5\": d}\n",
+            "m:\n  0.0: a\n  1.5: b\n  \"-0.0\": c\n  -1.5: d\n",
+        ),
+    ] {
+        yaml_golden_settles(target, desired, None, expected);
+    }
+}
+
+#[test]
+fn a_key_config_graft_adds_is_written_as_a_string_unless_its_siblings_settle_it() {
+    for (target, desired, expected) in [
+        (
+            "a: 1\n",
+            "200: x\ntrue: w\n",
+            "a: 1\n\"200\": x\n\"true\": w\n",
+        ),
+        (
+            "m:\n  200: a\n  b: 1\n",
+            "m: {\"500\": c}\n",
+            "m:\n  200: a\n  b: 1\n  \"500\": c\n",
+        ),
+        (
+            "m:\n  200: a\n  1.5: b\n",
+            "m: {\"300\": c}\n",
+            "m:\n  200: a\n  1.5: b\n  \"300\": c\n",
+        ),
+        (
+            "m:\n  200: a\n",
+            "m: {\"007\": c, \"0x10\": d, \"+5\": e, \"1.5\": f, \"true\": g}\n",
+            "m:\n  200: a\n  \"007\": c\n  \"0x10\": d\n  \"+5\": e\n  \"1.5\": f\n  \"true\": g\n",
+        ),
+        (
+            "m:\n  \"200\": a\n",
+            "m: {\"500\": c}\n",
+            "m:\n  \"200\": a\n  \"500\": c\n",
+        ),
+        (
+            "m:\n  !!str 200: a\n  404: b\n",
+            "m: {\"500\": c}\n",
+            "m:\n  !!str 200: a\n  404: b\n  \"500\": c\n",
+        ),
+        ("m: {}\n", "m: {\"300\": c}\n", "m:\n  \"300\": c\n"),
+    ] {
+        yaml_golden_settles(target, desired, None, expected);
+    }
+}
+
+#[test]
+fn a_re_render_that_would_drop_a_keys_tag_is_refused() {
+    for (target, desired, at) in [
+        ("a: 1\n!!int \"200\": x\n", "\"200\": [1]\n", "200"),
+        (
+            "x: 1\n? !!float\n  200\n: a\n",
+            "\"200.0\": [1]\n",
+            "\"200.0\"",
+        ),
+        ("x: 1\n? !!int\n  \"200\"\n: a\n", "\"200\": [1]\n", "200"),
+        (
+            "b: {&a !!int \"200\": p}\nx:\n  *a : q\n",
+            "x: {\"200\": [1]}\n",
+            "x.200",
+        ),
+    ] {
+        let err = yaml_refuses(target, desired);
+        assert!(
+            err.contains(&format!(
+                " at `{at}`: the key has a tag, which re-rendering the entry would drop"
+            )),
+            "{target:?}: {err}"
+        );
+    }
+    yaml_golden_settles(
+        "a: 1\n!!str 200: x\n",
+        "\"200\": [1]\n",
+        None,
+        "a: 1\n\"200\":\n  - 1\n",
+    );
 }
 
 #[test]
@@ -1842,7 +2084,7 @@ fn invalid_desired_yaml_exits_one() {
     let fx = Fixture::new("yaml");
     let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, "a: 1\n").unwrap();
-    fs::write(&desired, "1: a\n").unwrap(); // non-string key
+    fs::write(&desired, "~: a\n").unwrap(); // null key
     let out = run(&["yaml", target.to_str().unwrap(), desired.to_str().unwrap()]);
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(fs::read_to_string(&target).unwrap(), "a: 1\n");
@@ -2071,9 +2313,9 @@ enum Side {
 #[test]
 fn valid_yaml_the_codec_cannot_model_is_named_not_called_invalid() {
     for side in [Side::Target, Side::Desired] {
-        let err = yaml_stderr("1: a\nb: !custom x\n", side);
+        let err = yaml_stderr("~: a\nb: !custom x\n", side);
         assert!(
-            err.contains("is valid YAML but config-graft cannot reconcile a mapping key that is not a string"),
+            err.contains("is valid YAML but config-graft cannot reconcile a null mapping key"),
             "{side:?}: {err}"
         );
         assert!(!err.contains("not valid YAML"), "{side:?}: {err}");
@@ -2090,8 +2332,8 @@ fn valid_yaml_the_codec_cannot_model_is_named_not_called_invalid() {
             "{side:?}: {err}"
         );
     }
-    assert!(yaml_stderr("1: a\n", Side::Desired).contains("DESIRED at"));
-    assert!(yaml_stderr("1: a\n", Side::Target).contains("refusing to treat it as empty"));
+    assert!(yaml_stderr("~: a\n", Side::Desired).contains("DESIRED at"));
+    assert!(yaml_stderr("~: a\n", Side::Target).contains("refusing to treat it as empty"));
 }
 
 #[test]

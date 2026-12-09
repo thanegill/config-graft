@@ -635,16 +635,17 @@ fn yaml_corpus() {
             ("built", "target", "refused: TooDeep", 3),
             ("built", "target", "refused: TooLarge", 1),
             ("built", "target", "unchanged", 2),
-            ("schemastore", "self", "unchanged", 589),
+            ("schemastore", "self", "unchanged", 592),
             ("schemastore", "self", "wrote, warned", 5),
+            ("schemastore", "target", "refused: IntegerOutOfRange", 1),
             ("schemastore", "target", "refused: NotMapping", 7),
             (
                 "schemastore",
                 "target",
-                "refused: unsupported a mapping key that is not a string",
-                5,
+                "refused: unsupported a null mapping key",
+                1,
             ),
-            ("schemastore", "target", "unchanged", 594),
+            ("schemastore", "target", "unchanged", 597),
             ("yaml-test-suite error", "desired", "refused: Syntax", 94),
             ("yaml-test-suite error", "target", "refused: Syntax", 94),
             ("yaml-test-suite valid", "self", "unchanged", 124),
@@ -657,8 +658,20 @@ fn yaml_corpus() {
             (
                 "yaml-test-suite valid",
                 "target",
-                "refused: unsupported a mapping key that is not a string",
-                26,
+                "refused: unsupported a mapping key that is a mapping or sequence",
+                15,
+            ),
+            (
+                "yaml-test-suite valid",
+                "target",
+                "refused: unsupported a tagged mapping key",
+                2,
+            ),
+            (
+                "yaml-test-suite valid",
+                "target",
+                "refused: unsupported a null mapping key",
+                9,
             ),
             (
                 "yaml-test-suite valid",
@@ -687,6 +700,24 @@ fn yaml_corpus() {
     assert_eq!(
         files(&outcomes, "built", "self", "wrote, warned"),
         ["aliases-within-the-budget"]
+    );
+    assert_eq!(
+        files(
+            &outcomes,
+            "schemastore",
+            "target",
+            "refused: IntegerOutOfRange"
+        ),
+        ["src/test/tmuxinator/sample_literals_as_window_name.yml"]
+    );
+    assert_eq!(
+        files(
+            &outcomes,
+            "schemastore",
+            "target",
+            "refused: unsupported a null mapping key"
+        ),
+        ["src/test/tmuxinator/nameless_window.yml"]
     );
 }
 
