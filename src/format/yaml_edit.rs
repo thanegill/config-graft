@@ -348,7 +348,7 @@ fn entry_content_end(
     src: &str,
     offsets: &ByteOffsets,
 ) -> Option<usize> {
-    if is_empty_leaf(value) {
+    if is_empty_leaf(value, src, offsets) {
         empty_value_end(key, value, src, offsets)
     } else {
         content_end(value, src, offsets)
@@ -373,15 +373,19 @@ fn content_end(node: &MarkedYaml, src: &str, offsets: &ByteOffsets) -> Option<us
         }
         node = match &node.data {
             YamlData::Mapping(m) => match m.iter().next_back() {
-                Some((key, value)) if is_empty_leaf(value) => {
+                Some((key, value)) if is_empty_leaf(value, src, offsets) => {
                     return empty_value_end(key, value, src, offsets)
                 }
                 Some((_, value)) => value,
                 None => return Some(span_end),
             },
             YamlData::Sequence(items) => match items.last() {
-                Some(item) if is_empty_leaf(item) => {
-                    return Some(back_over_comments(src, offsets, offsets.of(item.span.end)?))
+                Some(item) if is_empty_leaf(item, src, offsets) => {
+                    return Some(back_over_comments(
+                        src,
+                        offsets,
+                        offsets.of(item.span.start)?,
+                    ))
                 }
                 Some(item) => item,
                 None => return Some(span_end),
@@ -392,11 +396,13 @@ fn content_end(node: &MarkedYaml, src: &str, offsets: &ByteOffsets) -> Option<us
 }
 
 /// Byte offset just past the last token of the entry `key: value`, whose value
-/// has no text of its own (`k:`, `k: !!str`, `k: &a`, `? k`), or `None` if a
-/// marker lies outside the text. saphyr gives such a value an empty span. When
-/// the entry has its own `:` with nothing after it (`k:`, or a bare `:` line),
-/// the span sits on that `:`, which ends the entry. Otherwise it can sit at the
-/// next token, past comments, so it backs up over them but not above the key.
+/// has no text of its own (`k:`, `k: !!str`, `k: &a`, `? k`, `{k, ...}`), or
+/// `None` if a marker lies outside the text. When the entry has its own `:`
+/// with nothing after it (`k:`, or a bare `:` line), saphyr puts the value's
+/// span on that `:`, which ends the entry. Otherwise the span can start at the
+/// next token, past comments, so it backs up over them but not above the key;
+/// in a flow mapping that token is the `,` or bracket after the entry, and the
+/// spaces before it are not the entry's either.
 fn empty_value_end(
     key: &MarkedYaml,
     value: &MarkedYaml,
@@ -404,24 +410,47 @@ fn empty_value_end(
     offsets: &ByteOffsets,
 ) -> Option<usize> {
     let key_end = offsets.of(key.span.end)?;
-    let value_pos = offsets.of(value.span.end)?;
-    if is_bare_colon(&src[value_pos..]) {
+    let value_pos = offsets.of(value.span.start)?;
+    if is_bare_colon(src, key_end, value_pos) {
         return Some(value_pos + 1);
     }
-    Some(key_end.max(back_over_comments(src, offsets, value_pos)))
+    let mut end = back_over_comments(src, offsets, value_pos);
+    if src[end..].starts_with(FLOW_INDICATORS) {
+        end = src[..end].trim_end_matches([' ', '\t']).len();
+    }
+    Some(key_end.max(end))
 }
 
-/// Whether `rest` opens with a `:` followed by whitespace or the end of the
-/// text: the indicator saphyr puts an empty value's span on.
-fn is_bare_colon(rest: &str) -> bool {
-    let mut chars = rest.chars();
-    chars.next() == Some(':') && chars.next().is_none_or(char::is_whitespace)
+/// The characters that open and close flow collections and separate their
+/// entries. No anchor or tag shorthand, and no plain scalar's first character,
+/// can be one of them.
+const FLOW_INDICATORS: [char; 5] = [',', '[', ']', '{', '}'];
+
+/// Whether `src` holds at `colon` a `:` followed by whitespace or the end of
+/// the text, the indicator saphyr puts an empty value's span on, for the key
+/// that ends at `key_end`. On the key's own line a flow indicator may follow it
+/// too (`{k:}`); on a later line that would be a key starting with `:` (`:,x`).
+fn is_bare_colon(src: &str, key_end: usize, colon: usize) -> bool {
+    let mut chars = src[colon..].chars();
+    let on_the_keys_line = src
+        .get(key_end..colon)
+        .is_some_and(|between| !between.contains(['\r', '\n']));
+    chars.next() == Some(':')
+        && chars.next().is_none_or(|next| {
+            next.is_whitespace() || (on_the_keys_line && FLOW_INDICATORS.contains(&next))
+        })
 }
 
-/// Whether `node` is a scalar, tag or anchor with no text of its own.
-fn is_empty_leaf(node: &MarkedYaml) -> bool {
+/// Whether `node` is a scalar, tag or anchor with no text of its own. saphyr
+/// gives most such values an empty span, but in a flow mapping one after an
+/// anchor or tag (`{k: &a , ...}`), or after a key with no `:` (`{k, ...}`),
+/// gets a span that starts on the `,` or bracket after it.
+fn is_empty_leaf(node: &MarkedYaml, src: &str, offsets: &ByteOffsets) -> bool {
     !matches!(node.data, YamlData::Mapping(_) | YamlData::Sequence(_))
-        && node.span.start == node.span.end
+        && (node.span.start == node.span.end
+            || offsets
+                .of(node.span.start)
+                .is_some_and(|start| src[start..].starts_with(FLOW_INDICATORS)))
 }
 
 /// Whether `node` is an alias (`*name`) to a non-empty mapping or sequence.
@@ -566,11 +595,12 @@ impl<'a> ScalarSlot<'a> {
     /// - A tag would retype the new value (`k: !!str 5`), so the slot starts at
     ///   the tag when the value follows it on its line. An anchor before it
     ///   stays.
-    /// - An empty value (`k:`, `k: # c`, `k: &a`, `k: !!str`, `k: |`) has an
-    ///   empty span, sitting on its `:` or at the next token. The new value
-    ///   goes after the `:`, over any anchor, tag or header there, and so does
-    ///   one for a block scalar whose content is blank. An explicit `? k` with
-    ///   no `:` gets a `: value` line of its own below the key.
+    /// - An empty value (`k:`, `k: # c`, `k: &a`, `k: !!str`, `k: |`) has no
+    ///   text of its own (see [`is_empty_leaf`]). The new value goes after the
+    ///   `:`, over any anchor, tag or header there, and so does one for a block
+    ///   scalar whose content is blank. An explicit `? k` with no `:` gets a
+    ///   `: value` line of its own below the key, and a key with no `:` in a
+    ///   flow mapping (`{k, ...}`) gets `: value` right after it.
     /// - A block scalar's span starts at its first line of content, below the
     ///   `|` or `>` header, and runs on past any blank lines after its last.
     ///   The slot runs from the header (or a tag before it) to the end of that
@@ -578,8 +608,19 @@ impl<'a> ScalarSlot<'a> {
     fn of(entry: &MarkedEntry, src: &'a str, offsets: &ByteOffsets) -> Option<Self> {
         let (start, end) = (entry.value_start, entry.value_end);
         let properties = ValueProperties::after(src, entry.key_end);
-        if is_empty_leaf(entry.value) {
+        if is_empty_leaf(entry.value, src, offsets) {
             let Some(properties) = properties else {
+                if src[entry.key_end..]
+                    .trim_start()
+                    .starts_with(FLOW_INDICATORS)
+                {
+                    return Some(ScalarSlot {
+                        start: entry.key_end,
+                        end: entry.key_end,
+                        before: ": ".to_string(),
+                        after: "",
+                    });
+                }
                 return Some(Self::on_a_line_below(entry, src, offsets));
             };
             return Some(ScalarSlot {
@@ -680,7 +721,7 @@ impl ValueProperties {
                 .trim_start();
         }
         let colon = src.len() - rest.len();
-        if !is_bare_colon(&src[colon..]) {
+        if !is_bare_colon(src, key_end, colon) {
             return None;
         }
         let colon_end = colon + 1;
@@ -698,7 +739,9 @@ impl ValueProperties {
             if token.starts_with(['|', '>']) {
                 header = Some(token_start);
             }
-            end = token_start + token.find([' ', '\t', '\r', '\n']).unwrap_or(token.len());
+            let token_len =
+                token.find(|c: char| c.is_ascii_whitespace() || FLOW_INDICATORS.contains(&c));
+            end = token_start + token_len.unwrap_or(token.len());
         }
         Some(ValueProperties {
             colon_end,
@@ -1298,6 +1341,15 @@ mod tests {
             ("k: >2 # c\n    \nz: 1\n", "k: 5 # c\n    \nz: 1\n"),
             ("{k: } # c\n", "{k: 5 } # c\n"),
             ("{a: 1, k: }\n", "{a: 1, k: 5 }\n"),
+            ("{z: 1, k:}\n", "{z: 1, k: 5}\n"),
+            ("{k: &a , z: 1}\n", "{k: 5 , z: 1}\n"),
+            ("{z: 1, k: &a}\n", "{z: 1, k: 5}\n"),
+            ("{k: !!str , z: 1}\n", "{k: 5 , z: 1}\n"),
+            ("{z: 1, k: !!str}\n", "{z: 1, k: 5}\n"),
+            ("{k, z: 1}\n", "{k: 5, z: 1}\n"),
+            ("{z: 1, k}\n", "{z: 1, k: 5}\n"),
+            ("{\"k\", \"z\": 1}\n", "{\"k\": 5, \"z\": 1}\n"),
+            ("{? k, z: 1}\n", "{? k: 5, z: 1}\n"),
         ];
         for (text, expected) in cases {
             let out = apply(text, &result(expected));

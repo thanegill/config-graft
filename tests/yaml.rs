@@ -785,6 +785,28 @@ fn an_empty_value_is_set_in_place() {
 }
 
 #[test]
+fn an_empty_value_in_a_flow_mapping_is_set_in_place() {
+    yaml_golden_settles(
+        "x: {a: &e , b: !!str , c, d: 4}  # keep\n",
+        "x:\n  a: 1\n  b: 2\n  c: 3\n",
+        None,
+        "x: {a: 1 , b: 2 , c: 3, d: 4}  # keep\n",
+    );
+    yaml_golden_settles(
+        "{\"d\": 4, \"c\"}\n",
+        "c: [1, two]\n",
+        None,
+        "{\"d\": 4, \"c\": [1, \"two\"]}\n",
+    );
+    yaml_golden_settles(
+        "{d: 4, a: &e}\n",
+        "a: 1\nb: 2\n",
+        None,
+        "{d: 4, a: 1, b: 2}\n",
+    );
+}
+
+#[test]
 fn a_scalar_replaced_in_json_read_as_yaml_stays_json() {
     yaml_golden(
         "{\"a\": 1, \"b\": \"s\", \"c\": 2}\n",
