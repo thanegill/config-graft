@@ -17,7 +17,7 @@ use crate::error::{Error, Outcome, Role};
 use crate::format::directory::{self, FsLeaf};
 use crate::format::{is_blank, parse_file, read_bytes, read_file, Format, Normalization};
 use crate::reconcile::collapse::{self, Normalized, NormalizedInput};
-use crate::reconcile::{reconcile, MergeKeys, Options};
+use crate::reconcile::{MergeKeys, Options};
 use crate::run::{deliver, run_passes, Disposition, Pass};
 use crate::value::{Leaf, Node};
 use crate::warning::{emit, DiagnosticPath, Warning, WarningKind};
@@ -173,19 +173,12 @@ pub(crate) trait Backend {
             prune: !args.no_prune,
             merge_keys: Self::merge_keys(args),
         };
-        let (result, mut warnings) = reconcile(&target.node, &desired.node, base.as_ref(), &opts);
-        let inputs = [Some(&target.node), Some(&desired.node), base.as_ref()];
-        warnings.splice(
-            0..0,
-            opts.merge_keys.unused_scopes(inputs.into_iter().flatten()),
-        );
         // Diagnostics only: none of these change the exit code.
-        collapse::judge(
+        let (result, warnings) = collapse::reconcile_and_judge(
             target.for_audit(),
             desired.for_audit(),
-            &result,
+            base.as_ref(),
             &opts,
-            &mut warnings,
         );
         emit(&warnings, Self::PATH_SEP);
 

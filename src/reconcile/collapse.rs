@@ -9,7 +9,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::arrays::{key_of, merge_key_fields};
-use super::{ManagedPath, Options};
+use super::{reconcile, ManagedPath, Options};
 use crate::render::render_selector;
 use crate::value::{Leaf, Node};
 use crate::warning::{DiagnosticPath, Source, Step, Warning, WarningKind};
@@ -47,12 +47,32 @@ impl<L: Leaf> Clone for NormalizedInput<'_, L> {
 
 impl<L: Leaf> Copy for NormalizedInput<'_, L> {}
 
+/// Reconcile `desired` into `target` against `base`, and gather the warnings a pass
+/// prints once its inputs are read: each scoped merge key that matched no array,
+/// the reconcile's own warnings, then [`judge`]'s verdict on what normalization
+/// cost, which can also recount the reconcile's duplicate warnings.
+pub(crate) fn reconcile_and_judge<L: Leaf>(
+    target: NormalizedInput<'_, L>,
+    desired: NormalizedInput<'_, L>,
+    base: Option<&Node<L>>,
+    opts: &Options,
+) -> (Node<L>, Vec<Warning<L>>) {
+    let (result, mut warnings) = reconcile(target.seen, desired.seen, base, opts);
+    let inputs = [Some(target.seen), Some(desired.seen), base];
+    warnings.splice(
+        0..0,
+        opts.merge_keys.unused_scopes(inputs.into_iter().flatten()),
+    );
+    judge(target, desired, &result, opts, &mut warnings);
+    (result, warnings)
+}
+
 /// Judge what normalizing `target` and `desired` cost the merge that produced
 /// `result`. Recounts each duplicate warning in `warnings` against what its input
 /// held as read, dropping the repeats normalization manufactured, then appends each
 /// input's normalization warnings (DESIRED's first) and, last, each array where
 /// normalization made one of more distinct originals than the merge kept.
-pub(crate) fn judge<L: Leaf>(
+fn judge<L: Leaf>(
     target: NormalizedInput<'_, L>,
     desired: NormalizedInput<'_, L>,
     result: &Node<L>,
