@@ -519,6 +519,33 @@ mod tests {
     }
 
     #[test]
+    fn a_repeated_merge_key_is_pruned_by_its_first_record() {
+        // An input holding one key twice is read by its first record, as the merge
+        // is: TARGET's first copy decides whether the app edited the record (a later
+        // copy collapses either way), and BASE's first copy is what the previous run
+        // applied.
+        let prune = |target: Value, base: Value| {
+            reconciled_keyed(
+                json!({"s": target}),
+                json!({"s": []}),
+                Some(json!({"s": base})),
+                &["id"],
+            )
+        };
+        let v = |v: u32| json!({"id": 1, "v": v});
+        assert_eq!(prune(json!([v(1), v(9)]), json!([v(1)])), json!({"s": []}));
+        assert_eq!(
+            prune(json!([v(9), v(1)]), json!([v(1)])),
+            json!({"s": [v(9)]})
+        );
+        assert_eq!(prune(json!([v(1)]), json!([v(1), v(2)])), json!({"s": []}));
+        assert_eq!(
+            prune(json!([v(2)]), json!([v(1), v(2)])),
+            json!({"s": [v(2)]})
+        );
+    }
+
+    #[test]
     fn keyed_candidate_falls_through_to_second_field() {
         // `name` absent -> match by `id`.
         assert_eq!(
