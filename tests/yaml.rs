@@ -885,6 +885,27 @@ fn a_target_of_only_a_byte_order_mark_is_a_first_apply() {
     }
 }
 
+/// The reconcile reads a second byte-order mark as part of the first key, and the
+/// editor reads past it, so it finds no entry for the key it is asked to edit.
+#[test]
+fn a_second_byte_order_mark_is_refused_by_the_key_it_hides() {
+    let fx = Fixture::new("yaml");
+    let (target, desired) = (fx.target(), fx.desired());
+    let text = "\u{feff}\u{feff}a: 1\n";
+    fs::write(&target, text).unwrap();
+    for desired_text in ["a: 2\n", "a: 1\n"] {
+        fs::write(&desired, desired_text).unwrap();
+        let err = stderr_of(&["yaml", target.to_str().unwrap(), desired.to_str().unwrap()]);
+        assert_eq!(
+            err,
+            "config-graft: cannot safely edit this YAML at `a`: the key has no entry in \
+             the target's text; aborting rather than risk corrupting the file\n",
+            "{desired_text:?}"
+        );
+        assert_eq!(fs::read_to_string(&target).unwrap(), text);
+    }
+}
+
 #[test]
 fn a_byte_order_mark_before_a_comment_is_read() {
     yaml_golden(
@@ -2315,7 +2336,8 @@ fn a_document_at_the_depth_cap_reconciles_end_to_end() {
 }
 
 #[test]
-fn a_declared_negative_zero_replaces_zero_yaml() {
+fn a_negative_zero_is_written_in_place() {
+    // tests/matrix.rs checks the value; this pins the text the edit writes.
     let written = applies_then_settles(
         "yaml",
         b"z: 0.0  # keep\napp: true\n",
@@ -2326,20 +2348,5 @@ fn a_declared_negative_zero_replaces_zero_yaml() {
     assert_eq!(
         String::from_utf8(written).unwrap(),
         "z: -0.0  # keep\napp: true\n"
-    );
-}
-
-#[test]
-fn zero_and_negative_zero_are_two_array_members_yaml() {
-    let written = applies_then_settles(
-        "yaml",
-        b"a:\n  - 0.0\n",
-        b"a:\n  - -0.0\n",
-        &[],
-        "~ a: [0.0] => [0.0,-0.0]\n",
-    );
-    assert_yaml_eq(
-        &String::from_utf8(written).unwrap(),
-        "a:\n  - 0.0\n  - -0.0\n",
     );
 }

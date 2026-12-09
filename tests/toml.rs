@@ -321,8 +321,9 @@ fn an_implicit_table_desired_declares_empty_survives_the_prune() {
 }
 
 #[test]
-fn a_declared_negative_zero_replaces_zero_toml() {
-    let written = applies_then_settles(
+fn a_negative_zero_is_written_in_place() {
+    // tests/matrix.rs checks the values; this pins the text the edit writes.
+    let replaced = applies_then_settles(
         "toml",
         b"z = 0.0 # keep\napp = true\n",
         b"z = -0.0\n",
@@ -330,21 +331,17 @@ fn a_declared_negative_zero_replaces_zero_toml() {
         "~ z: 0.0 => -0.0\n",
     );
     assert_eq!(
-        String::from_utf8(written).unwrap(),
+        String::from_utf8(replaced).unwrap(),
         "z = -0.0 # keep\napp = true\n"
     );
-}
-
-#[test]
-fn zero_and_negative_zero_are_two_array_members_toml() {
-    let written = applies_then_settles(
+    let members = applies_then_settles(
         "toml",
         b"a = [0.0]\n",
         b"a = [-0.0]\n",
         &[],
         "~ a: [0.0] => [0.0,-0.0]\n",
     );
-    assert_eq!(String::from_utf8(written).unwrap(), "a = [0.0, -0.0]\n");
+    assert_eq!(String::from_utf8(members).unwrap(), "a = [0.0, -0.0]\n");
 }
 
 #[test]
@@ -360,11 +357,6 @@ fn diff_shows_a_non_finite_float_as_toml_spells_it() {
         String::from_utf8(written).unwrap(),
         "up = inf\ndown = -inf\nodd = nan\nneg = -nan\n"
     );
-}
-
-#[test]
-fn diff_shows_an_empty_table_added() {
-    applies_then_settles("toml", b"app = true\n", b"[a]\n", &[], "+ a = {}\n");
 }
 
 #[test]

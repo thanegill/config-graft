@@ -6,17 +6,19 @@
 //! the output -- so there is never a cross-format conversion. Each format lives in
 //! its own module ([`json`], [`plist`], [`yaml`], [`toml`]), with its own
 //! `decode`/`encode` between its native value type and `Node`; this module holds
-//! the shared [`Format`] trait and the [`FormatKind`] tag. The
-//! [`directory`] module is the odd one out: the `directory` subcommand reconciles a
-//! whole tree, which has no single byte stream, so it does **not** implement the
-//! byte-oriented [`Format`] trait -- it provides its own tree reader/writer and
-//! plugs into the shared run driver via its own `Backend` impl (`Directory::run`).
+//! the shared [`Format`] trait and [`FormatKind`], where each format's name,
+//! mapping words and path separator are registered. The [`directory`] module is the
+//! odd one out: the `directory` subcommand reconciles a whole tree, which has no
+//! single byte stream, so it does **not** implement the byte-oriented [`Format`]
+//! trait -- it provides its own tree reader/writer and plugs into the shared run
+//! driver via its own `Backend` impl (`Directory::run`).
 
 use std::fmt;
 use std::path::Path;
 use std::str::FromStr;
 
-use crate::error::Error;
+use crate::error::{Error, Refusal, Role};
+pub(crate) use crate::reconcile::collapse::Normalized;
 use crate::render::escape_debug;
 use crate::value::{Leaf, Node};
 use crate::warning::{DiagnosticPath, Step, Warning};
@@ -34,14 +36,26 @@ pub use plist::Plist;
 pub use toml::Toml;
 pub use yaml::Yaml;
 
-/// Which file format a run uses, as a tag for diagnostics; the behavior lives in
-/// [`Format`], whose `KIND` reports this tag so an error can name the format.
+/// Which file format a run uses, and the one place each format's identity is
+/// written down: its name, the words for its root mapping and the separator its
+/// key paths are joined with, all in `FormatKind::info`. The behavior lives in
+/// [`Format`], whose `KIND` names the variant. A new format adds a variant and
+/// its arm there, and no code matches on the format to re-derive its identity.
 #[derive(Clone, Copy, Debug)]
 pub enum FormatKind {
     Json,
     Plist,
     Yaml,
     Toml,
+}
+
+/// A format's identity, as [`FormatKind::info`] records it.
+struct FormatInfo {
+    name: &'static str,
+    mapping_name: &'static str,
+    root_mapping: &'static str,
+    path_sep: &'static str,
+    path_sep_words: &'static str,
 }
 
 /// How many containers a document may nest. The bound is the engine's, not any
@@ -70,35 +84,65 @@ pub(crate) const MAX_EXPANDED_BYTES: u64 = 256 << 20;
 pub(crate) const EXPANDED_VALUE_COST: u64 = 256;
 
 impl FormatKind {
-    /// The format's name, for diagnostics.
-    pub fn name(self) -> &'static str {
+    /// Each format's identity: the table every accessor below reads.
+    const fn info(self) -> FormatInfo {
         match self {
-            FormatKind::Json => "JSON",
-            FormatKind::Plist => "plist",
-            FormatKind::Yaml => "YAML",
-            FormatKind::Toml => "TOML",
+            FormatKind::Json => FormatInfo {
+                name: "JSON",
+                mapping_name: "an object",
+                root_mapping: "a JSON object",
+                path_sep: ".",
+                path_sep_words: "a dot",
+            },
+            FormatKind::Plist => FormatInfo {
+                name: "plist",
+                mapping_name: "a dictionary",
+                root_mapping: "a plist dictionary",
+                path_sep: ":",
+                path_sep_words: "a colon",
+            },
+            FormatKind::Yaml => FormatInfo {
+                name: "YAML",
+                mapping_name: "a mapping",
+                root_mapping: "a YAML mapping",
+                path_sep: ".",
+                path_sep_words: "a dot",
+            },
+            FormatKind::Toml => FormatInfo {
+                name: "TOML",
+                mapping_name: "a table",
+                root_mapping: "a TOML table",
+                path_sep: ".",
+                path_sep_words: "a dot",
+            },
         }
     }
 
+    /// The format's name, for diagnostics.
+    pub const fn name(self) -> &'static str {
+        self.info().name
+    }
+
     /// What this format calls its root mapping, for diagnostics.
-    pub fn mapping_name(self) -> &'static str {
-        match self {
-            FormatKind::Json => "an object",
-            FormatKind::Plist => "a dictionary",
-            FormatKind::Yaml => "a mapping",
-            FormatKind::Toml => "a table",
-        }
+    pub const fn mapping_name(self) -> &'static str {
+        self.info().mapping_name
     }
 
     /// This format's root mapping named with the format, for diagnostics: "a JSON
     /// object".
-    pub fn root_mapping(self) -> &'static str {
-        match self {
-            FormatKind::Json => "a JSON object",
-            FormatKind::Plist => "a plist dictionary",
-            FormatKind::Yaml => "a YAML mapping",
-            FormatKind::Toml => "a TOML table",
-        }
+    pub const fn root_mapping(self) -> &'static str {
+        self.info().root_mapping
+    }
+
+    /// Separator between key-path segments in user-facing diagnostics (`--diff`,
+    /// conflict warnings, refusals) and in a `--merge-key` scope.
+    pub const fn path_sep(self) -> &'static str {
+        self.info().path_sep
+    }
+
+    /// [`FormatKind::path_sep`] in words, for help text: "a dot".
+    pub const fn path_sep_words(self) -> &'static str {
+        self.info().path_sep_words
     }
 }
 
@@ -109,42 +153,46 @@ pub trait Format {
     /// This format's own leaf type, so a JSON node can't hold a plist `Date` and
     /// each format's `Node` -> native encoder is total.
     type Leaf: Leaf;
-    /// The `FormatKind` this format corresponds to (for format-specific errors).
+    /// The `FormatKind` this format corresponds to, whose methods give its name,
+    /// mapping words and key-path separator.
     const KIND: FormatKind;
-    /// Separator between key-path segments in user-facing diagnostics (`--diff`,
-    /// conflict warnings).
-    const PATH_SEP: &'static str;
+    /// The flags only this format's subcommand has, the part of the byte backend's
+    /// flags [`Format::session`] reads: JSON's [`Indent`], plist's [`PlistFormat`],
+    /// nothing for YAML and TOML.
+    type Flags: Copy;
+    /// What a pass settles once from TARGET's bytes and the flags, before any input
+    /// is parsed, for the hooks that shape the write to read: JSON's [`Indent`],
+    /// plist's [`PlistSession`](plist::PlistSession), nothing for YAML and TOML.
+    type Session;
     /// Parse `bytes`, or say why they don't parse as this format.
     fn parse(bytes: &[u8]) -> Result<Node<Self::Leaf>, ParseFailure>;
-    /// Settle any output preference that depends on what the target already is,
-    /// given its current bytes. plist answers [`PlistFormat::Follow`] from them;
-    /// every other format writes one encoding and keeps what it was given.
+    /// This pass's session, from `current`, the bytes TARGET is parsed from (empty
+    /// when it is absent), and the subcommand's `flags`.
     ///
-    /// Called once per pass, on the bytes TARGET is parsed from and before any input
-    /// is parsed. The plist date floor runs at read time and is encoding-dependent,
-    /// so deciding later would normalize against an encoding the write does not use.
-    fn resolve_write_opts(_current: &[u8], opts: WriteOpts) -> WriteOpts {
-        opts
-    }
-    /// Whether a write in `opts`' encoding over `current`, a TARGET that holds
-    /// something, would move it from one of the format's encodings to another: a
-    /// change even when the value is not. Only plist has two, and `follow` keeps the
-    /// one the file is in, so only `--plist-format` naming the other asks for this.
-    /// A file in neither (an OpenStep plist) has no encoding to change.
-    fn changes_encoding(_current: &[u8], _opts: WriteOpts) -> bool {
+    /// Called once per pass, before any input is parsed: plist's date floor runs at
+    /// read time and depends on the encoding, so settling it later would normalize
+    /// against an encoding the write does not use. A plist session holds what it
+    /// made of `current` too, so the encoding `follow` writes and what may carry
+    /// over into it are one judgement of the bytes, never two.
+    fn session(current: &[u8], flags: Self::Flags) -> Self::Session;
+    /// Whether this pass's write, over a TARGET that holds something, would move it
+    /// from one of the format's encodings to another: a change even when the value
+    /// is not. Only plist has two; `follow` keeps the file's, so only
+    /// `--plist-format` naming the other asks for this. A file in neither (an
+    /// OpenStep plist) has no encoding to change.
+    fn reencodes(_session: &Self::Session) -> bool {
         false
     }
     /// Refuse a write whose output encoding cannot carry what the run *introduces*.
     /// A value `target` already holds is passed through, or refusing it would fail
-    /// every run against a file the app itself wrote. `current` is needed too: a
-    /// value counts as already there only in the encoding being written. `emits` is
-    /// whether the run puts `result` out as new bytes at all, to TARGET or to
-    /// stdout; a run that does neither leaves every value as the file has it.
+    /// every run against a file the app itself wrote; it counts as already there
+    /// only in the encoding being written, which `session` knows. `emits` is whether
+    /// the run puts `result` out as new bytes at all, to TARGET or to stdout; a run
+    /// that does neither leaves every value as the file has it.
     fn refuse_on_write(
         _result: &Node<Self::Leaf>,
         _target: &Node<Self::Leaf>,
-        _current: &[u8],
-        _opts: WriteOpts,
+        _session: &Self::Session,
         _emits: bool,
     ) -> Result<Vec<Warning<Self::Leaf>>, Error> {
         Ok(Vec::new())
@@ -156,17 +204,19 @@ pub trait Format {
     /// nothing needed changing, so the caller keeps the node it already has.
     fn normalize_for_run(
         _node: &Node<Self::Leaf>,
-        _opts: WriteOpts,
+        _session: &Self::Session,
     ) -> Result<Option<Normalization<Self::Leaf>>, Error> {
         Ok(None)
     }
-    /// Serialize `node` to bytes, so plist can write binary. `current` is the
-    /// target's existing on-disk bytes, which YAML and TOML edit in place to keep
-    /// comments and JSON and plist ignore. [`WriteOpts`] holds per-format prefs.
+    /// Serialize `result` to bytes, so plist can write binary. `current` is the
+    /// target's existing on-disk bytes and `target` what they parsed to: YAML and
+    /// TOML edit them in place through [`write_in_place`] to keep comments, and
+    /// JSON and plist ignore them.
     fn serialize(
-        node: &Node<Self::Leaf>,
+        result: &Node<Self::Leaf>,
+        target: &Node<Self::Leaf>,
         current: &[u8],
-        opts: WriteOpts,
+        session: &Self::Session,
     ) -> Result<Vec<u8>, Error>;
 }
 
@@ -176,23 +226,6 @@ pub trait Format {
 pub struct Normalization<L: Leaf> {
     pub node: Node<L>,
     pub rewritten: Vec<Normalized<L>>,
-}
-
-/// One value that [`Format::normalize_for_run`] rewrote, at the path where it sits
-/// (an array element by its position): `original` is what the file held, `value`
-/// what the run will use. Two array elements that differed only in such a value can
-/// no longer both survive, since array membership is a set -- but whether that
-/// actually loses anything depends on whether the array is managed at all, which
-/// only the run knows. So normalization reports what it rewrote and
-/// [`crate::backend::Backend::pass`] decides whether to warn.
-pub struct Normalized<L: Leaf> {
-    pub path: DiagnosticPath,
-    pub original: Node<L>,
-    pub value: Node<L>,
-    /// Why the value could not be carried as it stood, completing the normalization
-    /// warning (`... was read as X because <because>`) and, when the conflation
-    /// costs something, the collapse warning.
-    pub because: &'static str,
 }
 
 /// Which encoding a plist run writes.
@@ -206,20 +239,6 @@ pub enum PlistFormat {
     Xml,
     /// Always write binary.
     Binary,
-}
-
-/// Output preferences threaded to [`Format::serialize`]. Each field is honored by
-/// one format and ignored by the others.
-///
-/// [`Backend::pass`](crate::backend::Backend::pass) resolves these once per pass,
-/// from TARGET's snapshot and before any input is parsed, so `plist_format` is never
-/// still [`PlistFormat::Follow`] by the time a codec sees it.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct WriteOpts {
-    /// JSON indentation.
-    pub indent: Indent,
-    /// The encoding a plist run writes.
-    pub plist_format: PlistFormat,
 }
 
 /// Output indentation for the JSON writer: a number of spaces, or a tab.
@@ -345,26 +364,61 @@ fn printable(message: &str) -> String {
     escape_debug(message.trim())
 }
 
-/// The `serialize` YAML and TOML share: an existing target is edited in place so
-/// its comments survive; an empty or whitespace-only one (a first apply) is written
-/// canonically by `emit`, and so is one that is not UTF-8. A leading byte-order
-/// mark is kept out of both and written back in front of the result: the YAML
-/// parser reads it as part of the first key, and the TOML editor drops it.
-fn edit_in_place_or_emit(
+/// How a [`write_in_place`] came by its text, which words a read-back refusal.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Written {
+    /// TARGET held nothing, so the result was written canonically.
+    Canonically,
+    /// TARGET's text was edited in place.
+    InPlace,
+}
+
+/// A format whose writer edits TARGET's text in place, so its comments and layout
+/// survive (YAML, TOML). [`write_in_place`] is the one frame they share: each such
+/// format implements these three and routes its [`Format::serialize`] to it.
+trait EditsInPlace: Format {
+    /// `result` written canonically, for a TARGET that holds nothing.
+    fn write_canonical(result: &Node<Self::Leaf>) -> String;
+    /// `body`, TARGET's text without a byte-order mark, edited so it reads as
+    /// `result`. `target` is what TARGET's whole bytes parsed to; the editor takes
+    /// it rather than re-deriving it from `body`, though it may still parse `body`
+    /// for spans or for a document it can edit.
+    fn edit(
+        body: &str,
+        target: &Node<Self::Leaf>,
+        result: &Node<Self::Leaf>,
+    ) -> Result<String, Error>;
+    /// Whether `text`, written `how`, reads back as exactly `result`: the backstop
+    /// between the writer and the disk, refused in the words of how it was written.
+    fn reads_back(text: &str, result: &Node<Self::Leaf>, how: Written) -> Result<(), Refusal>;
+}
+
+/// The `serialize` of every [`EditsInPlace`] format: a TARGET that holds something
+/// is edited in place so its comments survive; an empty or whitespace-only one (a
+/// first apply) is written canonically, and so is one that is not UTF-8. Either way
+/// the format's `reads_back` judges the text before it is written (TOML trusts its
+/// canonical first apply). A leading byte-order mark is kept out of both and
+/// written back in front of the result: the YAML parser reads it as part of the
+/// first key, and the TOML editor drops it.
+fn write_in_place<F: EditsInPlace>(
     current: &[u8],
-    emit: impl FnOnce() -> Result<String, Error>,
-    edit: impl FnOnce(&str) -> Result<String, Error>,
+    target: &Node<F::Leaf>,
+    result: &Node<F::Leaf>,
 ) -> Result<Vec<u8>, Error> {
     let current = std::str::from_utf8(current).unwrap_or("");
     let (bom, body) = match current.strip_prefix(BYTE_ORDER_MARK) {
         Some(body) => (BYTE_ORDER_MARK, body),
         None => ("", current),
     };
-    let text = if is_blank(body.as_bytes()) {
-        emit()?
+    let (text, how) = if is_blank(body.as_bytes()) {
+        (F::write_canonical(result), Written::Canonically)
     } else {
-        edit(body)?
+        (F::edit(body, target, result)?, Written::InPlace)
     };
+    F::reads_back(&text, result, how).map_err(|refusal| Error::UnsafeEdit {
+        kind: F::KIND,
+        refusal,
+    })?;
     Ok(format!("{bom}{text}").into_bytes())
 }
 
@@ -377,14 +431,14 @@ fn mostly_crlf(text: &str) -> bool {
     text.matches("\r\n").count() * 2 > text.matches('\n').count()
 }
 
-/// Read and parse `path` with format `F`. `Ok(None)` means the file is not there
-/// (or is empty, which is how a caller stages a first apply); an `Err` means it is
-/// there and could not be understood. Keeping those apart matters: the run treats
-/// an absent TARGET as `{}`, which is right for a first apply and destructive for a
-/// file that merely failed to parse.
-pub fn read_file<F: Format>(path: &Path) -> Result<Option<Node<F::Leaf>>, Error> {
+/// Read and parse `path`, the run's input in `role`, with format `F`. `Ok(None)`
+/// means the file is not there (or is empty, which is how a caller stages a first
+/// apply); an `Err` means it is there and could not be understood, or its root is
+/// not `F`'s mapping. Keeping those apart matters: the run treats an absent TARGET
+/// as `{}`, right for a first apply and destructive for a file that failed to parse.
+pub fn read_file<F: Format>(role: Role, path: &Path) -> Result<Option<Node<F::Leaf>>, Error> {
     let bytes = read_bytes(path).map_err(|source| Error::read(path, source))?;
-    parse_file::<F>(path, bytes.as_deref())
+    parse_file::<F>(role, path, bytes.as_deref())
 }
 
 /// Whether `bytes` are only whitespace, as in a file staged for a first apply.
@@ -411,6 +465,7 @@ pub fn read_bytes(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
 
 /// [`read_file`] over bytes already read from `path`: `None` is a missing file.
 pub fn parse_file<F: Format>(
+    role: Role,
     path: &Path,
     bytes: Option<&[u8]>,
 ) -> Result<Option<Node<F::Leaf>>, Error> {
@@ -418,11 +473,17 @@ pub fn parse_file<F: Format>(
         return Ok(None);
     };
     match F::parse(bytes) {
-        Ok(node) => Ok(Some(node)),
+        Ok(node) if node.is_map() => Ok(Some(node)),
+        Ok(_) => Err(Error::NotMapping {
+            role,
+            path: path.to_path_buf(),
+            kind: F::KIND,
+        }),
         // Checked only after parsing fails, so a format whose empty document is
         // meaningful (TOML's empty table) still parses it.
         Err(_) if is_blank(bytes) => Ok(None),
         Err(failure) => Err(Error::Unreadable {
+            role,
             path: path.to_path_buf(),
             kind: F::KIND,
             failure,

@@ -70,10 +70,10 @@ impl Format {
         }
     }
 
-    /// `doc`, a JSON object of strings, integers, booleans, arrays and objects, in
-    /// this format's own syntax. Keys are written bare, as people write them (every
-    /// key here is an identifier), and strings in JSON's quoting, which YAML and
-    /// TOML read alike for ASCII text.
+    /// `doc`, a JSON object of strings, integers, floats, booleans, arrays and
+    /// objects, in this format's own syntax. Keys are written bare, as people write
+    /// them (every key here is an identifier), and strings in JSON's quoting, which
+    /// YAML and TOML read alike for ASCII text.
     fn render(self, doc: &Value) -> Vec<u8> {
         match self {
             Format::Json => serde_json::to_vec_pretty(doc).unwrap(),
@@ -242,7 +242,10 @@ fn to_plist(value: &Value) -> plist::Value {
         ),
         Value::Array(items) => plist::Value::Array(items.iter().map(to_plist).collect()),
         Value::Bool(b) => plist::Value::Boolean(*b),
-        Value::Number(n) => plist::Value::Integer(n.as_i64().unwrap().into()),
+        Value::Number(n) => match n.as_i64() {
+            Some(i) => plist::Value::Integer(i.into()),
+            None => plist::Value::Real(n.as_f64().unwrap()),
+        },
         Value::String(s) => plist::Value::String(s.clone()),
         Value::Null => unreachable!("plist has no null"),
     }
@@ -258,6 +261,7 @@ fn from_plist(value: &plist::Value) -> Value {
         plist::Value::Array(items) => Value::Array(items.iter().map(from_plist).collect()),
         plist::Value::Boolean(b) => json!(b),
         plist::Value::Integer(i) => json!(i.as_signed().unwrap()),
+        plist::Value::Real(r) => json!(r),
         plist::Value::String(s) => json!(s),
         other => unreachable!("not used by the matrix: {other:?}"),
     }
@@ -274,6 +278,7 @@ fn from_yaml(value: &saphyr::Yaml<'_>) -> Value {
         Yaml::Sequence(items) => Value::Array(items.iter().map(from_yaml).collect()),
         Yaml::Value(Scalar::Boolean(b)) => json!(b),
         Yaml::Value(Scalar::Integer(i)) => json!(i),
+        Yaml::Value(Scalar::FloatingPoint(f)) => json!(f.into_inner()),
         Yaml::Value(Scalar::String(s)) => json!(s),
         other => unreachable!("not used by the matrix: {other:?}"),
     }
@@ -304,6 +309,7 @@ fn from_toml_value(value: &toml_edit::Value) -> Value {
     match value {
         V::Boolean(b) => json!(b.value()),
         V::Integer(i) => json!(i.value()),
+        V::Float(f) => json!(f.value()),
         V::String(s) => json!(s.value()),
         V::Array(items) => Value::Array(items.iter().map(from_toml_value).collect()),
         V::InlineTable(table) => Value::Object(
@@ -737,6 +743,85 @@ fn diff_prints_each_change_and_nothing_once_applied() {
         );
         let again = case.applies(&["--diff"]);
         assert!(again.stdout.is_empty(), "{format:?}: {again:?}");
+    }
+}
+
+/// Run `case` with `--diff --check`, then apply it, and return the diff: the
+/// change is pending until the apply and gone after it.
+fn diff_then_apply(case: &Case) -> String {
+    let format = case.format;
+    let pending = case.run(&["--diff", "--check"]);
+    assert_eq!(pending.status.code(), Some(3), "{format:?}: {pending:?}");
+    case.applies(&[]);
+    let settled = case.run(&["--check"]);
+    assert_eq!(settled.status.code(), Some(0), "{format:?}: {settled:?}");
+    String::from_utf8(pending.stdout).unwrap()
+}
+
+#[test]
+fn diff_shows_an_empty_mapping_added() {
+    for format in FORMATS {
+        let case = Case::new(
+            format,
+            Some(&json!({"app": true})),
+            &json!({"a": {}, "b": {"c": {}}}),
+            None,
+        );
+        let sep = format.sep();
+        assert_eq!(
+            diff_then_apply(&case),
+            format!("+ a = {{}}\n+ b{sep}c = {{}}\n"),
+            "{format:?}"
+        );
+        assert_eq!(
+            case.written(),
+            json!({"app": true, "a": {}, "b": {"c": {}}}),
+            "{format:?}"
+        );
+    }
+}
+
+/// `-0.0` and `0.0` are different values, so a declared negative zero replaces
+/// the zero TARGET holds and an array holds both, each keeping its sign.
+#[test]
+fn a_negative_zero_is_a_value_of_its_own() {
+    let positive_zero = Some(0.0f64.to_bits());
+    let negative_zero = Some((-0.0f64).to_bits());
+    let bits = |value: &Value| value.is_f64().then(|| value.as_f64().unwrap().to_bits());
+    for format in FORMATS {
+        let replaced = Case::new(
+            format,
+            Some(&json!({"z": 0.0, "app": true})),
+            &json!({"z": -0.0}),
+            None,
+        );
+        assert_eq!(
+            diff_then_apply(&replaced),
+            "~ z: 0.0 => -0.0\n",
+            "{format:?}"
+        );
+        let written = replaced.written();
+        assert_eq!(bits(&written["z"]), negative_zero, "{format:?}: {written}");
+        assert_eq!(written["app"], json!(true), "{format:?}");
+
+        let members = Case::new(
+            format,
+            Some(&json!({"a": [0.0]})),
+            &json!({"a": [-0.0]}),
+            None,
+        );
+        assert_eq!(
+            diff_then_apply(&members),
+            "~ a: [0.0] => [0.0,-0.0]\n",
+            "{format:?}"
+        );
+        let written = members.written();
+        let zeros: Vec<Option<u64>> = written["a"].as_array().unwrap().iter().map(bits).collect();
+        assert_eq!(
+            zeros,
+            [positive_zero, negative_zero],
+            "{format:?}: {written}"
+        );
     }
 }
 

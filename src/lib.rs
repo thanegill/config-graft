@@ -13,6 +13,7 @@ mod mode;
 mod number;
 mod reconcile;
 mod render;
+mod run;
 mod symlink;
 #[cfg(test)]
 mod test_support;
@@ -21,8 +22,9 @@ mod warning;
 mod write;
 use backend::{Backend, ByteBackend, Directory};
 use format::directory::{AttrPolicy, XattrScope};
-use format::{Format, FormatKind, Indent, Json, Plist, PlistFormat, Toml, WriteOpts, Yaml};
+use format::{Format, FormatKind, Indent, Json, Plist, PlistFormat, Toml, Yaml};
 use reconcile::MergeKeys;
+use run::Disposition;
 use symlink::SymlinkPolicy;
 
 /// Three-way reconcile for app-owned JSON, plist, YAML, and TOML files, or a
@@ -174,10 +176,6 @@ fn byte_help(format: FormatKind) -> impl FnMut(clap::Arg) -> clap::Arg {
 
 /// `--merge-key`'s help on the byte subcommand for `format`.
 fn merge_key_help(format: FormatKind) -> String {
-    let (sep, joined_by) = match format {
-        FormatKind::Plist => (":", "a colon"),
-        FormatKind::Json | FormatKind::Yaml | FormatKind::Toml => (".", "a dot"),
-    };
     format!(
         "Identify object-array elements by a field, so the array merge matches keyed \
          records (and merges their fields) instead of whole values. FIELD (or f1,f2) \
@@ -186,7 +184,9 @@ fn merge_key_help(format: FormatKind) -> String {
          record) with segments joined by {joined_by}, each key written unquoted. A PATH \
          that names no array in TARGET, DESIRED or BASE is reported on stderr, and a \
          spec with no FIELD, or with an empty PATH or an empty key in it, is a usage \
-         error. Repeatable, e.g. --merge-key name --merge-key spec{sep}containers=name"
+         error. Repeatable, e.g. --merge-key name --merge-key spec{sep}containers=name",
+        sep = format.path_sep(),
+        joined_by = format.path_sep_words(),
     )
 }
 
@@ -254,17 +254,18 @@ pub(crate) struct RunArgs<F> {
     pub(crate) base: Option<PathBuf>,
     pub(crate) no_prune: bool,
     pub(crate) diff: bool,
-    pub(crate) check: bool,
+    /// From `--check` and, for a byte format, `--stdout`.
+    pub(crate) disposition: Disposition,
     pub(crate) flags: F,
 }
 
-/// The flags of the byte-format subcommands.
-pub(crate) struct ByteFlags {
-    stdout: bool,
+/// The flags of the byte-format subcommand for `F`: those every byte format has,
+/// and `format_flags`, those only `F`'s subcommand has.
+pub(crate) struct ByteFlags<F: Format> {
     symlinks: SymlinkPolicy,
     merge_keys: MergeKeys,
-    /// As the flags ask; `--plist-format follow` is settled per pass.
-    write_opts: WriteOpts,
+    /// As given; [`Format::session`] settles them per pass.
+    format_flags: F::Flags,
 }
 
 /// The flags of the `directory` subcommand.
@@ -275,8 +276,15 @@ pub(crate) struct DirFlags {
 
 impl<F> RunArgs<F> {
     /// BASE is resolved here, once: from `--base` or the positional (clap refuses
-    /// both), and an empty path means no BASE.
-    fn from_common(target: PathBuf, desired: PathBuf, common: CommonArgs, flags: F) -> RunArgs<F> {
+    /// both), and an empty path means no BASE. `stdout` is `--stdout`, which only the
+    /// byte formats have, and settles the [`Disposition`] with `--check`.
+    fn from_common(
+        target: PathBuf,
+        desired: PathBuf,
+        common: CommonArgs,
+        stdout: bool,
+        flags: F,
+    ) -> RunArgs<F> {
         let CommonArgs {
             base,
             base_flag,
@@ -284,28 +292,33 @@ impl<F> RunArgs<F> {
             diff,
             check,
         } = common;
+        let disposition = match (stdout, check) {
+            (true, check) => Disposition::Stdout { check },
+            (false, true) => Disposition::Check,
+            (false, false) => Disposition::Apply,
+        };
         RunArgs {
             target,
             desired,
             base: base_flag.or(base).filter(|p| !p.as_os_str().is_empty()),
             no_prune,
             diff,
-            check,
+            disposition,
             flags,
         }
     }
 }
 
-impl RunArgs<ByteFlags> {
-    /// A byte-format subcommand's run. `write_opts` holds the format-specific
-    /// output flags, defaulted for a format that has none.
+impl<F: Format> RunArgs<ByteFlags<F>> {
+    /// A byte-format subcommand's run, given the flags only `F`'s subcommand has.
     ///
     /// Exits with a usage error (2), as clap does for a value it cannot parse, when
     /// a `--merge-key` is malformed. That is checked here rather than by a value
     /// parser because whether a scope's PATH is well formed depends on the format's
     /// separator, and every byte format shares the flag.
-    fn byte<F: Format>(byte: ByteArgs, write_opts: WriteOpts) -> RunArgs<ByteFlags> {
-        let merge_keys = MergeKeys::parse(&byte.merge_key, F::PATH_SEP).unwrap_or_else(|reason| {
+    fn byte(byte: ByteArgs, format_flags: F::Flags) -> RunArgs<ByteFlags<F>> {
+        let sep = F::KIND.path_sep();
+        let merge_keys = MergeKeys::parse(&byte.merge_key, sep).unwrap_or_else(|reason| {
             let message = format!(
                 "invalid value for '--merge-key <[PATH=]FIELD>': {reason}\n\n\
                  For more information, try '--help'.\n"
@@ -313,34 +326,29 @@ impl RunArgs<ByteFlags> {
             clap::Error::raw(ErrorKind::ValueValidation, message).exit()
         });
         let flags = ByteFlags {
-            stdout: byte.stdout,
             symlinks: if byte.follow_symlinks {
                 SymlinkPolicy::Follow
             } else {
                 SymlinkPolicy::Refuse
             },
             merge_keys,
-            write_opts,
+            format_flags,
         };
-        RunArgs::from_common(byte.target, byte.desired, byte.common, flags)
+        RunArgs::from_common(byte.target, byte.desired, byte.common, byte.stdout, flags)
     }
+}
 
+impl RunArgs<ByteFlags<Json>> {
     /// The `json` subcommand's run, with its `--indent`.
-    fn json(args: JsonArgs) -> RunArgs<ByteFlags> {
-        let write_opts = WriteOpts {
-            indent: args.indent,
-            ..WriteOpts::default()
-        };
-        RunArgs::byte::<Json>(args.byte, write_opts)
+    fn json(args: JsonArgs) -> RunArgs<ByteFlags<Json>> {
+        RunArgs::byte(args.byte, args.indent)
     }
+}
 
+impl RunArgs<ByteFlags<Plist>> {
     /// The `plist` subcommand's run, with its `--plist-format`.
-    fn plist(args: PlistArgs) -> RunArgs<ByteFlags> {
-        let write_opts = WriteOpts {
-            plist_format: args.plist_format,
-            ..WriteOpts::default()
-        };
-        RunArgs::byte::<Plist>(args.byte, write_opts)
+    fn plist(args: PlistArgs) -> RunArgs<ByteFlags<Plist>> {
+        RunArgs::byte(args.byte, args.plist_format)
     }
 }
 
@@ -355,7 +363,8 @@ impl RunArgs<DirFlags> {
                 xattrs: args.xattrs,
             },
         };
-        RunArgs::from_common(args.target, args.desired, args.common, flags)
+        let stdout = false;
+        RunArgs::from_common(args.target, args.desired, args.common, stdout, flags)
     }
 }
 
@@ -371,12 +380,8 @@ pub fn main() -> process::ExitCode {
     // the format's leaf type, so each format is its own monomorphization of `run`.
     let result = match cli.command {
         Command::Json(a) => ByteBackend::<Json>::run(&RunArgs::json(a)),
-        Command::Yaml(a) => {
-            ByteBackend::<Yaml>::run(&RunArgs::byte::<Yaml>(a, WriteOpts::default()))
-        }
-        Command::Toml(a) => {
-            ByteBackend::<Toml>::run(&RunArgs::byte::<Toml>(a, WriteOpts::default()))
-        }
+        Command::Yaml(a) => ByteBackend::<Yaml>::run(&RunArgs::byte(a, ())),
+        Command::Toml(a) => ByteBackend::<Toml>::run(&RunArgs::byte(a, ())),
         Command::Plist(a) => ByteBackend::<Plist>::run(&RunArgs::plist(a)),
         Command::Directory(a) => Directory::run(&RunArgs::dir(a)),
     };
@@ -404,8 +409,8 @@ mod tests {
     }
 
     /// Each byte subcommand's help names only its own format, and its `--merge-key`
-    /// example uses the separator its paths take, on `-h`, `--help` and the man page
-    /// alike: no `long_help` stands in front of it.
+    /// help names and uses the separator its paths take, on `-h`, `--help` and the
+    /// man page alike: no `long_help` stands in front of it.
     #[test]
     fn byte_subcommand_help_speaks_of_its_own_format() {
         use super::FormatKind;
@@ -440,9 +445,16 @@ mod tests {
                     "{name}: {desired}"
                 );
             }
-            let sep = if name == "plist" { ":" } else { "." };
+            let (sep, joined_by) = if name == "plist" {
+                (":", "a colon")
+            } else {
+                (".", "a dot")
+            };
+            let merge_key = help("merge_key");
             let example = format!("spec{sep}containers=name");
-            assert!(help("merge_key").contains(&example), "{name}");
+            assert!(merge_key.contains(&example), "{name}");
+            let joined = format!("segments joined by {joined_by},");
+            assert!(merge_key.contains(&joined), "{name}: {merge_key}");
         }
     }
 }

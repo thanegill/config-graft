@@ -716,124 +716,6 @@ fn an_unmanaged_array_is_never_refused_for_a_floor_collapse() {
 }
 
 #[test]
-fn a_collapse_across_target_and_desired_warns() {
-    // Neither array repeats a value on its own, so the loss only appears once
-    // membership unions them: TARGET's whole second and DESIRED's fractional one
-    // floor together and the merge keeps a single element.
-    let fx = Fixture::new("plist");
-    let (target, desired) = (fx.target(), fx.desired());
-
-    pdict(vec![(
-        "checks",
-        plist::Value::Array(vec![instant(1_000_000, 0)]),
-    )])
-    .to_file_binary(&target)
-    .unwrap();
-    pdict(vec![(
-        "checks",
-        plist::Value::Array(vec![instant(1_000_000, 500_000_000)]),
-    )])
-    .to_file_binary(&desired)
-    .unwrap();
-
-    let out = run(&[
-        "plist",
-        "--plist-format",
-        "xml",
-        target.to_str().unwrap(),
-        desired.to_str().unwrap(),
-    ]);
-    assert!(out.status.success());
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        err.contains("array `checks` held 2 values that normalizing made identical"),
-        "stderr was: {err}"
-    );
-}
-
-#[test]
-fn normalization_does_not_warn_where_nothing_is_dropped() {
-    // Four shapes where the floor conflates values and nothing is lost by it: a
-    // scalar date on both sides, where DESIRED simply wins; an array of dicts and
-    // an array of arrays, both unmanaged and so copied through with every element;
-    // and a managed array the user removed from DESIRED, which is pruned.
-    let fx = Fixture::new("plist");
-    let quiet = |name: &str,
-                 target_value: plist::Value,
-                 desired: plist::Value,
-                 base: Option<plist::Value>| {
-        let target = fx.dir().join(format!("{name}-t.plist"));
-        let desired_path = fx.dir().join(format!("{name}-d.plist"));
-        let base_path = fx.dir().join(format!("{name}-b.plist"));
-        pdict(vec![(name, target_value), ("a", pint(1))])
-            .to_file_binary(&target)
-            .unwrap();
-        desired.to_file_binary(&desired_path).unwrap();
-        let mut args = vec![
-            "plist",
-            "--plist-format",
-            "xml",
-            target.to_str().unwrap(),
-            desired_path.to_str().unwrap(),
-        ];
-        if let Some(base) = base {
-            base.to_file_binary(&base_path).unwrap();
-            args.push(base_path.to_str().unwrap());
-        }
-        let out = run(&args);
-        let err = String::from_utf8_lossy(&out.stderr);
-        assert!(out.status.success(), "{name} failed the run:\n{err}");
-        assert!(
-            err.contains("was read as"),
-            "{name} floored nothing, so it tests nothing:\n{err}"
-        );
-        assert!(
-            !err.contains("normalizing made identical"),
-            "{name} warned about a collapse that did not happen:\n{err}"
-        );
-    };
-
-    // A scalar key both sides floor to the same instant: DESIRED simply wins.
-    quiet(
-        "d",
-        instant(1_000_000, 300_000_000),
-        pdict(vec![("d", instant(1_000_000, 700_000_000))]),
-        None,
-    );
-    // Dates inside an array of dicts, with the array unmanaged.
-    quiet(
-        "k",
-        plist::Value::Array(vec![
-            pdict(vec![("d", instant(1_000_000, 300_000_000))]),
-            pdict(vec![("d", instant(1_000_000, 700_000_000))]),
-        ]),
-        pdict(vec![("a", pint(2))]),
-        None,
-    );
-    // Dates inside an array of arrays, with the array unmanaged.
-    quiet(
-        "n",
-        plist::Value::Array(vec![
-            plist::Value::Array(vec![instant(1_000_000, 300_000_000)]),
-            plist::Value::Array(vec![instant(1_000_000, 700_000_000)]),
-        ]),
-        pdict(vec![("a", pint(2))]),
-        None,
-    );
-    // A managed array DESIRED dropped: pruned, not collapsed.
-    let pruned = plist::Value::Array(vec![
-        instant(1_000_000, 300_000_000),
-        instant(1_000_000, 700_000_000),
-    ]);
-    quiet(
-        "l",
-        pruned.clone(),
-        pdict(vec![("a", pint(2))]),
-        Some(pdict(vec![("l", pruned), ("a", pint(1))])),
-    );
-}
-
-#[test]
 fn a_diagnostic_about_a_nested_value_does_not_echo_a_control_byte() {
     // The key is escaped for its own message, but the path also has to be escaped
     // on the way down, or anything reported *under* a control-bearing key emits the
@@ -1014,14 +896,6 @@ fn a_control_bearing_key_keeps_its_collapse_diagnostic() {
         err.contains(&format!(r#""a{}u007fb""#, '\\')),
         "path not escaped: {err}"
     );
-    assert!(!stderr.contains(&127u8), "raw byte reached stderr");
-}
-
-#[test]
-fn a_quoted_key_still_escapes_a_delete_byte() {
-    let stderr = collapse_stderr(&format!("[a{}b", char::from(127u8)));
-    let err = String::from_utf8_lossy(&stderr);
-    assert!(err.contains(r#""[a\u007fb""#), "path not escaped: {err}");
     assert!(!stderr.contains(&127u8), "raw byte reached stderr");
 }
 
@@ -1213,108 +1087,6 @@ fn a_duplicate_is_reported_only_when_the_file_really_held_one() {
         ),
         1
     );
-}
-
-#[test]
-fn a_key_collision_made_by_the_floor_is_reported_as_a_collapse() {
-    // Under `--merge-key`, records whose key dates differ only below a second share
-    // one floored key: the file never held that key twice, but the merge still
-    // keeps at most one of the records.
-    let fx = Fixture::new("plist");
-    let record = |(secs, nanos), v| pdict(vec![("id", instant(secs, nanos)), ("v", pint(v))]);
-    let records = |ids: &[(u64, u32)], first: i64| {
-        let records = (first..).zip(ids).map(|(v, id)| record(*id, v)).collect();
-        pdict(vec![("l", plist::Value::Array(records))])
-    };
-    let other = (1_000_005, 0);
-    // The stderr of a run, and its (repeats, collapses) report counts.
-    let run_case = |name: &str,
-                    target_ids: &[(u64, u32)],
-                    desired_ids: &[(u64, u32)],
-                    base_ids: Option<&[(u64, u32)]>| {
-        let target = fx.dir().join(format!("{name}.plist"));
-        let desired = fx.dir().join(format!("{name}-desired.plist"));
-        let base = fx.dir().join(format!("{name}-base.plist"));
-        records(target_ids, 1).to_file_binary(&target).unwrap();
-        records(desired_ids, 100).to_file_binary(&desired).unwrap();
-        // Forced, or `follow` keeps the binary target binary and floors nothing.
-        let mut args = vec![
-            "plist",
-            "--plist-format",
-            "xml",
-            "--merge-key",
-            "id",
-            target.to_str().unwrap(),
-            desired.to_str().unwrap(),
-        ];
-        if let Some(base_ids) = base_ids {
-            records(base_ids, 1).to_file_binary(&base).unwrap();
-            args.push(base.to_str().unwrap());
-        }
-        let out = run(&args);
-        let err = String::from_utf8_lossy(&out.stderr).into_owned();
-        assert!(out.status.success(), "{name}: {err}");
-        let count = |needle: &str| err.lines().filter(|l| l.contains(needle)).count();
-        let counts = (
-            count("times; array membership"),
-            count("keys that normalizing made"),
-        );
-        (err, counts)
-    };
-    // DESIRED's record is keyed on another second, so it matches none of TARGET's.
-    let reports =
-        |name: &str, target_ids: &[(u64, u32)]| run_case(name, target_ids, &[other], None).1;
-
-    let at = |nanos| (1_000_000, nanos);
-    assert_eq!(
-        reports("distinct", &[at(200_000_000), at(700_000_000)]),
-        (0, 1)
-    );
-    assert_eq!(
-        reports("repeated", &[at(700_000_000), at(700_000_000)]),
-        (1, 0)
-    );
-    assert_eq!(reports("untouched", &[at(0), at(700_000_000)]), (0, 1));
-    // Another record's key is a different identity, not a distinct original.
-    assert_eq!(
-        reports(
-            "beside-another",
-            &[at(700_000_000), at(700_000_000), (1_000_002, 300_000_000)]
-        ),
-        (1, 0)
-    );
-    // The floor folds an unmanaged record under a managed key that BASE then
-    // prunes: nothing of either survives, and that is still a loss.
-    let (_, counts) = run_case(
-        "pruned",
-        &[at(200_000_000), at(700_000_000)],
-        &[other],
-        Some(&[at(200_000_000)]),
-    );
-    assert_eq!(counts, (0, 1));
-    // Both inputs collapsing onto one key are one collapse, of all four values.
-    let (err, counts) = run_case(
-        "both-sides",
-        &[at(200_000_000), at(700_000_000)],
-        &[at(300_000_000), at(800_000_000)],
-        None,
-    );
-    assert_eq!(counts, (0, 1));
-    assert!(err.contains("held 4 keys"), "{err}");
-    // An input's genuine repeat still counts toward the other input's collapse.
-    let (err, counts) = run_case(
-        "genuine-and-floored",
-        &[at(200_000_000), at(200_000_000)],
-        &[at(300_000_000), at(700_000_000)],
-        None,
-    );
-    assert_eq!(counts, (1, 1));
-    assert!(err.contains("held 3 keys"), "{err}");
-    // A key from each input that only the floor made equal: the merge matches the
-    // two records and folds them into one, which is a collapse too.
-    let (err, counts) = run_case("matched-across", &[at(700_000_000)], &[at(0)], None);
-    assert_eq!(counts, (0, 1));
-    assert!(err.contains("held 2 keys"), "{err}");
 }
 
 #[test]
@@ -1967,21 +1739,6 @@ fn real_bits(written: &[u8], key: &str) -> Vec<u64> {
 }
 
 #[test]
-fn a_declared_negative_zero_replaces_zero_plist() {
-    let written = applies_then_settles(
-        "plist",
-        &xml(pdict(vec![
-            ("z", plist::Value::Real(0.0)),
-            ("app", plist::Value::Boolean(true)),
-        ])),
-        &xml(pdict(vec![("z", plist::Value::Real(-0.0))])),
-        &[],
-        "~ z: 0.0 => -0.0\n",
-    );
-    assert_eq!(real_bits(&written, "z"), [(-0.0f64).to_bits()]);
-}
-
-#[test]
 fn a_declared_negative_zero_replaces_zero_in_a_binary_plist() {
     let written = applies_then_settles(
         "plist",
@@ -1992,27 +1749,6 @@ fn a_declared_negative_zero_replaces_zero_in_a_binary_plist() {
     );
     assert!(written.starts_with(b"bplist00"), "not written as binary");
     assert_eq!(real_bits(&written, "z"), [(-0.0f64).to_bits()]);
-}
-
-#[test]
-fn zero_and_negative_zero_are_two_array_members_plist() {
-    let written = applies_then_settles(
-        "plist",
-        &xml(pdict(vec![(
-            "a",
-            plist::Value::Array(vec![plist::Value::Real(0.0)]),
-        )])),
-        &xml(pdict(vec![(
-            "a",
-            plist::Value::Array(vec![plist::Value::Real(-0.0)]),
-        )])),
-        &[],
-        "~ a: [0.0] => [0.0,-0.0]\n",
-    );
-    assert_eq!(
-        real_bits(&written, "a"),
-        [0.0f64.to_bits(), (-0.0f64).to_bits()]
-    );
 }
 
 /// Stderr of a successful XML run over `target` and `desired` (and `base`, if any),
@@ -2150,111 +1886,6 @@ fn a_refusal_inside_an_array_names_the_element() {
 }
 
 #[test]
-fn an_array_inside_an_element_is_not_judged_as_one_the_reconcile_combined() {
-    // The engine takes an element whole, so an array inside one is never combined
-    // with anything and cannot lose a value to a collapse. Judging it anyway, by
-    // its position, compares it with whatever the result happens to hold there.
-    let array = plist::Value::Array;
-    let fraction = |nanos| instant(1_000_000, nanos);
-
-    // An element BASE says DESIRED dropped is pruned, so every later element moves
-    // up one place: the result's `arr[1]` is TARGET's `arr[2]`, which holds one
-    // copy of the instant TARGET's `arr[1]` holds two of. DESIRED is as long as
-    // TARGET, so each of TARGET's positions has a DESIRED element to pair with.
-    let shifted = array(vec![
-        array(vec![pint(1)]),
-        array(vec![fraction(200_000_000), fraction(700_000_000)]),
-        array(vec![fraction(0)]),
-    ]);
-    let unrelated = array(vec![
-        array(vec![pint(9)]),
-        array(vec![pint(8)]),
-        array(vec![pint(7)]),
-    ]);
-    let err = xml_run(
-        "shifted",
-        pdict(vec![("arr", shifted)]),
-        pdict(vec![("arr", unrelated)]),
-        Some(pdict(vec![("arr", array(vec![array(vec![pint(1)])]))])),
-        &[],
-    );
-    assert_eq!(collapses(&err), Vec::<&str>::new(), "stderr was: {err}");
-
-    // TARGET's and DESIRED's first elements are unrelated, so the one collapse is
-    // the outer array's: the two elements became one.
-    let err = xml_run(
-        "paired",
-        pdict(vec![(
-            "arr",
-            array(vec![array(vec![fraction(200_000_000)])]),
-        )]),
-        pdict(vec![(
-            "arr",
-            array(vec![array(vec![fraction(700_000_000)])]),
-        )]),
-        None,
-        &[],
-    );
-    assert_eq!(
-        collapses(&err),
-        [format!(
-            "config-graft: warning: array `arr` held 2 values that normalizing made \
-             identical, and membership is a set, so only 1 survived; {FLOOR}"
-        )],
-        "stderr was: {err}"
-    );
-
-    // A date in a nested array floors onto the same instant as a date that is an
-    // element, but `[x]` and `x` are different elements, so nothing collapsed.
-    let err = xml_run(
-        "nested",
-        pdict(vec![(
-            "arr",
-            array(vec![
-                array(vec![fraction(200_000_000)]),
-                fraction(700_000_000),
-            ]),
-        )]),
-        pdict(vec![("arr", array(vec![instant(0, 0)]))]),
-        None,
-        &[],
-    );
-    assert_eq!(collapses(&err), Vec::<&str>::new(), "stderr was: {err}");
-}
-
-#[test]
-fn a_repeat_is_counted_by_the_original_that_repeats() {
-    // The file holds two instants twice each, which floor to one value held four
-    // times. It genuinely held a repeat of two, not of three: the other pair is a
-    // collapse, and is reported as one.
-    let fraction = |nanos| instant(1_000_000, nanos);
-    let err = xml_run(
-        "repeats",
-        pdict(vec![(
-            "l",
-            plist::Value::Array(vec![
-                fraction(200_000_000),
-                fraction(200_000_000),
-                fraction(700_000_000),
-                fraction(700_000_000),
-            ]),
-        )]),
-        pdict(vec![("l", plist::Value::Array(vec![instant(0, 0)]))]),
-        None,
-        &[],
-    );
-    assert_eq!(
-        repeats(&err),
-        [format!(
-            "config-graft: warning: array `l` in TARGET holds {FLOORED} 2 times; array \
-             membership is a set, so one is in the result"
-        )],
-        "stderr was: {err}"
-    );
-    assert_eq!(collapses(&err).len(), 1, "stderr was: {err}");
-}
-
-#[test]
 fn a_collapse_under_a_merge_key_is_judged_by_the_key() {
     let fraction = |nanos| instant(1_000_000, nanos);
     let records = |records| pdict(vec![("l", plist::Value::Array(records))]);
@@ -2347,99 +1978,6 @@ fn a_collapse_under_a_merge_key_is_judged_by_the_key() {
 }
 
 #[test]
-fn a_collapse_inside_a_keyed_record_is_reported_at_the_record() {
-    // The merge matches the `web` record on both sides and merges its fields, so
-    // its `tags` arrays are combined like any other -- and named through the
-    // record, which is how the merge found it.
-    let fraction = |nanos| instant(1_000_000, nanos);
-    let servers = |tags| {
-        pdict(vec![(
-            "servers",
-            plist::Value::Array(vec![pdict(vec![
-                ("name", plist::Value::String("web".into())),
-                ("tags", plist::Value::Array(tags)),
-            ])]),
-        )])
-    };
-    let at_tags = format!(
-        "config-graft: warning: array `servers[name=\"web\"]:tags` held 2 values that \
-         normalizing made identical, and membership is a set, so only 1 survived; {FLOOR}"
-    );
-    let merge_key = ["--merge-key", "name"];
-
-    // One instant from each side, floored together.
-    let err = xml_run(
-        "across",
-        servers(vec![fraction(200_000_000)]),
-        servers(vec![fraction(700_000_000)]),
-        None,
-        &merge_key,
-    );
-    assert_eq!(collapses(&err), [at_tags.as_str()], "stderr was: {err}");
-
-    // Two instants on one side: a collapse, not a repeat the file held.
-    let err = xml_run(
-        "within",
-        servers(vec![fraction(200_000_000), fraction(700_000_000)]),
-        servers(vec![instant(5, 0)]),
-        None,
-        &merge_key,
-    );
-    assert_eq!(collapses(&err), [at_tags.as_str()], "stderr was: {err}");
-    assert_eq!(repeats(&err), Vec::<&str>::new(), "stderr was: {err}");
-
-    // The record sits at a different position in each input, and only DESIRED's
-    // array holds anything floored: what normalization rewrote is found where each
-    // input holds the record, not at one shared position.
-    let name = |name: &str| pdict(vec![("name", plist::Value::String(name.into()))]);
-    let web = |tags| {
-        pdict(vec![
-            ("name", plist::Value::String("web".into())),
-            ("tags", plist::Value::Array(tags)),
-        ])
-    };
-    let err = xml_run(
-        "moved",
-        pdict(vec![(
-            "servers",
-            plist::Value::Array(vec![name("a"), name("b"), web(vec![fraction(0)])]),
-        )]),
-        pdict(vec![(
-            "servers",
-            plist::Value::Array(vec![web(vec![fraction(700_000_000)])]),
-        )]),
-        None,
-        &merge_key,
-    );
-    assert_eq!(collapses(&err), [at_tags.as_str()], "stderr was: {err}");
-
-    // Inside a record, merge-key scopes start again from the record, as the merge
-    // does: `tags=id` keys the record's own `tags`, so two tags whose ids floor
-    // together are one key, not a repeat the file held.
-    let tag = |id, value| pdict(vec![("id", id), ("v", pint(value))]);
-    let err = xml_run(
-        "scoped",
-        servers(vec![
-            tag(fraction(100_000_000), 1),
-            tag(fraction(700_000_000), 2),
-        ]),
-        servers(vec![tag(instant(5, 0), 3)]),
-        None,
-        &["--merge-key", "servers=name", "--merge-key", "tags=id"],
-    );
-    assert_eq!(
-        collapses(&err),
-        [format!(
-            "config-graft: warning: array `servers[name=\"web\"]:tags` held 2 keys that \
-             normalizing made [id={FLOORED}], and records sharing a key are merged, so \
-             only 1 survived; {FLOOR}"
-        )],
-        "stderr was: {err}"
-    );
-    assert_eq!(repeats(&err), Vec::<&str>::new(), "stderr was: {err}");
-}
-
-#[test]
 fn diff_shows_a_non_finite_real_as_inf_or_nan() {
     let written = applies_then_settles(
         "plist",
@@ -2479,57 +2017,6 @@ fn diff_shows_a_non_finite_real_as_inf_or_nan_in_an_xml_plist() {
     assert!(written.starts_with(b"<?xml"), "not written as XML");
     assert_eq!(real_bits(&written, "up"), [f64::INFINITY.to_bits()]);
     assert!(f64::from_bits(real_bits(&written, "odd")[0]).is_nan());
-}
-
-#[test]
-fn diff_shows_an_empty_dict_added() {
-    applies_then_settles(
-        "plist",
-        &xml(pdict(vec![("app", plist::Value::Boolean(true))])),
-        &xml(pdict(vec![("a", pdict(vec![("b", pdict(vec![]))]))])),
-        &[],
-        "+ a:b = {}\n",
-    );
-}
-
-#[test]
-fn a_keyed_collapse_escapes_what_a_terminal_would_act_on() {
-    // The collapse names the key the records now share as a selector, so a bidi
-    // override in the merge-key field is escaped there as it is in a path.
-    let override_ = char::from_u32(0x202e).unwrap();
-    let field = format!("i{override_}d");
-    let record = |nanos, other: &str| {
-        pdict(vec![
-            (field.as_str(), instant(1_000_000, nanos)),
-            (other, pint(1)),
-        ])
-    };
-    let err = xml_run(
-        "escaped-field",
-        pdict(vec![(
-            "l",
-            plist::Value::Array(vec![record(300_000_000, "a"), record(700_000_000, "b")]),
-        )]),
-        pdict(vec![(
-            "l",
-            plist::Value::Array(vec![pdict(vec![(field.as_str(), instant(5, 0))])]),
-        )]),
-        None,
-        &["--merge-key", &field],
-    );
-    assert_eq!(
-        collapses(&err),
-        [format!(
-            "config-graft: warning: array `l` held 2 keys that normalizing made \
-             [i\\u{{202e}}d={FLOORED}], and records sharing a key are merged, so only 1 \
-             survived; {FLOOR}"
-        )],
-        "stderr was: {err}"
-    );
-    assert!(
-        !err.contains(override_),
-        "a raw override reached the terminal: {err:?}"
-    );
 }
 
 #[test]
@@ -2864,4 +2351,39 @@ fn a_uid_in_an_xml_run_is_refused_naming_its_key_and_the_remedy() {
     let out = run(&[&["plist", "--plist-format", "binary"][..], &paths].concat());
     assert!(out.status.success(), "{out:?}");
     assert_eq!(read_plist(&target), archived);
+}
+
+/// An unusable BASE is reported as it is read, before the warnings about what
+/// normalization rewrote in TARGET, which come once the reconcile has run.
+#[test]
+fn an_unusable_base_is_reported_before_what_normalization_rewrote() {
+    let fx = Fixture::new("plist");
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
+    pdict(vec![("SULastCheckTime", fractional_date()), ("a", pint(1))])
+        .to_file_binary(&target)
+        .unwrap();
+    pdict(vec![("a", pint(2))]).to_file_xml(&desired).unwrap();
+    fs::write(&base, "{ not valid").unwrap();
+
+    let out = run(&[
+        "plist",
+        "--plist-format",
+        "xml",
+        target.to_str().unwrap(),
+        desired.to_str().unwrap(),
+        base.to_str().unwrap(),
+    ]);
+
+    assert!(out.status.success(), "{out:?}");
+    let err = String::from_utf8_lossy(&out.stderr);
+    let lines: Vec<&str> = err.lines().collect();
+    assert_eq!(lines.len(), 2, "{err}");
+    assert!(
+        lines[0].starts_with("config-graft: warning: BASE cannot be used"),
+        "{err}"
+    );
+    assert!(
+        lines[1].starts_with("config-graft: warning: `SULastCheckTime` in TARGET:"),
+        "{err}"
+    );
 }

@@ -11,8 +11,8 @@ use indexmap::IndexMap;
 use saphyr::LoadableYamlNode;
 
 use super::{
-    is_blank, Format, FormatKind, ParseFailure, WriteOpts, EXPANDED_VALUE_COST, MAX_DEPTH,
-    MAX_EXPANDED_BYTES,
+    is_blank, write_in_place, EditsInPlace, Format, FormatKind, ParseFailure, Written,
+    EXPANDED_VALUE_COST, MAX_DEPTH, MAX_EXPANDED_BYTES,
 };
 use crate::error::{Error, Refusal};
 use crate::render::{quote, render_f64};
@@ -188,7 +188,8 @@ impl Yaml {
 impl Format for Yaml {
     type Leaf = YamlLeaf;
     const KIND: FormatKind = FormatKind::Yaml;
-    const PATH_SEP: &'static str = ".";
+    type Flags = ();
+    type Session = ();
 
     fn parse(bytes: &[u8]) -> Result<Node<YamlLeaf>, ParseFailure> {
         let text =
@@ -211,16 +212,67 @@ impl Format for Yaml {
         }
     }
 
+    fn session(_current: &[u8], _flags: ()) {}
+
     fn serialize(
-        node: &Node<YamlLeaf>,
+        result: &Node<YamlLeaf>,
+        target: &Node<YamlLeaf>,
         current: &[u8],
-        _opts: WriteOpts,
+        _session: &(),
     ) -> Result<Vec<u8>, Error> {
-        super::edit_in_place_or_emit(
-            current,
-            || write_canonical(node),
-            |text| super::yaml_edit::apply(text, node),
-        )
+        write_in_place::<Yaml>(current, target, result)
+    }
+}
+
+impl EditsInPlace for Yaml {
+    fn write_canonical(result: &Node<YamlLeaf>) -> String {
+        let mut out = Yaml::emit(result);
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out
+    }
+
+    fn edit(body: &str, target: &Node<YamlLeaf>, result: &Node<YamlLeaf>) -> Result<String, Error> {
+        // TARGET's parse strips one byte-order mark and keeps a second in the first
+        // key; the editor reads `body` with that second mark stripped, so it parses
+        // `body` here to keep its refusals (pinned by tests/yaml.rs
+        // a_second_byte_order_mark_is_refused_by_the_key_it_hides).
+        if body.starts_with(super::BYTE_ORDER_MARK) {
+            let target = Yaml::parse(body.as_bytes()).map_err(|_| Error::UnsafeEdit {
+                kind: Yaml::KIND,
+                refusal: Refusal::because("the target no longer parses"),
+            })?;
+            return super::yaml_edit::edit(body, &target, result);
+        }
+        super::yaml_edit::edit(body, target, result)
+    }
+
+    /// A canonical first apply is read back too: a value that came back as another
+    /// type would land with exit 0 and then fail every later run.
+    fn reads_back(text: &str, result: &Node<YamlLeaf>, how: Written) -> Result<(), Refusal> {
+        const CANONICAL: &str = "what a first apply would write does not read back as the result";
+        const IN_PLACE: &str = "the edited text does not read back as the result, as when an \
+            edit changes a node an alias still refers to";
+        let why = match how {
+            Written::Canonically => CANONICAL,
+            Written::InPlace => IN_PLACE,
+        };
+        match (how, Yaml::parse(text.as_bytes())) {
+            (_, Ok(got)) => match result.first_difference(&got) {
+                None => Ok(()),
+                Some(path) => Err(Refusal::because(why).at(path)),
+            },
+            (Written::Canonically, Err(_)) => Err(Refusal::because(why)),
+            (Written::InPlace, Err(ParseFailure::TooLarge)) => Err(Refusal::because(
+                "the edited text would expand past the alias budget, as when an edit grows a \
+                 node an alias still refers to",
+            )),
+            (Written::InPlace, Err(_)) => Err(Refusal::because(
+                "the edited text does not parse, as when an edit removes or re-renders an \
+                 anchored node an alias still refers to",
+            )),
+        }
     }
 }
 
@@ -392,31 +444,6 @@ fn check_expansion(text: &str) -> Result<(), ParseFailure> {
     Ok(())
 }
 
-/// Canonical YAML emission, used only when there is no original text to
-/// preserve. Like the in-place editor's, the text is refused unless it reads
-/// back as `node`: a value that came back as another type would land with
-/// exit 0 and then fail every later run.
-fn write_canonical(node: &Node<YamlLeaf>) -> Result<String, Error> {
-    let mut out = Yaml::emit(node);
-    if !out.ends_with('\n') {
-        out.push('\n');
-    }
-    reads_back_as(out, node)
-}
-
-/// `text`, if it parses back to exactly `node`.
-fn reads_back_as(text: String, node: &Node<YamlLeaf>) -> Result<String, Error> {
-    const WHY: &str = "what a first apply would write does not read back as the result";
-    let refusal = match Yaml::parse(text.as_bytes()) {
-        Ok(written) => match node.first_difference(&written) {
-            None => return Ok(text),
-            Some(path) => Refusal::because(WHY).at(path),
-        },
-        Err(_) => Refusal::because(WHY),
-    };
-    Err(Error::YamlUnsafe(refusal))
-}
-
 /// `yaml` as saphyr emits it, minus the leading `---\n` document marker it always
 /// writes, which config output does not want. saphyr writes no trailing newline.
 pub(super) fn emit_without_marker(yaml: &saphyr::Yaml) -> String {
@@ -580,6 +607,42 @@ mod tests {
 
     fn yaml_to_node(text: &str) -> Option<Node<YamlLeaf>> {
         Yaml::parse(text.as_bytes()).ok()
+    }
+
+    /// What a first apply writes for `node`, once it has read back as `node`.
+    fn write_canonical(node: &Node<YamlLeaf>) -> Result<String, Error> {
+        let written = write_in_place::<Yaml>(b"", &Node::empty_map(), node)?;
+        Ok(String::from_utf8(written).expect("canonical YAML is UTF-8"))
+    }
+
+    /// `text`, if it reads back as `node` the way a first apply's text must.
+    fn reads_back_as(text: String, node: &Node<YamlLeaf>) -> Result<String, Error> {
+        Yaml::reads_back(&text, node, Written::Canonically).map_err(|refusal| {
+            Error::UnsafeEdit {
+                kind: Yaml::KIND,
+                refusal,
+            }
+        })?;
+        Ok(text)
+    }
+
+    #[test]
+    fn a_canonical_text_that_does_not_parse_is_refused_as_a_first_apply() {
+        let node = string_map(&[("k", "v")]);
+        for how in [Written::Canonically, Written::InPlace] {
+            let refusal = Yaml::reads_back("k: [\n", &node, how).unwrap_err();
+            let expected = match how {
+                Written::Canonically => {
+                    "what a first apply would write does not read back as the result"
+                }
+                Written::InPlace => {
+                    "the edited text does not parse, as when an edit removes or \
+                     re-renders an anchored node an alias still refers to"
+                }
+            };
+            assert_eq!(refusal.why, expected, "{how:?}");
+            assert!(refusal.at.is_none(), "{how:?}");
+        }
     }
 
     fn leaf(node: &Node<YamlLeaf>, key: &str) -> YamlLeaf {
@@ -846,7 +909,7 @@ mod tests {
             panic!("got {refusal:?}");
         };
         assert_eq!(literal, "99999999999999999999");
-        assert_eq!(path.render(Yaml::PATH_SEP), "a.b[1]");
+        assert_eq!(path.render(Yaml::KIND.path_sep()), "a.b[1]");
         for text in [
             "k: 0xffffffffffffffffff\n",
             "k: !!int 99999999999999999999\n",
