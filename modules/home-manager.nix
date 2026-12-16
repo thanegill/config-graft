@@ -71,8 +71,6 @@ let
           pkgs
           format
           ;
-        parent = "home";
-        defaultPackage = config.home.managed.package;
         targetOption = targetOption {
           example = homeTargetExample.${format.name};
           description = "Path of the managed ${format.name} file";
@@ -110,8 +108,6 @@ let
     '';
     type = configGraftLib.directoryEntryType {
       inherit lib pkgs;
-      parent = "home";
-      defaultPackage = config.home.managed.package;
       targetOption = targetOption {
         example = ".config/app";
         description = "Path of the managed directory";
@@ -160,6 +156,7 @@ let
             name
             entry
             ;
+          inherit (config.home.managed) package;
         }
         // rec {
           target = "${config.home.homeDirectory}/${entry.target}";
@@ -193,6 +190,7 @@ let
             name
             entry
             ;
+          inherit (config.home.managed) package;
         }
         // rec {
           target = "${config.home.homeDirectory}/${entry.target}";
@@ -256,8 +254,9 @@ in
         default = defaultPackage;
         defaultText = lib.literalExpression "config-graft.packages.\${system}.default";
         description = ''
-          Default config-graft package for every `home.managed*` entry. Defaults to this
-          flake's own build; override a single entry with its `package` option.
+          The config-graft package every `home.managed*` entry runs, called by store
+          path, so no overlay or `PATH` entry is needed. Defaults to this flake's own
+          build.
         '';
       };
     };

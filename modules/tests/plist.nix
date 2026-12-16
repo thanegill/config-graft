@@ -15,7 +15,7 @@ let
     script
     ;
 
-  resolvedBinary = overrides: (resolvedEntry "home" overrides).binary;
+  resolvedBinary = overrides: (resolvedEntry overrides).binary;
 
   # The DESIRED derivation for one entry, as a path so two can be compared without
   # building either.
@@ -30,10 +30,8 @@ let
       entry = entry overrides;
     }).drvPath;
 
-  # The entry submodule shape a plain `managedPlist` file entry resolves to, with
-  # this flake's own build so the script can actually be run.
+  # The entry submodule shape a plain `managedPlist` file entry resolves to.
   fileEntry = entry {
-    package = package;
     settings.a = 1;
   };
 

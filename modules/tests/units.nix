@@ -85,7 +85,7 @@ let
       credential = "desired";
       unpruned = pkgs.writeText "unpruned.json" ''{"providers": {"p1": {"domain": "demo"}}}'';
       entry = entry {
-        inherit package createIfMissing;
+        inherit createIfMissing;
         settings.theme = "dark";
         target = "app.json";
         basePath = ".app.json.config-graft-base";
@@ -119,7 +119,6 @@ let
     credential = "servers";
     unpruned = pkgs.writeText "unpruned.json" (builtins.toJSON mergeKeyUnitEntry.unprunedSettings);
     entry = entry {
-      inherit package;
       inherit (mergeKeyUnitEntry) mergeKeys;
       createIfMissing = false;
       target = "servers.json";
@@ -137,7 +136,6 @@ let
     credential = "gone";
     unpruned = null;
     entry = entry {
-      inherit package;
       settings = null;
       createIfMissing = false;
       target = "gone.json";
@@ -451,7 +449,7 @@ let
         format = formatsByName.json;
         desired = pkgs.writeText "desired.json" ''{"theme": "dark"}'';
         entry = entry {
-          inherit package createIfMissing;
+          inherit createIfMissing;
           settings.theme = "dark";
         };
         target = "app.json";

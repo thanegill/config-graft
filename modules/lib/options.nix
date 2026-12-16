@@ -118,9 +118,8 @@ let
 in
 {
   # The `attrsOf submodule` type for one format's entries. Every option is the same
-  # on every platform except `target` (relative vs absolute), the `cfprefsdDomain`
-  # description (per-user vs system) and `package`'s default, which the caller
-  # supplies; `parent` (`home` or `environment`) names that default in the docs.
+  # on every platform except `target` (relative vs absolute) and the
+  # `cfprefsdDomain` description (per-user vs system), which the caller supplies.
   # `unitScoped` (NixOS) adds the options of an entry tied to a systemd unit
   # (`systemdService`, `mode`, `createIfMissing`, `basePath`, `unprunedSettings`),
   # and widens `source` to a runtime path, which the system module allows only for
@@ -129,8 +128,6 @@ in
     {
       lib,
       pkgs,
-      parent,
-      defaultPackage,
       format,
       targetOption,
       cfprefsdDescription,
@@ -145,18 +142,6 @@ in
         {
           options = {
             target = targetOption;
-
-            package = mkOption {
-              type = types.package;
-              default = defaultPackage;
-              defaultText = literalExpression "config.${parent}.managed.package";
-              description = ''
-                The config-graft package used to reconcile this entry. Defaults to the
-                module-level {option}`${parent}.managed.package` (itself defaulting to
-                this flake's own build), which the activation script calls by store
-                path, so no overlay or `PATH` entry is needed.
-              '';
-            };
 
             settings = mkOption {
               type = types.nullOr config.format.type;
@@ -434,8 +419,6 @@ in
     {
       lib,
       pkgs,
-      parent,
-      defaultPackage,
       targetOption,
       sourceDescription,
       noOwnerDefault,
@@ -449,18 +432,6 @@ in
         {
           options = {
             target = targetOption;
-
-            package = mkOption {
-              type = types.package;
-              default = defaultPackage;
-              defaultText = literalExpression "config.${parent}.managed.package";
-              description = ''
-                The config-graft package used to reconcile this entry. Defaults to the
-                module-level {option}`${parent}.managed.package` (itself defaulting to
-                this flake's own build), called by store path, so no overlay or `PATH`
-                entry is needed.
-              '';
-            };
 
             source = mkOption {
               type = sourceType lib;

@@ -1,5 +1,5 @@
-# Every entry: targets, names and their BASE paths, `source`, the package
-# default, and options an entry may read without recursing.
+# Every entry: targets, names and their BASE paths, `source`, the module's
+# package every entry runs, and options an entry may read without recursing.
 { t }:
 let
   inherit (t)
@@ -13,9 +13,9 @@ let
     homeBaseLinks
     lib
     nixosConfig
-    package
     pkgs
     plistEntryType
+    systemActivation
     systemConfig
     whileRunning
     ;
@@ -86,7 +86,6 @@ let
           inherit lib pkgs;
           format.name = "json";
           entry = entry {
-            inherit package;
             source = spacedSourceFile;
           };
           desired = spacedSourceFile;
@@ -96,7 +95,6 @@ let
         ${directoryReconcile {
           inherit lib pkgs;
           entry = {
-            inherit package;
             source = spacedSourceTree;
             manageRoot = false;
             noOwner = true;
@@ -117,8 +115,23 @@ let
         echo "spaced source ok" > $out
       '';
 
-  # The documented default of an entry's `package` option, as the manual renders it.
-  packageDefaultText = type: (type.getSubOptions [ ]).package.defaultText.text;
+  # Whether an entry of `type` holding `fields` evaluates.
+  entryEvaluates =
+    type: fields:
+    (builtins.tryEval
+      (lib.evalModules {
+        modules = [
+          { options.entries = lib.mkOption { inherit type; }; }
+          { entries.probe = fields; }
+        ];
+      }).config.entries.probe.target
+    ).success;
+
+  # The same entry without and with `package`, no longer one of its options.
+  takesPackage = type: fields: {
+    without = entryEvaluates type fields;
+    withPackage = entryEvaluates type (fields // { package = pkgs.hello; });
+  };
 
   # Whether an entry of `type` takes `source` as its value, or its type refuses it.
   sourceAccepted =
@@ -132,21 +145,18 @@ let
       }).config.entries.probe.source
     ).success;
 
-  directoryEntryType =
-    parent:
-    configGraftLib.directoryEntryType {
-      inherit lib pkgs parent;
-      defaultPackage = pkgs.hello;
-      targetOption = lib.mkOption { type = lib.types.str; };
-      sourceDescription = "test";
-      noOwnerDefault = false;
-    };
+  directoryEntryType = configGraftLib.directoryEntryType {
+    inherit lib pkgs;
+    targetOption = lib.mkOption { type = lib.types.str; };
+    sourceDescription = "test";
+    noOwnerDefault = false;
+  };
 in
 {
   inherit
     directoryEntryType
     sourceAccepted
-    packageDefaultText
+    takesPackage
     spacedSystem
     spacedHome
     spacedNameRun
@@ -428,8 +438,8 @@ in
           ];
         in
         {
-          file = map (sourceAccepted (plistEntryType "home")) candidates;
-          directory = map (sourceAccepted (directoryEntryType "environment")) candidates;
+          file = map (sourceAccepted plistEntryType) candidates;
+          directory = map (sourceAccepted directoryEntryType) candidates;
         };
     }
     {
@@ -443,24 +453,62 @@ in
       });
     }
     {
-      name = "a home entry documents its package default as the module's";
-      expected = "config.home.managed.package";
-      actual = packageDefaultText (plistEntryType "home");
+      name = "an entry takes no package of its own";
+      expected = rec {
+        file = {
+          without = true;
+          withPackage = false;
+        };
+        directory = file;
+      };
+      actual = {
+        file = takesPackage plistEntryType {
+          target = "/probe.plist";
+          settings.a = 1;
+        };
+        directory = takesPackage directoryEntryType {
+          target = "/probe";
+          source = ./golden-source.json;
+        };
+      };
     }
     {
-      name = "a system entry documents its package default as the module's";
-      expected = "config.environment.managed.package";
-      actual = packageDefaultText (plistEntryType "environment");
-    }
-    {
-      name = "a home managedDirectory entry documents its package default as the module's";
-      expected = "config.home.managed.package";
-      actual = packageDefaultText (directoryEntryType "home");
-    }
-    {
-      name = "a system managedDirectory entry documents its package default as the module's";
-      expected = "config.environment.managed.package";
-      actual = packageDefaultText (directoryEntryType "environment");
+      name = "every entry runs the module's package";
+      expected = rec {
+        home = {
+          file = true;
+          directory = true;
+        };
+        system = home;
+      };
+      actual =
+        let
+          runs =
+            subcommand: script:
+            lib.hasInfix (builtins.unsafeDiscardStringContext "${lib.getExe pkgs.hello} ${subcommand} ") script;
+          home =
+            (hmConfig {
+              managed.package = pkgs.hello;
+              managedJson."app.json".settings.a = 1;
+              managedDirectory."plugins".source = pkgs.emptyDirectory;
+            }).home.activation;
+          system =
+            (systemActivation {
+              managed.package = pkgs.hello;
+              managedJson."/etc/app.json".settings.a = 1;
+              managedDirectory."/etc/plugins".source = pkgs.emptyDirectory;
+            }).text;
+        in
+        {
+          home = {
+            file = runs "json" home.managedJson.data;
+            directory = runs "directory" home.managedDirectory.data;
+          };
+          system = {
+            file = runs "json" system;
+            directory = runs "directory" system;
+          };
+        };
     }
     {
       # `environment.etc` sits outside the module's config condition, which reads

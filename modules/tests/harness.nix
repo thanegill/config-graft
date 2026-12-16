@@ -16,7 +16,6 @@ let
   entry =
     overrides:
     {
-      package = pkgs.hello;
       source = null;
       settings = { };
       format = pkgs.formats.plist { };
@@ -57,7 +56,7 @@ let
   # The plan of a hand-built `entry` (`planFileEntry`), with what a platform module
   # adds: `target` (the entry's own by default), `domain` (its `cfprefsdDomain`
   # as given) and whatever else `args` fixes (`desired`, `unpruned`, `credential`,
-  # `leftoverBase`).
+  # `leftoverBase`). It runs this flake's own build.
   filePlan =
     args:
     configGraftLib.planFileEntry {
@@ -67,6 +66,7 @@ let
         format
         entry
         ;
+      inherit package;
       option = args.option or "test";
       name = args.name or "test";
     }
@@ -125,6 +125,7 @@ let
         plan =
           configGraftLib.planDirectoryEntry {
             inherit (args) lib pkgs entry;
+            inherit package;
             option = "test";
             name = "test";
           }
@@ -149,31 +150,28 @@ let
 
   script = scriptOn true;
 
-  plistEntryType =
-    parent:
-    configGraftLib.entryType {
-      inherit lib pkgs parent;
-      defaultPackage = pkgs.hello;
-      format = {
-        name = "plist";
-        generator = "plist";
-        fileExtension = "plist";
-        settingsExample = { };
-      };
-      targetOption = lib.mkOption { type = lib.types.str; };
-      cfprefsdDescription = "test";
+  plistEntryType = configGraftLib.entryType {
+    inherit lib pkgs;
+    format = {
+      name = "plist";
+      generator = "plist";
+      fileExtension = "plist";
+      settingsExample = { };
     };
+    targetOption = lib.mkOption { type = lib.types.str; };
+    cfprefsdDescription = "test";
+  };
 
   # An entry's option defaults, `binary`'s computed from `cfprefsdDomain` among
   # them, observed through an evaluated submodule rather than the plain attrset above.
   resolvedEntry =
-    parent: overrides:
+    overrides:
     let
       evaluated = lib.evalModules {
         modules = [
           {
             options.entries = lib.mkOption {
-              type = plistEntryType parent;
+              type = plistEntryType;
               default = { };
             };
           }

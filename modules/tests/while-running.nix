@@ -14,7 +14,6 @@ let
     formatsByName
     hostPkgs
     lib
-    package
     pkgs
     scenario
     script
@@ -87,7 +86,6 @@ let
       name = "json";
     };
     entry = entry {
-      inherit package;
       whileRunning.skip = watched;
     };
     desired = pkgs.writeText "desired.json" ''{"a": 1}'';
@@ -102,7 +100,6 @@ let
   directoryScenario = scenario "running-directory-scenario" (directoryReconcile {
     inherit lib pkgs;
     entry = {
-      inherit package;
       source = pkgs.runCommand "running-directory-source" { } ''
         mkdir $out
         echo managed > $out/managed.txt
@@ -313,7 +310,6 @@ let
       name = "json";
     };
     entry = entry {
-      inherit package;
       whileRunning = {
         skip = [ "MeetingBar" ];
         restart = [

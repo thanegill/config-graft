@@ -263,10 +263,6 @@ let
         mergeKeys = [ "plugins=name" ];
       };
       ".config/app/literal.json".source = ./golden-source.json;
-      ".config/app/package.json" = {
-        settings.a = 1;
-        package = darwinPkgs.writeShellScriptBin "config-graft-entry" "exit 2";
-      };
       ".config/app/removed.json".settings = null;
       ".config/app/inert.json".followSymlinks = true;
       "/home/golden/.config/app/absolute.json".settings.a = 1;

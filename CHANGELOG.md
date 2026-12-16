@@ -62,6 +62,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - **Breaking:** `--array-strategy` is gone, with its `replace`, `set` and `concat` values: arrays are always merged three-way against BASE (what `merge`, the default, did), and passing the flag at all is a usage error (exit 2). There is no longer a way to own a list wholesale: an element the app adds is kept, and a managed element the app deletes is not restored. A list of records the app edits is best matched with `--merge-key`.
 - **Breaking:** `--sort-keys` is gone (exit 2): output keeps TARGET's key order and appends new keys in DESIRED's order; the in-place YAML/TOML editors could never sort existing keys without moving comments.
+- **Breaking:** Nix modules: an entry's own `package` option is gone, on every `managed*` entry of every module. Every entry runs the module's `home.managed.package` (or `environment.managed.package`), which still defaults to this flake's own build. A configuration that sets `package` on an entry now fails evaluation as an unknown option: delete it from the entry, and set the module's `managed.package` instead if every entry should run that build.
 
 ### Fixed
 

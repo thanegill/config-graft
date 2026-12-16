@@ -109,12 +109,14 @@ in
   # its grafts takes, and the options a platform may lack (`createIfMissing`,
   # `unit`, `mode`, `basePath`), defaulted. A platform module adds where the entry
   # lives (`target`, `domain`, `baseRel`, `base`, and in the system modules
-  # `credential`, `seed` and `leftoverBase`). Every field is lazy, so reading `unit`
-  # never forces `settings`.
+  # `credential`, `seed` and `leftoverBase`). `package` is the platform's
+  # `managed.package`, which every entry runs. Every field is lazy, so reading
+  # `unit` never forces `settings`.
   planFileEntry =
     {
       lib,
       pkgs,
+      package,
       format,
       option,
       name,
@@ -172,7 +174,7 @@ in
       mode = entry.mode or "activation";
       basePath = entry.basePath or null;
       inherit (entry.whileRunning) skip restart quitTimeout;
-      exe = lib.getExe entry.package;
+      exe = lib.getExe package;
     };
 
   # A directory entry's facts, as `planFileEntry` gives a byte-format entry's; the
@@ -181,6 +183,7 @@ in
     {
       lib,
       pkgs,
+      package,
       option,
       name,
       entry,
@@ -203,7 +206,7 @@ in
         lib.optional (entry.manageRoot && !removing) "--manage-root"
         ++ directoryPolicyFlags { inherit lib entry; };
       inherit (entry.whileRunning) skip restart quitTimeout;
-      exe = lib.getExe entry.package;
+      exe = lib.getExe package;
     };
 
   # What the system modules hand `defaults` for a `cfprefsdDomain`. As root,

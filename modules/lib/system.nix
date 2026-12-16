@@ -66,8 +66,6 @@ let
           pkgs
           format
           ;
-        parent = "environment";
-        defaultPackage = config.environment.managed.package;
         inherit unitScoped;
         targetOption = lib.mkOption {
           type = lib.types.str;
@@ -110,8 +108,6 @@ let
     '';
     type = configGraftLib.directoryEntryType {
       inherit lib pkgs;
-      parent = "environment";
-      defaultPackage = config.environment.managed.package;
       noOwnerDefault = false;
       targetOption = lib.mkOption {
         type = lib.types.str;
@@ -141,6 +137,7 @@ let
             name
             entry
             ;
+          inherit (config.environment.managed) package;
         }
         // rec {
           inherit (entry) target;
@@ -183,6 +180,7 @@ let
               name
               entry
               ;
+            inherit (config.environment.managed) package;
           };
         in
         plan
@@ -544,8 +542,9 @@ in
         default = defaultPackage;
         defaultText = lib.literalExpression "config-graft.packages.\${system}.default";
         description = ''
-          Default config-graft package for every `environment.managed*` entry. Defaults
-          to this flake's own build; override a single entry with its `package` option.
+          The config-graft package every `environment.managed*` entry runs, called by
+          store path, so no overlay or `PATH` entry is needed. Defaults to this flake's
+          own build.
         '';
       };
     };

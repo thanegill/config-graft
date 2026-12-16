@@ -9,7 +9,6 @@ let
     failedAssertions
     fileReconcile
     lib
-    package
     pkgs
     resolvedBinary
     scenario
@@ -29,7 +28,6 @@ let
   # that stays fatal under home-manager, and the system script skips the domain
   # while its ERR trap counts the failure (see `failingSystemRun`).
   domainEntry = entry {
-    package = package;
     settings.a = 1;
     cfprefsdDomain = "com.example.app";
     binary = true;

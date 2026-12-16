@@ -11,7 +11,6 @@ let
     hmConfig
     homeBaseLinks
     lib
-    package
     pkgs
     stubDefaults
     systemConfig
@@ -28,7 +27,6 @@ let
     let
       removingEntry = entry (
         {
-          inherit package;
           settings = null;
         }
         // overrides
@@ -76,7 +74,6 @@ let
       ${directoryReconcile {
         inherit lib pkgs;
         entry = {
-          inherit package;
           source = null;
           manageRoot = true;
           noOwner = true;

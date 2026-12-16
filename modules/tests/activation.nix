@@ -8,7 +8,6 @@ let
     hmConfig
     lib
     nixosConfig
-    package
     pkgs
     realNixosConfig
     splitAtEtc
@@ -41,7 +40,6 @@ let
           name = "json";
         };
         entry = entry {
-          inherit package;
           format = pkgs.formats.json { };
         };
         desired = pkgs.writeText "desired.json" ''{"a":1}'';

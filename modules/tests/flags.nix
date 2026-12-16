@@ -32,7 +32,6 @@ let
           name = "json";
         };
         entry = entry {
-          inherit package;
           format = pkgs.formats.json { };
           mergeKeys = [
             "-id"
@@ -88,7 +87,6 @@ let
     directoryReconcile {
       inherit lib pkgs;
       entry = {
-        package = pkgs.hello;
         source = "/source";
         manageRoot = false;
         noOwner = false;
@@ -164,7 +162,7 @@ in
     {
       name = "`mergeKeys` defaults to empty";
       expected = [ ];
-      actual = (resolvedEntry "home" { settings.a = 1; }).mergeKeys;
+      actual = (resolvedEntry { settings.a = 1; }).mergeKeys;
     }
     {
       # Through the real module and a non-plist entry, so the option cannot move
@@ -176,7 +174,7 @@ in
     {
       name = "`followSymlinks` defaults to false";
       expected = false;
-      actual = (resolvedEntry "home" { settings.a = 1; }).followSymlinks;
+      actual = (resolvedEntry { settings.a = 1; }).followSymlinks;
     }
     {
       # Through the real module and a non-plist entry, so the option cannot move
