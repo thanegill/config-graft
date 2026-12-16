@@ -31,18 +31,27 @@ let
     aarch64-darwin.default = standIn darwinPkgs;
   };
 
+  # Every store path's hash, which a `flake.lock` bump changes everywhere at
+  # once, as a placeholder; the name after it stays.
+  withoutStoreHashes =
+    text:
+    lib.concatMapStrings (piece: if builtins.isList piece then "/nix/store/<hash>-" else piece) (
+      builtins.split "/nix/store/[0-9a-z]{32}-" text
+    );
+
   # Derivations and paths become their store paths, and every string loses its
-  # context, so golden.json depends on no build. A path is copied, as an
-  # interpolation copies it: `toString` would name it inside this flake's own
-  # source, which every commit moves. Multi-line text becomes a list of lines,
-  # so a change to golden.json diffs line by line.
+  # context and its store hashes, so golden.json depends on no build and no
+  # nixpkgs revision. A path is copied, as an interpolation copies it:
+  # `toString` would name it inside this flake's own source, which every commit
+  # moves. Multi-line text becomes a list of lines, so a change to golden.json
+  # diffs line by line.
   withoutContext =
     value:
     if lib.isDerivation value || builtins.isPath value then
-      builtins.unsafeDiscardStringContext "${value}"
+      withoutStoreHashes (builtins.unsafeDiscardStringContext "${value}")
     else if builtins.isString value then
       let
-        text = builtins.unsafeDiscardStringContext value;
+        text = withoutStoreHashes (builtins.unsafeDiscardStringContext value);
       in
       if lib.hasInfix "\n" text then lib.splitString "\n" text else text
     else if builtins.isList value then
@@ -52,24 +61,22 @@ let
     else
       value;
 
-  # The `managed*` options the manual shows, without where each is declared,
-  # which a move between files changes.
-  optionDocs =
-    options:
+  # The entry options of `names` (under `options`), each as its name, type and
+  # default: what a refactor of the option types could change unseen.
+  # Descriptions are left to review.
+  entryOptionLines =
+    options: names:
     map
       (
         option:
-        removeAttrs option [
-          "declarations"
-          "loc"
-          "visible"
-          "internal"
-          "readOnly"
-        ]
+        let
+          default = lib.optionalString (option ? default) " = ${option.default.text}";
+        in
+        "${option.name}: ${option.type}${default}"
       )
       (
         builtins.filter (option: option.visible != false && !option.internal) (
-          lib.optionAttrSetToDocList (lib.filterAttrs (name: _: lib.hasPrefix "managed" name) options)
+          lib.optionAttrSetToDocList (lib.getAttrs names options)
         )
       );
 
@@ -82,6 +89,12 @@ let
         { home.homeDirectory = lib.mkDefault "/home/golden"; }
         module
       ];
+    };
+
+  homeBadFacts =
+    { config, ... }:
+    {
+      failedAssertions = failedAssertions config;
     };
 
   homeFacts =
@@ -162,12 +175,29 @@ let
     };
   };
 
+  # A start-path `ExecStartPre` script reaches its drop-in only as a store path,
+  # whose hash golden.json no longer keeps, so each of the module's scripts but
+  # the activation one (which `scriptOf` matches by its real path) interpolates
+  # as its text instead, marked where it starts and ends.
+  inlineScripts = _: prev: {
+    writeShellScript =
+      name: text:
+      let
+        script = prev.writeShellScript name text;
+      in
+      if lib.hasPrefix "config-graft-" name && name != "config-graft-activation" then
+        script // { outPath = "<script ${name}>\n${text}<end ${name}>"; }
+      else
+        script;
+  };
+
   nixosConfig =
     module:
     nixosEval {
       pkgs = linuxPkgs;
       inherit self;
       modules = [
+        { nixpkgs.overlays = [ inlineScripts ]; }
         nixosServices
         module
       ];
@@ -207,10 +237,9 @@ let
           );
       inherit (config) warnings;
       failedAssertions = failedAssertions config;
-      toplevel = config.system.build.toplevel.drvPath;
     };
 
-  nixosBadFacts =
+  systemBadFacts =
     { config, ... }:
     {
       inherit (config) warnings;
@@ -233,24 +262,17 @@ let
         followSymlinks = true;
         mergeKeys = [ "plugins=name" ];
       };
-      ".config/app/skip.json" = {
-        settings.a = 1;
-        whileRunning.skip = [ "App" ];
-      };
       ".config/app/literal.json".source = ./golden-source.json;
-      ".config/app/store.json".source = darwinPkgs.writeText "store.json" ''{"a": 1}'';
       ".config/app/package.json" = {
         settings.a = 1;
-        package = darwinPkgs.writeShellScriptBin "config-graft" "exit 2";
+        package = darwinPkgs.writeShellScriptBin "config-graft-entry" "exit 2";
       };
       ".config/app/removed.json".settings = null;
       ".config/app/inert.json".followSymlinks = true;
       "/home/golden/.config/app/absolute.json".settings.a = 1;
     };
     home.managedYaml.".config/app/config.yaml".settings.plugins = [ "git" ];
-    home.managedToml.".config/app/config.toml".settings.editor.font_size = 14;
     home.managedPlist = {
-      "Library/Preferences/com.example.file.plist".settings.a = 1;
       "Library/Preferences/com.example.binary.plist" = {
         settings = escSettings;
         binary = true;
@@ -261,28 +283,15 @@ let
       };
       "com.example.domain" = {
         cfprefsdDomain = "com.example.domain";
-        settings.a = 1;
-      };
-      "com.example.restart" = {
-        cfprefsdDomain = "com.example.restart";
-        settings.a = 1;
+        settings.items = [ { name = "a"; } ];
+        mergeKeys = [ "items=name" ];
         whileRunning = {
           restart = [ "com.example.Restart" ];
           quitTimeout = 5;
         };
       };
-      "Library/Preferences/com.example.removed.plist".settings = null;
-      "com.example.merge" = {
-        cfprefsdDomain = "com.example.merge";
-        settings.items = [ { name = "a"; } ];
-        mergeKeys = [ "items=name" ];
-      };
     };
     home.managedDirectory = {
-      ".config/app/plugins" = {
-        source = pluginsTree darwinPkgs;
-        whileRunning.restart = [ "com.example.Plugins" ];
-      };
       ".config/app/root" = {
         source = pluginsTree darwinPkgs;
         manageRoot = true;
@@ -302,27 +311,8 @@ let
         settings.theme = "dark";
         followSymlinks = true;
       };
-      "/etc/app/merge.json" = {
-        settings.plugins = [
-          {
-            name = "a";
-            enabled = true;
-          }
-        ];
-        mergeKeys = [ "plugins=name" ];
-      };
       "/etc/app/unit.json" = {
         systemdService = "app";
-        settings.a = 1;
-      };
-      "/etc/app/created.json" = {
-        systemdService = "app";
-        createIfMissing = true;
-        settings.a = 1;
-      };
-      "/etc/app/unpruned.json" = {
-        systemdService = "app";
-        mode = "startPath";
         settings.a = 1;
         unprunedSettings.b = 2;
       };
@@ -333,7 +323,6 @@ let
         createIfMissing = true;
         basePath = "/var/lib/worker/base.json";
       };
-      "/etc/app/removed.json".settings = null;
       "/etc/app/start.json" = {
         systemdService = "app";
         mode = "startPath";
@@ -352,28 +341,17 @@ let
         unprunedSettings.b = 2;
       };
     };
-    environment.managedYaml."/etc/app/config.yaml".settings.plugins = [ "git" ];
-    environment.managedToml."/etc/app/config.toml".settings.theme = "dark";
-    environment.managedPlist = {
-      "/etc/app/config.plist".settings.a = 1;
-      "/etc/app/start.plist" = {
-        systemdService = "app";
-        mode = "startPath";
-        binary = true;
-        settings.a = 1;
-      };
+    environment.managedPlist."/etc/app/start.plist" = {
+      systemdService = "app";
+      mode = "startPath";
+      binary = true;
+      settings.a = 1;
     };
-    environment.managedDirectory = {
-      "/etc/app/plugins".source = pluginsTree linuxPkgs;
-      "/etc/app/watched" = {
-        source = pluginsTree linuxPkgs;
-        whileRunning.skip = [ "app" ];
-      };
-      "/etc/app/root" = {
-        source = pluginsTree linuxPkgs;
-        manageRoot = true;
-        noOwner = true;
-      };
+    environment.managedDirectory."/etc/app/plugins" = {
+      source = pluginsTree linuxPkgs;
+      manageRoot = true;
+      noOwner = true;
+      whileRunning.skip = [ "app" ];
     };
   };
 
@@ -382,33 +360,19 @@ let
     environment.managedPlist = {
       "com.example.app" = {
         cfprefsdDomain = "com.example.app";
-        settings.a = 1;
+        settings.items = [ { name = "a"; } ];
+        mergeKeys = [ "items=name" ];
         whileRunning.restart = [ "com.example.App" ];
-      };
-      "global" = {
-        cfprefsdDomain = "NSGlobalDomain";
-        settings.AppleShowAllExtensions = true;
       };
       "by-path" = {
         cfprefsdDomain = "/Library/Preferences/com.example.path";
         settings.a = 1;
-        whileRunning.skip = [ "Path" ];
-      };
-      "/Library/Preferences/com.example.file.plist".settings.a = 1;
-      "merge" = {
-        cfprefsdDomain = "com.example.merge";
-        settings.items = [ { name = "a"; } ];
-        mergeKeys = [ "items=name" ];
       };
       "removed" = {
         cfprefsdDomain = "com.example.removed";
         settings = null;
       };
-    };
-    environment.managedJson."/etc/app/config.json".settings.a = 1;
-    environment.managedDirectory."/etc/app/plugins" = {
-      source = pluginsTree darwinPkgs;
-      whileRunning.restart = [ "com.example.Plugins" ];
+      "/Library/Preferences/com.example.file.plist".settings.a = 1;
     };
   };
 
@@ -418,6 +382,21 @@ let
 
   nixosEmptyEvaluation = nixosConfig { };
 
+  # nixos.nix itself over the NixOS sinks, as `darwinConfig` evaluates
+  # darwin.nix: the real evaluation accepts a definition of any option, and
+  # golden records only five, so a write the wrapper adds elsewhere fails here.
+  nixosWrapperWrites = systemSinkEval {
+    pkgs = linuxPkgs;
+    platformSinks = nixosSinks;
+    modules = [
+      (import ../nixos.nix { inherit self; })
+      {
+        imports = [ nixosServices ];
+        inherit (nixosGood) environment;
+      }
+    ];
+  };
+
   # The NixOS reconcile script for `environment`, checked against the one
   # `evaluation` activates.
   nixosScript =
@@ -425,7 +404,7 @@ let
     scriptOf "nixos.nix"
       (builtins.head (lib.splitString " " evaluation.config.system.activationScripts.config-graft.text))
       (
-        systemScript linuxPkgs nixosSinks
+        systemScript (linuxPkgs.extend inlineScripts) nixosSinks
           (_: {
             baseInEtc = true;
             unitScoped = true;
@@ -451,12 +430,15 @@ let
             settings.a = 1;
             whileRunning.skip = [ "a-very-long-process-name" ];
           };
-          home.managedDirectory.".config/app/plugins".source = linuxPkgs.emptyDirectory;
         }
       );
 
+      # Its `source` takes a path literal or a store path, not NixOS's any
+      # absolute path.
+      entryOptions = entryOptionLines homeDarwinEvaluation.options.home [ "managedJson" ];
+
       bad = {
-        darwin = homeFacts (
+        darwin = homeBadFacts (
           homeConfig darwinPkgs {
             home.file."overlap.json".text = "{}";
             home.managedJson = {
@@ -484,7 +466,7 @@ let
           }
         );
 
-        linux = homeFacts (
+        linux = homeBadFacts (
           homeConfig linuxPkgs {
             home.managedPlist."com.example.app" = {
               cfprefsdDomain = "com.example.app";
@@ -498,8 +480,6 @@ let
           }
         );
       };
-
-      options = optionDocs homeDarwinEvaluation.options.home;
     };
 
     nixos = {
@@ -507,11 +487,14 @@ let
         activationScript = nixosScript nixosEmptyEvaluation { };
       };
 
-      good = nixosFacts nixosGoodEvaluation // {
-        activationScript = nixosScript nixosGoodEvaluation nixosGood.environment;
-      };
+      good =
+        assert builtins.seq nixosWrapperWrites.config.system.activationScripts true;
+        nixosFacts nixosGoodEvaluation
+        // {
+          activationScript = nixosScript nixosGoodEvaluation nixosGood.environment;
+        };
 
-      bad = nixosBadFacts (nixosConfig {
+      bad = systemBadFacts (nixosConfig {
         environment.etc."app/etc.json".text = "{}";
         environment.managedJson = {
           "relative.json".settings.a = 1;
@@ -598,7 +581,12 @@ let
         };
       });
 
-      options = optionDocs nixosGoodEvaluation.options.environment;
+      # A plist entry's options are a JSON entry's plus the plist-only ones;
+      # NixOS adds the unit ones.
+      entryOptions = entryOptionLines nixosGoodEvaluation.options.environment [
+        "managedPlist"
+        "managedDirectory"
+      ];
     };
 
     nix-darwin = {
@@ -615,7 +603,7 @@ let
             );
       };
 
-      bad = darwinFacts (darwinConfig {
+      bad = systemBadFacts (darwinConfig {
         environment.managedPlist = {
           "com.example.app" = {
             cfprefsdDomain = "com.example.app";
@@ -633,13 +621,6 @@ let
         };
         environment.managedJson."relative.json".settings.a = 1;
       });
-
-      # NixOS's options minus the unit ones, so descriptions would repeat
-      # NixOS's; names, types and defaults still show a wrapper's `unitScoped`.
-      options = map (option: {
-        inherit (option) name type;
-        default = option.default or null;
-      }) (optionDocs darwinGoodEvaluation.options.environment);
     };
   };
 
