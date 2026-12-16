@@ -239,7 +239,7 @@ let
         sed -e 's|/usr/bin/defaults|${stubDefaults}|g' \
           -e 's|[^ ]*/bin/pgrep |${stubPgrep} |g' ${systemScenario} > activate
         chmod +x activate
-        grep -q '${stubPgrep} -x' activate || { echo "pgrep was not stubbed"; exit 1; }
+        grep -q -- '--pgrep ${stubPgrep} ' activate || { echo "pgrep was not stubbed"; exit 1; }
 
         fail() { echo "$1"; cat out; exit 1; }
         expect() {

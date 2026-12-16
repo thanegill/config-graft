@@ -1,8 +1,12 @@
 # The modules' packaged shell scripts, each a `writeShellspecApplication` in its
 # own directory (`<name>/{package.nix,<name>.sh,<name>_spec.sh}`), and what builds
-# them. The modules call this with their own `pkgs`, by path, so a consumer needs
-# no overlay; this flake's `checks` call it too, which is where the suites run.
-{ pkgs }:
+# them. The modules call this with their own `pkgs`, by path, and `runSpecs =
+# false`, so a consumer needs no overlay and a switch runs no suite; this flake's
+# `checks` call it with the default, which is where the suites run.
+{
+  pkgs,
+  runSpecs ? true,
+}:
 let
   runShellspec = pkgs.callPackage ./build-support/run-shellspec.nix { };
   writeShellspecApplication = pkgs.callPackage ./build-support/write-shellspec-application.nix {
@@ -11,4 +15,8 @@ let
 in
 {
   inherit writeShellspecApplication;
+
+  config-graft-guard = pkgs.callPackage ./config-graft-guard/package.nix {
+    inherit writeShellspecApplication runSpecs;
+  };
 }

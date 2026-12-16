@@ -1,5 +1,7 @@
-# `whileRunning.skip` and `whileRunning.restart`, against stub `pgrep`,
-# `osascript` and `open`.
+# `whileRunning.skip` and `whileRunning.restart` as the snippets wire them:
+# which arguments each entry hands `config-graft-guard`, and what runs around the
+# reconcile, against stub `pgrep`, `osascript` and `open`. What the guard itself
+# decides is its spec's (modules/scripts/config-graft-guard/).
 { t }:
 let
   inherit (t)
@@ -116,84 +118,24 @@ let
     commands.pgrep = stubPgrep;
   });
 
-  # The pgrep pattern `whileRunning.skip` builds at run time, for each name, must
-  # be what `lib.escapeRegex` makes of it: the whole name on macOS, whose pgrep
-  # matches the basename of argv[0] in full, and its first 15 bytes on Linux,
-  # whose pgrep matches the kernel comm. The names hold every character the
-  # escape touches and some it must leave alone, a space, a quote, a trailing
-  # newline, and non-ASCII text, one name cut through the middle of a character.
-  # The stub pgrep logs each pattern and reports nothing running.
-  patternNames = [
-    "Long.Process-Name.App"
-    "a\\b[c{d(e)f^g$h?i*j+k|l.m]n}o"
-    "Other App"
-    "it's"
-    "Trailing\n"
-    "short"
-    "abcdefghijklmn${builtins.fromJSON ''"\u00fc"''}x"
-    "${builtins.fromJSON ''"\u00dcn\u00efc\u00f6d\u00e9"''}-Prozess-Name"
-  ];
-
-  patternRuns =
-    let
-      loggingPgrep = pkgs.writeShellScript "logging-pgrep" ''
-        printf '%s\n' "$3" >> patterns
-        exit 1
-      '';
-      expected =
-        darwin:
-        pkgs.writeText "expected-patterns" (
-          lib.concatMapStrings (
-            name: lib.escapeRegex (if darwin then name else builtins.substring 0 15 name) + "\n"
-          ) patternNames
-        );
-      guarded =
-        darwin:
-        fileReconcile {
-          inherit lib;
-          pkgs = hostPkgs darwin;
-          format = {
-            name = "json";
-          };
-          entry = entry { whileRunning.skip = patternNames; };
-          desired = "/desired.json";
-          target = "/target.json";
-          commands.pgrep = loggingPgrep;
-        };
-      check = darwin: ''
-        rm -f patterns reconciled
-        run() { touch reconciled; }
-        _i() { :; }
-        _prev=""
-        ${guarded darwin}
-        cmp patterns ${expected darwin} \
-          || { echo "patterns (darwin=${lib.boolToString darwin}) differ:"; diff patterns ${expected darwin}; exit 1; }
-        [ -e reconciled ] || { echo "nothing was running, yet the entry was skipped"; exit 1; }
-      '';
-    in
-    pkgs.runCommand "config-graft-module-skip-patterns" { } ''
-      # An activation runs in the user's locale; the cut must still be in bytes.
-      export LC_ALL=C.UTF-8
-      ${check true}
-      ${check false}
-      echo "whileRunning.skip patterns ok" > $out
-    '';
-
+  # Each kind of entry with `whileRunning.skip`, against the stub `pgrep`: a
+  # match (0) for the first name must skip the entry, leave its target alone and
+  # warn; no match (1) for both must reconcile it; and the script goes on to the
+  # next entry either way, with and without errexit.
   runningRuns =
     pkgs.runCommand "config-graft-module-skip-while-running"
       {
         nativeBuildInputs = [ pkgs.libplist ];
       }
       ''
-        export STUB_DIR=$PWD STUB_LOG=$PWD/log STUB_EXPORT=existing
+        export STUB_DIR=$PWD STUB_LOG=$PWD/log STUB_EXPORT=existing STUB_SECOND=1
         printf '<plist version="1.0"><dict><key>appOwned</key><string>x</string></dict></plist>' > existing.xml
         plistutil -f bin -i existing.xml -o existing.plist
 
-        fail() { echo "$1 (pgrep=$STUB_FIRST:$STUB_SECOND strict=$STRICT)"; cat out; exit 1; }
+        fail() { echo "$1 (pgrep=$STUB_FIRST strict=$STRICT)"; cat out; exit 1; }
         for STRICT in 1 0; do
-          for statuses in 0:1 2:1 1:0 1:2 1:1; do
-            STUB_FIRST=''${statuses%:*} STUB_SECOND=''${statuses#*:}
-            export STRICT STUB_FIRST STUB_SECOND
+          for STUB_FIRST in 0 1; do
+            export STRICT STUB_FIRST
             rm -rf target.json target-dir imported.plist log pgrep.log out
             echo '{"app": true}' > target.json
             mkdir target-dir
@@ -206,48 +148,27 @@ let
             done
             [ "$(grep -c "reached the next entry" out)" = 3 ] || fail "a script stopped short"
 
-            if [ "$statuses" = 1:1 ]; then
+            if [ "$STUB_FIRST" = 1 ]; then
               grep -q '"a"' target.json || fail "the file entry was not reconciled"
               [ -e imported.plist ] || fail "the domain entry was not reconciled"
               [ -e target-dir/managed.txt ] || fail "the directory entry was not reconciled"
-              [ "$(grep -c -- '-x -- Other App' pgrep.log)" = 3 ] \
-                || fail "not every name was looked for"
-              continue
-            fi
-
-            [ "$(cat target.json)" = '{"app": true}' ] || fail "the file entry was touched"
-            [ ! -e log ] || fail "defaults ran for a skipped domain entry"
-            [ ! -e target-dir/managed.txt ] || fail "the directory entry was touched"
-            [ "$(grep -c "Skipping" out)" = 3 ] || fail "a skip went unreported"
-            if [ "$STUB_FIRST" = 1 ]; then
-              name="Other App" status=$STUB_SECOND
+              [ "$(grep -c -- '-x -- Other App' pgrep.log)" = 3 ] || fail "not every name was looked for"
             else
-              name=MeetingBar status=$STUB_FIRST
-              [ "$(grep -c -- '-x -- Other App' pgrep.log)" = 0 ] \
-                || fail "pgrep was asked again after a match"
+              [ "$(cat target.json)" = '{"app": true}' ] || fail "the file entry was touched"
+              [ ! -e log ] || fail "defaults ran for a skipped domain entry"
+              [ ! -e target-dir/managed.txt ] || fail "the directory entry was touched"
+              [ "$(grep -c "MeetingBar is running (whileRunning.skip)" out)" = 3 ] || fail "a skip went unreported"
             fi
-            if [ "$status" = 0 ]; then
-              expected="Skipping com.example.app: $name is running"
-            else
-              expected="Skipping target.json: pgrep exited $status looking for $name"
-            fi
-            grep -qF "warning: $expected" out || fail "no \"$expected\" warning"
           done
         done
         echo "whileRunning.skip ok" > $out
       '';
 
   # `whileRunning.restart` against stub `osascript`, `open` and `sleep` (never the
-  # real ones). Each app's running state is a file the stubs share: `osascript`
-  # answers `is running` from it (or fails, `queryfails`, or fails as an app that
-  # is not installed does, `notinstalled`, -1728) and, told to quit, clears it
-  # (`ok`), leaves it set (`stuck`), clears it but reports the reply timing out
-  # (`slow`, -1712) or the connection dropping (`dies`, -609), keeps answering
-  # `true` from the first check after the quit and while the poll sleeps between
-  # checks, then exits at the first check not preceded by a sleep (`late`: after
-  # the poll gives up, by either bound), or refuses with the Automation error
-  # (`denied`), per app; `open` sets it again and logs the relaunch. The stub
-  # `sleep` only marks that a sleep happened.
+  # real ones), reached through the guard's `CONFIG_GRAFT_*` variables. Each app's
+  # running state is a file the stubs share: `osascript` answers `is running` from
+  # it and, told to quit, clears it (`ok`) or leaves it set (`stuck`), per app;
+  # `open` sets it again and logs the relaunch.
   stubOsascript = pkgs.writeShellScript "stub-osascript" ''
     script="$*"
     id=''${script#*application id \"}
@@ -258,47 +179,8 @@ let
       *) mode=$STUB_QUIT_SECOND ;;
     esac
     case "$script" in
-      *"is running"*)
-        if [ "$mode" = queryfails ]; then
-          echo "execution error: Connection is invalid. (-609)" >&2
-          exit 1
-        fi
-        if [ "$mode" = notinstalled ]; then
-          # As macOS prints it, curly apostrophe (U+2019) and all.
-          printf 'syntax error: Can\342\200\231t get application id "%s". (-1728)\n' "$id" >&2
-          exit 1
-        fi
-        echo "warning: noise on stderr" >&2
-        if [ -f "$STUB_DIR/late.$id" ]; then
-          if [ "$(cat "$STUB_DIR/late.$id")" = quit ]; then
-            echo polling > "$STUB_DIR/late.$id"
-          elif ! rm "$STUB_DIR/slept" 2>/dev/null; then
-            echo false > "$STUB_DIR/app.$id"
-          fi
-        fi
-        cat "$STUB_DIR/app.$id"
-        ;;
-      *"to quit"*)
-        case "$mode" in
-          ok) echo false > "$STUB_DIR/app.$id" ;;
-          stuck) ;;
-          slow)
-            echo false > "$STUB_DIR/app.$id"
-            echo "execution error: AppleEvent timed out. (-1712)" >&2
-            exit 1
-            ;;
-          dies)
-            echo false > "$STUB_DIR/app.$id"
-            echo "execution error: Connection is invalid. (-609)" >&2
-            exit 1
-            ;;
-          late) echo quit > "$STUB_DIR/late.$id" ;;
-          denied)
-            echo "execution error: Not authorized to send Apple events to $id. (-1743)" >&2
-            exit 1
-            ;;
-        esac
-        ;;
+      *"is running"*) cat "$STUB_DIR/app.$id" ;;
+      *"to quit"*) if [ "$mode" = ok ]; then echo false > "$STUB_DIR/app.$id"; fi ;;
     esac
   '';
 
@@ -325,18 +207,15 @@ let
     };
     desired = pkgs.writeText "desired.json" ''{"a": 1}'';
     target = "target.json";
-    commands = {
-      pgrep = stubPgrep;
-      osascript = stubOsascript;
-      open = stubOpen;
-      sleep = pkgs.writeShellScript "stub-sleep" ''touch "$STUB_DIR/slept"'';
-    };
+    commands.pgrep = stubPgrep;
   });
 
-  # One case per line: name, then each app's state before the run and how it
-  # answers a quit, then what must happen. `relaunched` lists the apps `open` must
-  # be called for, `grafted` whether the target was reconciled, and `warning` a
-  # substring the skip warning must carry (`-` for no warning).
+  # What runs around the reconcile, one case per line: name, each app's state
+  # before the run and how it answers a quit, then what must happen. `relaunched`
+  # lists the apps `open` must be called for, `grafted` whether the target was
+  # reconciled, and `warning` a substring the skip warning must carry (`-` for no
+  # warning). A failed reconcile must still relaunch, then fail the activation
+  # under errexit and let the next entry run without it.
   restartRuns =
     pkgs.runCommand "config-graft-module-restart"
       {
@@ -344,11 +223,13 @@ let
       }
       ''
         export STUB_DIR=$PWD STUB_FIRST=1 STUB_SECOND=1
+        export CONFIG_GRAFT_OSASCRIPT=${stubOsascript} CONFIG_GRAFT_OPEN=${stubOpen}
+        export CONFIG_GRAFT_SLEEP=${pkgs.writeShellScript "stub-sleep" ":"}
         fail() { echo "$1 ($case strict=$STRICT)"; cat out; exit 1; }
         while read -r case first second quitFirst quitSecond target grafted relaunched warning; do
           for STRICT in 1 0; do
             export STRICT STUB_QUIT_FIRST=$quitFirst STUB_QUIT_SECOND=$quitSecond
-            rm -f osascript.log open.log pgrep.log out late.* slept
+            rm -f osascript.log open.log pgrep.log out
             echo "$first" > app.com.example.First
             echo "$second" > app.com.example.Second
             if [ "$target" = bad ]; then echo 'not json' > target.json; else echo '{"app": true}' > target.json; fi
@@ -379,34 +260,13 @@ let
             else
               grep -qF "''${warning//_/ }" out || fail "no warning carrying \"''${warning//_/ }\""
             fi
-            case "$case:$first:$second" in
-              skip:* | dryRun:* | *:false:false)
-                ! grep -q "to quit" osascript.log 2>/dev/null || fail "asked an app to quit"
-                ;;
-              notInstalled:*)
-                ! grep -q 'First" to quit' osascript.log || fail "asked an app that is not installed to quit"
-                ;;
-              firstStuck:* | queryFails:*)
-                ! grep -q 'Second" to quit' osascript.log || fail "went on to Second after First was blocked"
-                ;;
+            case "$case" in
+              skip | dryRun) ! grep -q "to quit" osascript.log 2>/dev/null || fail "asked an app to quit" ;;
             esac
-            if [ "$case" = queryFails ]; then
-              grep -qF "(-609)" out || fail "the failed check's stderr was not shown"
-            fi
-            [ "$case" != skip ] || [ ! -e osascript.log ] || fail "restart ran after a skip"
           done
         done <<'CASES'
         quits true true ok ok good yes First,Second -
-        notRunning false false ok ok good yes - -
-        oneRunning false true ok ok good yes Second -
         timesOut true true ok stuck good no First com.example.Second_did_not_quit_within_1_second
-        firstStuck true true stuck ok good no - com.example.First_did_not_quit_within_1_second
-        slowReply true false slow ok good yes First -
-        dies true false dies ok good no First asking_com.example.First_to_quit_failed
-        lateExit true false late ok good no First com.example.First_did_not_quit_within_1_second
-        denied true true ok denied good no First Privacy_&_Security_>_Automation
-        queryFails true true queryfails ok good no - could_not_tell_whether_com.example.First_is_running
-        notInstalled true true notinstalled ok good yes Second -
         graftFails true false ok ok bad no First -
         skip true true ok ok good no - MeetingBar_is_running
         dryRun true true ok ok good yes - -
@@ -424,8 +284,6 @@ in
     fileScenario
     runningDomainScenario
     directoryScenario
-    patternNames
-    patternRuns
     runningRuns
     restartScenario
     restartRuns
@@ -446,11 +304,11 @@ in
       name = "an entry without whileRunning.restart quits nothing";
       expected = false;
       actual =
-        lib.hasInfix "osascript" (script { })
-        || lib.hasInfix "osascript" (script {
+        lib.hasInfix "config-graft-guard quit" (script { })
+        || lib.hasInfix "config-graft-guard quit" (script {
           cfprefsdDomain = "com.example.app";
         })
-        || lib.hasInfix "osascript" (directoryFlags { });
+        || lib.hasInfix "config-graft-guard quit" (directoryFlags { });
     }
     {
       # nix-darwin's own pattern for acting as `system.primaryUser`.
@@ -458,12 +316,10 @@ in
       expected = true;
       actual =
         let
-          asAlice = ''/bin/launchctl asuser "$(/usr/bin/id -u -- alice)" /usr/bin/sudo --user=alice -- '';
           systemScript = restartScript "alice";
         in
-        lib.hasInfix "${asAlice}/usr/bin/osascript -e 'application id \"com.example.First\" is running'" systemScript
-        && lib.hasInfix "${asAlice}/usr/bin/osascript -e 'with timeout of 10 seconds' -e 'tell application id \"com.example.First\" to quit'" systemScript
-        && lib.hasInfix "${asAlice}/usr/bin/open -g -b com.example.First" systemScript
+        lib.hasInfix "config-graft-guard quit --label /target.plist --as-user alice --quit-timeout 10 --state \"$_guardState\" -- com.example.First" systemScript
+        && lib.hasInfix "config-graft-guard relaunch --label /target.plist --as-user alice --state" systemScript
         && !(lib.hasInfix "DRY_RUN" systemScript);
     }
     {
@@ -473,9 +329,9 @@ in
         let
           homeScript = restartScript null;
         in
-        !(lib.hasInfix "launchctl" homeScript)
-        && lib.hasInfix "/usr/bin/open -g -b com.example.First" homeScript
-        && lib.hasInfix "[[ -v DRY_RUN ]]" homeScript;
+        !(lib.hasInfix "--as-user" homeScript)
+        && lib.hasInfix "--state \"$_guardState\" \${DRY_RUN+--dry-run} -- com.example.First" homeScript
+        && lib.hasInfix "config-graft-guard relaunch --label /target.plist --state" homeScript;
     }
     {
       # Once, for the platform: NixOS has no system.primaryUser to point at.
@@ -507,15 +363,35 @@ in
       actual = builtins.length (restartFailures { });
     }
     {
-      # What each pattern holds is `patternRuns`' to check; this is which pgrep.
-      name = "macOS runs /usr/bin/pgrep and Linux procps' pgrep";
+      # The guard's spec writes out the patterns `lib.escapeRegex` gives for its
+      # names; this holds nixpkgs' `escapeRegex` to them.
+      name = "lib.escapeRegex still gives the patterns the guard spec writes out";
+      expected = [
+        "Long\\.Process-Name\\.App"
+        "a\\\\b\\[c\\{d\\(e\\)f\\^g\\$h\\?i\\*j\\+k\\|l\\.m]n}o"
+        "Other App"
+        "it's"
+        "short"
+      ];
+      actual = map lib.escapeRegex [
+        "Long.Process-Name.App"
+        "a\\b[c{d(e)f^g$h?i*j+k|l.m]n}o"
+        "Other App"
+        "it's"
+        "short"
+      ];
+    }
+    {
+      # What each pattern holds is the guard spec's to check; this is which pgrep,
+      # and the 15-byte cut on Linux alone.
+      name = "macOS runs /usr/bin/pgrep on whole names and Linux procps' pgrep on 15 bytes";
       expected = true;
       actual =
         let
           linuxScript = scriptOn false { whileRunning.skip = [ "App" ]; };
         in
-        lib.hasInfix "/usr/bin/pgrep -x -- " (scriptOn true { whileRunning.skip = [ "App" ]; })
-        && lib.hasInfix (builtins.unsafeDiscardStringContext "${pkgs.procps}/bin/pgrep -x -- ") linuxScript
+        lib.hasInfix "--pgrep /usr/bin/pgrep -- App ||" (scriptOn true { whileRunning.skip = [ "App" ]; })
+        && lib.hasInfix (builtins.unsafeDiscardStringContext "--pgrep ${pkgs.procps}/bin/pgrep --comm-bytes 15 -- App ||") linuxScript
         && !(lib.hasInfix "/usr/bin/pgrep" linuxScript);
     }
   ];
