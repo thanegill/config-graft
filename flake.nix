@@ -90,6 +90,8 @@
             pkgs.cargo-llvm-cov
             pkgs.cargo-mutants
             pkgs.pandoc
+            pkgs.shellspec
+            pkgs.shfmt
           ];
           RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
           # cargo-llvm-cov needs the LLVM tools matching rustc (both LLVM 21 here).
@@ -116,6 +118,8 @@
             inherit pkgs;
             package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
           };
+          shellspec-builder = import ./modules/scripts/build-support/tests.nix { inherit pkgs; };
+          shfmt = import ./modules/scripts/shfmt.nix { inherit pkgs; };
         }
         # A NixOS VM test, so Linux only; it needs KVM to build.
         // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {

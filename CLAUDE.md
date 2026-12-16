@@ -10,7 +10,7 @@ nix develop --command cargo clippy --workspace --all-targets -- -D warnings   # 
 nix develop --command cargo fmt --all -- --check
 nix develop --command cargo mutants --in-diff <(git diff origin/master)   # mutation-test only the code the diff touches
 nix build                            # hermetic; runs the test suite in checkPhase
-nix flake check                      # the module layer (modules/tests/, the golden diff included), which cargo covers none of, and the corpus check
+nix flake check                      # the module layer (modules/tests/, the golden diff included), which cargo covers none of, the packaged scripts' suites and shfmt, and the corpus check
 nix build .#checks.<system>.corpus   # tests/corpus.rs over pinned conformance suites + SchemaStore; #[ignore]d in plain cargo test
 nix develop --command cargo xtask man <dir>   # render the man pages (section 1 and 7) into <dir>
 ```
@@ -138,6 +138,16 @@ NixOS `systemdService` entries need more, since an entry's `settings` may read `
 - The null path never creates, since an empty DESIRED on a missing TARGET is a first apply: a file must be non-empty (`-s`), a domain needs a successful `defaults read` (an export of a missing domain is an empty dictionary, and importing it would create it), a tree `-d`. It also drops `--manage-root`, which would stamp the empty store directory's mode onto the target.
 - A skipped or failed null run still keeps the empty BASE, so the removal is not retried; that is documented, since retrying needs state.
 - `settings = {}` still means inactive, as before.
+
+### Packaged scripts (`modules/scripts/`)
+
+The modules' shell is moving out of Nix strings into packaged scripts, one concern each, called per entry with `lib.escapeShellArgs` arguments from a thin activation snippet; the user's decision, after nixos-config's pattern.
+
+- **A script is a `writeShellspecApplication`** (`build-support/`, adapted from nixos-config with a note saying from where) in its own directory, `<name>/{package.nix,<name>.sh,<name>_spec.sh}`, reached through `modules/scripts/default.nix`, which the modules call with their own `pkgs` by path: no overlay, no attribute a consumer's nixpkgs lacks.
+- **No Nix interpolation in a `.sh` file.** Values come in as arguments, structured data as a JSON file read with `jq`; Nix tools come from `runtimeInputs` (a tool only the suite needs, such as jq or the real binary, goes in `nativeCheckInputs`, so a switch never builds it), and a macOS tool by absolute path through an environment variable with a default, which is how a spec stubs it. The variable is namespaced (`CONFIG_GRAFT_DEFAULTS=${CONFIG_GRAFT_DEFAULTS:-/usr/bin/defaults}`), since home-manager's activation inherits the user's environment, where a `DEFAULTS` or `OPEN` of their own would replace the tool.
+- **The suite runs in the package's own checkPhase, after shellcheck, but only here.** A module builds its scripts with `runSpecs = false` (shellcheck still runs), since it uses the user's `pkgs`, so a switch never runs a suite; `checks` is to build each with it, under kcov on a Linux build, held to each script's `coverageFloor`, set from its first Linux run and raised as examples are added; it is lowered only when kcov's miscount of a multi-line string (each of its lines counts as missed) accounts for it, said in the commit. `checks.<system>.shellspec-builder` shows the builder keeps those promises on a stand-in script.
+- **A spec drives the script file, not `$out/bin`** (the wrapper's `runtimeInputs` would shadow its stubs), stubs a tool with `spec_helper.sh`'s `stub_tool`, which logs every call to `$CALLS` and rebuilds `PATH` rather than prepending, and stays hermetic: it writes only under `$SHELLSPEC_TMPBASE`.
+- **Formatting:** a script is formatted as a bare `shfmt` leaves it, reading `.editorconfig`; `checks.<system>.shfmt` fails otherwise. The specs are hand-indented (`.editorconfig` has shfmt ignore them), since shfmt reads shellspec's DSL as plain commands.
 
 ### Tests and examples
 
