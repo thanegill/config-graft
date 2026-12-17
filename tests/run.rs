@@ -294,6 +294,31 @@ fn warnings_are_printed_in_check_and_stdout_runs_too() {
 }
 
 #[test]
+fn a_refused_run_prints_no_warnings() {
+    // A warning says what the run does; one whose write is refused does nothing.
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
+    let real = fx.dir().join("real.json");
+    fs::write(&real, r#"{"l":["a"]}"#).unwrap();
+    std::os::unix::fs::symlink(&real, &target).unwrap();
+    fs::write(&desired, r#"{"l":["b","b"]}"#).unwrap();
+
+    for mode in [&["--check"][..], &[]] {
+        let out = run(&[
+            &["json"][..],
+            mode,
+            &[target.to_str().unwrap(), desired.to_str().unwrap()],
+        ]
+        .concat());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{mode:?}: {stderr}");
+        assert!(stderr.contains("symlink"), "{mode:?}: {stderr}");
+        assert!(!stderr.contains("warning"), "{mode:?}: {stderr}");
+    }
+    assert_eq!(fs::read_to_string(&real).unwrap(), r#"{"l":["a"]}"#);
+}
+
+#[test]
 fn warnings_reach_stderr_before_the_diff_and_the_output() {
     use std::io::Read;
     let fx = Fixture::new("json");

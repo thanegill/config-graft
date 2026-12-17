@@ -98,7 +98,7 @@ Keys in `target` that were never in `base` or `desired` are always preserved.
 
 ### Diagnostics
 
-config-graft is a pass-through for every value it does not manage, so anywhere it changes one anyway, or has to start a write over, it says so on stderr, prefixed `config-graft: warning: ` and naming the key path (format-separated: `.`, `:` for plist, `/` for XML and for a tree). Warnings are **diagnostic only**: they never change the exit code, and they are printed in `--check` and `--stdout` runs too, since those report what a write would do.
+config-graft is a pass-through for every value it does not manage, so anywhere it changes one anyway, or has to start a write over, it says so on stderr, prefixed `config-graft: warning: ` and naming the key path (format-separated: `.`, `:` for plist, `/` for XML and for a tree). Warnings are **diagnostic only**: they never change the exit code, and they are printed in `--check` and `--stdout` runs too, since those report what a write would do. A run whose write is refused before anything is written (exit 1: an edit the writer cannot make, a symlinked TARGET without `--follow-symlinks`) prints none, since it does none of what they report; a run that refuses because another process kept changing TARGET (§8) has printed each pass's.
 
 Key paths in warnings and refusals:
 
