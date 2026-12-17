@@ -1087,6 +1087,49 @@ fn decode_cdata(raw: &str, version: Version, out: &mut String) {
     }
 }
 
+/// Empties the whitespace in an element's text that only lays out a comment or
+/// processing instruction at either edge of it, given the raw text between
+/// them as `gaps` (one more than there are comments and instructions, which
+/// the element holds with no child element). That is the whitespace before the
+/// text's first character when a comment or instruction comes before it and
+/// that whitespace spans lines, and all of it after the text's last character,
+/// on one line or not: a comment on a line of its own above or below the text,
+/// as `pkgs.formats.xml` writes a `#comment` beside `#text`, is no part of the
+/// value, as a child element on one would not be, and that generator indents
+/// the end tag on the text's own line. Leading whitespace on one line stays a
+/// value, as does whitespace between two runs of text, and an element holding
+/// only comments and whitespace spanning lines holds the empty string.
+fn drop_edge_layout(gaps: &mut [&str], version: Version) {
+    let is_blank = |gap: &str| gap.chars().all(|c| is_space(c, version));
+    let spans_lines = |run: &[&str]| {
+        run.iter().any(|gap| {
+            gap.contains(['\n', '\r'])
+                || (version == Version::V1_1 && gap.contains([NEL, LINE_SEPARATOR]))
+        })
+    };
+    let (Some(first), Some(last)) = (
+        gaps.iter().position(|gap| !is_blank(gap)),
+        gaps.iter().rposition(|gap| !is_blank(gap)),
+    ) else {
+        if gaps.len() > 1 && spans_lines(gaps) {
+            gaps.fill("");
+        }
+        return;
+    };
+    if first > 0 {
+        let text = gaps[first].trim_start_matches(|c| is_space(c, version));
+        let lead = &gaps[first][..gaps[first].len() - text.len()];
+        if spans_lines(&gaps[..first]) || spans_lines(&[lead]) {
+            gaps[..first].fill("");
+            gaps[first] = text;
+        }
+    }
+    if gaps.len() > 1 {
+        gaps[last + 1..].fill("");
+        gaps[last] = gaps[last].trim_end_matches(|c| is_space(c, version));
+    }
+}
+
 /// An element as a node: a leaf when it has only text, a map otherwise.
 fn decode_element(
     source: &Source<'_>,
@@ -1097,12 +1140,13 @@ fn decode_element(
     check_names(source, element, &tag)?;
     let attributes = tag.attributes;
     let mut children: IndexMap<&str, Vec<Node<XmlLeaf>>> = IndexMap::new();
-    let mut content = String::new();
+    // The raw content between the tags, comments, processing instructions and
+    // child elements.
+    let mut gaps = Vec::new();
     let mut cursor = tag.end;
     for child in element.children().filter(|child| !child.is_text()) {
         let range = child.range();
-        decode_content(&text[cursor..range.start], source.version, &mut content)
-            .ok_or_else(|| ParseFailure::syntax("a reference config-graft could not resolve"))?;
+        gaps.push(&text[cursor..range.start]);
         cursor = range.end;
         if child.is_element() {
             children
@@ -1116,7 +1160,14 @@ fn decode_element(
             .rfind("</")
             .filter(|&at| at >= cursor)
             .ok_or_else(|| ParseFailure::syntax("an element config-graft could not take apart"))?;
-        decode_content(&text[cursor..end_tag], source.version, &mut content)
+        gaps.push(&text[cursor..end_tag]);
+    }
+    if children.is_empty() {
+        drop_edge_layout(&mut gaps, source.version);
+    }
+    let mut content = String::new();
+    for gap in gaps {
+        decode_content(gap, source.version, &mut content)
             .ok_or_else(|| ParseFailure::syntax("a reference config-graft could not resolve"))?;
     }
     if children.is_empty() && attributes.is_empty() {
@@ -1753,7 +1804,7 @@ mod tests {
     fn text_is_read_as_xml_reads_it() {
         assert_eq!(
             parse("<r><t> a &amp; <![CDATA[<b>]]><!-- c -->d\r\ne </t></r>"),
-            map([("r", map([("t", leaf(" a & <b>d\ne "))]))])
+            map([("r", map([("t", leaf(" a & <b>d\ne"))]))])
         );
         assert_eq!(parse("<r>  </r>"), map([("r", leaf("  "))]));
     }
@@ -2437,6 +2488,58 @@ mod tests {
                 .collect();
             assert_eq!(parse(&text), map([("r", leaf(&expected))]), "{content:?}");
         }
+    }
+
+    #[test]
+    fn whitespace_laying_out_a_comment_at_the_edge_of_text_is_no_part_of_it() {
+        for (content, text) in [
+            // As pkgs.formats.xml writes `#comment` beside `#text`, the end
+            // tag indented on the text's line.
+            ("\n  <!--c-->\nt  ", "t"),
+            ("\n  <!--c-->\nt", "t"),
+            ("\n  <!--c-->\n  <?pi x?>\n  t\n", "t"),
+            ("t\n<!--c-->\n", "t"),
+            ("\n  <!--a-->\n  t\n  <!--b-->\n", "t"),
+            ("\r\n  <!--c-->\r\nt", "t"),
+            ("\n  <!--c-->\n", ""),
+            ("<!--c-->", ""),
+            // Between two runs of text, whitespace is the text's own.
+            ("\nline1\n<!--note-->\nline2\n", "\nline1\n\nline2"),
+            // After the text's last character, whitespace is layout on one
+            // line too; before its first, only when it spans lines.
+            ("<!--c--> t", " t"),
+            ("t <!--c-->", "t"),
+            ("<!--c-->t \t", "t"),
+            ("t <!--c--> ", "t"),
+            (" <!--c--> ", "  "),
+            // A reference is text, not layout.
+            ("<!--c-->&#10;t", "\nt"),
+            ("<!--c-->t&#32;", "t "),
+            ("\n<!--c--><![CDATA[ t]]>", " t"),
+            // With no comment, nothing changes.
+            ("\nt\n", "\nt\n"),
+            ("t  ", "t  "),
+            ("\n", "\n"),
+            // Leading whitespace goes only on the side a comment stands on.
+            ("\n  t<!--c-->", "\n  t"),
+            ("t\n<!--c-->", "t"),
+            ("<!--c--> \nttttt", "ttttt"),
+            ("a\nb<!--c--> ", "a\nb"),
+        ] {
+            assert_eq!(
+                parse(&format!("<r>{content}</r>")),
+                map([("r", leaf(text))]),
+                "{content:?}"
+            );
+        }
+        assert_eq!(
+            parse("<r a='1'>\n  <!--c-->\nt</r>"),
+            map([("r", map([("@a", leaf("1")), ("#text", leaf("t"))]))])
+        );
+        assert_eq!(
+            parse("<?xml version='1.1'?><r>\u{85}  <!--c-->\u{2028}t</r>"),
+            map([("r", leaf("t"))])
+        );
     }
 
     #[test]

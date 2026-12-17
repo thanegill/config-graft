@@ -899,3 +899,34 @@ fn an_xml_1_1_target_is_read_as_1_1_reads_it_and_edited_in_place() {
         target.replace("a=\"1\"", "a=\"2\"")
     );
 }
+
+#[test]
+fn a_comment_laid_out_beside_text_is_neither_written_nor_a_change() {
+    // As pkgs.formats.xml writes `#comment` beside `#text`.
+    let commented = "<r>\n  <!--c-->\nt</r>";
+    assert_eq!(
+        reconciled("", commented, None, &[]),
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<r>t</r>\n"
+    );
+    assert_eq!(
+        reconciled_twice(commented, "<r>t</r>", "<r>t</r>", &[]),
+        commented
+    );
+}
+
+#[test]
+fn an_end_tag_indented_after_commented_text_is_layout() {
+    // As pkgs.formats.xml writes `r.x = { "#text" = "t"; "#comment" = "c"; }`.
+    let desired = "<r>\n  <x>\n    <!--c-->\nt  </x>\n</r>\n";
+    let target = "<r><x>t</x></r>";
+    assert_eq!(reconciled(target, desired, None, &[]), target);
+    assert_eq!(reconciled_twice(target, desired, desired, &[]), target);
+}
+
+#[test]
+fn an_element_holding_only_a_comment_beside_attributes_manages_no_text() {
+    // As pkgs.formats.xml writes `{ "@a" = 1; "#comment" = "c"; }`.
+    let desired = "<r a=\"1\">\n  <!--c-->\n</r>";
+    let target = "<r a=\"1\">app text</r>";
+    assert_eq!(reconciled_twice(target, desired, desired, &[]), target);
+}
