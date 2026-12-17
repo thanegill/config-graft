@@ -3,7 +3,7 @@ name = "config-graft"
 version = "0.1.1"
 edition = "2021"
 rust-version = "1.93"
-description = "Three-way reconcile for app-owned JSON, plist, YAML, and TOML files"
+description = "Three-way reconcile for app-owned JSON, plist, YAML, TOML, and XML files"
 license = "MIT"
 
 [workspace]
@@ -30,6 +30,7 @@ toml_edit = "0.22"
 sha2 = "0.10"
 xattr = "1"
 ryu = "1"
+roxmltree = "0.21"
 
 [dev-dependencies]
 # Only the reconcile tests, for their `json!(...)` fixtures.

@@ -20,7 +20,7 @@ use crate::reconcile::collapse::{self, Normalized, NormalizedInput};
 use crate::reconcile::{MergeKeys, Options};
 use crate::run::{deliver, run_passes, Disposition, Pass};
 use crate::value::{Leaf, Node};
-use crate::warning::{emit, DiagnosticPath, Warning, WarningKind};
+use crate::warning::{drop_superseded, emit, DiagnosticPath, Warning, WarningKind};
 use crate::write::WriteOutcome;
 use crate::{symlink, ByteFlags, DirFlags, RunArgs};
 
@@ -206,6 +206,7 @@ pub(crate) trait Backend {
         );
         Self::settle_result(target.as_read(), &mut result);
         warnings.extend(reconciled);
+        drop_superseded(&mut warnings);
         emit(&warnings, Self::PATH_SEP);
 
         let before = target.as_read();

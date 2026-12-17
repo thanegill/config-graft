@@ -89,7 +89,9 @@ enum Refusal {
 
 impl Refusal {
     fn classify(stderr: &str) -> Refusal {
-        if stderr.contains("levels config-graft reads") {
+        if stderr.contains("levels config-graft reads")
+            || stderr.contains("elements config-graft reads")
+        {
             Refusal::TooDeep
         } else if stderr.contains("once each value it shares is copied") {
             Refusal::TooLarge

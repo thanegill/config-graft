@@ -4,7 +4,7 @@
 //!
 //! Reconciliation is homogeneous -- one format governs TARGET, DESIRED, BASE, and
 //! the output -- so there is never a cross-format conversion. Each format lives in
-//! its own module ([`json`], [`plist`], [`yaml`], [`toml`]), with its own
+//! its own module ([`json`], [`plist`], [`yaml`], [`toml`], [`xml`]), with its own
 //! `decode`/`encode` between its native value type and `Node`; this module holds
 //! the shared [`Format`] trait and [`FormatKind`], where each format's name,
 //! mapping words and path separator are registered. The [`directory`] module is the
@@ -29,12 +29,14 @@ pub(crate) mod json;
 pub(crate) mod plist;
 pub(crate) mod toml;
 mod toml_edit_apply;
+pub(crate) mod xml;
 pub(crate) mod yaml;
 mod yaml_edit;
 
 pub use json::Json;
 pub use plist::Plist;
 pub use toml::Toml;
+pub use xml::Xml;
 pub use yaml::Yaml;
 
 /// Which file format a run uses, and the one place each format's identity is
@@ -48,6 +50,7 @@ pub enum FormatKind {
     Plist,
     Yaml,
     Toml,
+    Xml,
 }
 
 /// A format's identity, as [`FormatKind::info`] records it.
@@ -57,6 +60,9 @@ struct FormatInfo {
     root_mapping: &'static str,
     path_sep: &'static str,
     path_sep_words: &'static str,
+    merge_key_note: &'static str,
+    /// How deep a document may nest, in the units the format's syntax nests by.
+    depth: (usize, &'static str),
 }
 
 /// How many containers a document may nest. The bound is the engine's, not any
@@ -94,6 +100,8 @@ impl FormatKind {
                 root_mapping: "a JSON object",
                 path_sep: ".",
                 path_sep_words: "a dot",
+                merge_key_note: "",
+                depth: (MAX_DEPTH, "levels"),
             },
             FormatKind::Plist => FormatInfo {
                 name: "plist",
@@ -101,6 +109,8 @@ impl FormatKind {
                 root_mapping: "a plist dictionary",
                 path_sep: ":",
                 path_sep_words: "a colon",
+                merge_key_note: "",
+                depth: (MAX_DEPTH, "levels"),
             },
             FormatKind::Yaml => FormatInfo {
                 name: "YAML",
@@ -108,6 +118,8 @@ impl FormatKind {
                 root_mapping: "a YAML mapping",
                 path_sep: ".",
                 path_sep_words: "a dot",
+                merge_key_note: "",
+                depth: (MAX_DEPTH, "levels"),
             },
             FormatKind::Toml => FormatInfo {
                 name: "TOML",
@@ -115,6 +127,19 @@ impl FormatKind {
                 root_mapping: "a TOML table",
                 path_sep: ".",
                 path_sep_words: "a dot",
+                merge_key_note: "",
+                depth: (MAX_DEPTH, "levels"),
+            },
+            FormatKind::Xml => FormatInfo {
+                name: "XML",
+                mapping_name: "an element",
+                root_mapping: "an XML element",
+                path_sep: "/",
+                path_sep_words: "a slash",
+                merge_key_note: " Below the root, a name whose every element carries FIELD \
+                     (only at PATH, for PATH=FIELD) is a list of records in all three \
+                     inputs, even where each holds one.",
+                depth: (MAX_DEPTH / 2, "elements"),
             },
         }
     }
@@ -145,6 +170,18 @@ impl FormatKind {
     pub const fn path_sep_words(self) -> &'static str {
         self.info().path_sep_words
     }
+
+    /// How deep a document may nest, and in what: an XML element counts as
+    /// two of [`MAX_DEPTH`]'s levels, since it may sit in a list.
+    pub const fn depth(self) -> (usize, &'static str) {
+        self.info().depth
+    }
+
+    /// What only this format's `--merge-key` does, for its help, if anything:
+    /// a sentence with a leading space, or nothing.
+    pub const fn merge_key_note(self) -> &'static str {
+        self.info().merge_key_note
+    }
 }
 
 /// A format's I/O boundary: parse bytes into a `Node` of this format's leaf type
@@ -159,11 +196,12 @@ pub trait Format {
     const KIND: FormatKind;
     /// The flags only this format's subcommand has, the part of the byte backend's
     /// flags [`Format::session`] and [`Format::unify`] read: JSON's [`Indent`],
-    /// plist's [`PlistFormat`], nothing for YAML and TOML.
+    /// plist's [`PlistFormat`], XML's `--list` paths, nothing for YAML and TOML.
     type Flags;
     /// What a pass settles once from TARGET's bytes and the flags, before any input
     /// is parsed, for the hooks that shape the write to read: JSON's [`Indent`],
-    /// plist's [`PlistSession`](plist::PlistSession), nothing for YAML and TOML.
+    /// plist's [`PlistSession`](plist::PlistSession), nothing for YAML, TOML and
+    /// XML.
     type Session;
     /// Parse `bytes`, or say why they don't parse as this format.
     fn parse(bytes: &[u8]) -> Result<Node<Self::Leaf>, ParseFailure>;
@@ -397,7 +435,7 @@ enum Written {
 }
 
 /// A format whose writer edits TARGET's text in place, so its comments and layout
-/// survive (YAML, TOML). [`write_in_place`] is the one frame they share: each such
+/// survive (YAML, TOML, XML). [`write_in_place`] is the one frame they share: each such
 /// format implements these three and routes its [`Format::serialize`] to it.
 trait EditsInPlace: Format {
     /// `result` written canonically, for a TARGET that holds nothing, or why the
