@@ -118,8 +118,9 @@
             inherit pkgs;
             package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
           };
-          shellspec-builder = import ./modules/scripts/build-support/tests.nix { inherit pkgs; };
           shfmt = import ./modules/scripts/shfmt.nix { inherit pkgs; };
+          # Each packaged script with its suite, which a module's build never runs.
+          inherit (import ./modules/scripts { inherit pkgs; }) config-graft-guard;
         }
         # A NixOS VM test, so Linux only; it needs KVM to build.
         // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {

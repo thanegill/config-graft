@@ -1,112 +1,69 @@
 # The activation renderers: each turns one plan into the shell its platform runs
 # during activation, inside the `whileRunning` guards.
 let
-  # Wraps an entry's reconcile `body` in quitting the running apps in `ids` and
-  # relaunching them afterwards. Running is asked of AppleScript by bundle id,
-  # which never launches the app; osascript exits 0 whether it prints `true` or
-  # `false`, so the output is what is compared. The quit is sent only after a
-  # `true`, since telling an app that is not running to quit can launch it, and
-  # under `with timeout`, since the reply waits on the app (a save sheet holds it
-  # for AppleScript's default two minutes); one deadline covers the reply and the
-  # poll, and a reply timeout (-1712) leaves the poll to decide. Every app the
-  # quit reached, even with an error (-609 when it exits before replying), is
-  # relaunched afterwards unless it is still running: `open` on a running app
-  # sends it a reopen event, which can open a window. A home-manager dry run
-  # (`DRY_RUN`) only reports what it would quit.
+  # The packaged `config-graft-guard`, as a module builds it: with the platform's
+  # own `pkgs` and no suite, which this flake's checks run.
+  guardExe =
+    pkgs:
+    pkgs.lib.getExe
+      (import ../scripts {
+        inherit pkgs;
+        runSpecs = false;
+      }).config-graft-guard;
+
+  # Wraps an entry's reconcile `body` in `config-graft-guard quit`, which asks the
+  # running apps in `ids` to quit, and `relaunch`, which brings back each one the
+  # request reached. `user` is who they run as (null for home-manager, which alone
+  # has a dry run: the system script's `run` shim would still reconcile, so
+  # honouring `DRY_RUN` there would graft with the app up).
   #
   # The body runs in a subshell with errexit on, so it stops at its first failure
   # and its status can be taken: home-manager's own errexit is lifted around the
-  # subshell, or the failure would end the activation before the relaunch. A
-  # failed reconcile still relaunches, then fails with `false`, which stops
-  # home-manager and trips the system script's ERR trap.
+  # subshell, or the failure would end the activation before the relaunch. A failed
+  # reconcile still relaunches, then fails with `false`, which stops home-manager
+  # and trips the system script's ERR trap; so does a quit that fails other than by
+  # blocking the entry (exit 1), after the relaunch.
   guardRestart =
     {
       lib,
+      pkgs,
       ids,
       quitTimeout,
       label,
       user,
-      commands,
       body,
     }:
     let
-      esc = lib.escapeShellArg;
-      osascript = commands.osascript or "/usr/bin/osascript";
-      open = commands.open or "/usr/bin/open";
-      sleep = commands.sleep or "/bin/sleep";
-      asUser =
-        if user == null then
-          ""
-        else
-          "/bin/launchctl asuser \"$(/usr/bin/id -u -- ${esc user})\" /usr/bin/sudo --user=${esc user} -- ";
-      timeout = toString quitTimeout;
-      seconds = if quitTimeout == 1 then "1 second" else "${timeout} seconds";
-      # Only stdout is compared, so a warning on stderr cannot turn `true` into
-      # something else. The first check keeps stderr: an app that is not
-      # installed fails it with -1728 ("Can't get application id"), which counts
-      # as not running; any other failure is shown and blocks the entry. The
-      # error number is matched, not the text, which macOS localizes.
-      isRunning = id: "${asUser}${osascript} -e ${esc ''application id "${id}" is running''}";
-      quitted = i: "_cgQuit${toString i}";
-      # Only home-manager has a dry run. The system script's `run` shim would
-      # still reconcile, so honouring `DRY_RUN` there would graft with the app up.
-      dryRun = if user == null then "[[ -v DRY_RUN ]]" else "false";
-      quit = i: id: ''
-        ${quitted i}=""
-        if [[ -z "$_restartBlocked" ]]; then
-          if ! _state=$(${isRunning id} 2>"$_restartErr"); then
-            if [[ "$(<"$_restartErr")" == *"(-1728)"* ]]; then _state=false; else _state=""; fi
-          fi
-          if [[ $_state != true && $_state != false ]]; then
-            cat "$_restartErr" >&2
-            _restartBlocked="could not tell whether ${id} is running"
-          elif [[ $_state == false ]]; then
-            :
-          elif ${dryRun}; then
-            _i "Would quit %s and relaunch it after the reconcile" ${esc id}
-          else
-            _deadline=$((SECONDS + ${timeout}))
-            if ! _state=$(${asUser}${osascript} -e ${esc "with timeout of ${timeout} seconds"} -e ${esc ''tell application id "${id}" to quit''} -e 'end timeout' 2>&1 >/dev/null) \
-              && [[ $_state != *-1712* ]]; then
-              if [[ $_state == *-1743* || $_state == *-1744* ]]; then
-                _restartBlocked="not allowed to ask ${id} to quit; allow it under Privacy & Security > Automation"
-              else
-                ${quitted i}=1
-                _restartBlocked="asking ${id} to quit failed: $_state"
-              fi
-            else
-              ${quitted i}=1
-              _tries=0
-              until [[ "$(${isRunning id} 2>/dev/null)" == false ]]; do
-                if (( ++_tries > ${toString (quitTimeout * 2)} || SECONDS > _deadline )); then
-                  _restartBlocked="${id} did not quit within ${seconds}"
-                  break
-                fi
-                ${sleep} 0.5
-              done
-            fi
-          fi
-        fi
-      '';
-      relaunch = i: id: ''
-        if [[ -n "''$${quitted i}" && "$(${isRunning id} 2>/dev/null)" != true ]]; then
-          ${asUser}${open} -g -b ${esc id} \
-            || _iWarn "Could not relaunch %s after %s (whileRunning.restart)" ${esc id} ${esc label}
-        fi
-      '';
+      guard = guardExe pkgs;
+      asUser = lib.optionals (user != null) [
+        "--as-user"
+        user
+      ];
+      common = [
+        "--label"
+        label
+      ]
+      ++ asUser;
     in
     if ids == [ ] then
       body
     else
       ''
-        _restartBlocked=""
+        _guardState=$(mktemp)
         _graftStatus=0
-        _restartErr=$(mktemp)
-        ${lib.concatStrings (lib.imap0 quit ids)}
-        rm -f "$_restartErr"
-        if [[ -n "$_restartBlocked" ]]; then
-          _iWarn "Skipping %s: %s (whileRunning.restart)" ${esc label} "$_restartBlocked"
-        else
+        _quitStatus=0
+        ${guard} quit ${
+          lib.escapeShellArgs (
+            common
+            ++ [
+              "--quit-timeout"
+              (toString quitTimeout)
+            ]
+          )
+        } --state "$_guardState"${
+          lib.optionalString (user == null) " \${DRY_RUN+--dry-run}"
+        } -- ${lib.escapeShellArgs ids} || _quitStatus=$?
+        if (( _quitStatus == 0 )); then
           _errexit=""
           if [[ $- == *e* ]]; then _errexit=1; set +e; fi
           (
@@ -115,8 +72,11 @@ let
           )
           _graftStatus=$?
           if [[ -n "$_errexit" ]]; then set -e; fi
+        elif (( _quitStatus != 1 )); then
+          _graftStatus=$_quitStatus
         fi
-        ${lib.concatStrings (lib.imap0 relaunch ids)}
+        ${guard} relaunch ${lib.escapeShellArgs common} --state "$_guardState"
+        rm -f "$_guardState"
         if (( _graftStatus != 0 )); then false; fi
       '';
 
@@ -169,20 +129,12 @@ let
       if [[ -n "$_roundTripFailed" ]]; then ${onFailure}; fi
     '';
 
-  # Wraps an entry's reconcile `body` so it runs only while none of the processes
-  # `names` expands to is running. `names` is a list of shell words, so the names
-  # can be literals (`lib.escapeShellArg`) or come from a variable at run time, and
-  # `label` is one shell word; an empty `names` adds no guard. pgrep exits 1 when
-  # nothing matches; a match (0) or a pgrep failure (2 or 3) skips the entry.
-  # macOS's pgrep matches the untruncated basename of argv[0], while Linux's
-  # matches the 15-byte kernel comm, hence the cut there. pgrep's stderr is dropped
-  # because procps warns on every miss for an escaped pattern over 15 bytes; a real
-  # failure still surfaces through its status.
-  #
-  # The pattern is built at run time the way `lib.escapeRegex` and
-  # `builtins.substring` would build it: byte by byte, which is why the subshell
-  # runs in the C locale, and ended by an `x` that is stripped after it, so a
-  # trailing newline survives the command substitution.
+  # Wraps an entry's reconcile `body` so it runs only while none of the processes in
+  # `names` runs (`config-graft-guard skip`, which warns when one does and exits 1,
+  # a skip; any other failure is the guard's own, and fails the entry). macOS's
+  # pgrep matches the untruncated basename of argv[0], while Linux's matches the
+  # 15-byte kernel comm, hence the cut there; `commands.pgrep` replaces pgrep for
+  # tests. An empty `names` adds no guard.
   guardRunning =
     {
       lib,
@@ -200,34 +152,25 @@ let
       body
     else
       ''
-        _running=""
-        for _name in ${lib.concatStringsSep " " names}; do
-          _pattern=$(
-            LC_ALL=C
-            ${lib.optionalString (!isDarwin) "_name=\${_name:0:15}"}
-            for (( _k = 0; _k < ''${#_name}; _k++ )); do
-              _char=''${_name:_k:1}
-              case $_char in
-                '\' | '[' | '{' | '(' | ')' | '^' | '$' | '?' | '*' | '+' | '|' | '.') printf '\\%s' "$_char" ;;
-                *) printf '%s' "$_char" ;;
-              esac
-            done
-            printf x
+        _skipStatus=0
+        ${guardExe pkgs} skip ${
+          lib.escapeShellArgs (
+            [
+              "--label"
+              label
+              "--pgrep"
+              pgrep
+            ]
+            ++ lib.optionals (!isDarwin) [
+              "--comm-bytes"
+              "15"
+            ]
           )
-          _pattern=''${_pattern%x}
-          _pgrepStatus=0
-          ${pgrep} -x -- "$_pattern" >/dev/null 2>&1 || _pgrepStatus=$?
-          if [[ $_pgrepStatus -ne 1 ]]; then
-            _running=$_name
-            break
-          fi
-        done
-        if [[ -z "$_running" ]]; then
+        } -- ${lib.escapeShellArgs names} || _skipStatus=$?
+        if (( _skipStatus == 0 )); then
         ${body}
-        elif [[ $_pgrepStatus -eq 0 ]]; then
-          _iWarn "Skipping %s: %s is running (whileRunning.skip)" ${label} "$_running"
-        else
-          _iWarn "Skipping %s: pgrep exited %s looking for %s (whileRunning.skip)" ${label} "$_pgrepStatus" "$_running"
+        elif (( _skipStatus != 1 )); then
+          false
         fi
       '';
 in
@@ -349,10 +292,10 @@ in
     in
     guardRunning {
       inherit lib pkgs commands;
-      names = map lib.escapeShellArg plan.skip;
-      label = lib.escapeShellArg label;
+      names = plan.skip;
+      inherit label;
       body = guardRestart {
-        inherit lib label commands;
+        inherit lib pkgs label;
         inherit (plan) quitTimeout;
         ids = plan.restart;
         user = restartUser;
@@ -381,10 +324,10 @@ in
     in
     guardRunning {
       inherit lib pkgs commands;
-      names = map lib.escapeShellArg plan.skip;
-      label = lib.escapeShellArg target;
+      names = plan.skip;
+      label = target;
       body = guardRestart {
-        inherit lib commands;
+        inherit lib pkgs;
         inherit (plan) quitTimeout;
         ids = plan.restart;
         label = target;
