@@ -1,7 +1,7 @@
 # `whileRunning.skip` and `whileRunning.restart` as the snippets wire them:
-# which arguments each entry hands `config-graft-guard`, and what runs around the
-# reconcile, against stub `pgrep`, `osascript` and `open`. What the guard itself
-# decides is its spec's (modules/scripts/config-graft-guard/).
+# which arguments each entry hands `config-graft-while-running`, and what runs
+# around the reconcile, against stub `pgrep`, `osascript` and `open`. What the
+# guard itself decides is its spec's (modules/scripts/config-graft-while-running/).
 { t }:
 let
   inherit (t)
@@ -21,6 +21,7 @@ let
     scenario
     script
     scriptOn
+    stubDefaults
     stubPgrep
     whileRunning
     ;
@@ -38,6 +39,7 @@ let
       desired = "/desired.plist";
       target = "/target.plist";
       restartUser = user;
+      honourDryRun = user == null;
     };
 
   # The messages of the `whileRunning.restart` assertions that fail for one entry
@@ -208,6 +210,7 @@ let
     desired = pkgs.writeText "desired.json" ''{"a": 1}'';
     target = "target.json";
     commands.pgrep = stubPgrep;
+    honourDryRun = true;
   });
 
   # What runs around the reconcile, one case per line: name, each app's state
@@ -304,11 +307,11 @@ in
       name = "an entry without whileRunning.restart quits nothing";
       expected = false;
       actual =
-        lib.hasInfix "config-graft-guard quit" (script { })
-        || lib.hasInfix "config-graft-guard quit" (script {
+        lib.hasInfix "config-graft-while-running quit" (script { })
+        || lib.hasInfix "config-graft-while-running quit" (script {
           cfprefsdDomain = "com.example.app";
         })
-        || lib.hasInfix "config-graft-guard quit" (directoryFlags { });
+        || lib.hasInfix "config-graft-while-running quit" (directoryFlags { });
     }
     {
       # nix-darwin's own pattern for acting as `system.primaryUser`.
@@ -318,8 +321,8 @@ in
         let
           systemScript = restartScript "alice";
         in
-        lib.hasInfix "config-graft-guard quit --label /target.plist --as-user alice --quit-timeout 10 --state \"$_guardState\" -- com.example.First" systemScript
-        && lib.hasInfix "config-graft-guard relaunch --label /target.plist --as-user alice --state" systemScript
+        lib.hasInfix "config-graft-while-running quit --entry /target.plist --as-user alice --quit-timeout 10 --quit-list \"$_quitList\" -- com.example.First" systemScript
+        && lib.hasInfix "config-graft-while-running relaunch --entry /target.plist --as-user alice --quit-list" systemScript
         && !(lib.hasInfix "DRY_RUN" systemScript);
     }
     {
@@ -330,8 +333,8 @@ in
           homeScript = restartScript null;
         in
         !(lib.hasInfix "--as-user" homeScript)
-        && lib.hasInfix "--state \"$_guardState\" \${DRY_RUN+--dry-run} -- com.example.First" homeScript
-        && lib.hasInfix "config-graft-guard relaunch --label /target.plist --state" homeScript;
+        && lib.hasInfix "--quit-list \"$_quitList\" \${DRY_RUN+--dry-run} -- com.example.First" homeScript
+        && lib.hasInfix "config-graft-while-running relaunch --entry /target.plist --quit-list" homeScript;
     }
     {
       # Once, for the platform: NixOS has no system.primaryUser to point at.
@@ -363,9 +366,9 @@ in
       actual = builtins.length (restartFailures { });
     }
     {
-      # The guard's spec writes out the patterns `lib.escapeRegex` gives for its
-      # names; this holds nixpkgs' `escapeRegex` to them.
-      name = "lib.escapeRegex still gives the patterns the guard spec writes out";
+      # The while-running spec writes out the patterns `lib.escapeRegex` gives for
+      # its names; this holds nixpkgs' `escapeRegex` to them.
+      name = "lib.escapeRegex still gives the patterns the while-running spec writes out";
       expected = [
         "Long\\.Process-Name\\.App"
         "a\\\\b\\[c\\{d\\(e\\)f\\^g\\$h\\?i\\*j\\+k\\|l\\.m]n}o"
@@ -382,8 +385,8 @@ in
       ];
     }
     {
-      # What each pattern holds is the guard spec's to check; this is which pgrep,
-      # and the 15-byte cut on Linux alone.
+      # What each pattern holds is the while-running spec's to check; this is which
+      # pgrep, and the 15-byte cut on Linux alone.
       name = "macOS runs /usr/bin/pgrep on whole names and Linux procps' pgrep on 15 bytes";
       expected = true;
       actual =
@@ -391,7 +394,7 @@ in
           linuxScript = scriptOn false { whileRunning.skip = [ "App" ]; };
         in
         lib.hasInfix "--pgrep /usr/bin/pgrep -- App ||" (scriptOn true { whileRunning.skip = [ "App" ]; })
-        && lib.hasInfix (builtins.unsafeDiscardStringContext "--pgrep ${pkgs.procps}/bin/pgrep --comm-bytes 15 -- App ||") linuxScript
+        && lib.hasInfix (builtins.unsafeDiscardStringContext "--pgrep ${pkgs.procps}/bin/pgrep --name-limit 15 -- App ||") linuxScript
         && !(lib.hasInfix "/usr/bin/pgrep" linuxScript);
     }
   ];

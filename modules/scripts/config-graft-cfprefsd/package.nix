@@ -5,7 +5,7 @@
 }:
 
 writeShellspecApplication {
-  name = "config-graft-guard";
+  name = "config-graft-cfprefsd";
   src = ./.;
   inherit runSpecs;
   specHelpers = [ ../spec_helper.sh ];
@@ -13,5 +13,5 @@ writeShellspecApplication {
 
   runtimeInputs = [ coreutils ];
 
-  meta.description = "An entry's whileRunning guards: skip while a process runs, quit and relaunch apps";
+  meta.description = "A cfprefsdDomain entry's round trip: export the domain, graft into it, import it";
 }

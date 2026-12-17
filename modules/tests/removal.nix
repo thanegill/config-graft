@@ -57,7 +57,6 @@ let
             ;
           entry = removingEntry;
           target = "${name}.${format.fileExtension}";
-          commands.defaults = stubDefaults;
         }}
         echo "reached the next entry"
       '';
@@ -112,7 +111,7 @@ let
         ];
       }
       ''
-        export STUB_DIR=$PWD STUB_LOG=$PWD/log
+        export STUB_DIR=$PWD STUB_LOG=$PWD/log CONFIG_GRAFT_DEFAULTS=${stubDefaults}
         plist() { printf '<plist version="1.0"><dict>%s</dict></plist>' "$2" > "$1.xml"; plistutil -f bin -i "$1.xml" -o "$1"; }
         plist empty.plist ""
         plist existing.plist '<key>managed</key><integer>1</integer><key>appOwned</key><string>x</string>'
@@ -186,19 +185,13 @@ let
           [ -L followed.json ] && [ "$(json dotfiles/followed.json)" = '{"app":5}' ] \
             || fail "followSymlinks did not prune through the link"
 
-          for STUB_EXPORT in existing missing; do
-            export STUB_EXPORT
-            rm -f "$STUB_DIR/imported.plist" "$STUB_LOG"
-            apply ${removals.domain.script} prev/removed.plist 0
-            if [ "$STUB_EXPORT" = existing ]; then
-              plistutil -f xml -i "$STUB_DIR/imported.plist" -o imported.xml || fail "the domain was not imported"
-              ! grep -q '<key>managed</key>' imported.xml && grep -q '<key>appOwned</key>' imported.xml \
-                || fail "the domain was not reduced to its own keys"
-            else
-              grep -q "^read com.example.app" "$STUB_LOG" || fail "a missing domain was not asked about"
-              ! grep -q "^export\|^import" "$STUB_LOG" || fail "a domain that does not exist was exported or created"
-            fi
-          done
+          # A domain that does not exist is config-graft-cfprefsd's spec's.
+          export STUB_EXPORT=existing
+          rm -f "$STUB_DIR/imported.plist" "$STUB_LOG"
+          apply ${removals.domain.script} prev/removed.plist 0
+          plistutil -f xml -i "$STUB_DIR/imported.plist" -o imported.xml || fail "the domain was not imported"
+          ! grep -q '<key>managed</key>' imported.xml && grep -q '<key>appOwned</key>' imported.xml \
+            || fail "the domain was not reduced to its own keys"
 
           apply ${removals.tree.script} prev/tree 0
           [ ! -e tree/managed.txt ] && [ ! -e tree/sub ] || fail "the tree's managed files were not pruned"

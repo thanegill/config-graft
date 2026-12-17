@@ -100,6 +100,7 @@ let
         "leftoverBase"
         "commands"
         "restartUser"
+        "honourDryRun"
       ] (builtins.attrNames args);
     in
     assert lib.assertMsg (unknown == [ ]) "unknown renderer arguments: ${toString unknown}";
@@ -109,6 +110,7 @@ let
     // lib.getAttrs (builtins.filter (name: args ? ${name}) [
       "commands"
       "restartUser"
+      "honourDryRun"
     ]) args;
 
   fileReconcile =
@@ -193,9 +195,6 @@ let
         echo "stub: export failed" >&2
         exit 1
         ;;
-      export:nothing) ;;
-      export:missing) cp "$STUB_DIR/empty.plist" "$3" ;;
-      read:missing) exit 1 ;;
       export:existing) cp "$STUB_DIR/existing.plist" "$3" ;;
       export:corrupt) echo "not a plist" > "$3" ;;
       export:importfails) cp "$STUB_DIR/existing.plist" "$3" ;;
@@ -215,6 +214,7 @@ let
     name: reconcile:
     pkgs.writeShellScript name ''
       if [[ $STRICT == 1 ]]; then set -euo pipefail; fi
+      export CONFIG_GRAFT_DEFAULTS=${stubDefaults}
       run() { "$@"; }
       _i() { :; }
       _iWarn() {

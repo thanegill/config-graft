@@ -1,5 +1,6 @@
-# `cfprefsdDomain` entries: how a domain is addressed, and a round trip through
-# a stub `defaults` for each way an export can turn out (issue #59).
+# `cfprefsdDomain` entries: how a domain is addressed, and what the snippets hand
+# `config-graft-cfprefsd`, whose spec covers each way an export can turn out
+# (issue #59); a run through a stub `defaults` checks the wiring.
 { t }:
 let
   inherit (t)
@@ -20,14 +21,13 @@ let
     systemConfig
     ;
 
-  # The cfprefsd path, run against a stub `defaults` (never the real one) in each
-  # of the ways an export can turn out, under both of the shells it runs in:
-  # home-manager's `set -euo pipefail`, and the system module's script, which sets
-  # none. A failed or empty export must leave the domain alone (issue #59) without
-  # aborting what follows; a missing domain, which exports as an empty dictionary,
-  # is a first run. An export config-graft cannot read must not be imported either:
-  # that stays fatal under home-manager, and the system script skips the domain
-  # while its ERR trap counts the failure (see `failingSystemRun`).
+  # The cfprefsd path, run with the real binary against a stub `defaults` (never
+  # the real one) under both of the shells it runs in: home-manager's
+  # `set -euo pipefail`, and the system module's script, which sets none. A good
+  # export is grafted and imported with the domain's own keys kept; a failed
+  # export is a skip that the next entry follows; an export config-graft cannot
+  # read is never imported, and fails the activation under home-manager while the
+  # system script goes on (its ERR trap counts it; see `failingSystemRun`).
   domainEntry = entry {
     package = package;
     settings.a = 1;
@@ -52,10 +52,7 @@ let
         entry = domainEntry;
       };
       target = "/unused";
-      commands = {
-        defaults = stubDefaults;
-        pgrep = stubPgrep;
-      };
+      commands.pgrep = stubPgrep;
     };
 
   domainScenario = scenario "cfprefsd-scenario" (domainScript domainEntry);
@@ -74,38 +71,33 @@ let
 
         fail() { echo "$1 (export=$STUB_EXPORT strict=$STRICT)"; cat out; exit 1; }
         for STRICT in 1 0; do
-          for STUB_EXPORT in fail nothing missing existing corrupt importfails; do
+          for STUB_EXPORT in fail existing corrupt; do
             export STRICT STUB_EXPORT
             rm -f imported.plist imported.xml log
             status=0
             ${domainScenario} > out 2>&1 || status=$?
-            if [ "$STUB_EXPORT:$STRICT" = corrupt:1 ] || [ "$STUB_EXPORT:$STRICT" = importfails:1 ]; then
-              [ "$status" != 0 ] || fail "a failed graft or import did not fail the activation"
+            if [ "$STUB_EXPORT:$STRICT" = corrupt:1 ]; then
+              [ "$status" != 0 ] || fail "a failed graft did not fail the activation"
             else
               [ "$status" = 0 ] || fail "the scenario exited $status"
               grep -q "reached the next entry" out || fail "the script stopped short"
             fi
             case $STUB_EXPORT in
-              importfails)
-                [ ! -e imported.plist ] || fail "the stub imported after failing"
-                ;;
-              fail|nothing|corrupt)
+              fail|corrupt)
                 [ ! -e imported.plist ] || fail "imported over the domain after a bad export"
                 grep -q "warning: Skipping plist domain com.example.app" out \
                   || fail "skipped without a warning"
                 ;;
-              missing|existing)
+              existing)
                 [ -e imported.plist ] || fail "a good export was not imported"
                 plistutil -f xml -i imported.plist -o imported.xml
                 grep -q '<key>a</key>' imported.xml || fail "the managed key was not grafted"
+                grep -q '<key>appOwned</key>' imported.xml || fail "the domain's own key was dropped"
                 ;;
             esac
-            if [ "$STUB_EXPORT" = existing ]; then
-              grep -q '<key>appOwned</key>' imported.xml || fail "the domain's own key was dropped"
-            fi
           done
         done
-        echo "cfprefsd export guard ok" > $out
+        echo "cfprefsd wiring ok" > $out
       '';
 in
 {
@@ -164,7 +156,7 @@ in
       name = "a cfprefsd entry quotes a source path holding a space";
       expected = true;
       actual =
-        lib.hasInfix (builtins.unsafeDiscardStringContext "_desired='${spacedSourceFile}'")
+        lib.hasInfix (builtins.unsafeDiscardStringContext "--desired '${spacedSourceFile}'")
           (fileReconcile {
             inherit lib pkgs;
             format.name = "plist";
@@ -174,9 +166,11 @@ in
           });
     }
     {
-      name = "cfprefsd path writes binary even when `binary` is false";
-      expected = true;
-      actual = lib.hasInfix " --plist-format binary" (script {
+      # config-graft-cfprefsd writes binary itself, whatever `binary` says (its
+      # spec); the snippet adds no encoding flag of its own.
+      name = "cfprefsd path passes no --plist-format of its own, even when `binary` is false";
+      expected = false;
+      actual = lib.hasInfix "--plist-format" (script {
         cfprefsdDomain = "com.example.app";
         binary = false;
       });
@@ -194,7 +188,7 @@ in
       # The domain's arrays merge in the scratch file, by the same keys.
       name = "cfprefsd path passes `mergeKeys` too";
       expected = true;
-      actual = lib.hasInfix " --plist-format binary --merge-key=name;" (script {
+      actual = lib.hasInfix " -- --merge-key=name\n" (script {
         cfprefsdDomain = "com.example.app";
         mergeKeys = [ "name" ];
       });
@@ -225,10 +219,36 @@ in
       ];
     }
     {
+      # The script cannot see home-manager's `run`, so home-manager hands it
+      # `DRY_RUN`; the system script never honours it (its `run` would still
+      # reconcile).
+      name = "a home-manager domain hands DRY_RUN to config-graft-cfprefsd, a system one never";
+      expected = {
+        home = true;
+        system = false;
+      };
+      actual =
+        let
+          domainCall =
+            honourDryRun:
+            fileReconcile {
+              inherit lib pkgs honourDryRun;
+              format.name = "plist";
+              entry = entry { cfprefsdDomain = "com.example.app"; };
+              desired = "/desired.plist";
+              target = "/unused";
+            };
+        in
+        {
+          home = lib.hasInfix "--base \"$_prev\" \${DRY_RUN+--dry-run}\n" (domainCall true);
+          system = lib.hasInfix "DRY_RUN" (domainCall false);
+        };
+    }
+    {
       # home-manager runs as the user, whose own domain a bare id already is.
       name = "a home-manager cfprefsdDomain stays a bare id";
       expected = true;
-      actual = lib.hasInfix "_domain=com.example.app\n" (script {
+      actual = lib.hasInfix "--domain com.example.app " (script {
         cfprefsdDomain = "com.example.app";
       });
     }
