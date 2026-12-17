@@ -88,6 +88,12 @@ pub enum Error {
     /// TARGET's and DESIRED's root elements differ. A document holds one, so the
     /// result could not be written as XML.
     XmlRootMismatch { target: String, desired: String },
+    /// DESIRED's XML element at `path` is `xsi:nil` and holds content, which a
+    /// nil element cannot.
+    XmlNilBesideContent { path: String },
+    /// DESIRED makes the XML element at `path` `xsi:nil`, but TARGET's holds
+    /// child elements, the app's, which a nil element cannot.
+    XmlNilOverChildren { path: String },
     /// A directory-mode tree entry is a type we can't reconcile (FIFO, socket,
     /// device, ...).
     UnsupportedFileType(PathBuf),
@@ -358,6 +364,18 @@ impl fmt::Display for Error {
                  one root element, so there is nothing to merge DESIRED into",
                 escape_debug(target),
                 escape_debug(desired)
+            ),
+            Error::XmlNilBesideContent { path } => write!(
+                f,
+                "DESIRED's element `{}` is xsi:nil and holds content, which a nil element \
+                 cannot; drop one or the other",
+                escape_debug(path)
+            ),
+            Error::XmlNilOverChildren { path } => write!(
+                f,
+                "DESIRED makes `{}` xsi:nil, but TARGET's element holds child elements, \
+                 which a nil element cannot; aborting rather than remove them",
+                escape_debug(path)
             ),
             Error::UnsupportedFileType(p) => write!(
                 f,

@@ -19,7 +19,7 @@ use std::str::FromStr;
 
 use crate::error::{Error, Refusal, Role};
 pub(crate) use crate::reconcile::collapse::Normalized;
-use crate::reconcile::MergeKeys;
+use crate::reconcile::Options;
 use crate::render::escape_debug;
 use crate::value::{Leaf, Node};
 use crate::warning::{DiagnosticPath, Step, Warning};
@@ -251,16 +251,17 @@ pub trait Format {
     /// Settle, across TARGET, DESIRED and BASE, a shape the format's syntax leaves
     /// open in any one document, and return what it has to warn about. Runs once a
     /// pass, after [`Format::normalize_for_run`] and before the reconcile, with the
-    /// parsed `--merge-key` specs and the subcommand's `flags`. A format that
+    /// reconcile's `options` and the subcommand's `flags`. It may give a run
+    /// with no BASE one, to have the prune remove a value of TARGET's. A format that
     /// unifies must not also normalize: `--diff` and change detection compare the
     /// result with TARGET as read, which would then be in its own shape. Default:
     /// every input's shape is its own.
     fn unify(
-        _merge_keys: &MergeKeys,
+        _options: &Options,
         _flags: &Self::Flags,
         _target: &mut Node<Self::Leaf>,
         _desired: &mut Node<Self::Leaf>,
-        _base: Option<&mut Node<Self::Leaf>>,
+        _base: &mut Option<Node<Self::Leaf>>,
     ) -> Result<Vec<Warning<Self::Leaf>>, Error> {
         Ok(Vec::new())
     }

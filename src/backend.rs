@@ -125,9 +125,10 @@ pub(crate) trait Backend {
     /// input's shape is its own.
     fn unify(
         _args: &RunArgs<Self::Flags>,
+        _options: &Options,
         _target: &mut Node<Self::Leaf>,
         _desired: &mut Node<Self::Leaf>,
-        _base: Option<&mut Node<Self::Leaf>>,
+        _base: &mut Option<Node<Self::Leaf>>,
     ) -> Result<Vec<Warning<Self::Leaf>>, Error> {
         Ok(Vec::new())
     }
@@ -196,7 +197,8 @@ pub(crate) trait Backend {
             prune: !args.no_prune,
             merge_keys: Self::merge_keys(args),
         };
-        let mut warnings = Self::unify(args, &mut target.node, &mut desired.node, base.as_mut())?;
+        let mut warnings =
+            Self::unify(args, &opts, &mut target.node, &mut desired.node, &mut base)?;
         // Diagnostics only: none of these change the exit code.
         let (mut result, reconciled) = collapse::reconcile_and_judge(
             target.for_audit(),
@@ -358,17 +360,12 @@ impl<F: Format> Backend for ByteBackend<F> {
 
     fn unify(
         args: &RunArgs<ByteFlags<F>>,
+        options: &Options,
         target: &mut Node<F::Leaf>,
         desired: &mut Node<F::Leaf>,
-        base: Option<&mut Node<F::Leaf>>,
+        base: &mut Option<Node<F::Leaf>>,
     ) -> Result<Vec<Warning<F::Leaf>>, Error> {
-        F::unify(
-            &args.flags.merge_keys,
-            &args.flags.format_flags,
-            target,
-            desired,
-            base,
-        )
+        F::unify(options, &args.flags.format_flags, target, desired, base)
     }
 
     fn settle_result(target: &Node<F::Leaf>, result: &mut Node<F::Leaf>) {

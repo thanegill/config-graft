@@ -930,3 +930,169 @@ fn an_element_holding_only_a_comment_beside_attributes_manages_no_text() {
     let target = "<r a=\"1\">app text</r>";
     assert_eq!(reconciled_twice(target, desired, desired, &[]), target);
 }
+
+const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
+
+/// Runs `xml` over `target` and `desired`, with `base` when given and `flags`,
+/// and returns its exit code, stdout and stderr, and TARGET afterwards.
+fn nil_run(
+    target: &str,
+    desired: &str,
+    base: Option<&str>,
+    flags: &[&str],
+) -> (Option<i32>, String, String, String) {
+    let fx = Fixture::new("xml");
+    let (target_path, desired_path, base_path) = (fx.target(), fx.desired(), fx.base());
+    fs::write(&target_path, target).unwrap();
+    fs::write(&desired_path, desired).unwrap();
+    let mut args = vec!["xml"];
+    args.extend_from_slice(flags);
+    args.extend([
+        target_path.to_str().unwrap(),
+        desired_path.to_str().unwrap(),
+    ]);
+    if let Some(base) = base {
+        fs::write(&base_path, base).unwrap();
+        args.push(base_path.to_str().unwrap());
+    }
+    let out = run(&args);
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+        fs::read_to_string(&target_path).unwrap(),
+    )
+}
+
+#[test]
+fn desired_content_removes_targets_xsi_nil_with_a_warning() {
+    let target = format!("<r xmlns:xsi=\"{XSI}\">\n  <p xsi:nil=\"true\"/>\n  <k>1</k>\n</r>\n");
+    let desired = "<r><p>v</p></r>";
+    let (code, diff, stderr, _) = nil_run(&target, desired, None, &["--diff", "--check"]);
+    assert_eq!(code, Some(3));
+    assert_eq!(diff, "+ r/p/#text = \"v\"\n- r/p/@xsi:nil = \"true\"\n");
+    assert_eq!(
+        stderr,
+        "config-graft: warning: `r/p` was xsi:nil in TARGET, and DESIRED gives it content, \
+         which a nil element cannot hold, so its xsi:nil is removed\n"
+    );
+    let expected = format!("<r xmlns:xsi=\"{XSI}\">\n  <p>v</p>\n  <k>1</k>\n</r>\n");
+    assert_eq!(nil_run(&target, desired, None, &[]).3, expected);
+    assert_eq!(nil_run(&target, desired, Some(desired), &[]).3, expected);
+    assert_eq!(reconciled_twice(&expected, desired, desired, &[]), expected);
+    // Under any prefix bound to the namespace, and only when it says nil.
+    let spelled = target
+        .replace("xmlns:xsi", "xmlns:i")
+        .replace("xsi:nil", "i:nil");
+    assert_eq!(
+        nil_run(&spelled, desired, None, &[]).3,
+        expected.replace("xmlns:xsi", "xmlns:i")
+    );
+    for kept in [
+        target.replace("\"true\"", "\"false\""),
+        target.replace(XSI, "urn:other"),
+    ] {
+        let (code, _, stderr, _) = nil_run(&kept, desired, None, &["--check"]);
+        assert_eq!((code, stderr.as_str()), (Some(3), ""), "{kept}");
+    }
+    // Whitespace around the value is the schema's, not the value's.
+    let padded = target.replace("\"true\"", "\" true \"");
+    assert_eq!(nil_run(&padded, desired, None, &[]).3, expected);
+    // DESIRED saying the element is not nil, beside content, removes TARGET's
+    // nil by the merge alone.
+    let not_nil = format!("<r xmlns:xsi=\"{XSI}\"><p xsi:nil=\"false\">v</p></r>");
+    let (code, _, stderr, written) = nil_run(&target, &not_nil, None, &[]);
+    assert_eq!((code, stderr.as_str()), (Some(0), ""));
+    assert_eq!(
+        written,
+        format!("<r xmlns:xsi=\"{XSI}\">\n  <p xsi:nil=\"false\">v</p>\n  <k>1</k>\n</r>\n")
+    );
+    // --no-prune removes nothing, and says the element now holds both.
+    let kept = "config-graft: warning: `r/p` holds both xsi:nil and content, which a nil element \
+                cannot: DESIRED gives one, and --no-prune keeps TARGET's other\n";
+    let (_, _, stderr, written) = nil_run(&target, desired, None, &["--no-prune"]);
+    assert_eq!(stderr, kept);
+    assert!(written.contains("<p xsi:nil=\"true\">v</p>"), "{written}");
+    // An element written empty is no content.
+    let (code, _, stderr, _) = nil_run(&target, "<r><p/></r>", None, &["--check"]);
+    assert_eq!((code, stderr.as_str()), (Some(0), ""));
+}
+
+#[test]
+fn desired_xsi_nil_removes_targets_text_with_a_warning() {
+    let target = format!("<r xmlns:xsi=\"{XSI}\">\n  <p>app</p>\n</r>\n");
+    let desired = format!("<r xmlns:xsi=\"{XSI}\"><p xsi:nil=\"true\"/></r>");
+    let (code, diff, stderr, _) = nil_run(&target, &desired, None, &["--diff", "--check"]);
+    assert_eq!(code, Some(3));
+    assert_eq!(diff, "- r/p/#text = \"app\"\n+ r/p/@xsi:nil = \"true\"\n");
+    assert_eq!(
+        stderr,
+        "config-graft: warning: DESIRED makes `r/p` xsi:nil, which holds no content, so the \
+         text TARGET gave it is removed\n"
+    );
+    let expected = format!("<r xmlns:xsi=\"{XSI}\">\n  <p xsi:nil=\"true\"/>\n</r>\n");
+    assert_eq!(nil_run(&target, &desired, None, &[]).3, expected);
+    assert_eq!(
+        reconciled_twice(&expected, &desired, &desired, &[]),
+        expected
+    );
+    let kept = "config-graft: warning: `r/p` holds both xsi:nil and content, which a nil element \
+                cannot: DESIRED gives one, and --no-prune keeps TARGET's other\n";
+    let (_, _, stderr, written) = nil_run(&target, &desired, None, &["--no-prune"]);
+    assert_eq!(stderr, kept);
+    assert!(written.contains("<p xsi:nil=\"true\">app</p>"), "{written}");
+}
+
+#[test]
+fn desired_xsi_nil_takes_targets_spelling() {
+    // Only where TARGET's element holds a nil of its own.
+    let target = format!("<r xmlns:xsi=\"{XSI}\"><p>app</p><q xsi:nil=\"true\"/></r>");
+    let desired = format!("<r xmlns:i=\"{XSI}\"><p i:nil=\"1\"/><q i:nil=\"true\"/></r>");
+    let written = nil_run(&target, &desired, Some(&desired), &[]).3;
+    assert_eq!(
+        written,
+        format!(
+            "<r xmlns:xsi=\"{XSI}\" xmlns:i=\"{XSI}\"><p i:nil=\"1\"/><q xsi:nil=\"true\"/></r>"
+        )
+    );
+    assert_eq!(reconciled_twice(&written, &desired, &desired, &[]), written);
+    // Not where the prune removes TARGET's, which BASE holds as TARGET does.
+    let target = format!("<r xmlns:xsi=\"{XSI}\" xmlns:i=\"{XSI}\"><q xsi:nil=\"true\"/></r>");
+    let base = format!("<r xmlns:xsi=\"{XSI}\"><q xsi:nil=\"true\"/></r>");
+    let desired = format!("<r xmlns:i=\"{XSI}\"><q i:nil=\"true\"/></r>");
+    assert_eq!(
+        nil_run(&target, &desired, Some(&base), &[]).3,
+        format!("<r xmlns:i=\"{XSI}\"><q i:nil=\"true\"/></r>")
+    );
+    // Nor to a prefix DESIRED binds to another namespace.
+    let target = format!("<r xmlns:xsi=\"{XSI}\"><q xsi:nil=\"true\"/></r>");
+    let desired = format!("<r xmlns:xsi=\"urn:other\" xmlns:i=\"{XSI}\"><q i:nil=\"true\"/></r>");
+    let written = nil_run(&target, &desired, None, &[]).3;
+    assert!(
+        written.contains("<q xsi:nil=\"true\" i:nil=\"true\"/>"),
+        "{written}"
+    );
+}
+
+#[test]
+fn xsi_nil_that_cannot_stand_is_refused() {
+    let declared = format!("xmlns:xsi=\"{XSI}\"");
+    for (target, desired, refusal) in [
+        (
+            "<r><p>t</p></r>".to_owned(),
+            format!("<r {declared}><p xsi:nil=\"true\">v</p></r>"),
+            "config-graft: DESIRED's element `r/p` is xsi:nil and holds content, which a nil \
+             element cannot; drop one or the other\n",
+        ),
+        (
+            format!("<r {declared}><p><c/></p></r>"),
+            format!("<r {declared}><p xsi:nil=\"true\"/></r>"),
+            "config-graft: DESIRED makes `r/p` xsi:nil, but TARGET's element holds child \
+             elements, which a nil element cannot; aborting rather than remove them\n",
+        ),
+    ] {
+        let (code, _, stderr, written) = nil_run(&target, &desired, None, &[]);
+        assert_eq!((code, stderr.as_str()), (Some(1), refusal));
+        assert_eq!(written, target);
+    }
+}

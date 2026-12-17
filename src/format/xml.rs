@@ -21,7 +21,7 @@ use indexmap::IndexMap;
 
 use super::{write_in_place, EditsInPlace, Format, FormatKind, ParseFailure, Written, MAX_DEPTH};
 use crate::error::{Error, Refusal};
-use crate::reconcile::{ManagedPath, MergeKeys};
+use crate::reconcile::{ManagedPath, MergeKeys, Options};
 use crate::render::quote;
 use crate::value::{Leaf, Node};
 use crate::warning::{DiagnosticPath, Step, Warning, WarningKind};
@@ -102,12 +102,13 @@ impl Format for Xml {
     fn session(_current: &[u8], _lists: &Vec<ManagedPath>) {}
 
     fn unify(
-        merge_keys: &MergeKeys,
+        options: &Options,
         lists: &Vec<ManagedPath>,
         target: &mut Node<XmlLeaf>,
         desired: &mut Node<XmlLeaf>,
-        base: Option<&mut Node<XmlLeaf>>,
+        base: &mut Option<Node<XmlLeaf>>,
     ) -> Result<Vec<Warning<XmlLeaf>>, Error> {
+        let merge_keys = &options.merge_keys;
         if let (Some(target_root), Some(desired_root)) = (root_name(target), root_name(desired)) {
             if target_root != desired_root {
                 return Err(Error::XmlRootMismatch {
@@ -122,7 +123,7 @@ impl Format for Xml {
         let fields: Vec<&str> = merge_keys.fields().collect();
         document.observe(target, Some(&fields), Input::Target);
         document.observe(desired, Some(&fields), Input::Desired);
-        if let Some(base) = base.as_deref() {
+        if let Some(base) = base {
             document.observe(base, None, Input::Base);
         }
         // Below the root element only: a document holds one, so it is never a list.
@@ -143,7 +144,7 @@ impl Format for Xml {
                 path: DiagnosticPath::new(),
                 kind: WarningKind::UnkeyedScope { scope, fields },
             });
-        let warnings = lists
+        let mut warnings: Vec<_> = lists
             .iter()
             .filter(|path| path.len() < 2 || document.at(path).is_none())
             .map(|path| Warning {
@@ -156,9 +157,11 @@ impl Format for Xml {
             .chain(unkeyed_scopes)
             .collect();
         document.reshape(target, Role::Target, false);
-        for node in [desired].into_iter().chain(base) {
-            document.reshape(node, Role::Declared, false);
+        document.reshape(desired, Role::Declared, false);
+        if let Some(base) = base.as_mut() {
+            document.reshape(base, Role::Declared, false);
         }
+        warnings.extend(settle_nil(options.prune, target, desired, base)?);
         Ok(warnings)
     }
 
@@ -1525,6 +1528,283 @@ fn is_layout(text: Option<&Node<XmlLeaf>>) -> bool {
     matches!(text, Some(Node::Leaf(XmlLeaf(text))) if text.chars().all(is_xml_space))
 }
 
+/// The XML Schema instance namespace, whose `nil` attribute says an element is
+/// nil: that it holds no content, text or child element.
+const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
+
+/// The namespace prefixes in scope at an element, as its own and its
+/// ancestors' `@xmlns:` keys in one input declare them, nearest first.
+#[derive(Clone, Default)]
+struct Prefixes(Vec<(String, String)>);
+
+impl Prefixes {
+    /// These, with what `element` declares itself.
+    fn within(&self, element: &Node<XmlLeaf>) -> Prefixes {
+        let mut prefixes = self.clone();
+        if let Node::Map(map) = element {
+            for (key, value) in map {
+                if let (Some(prefix), Node::Leaf(XmlLeaf(uri))) =
+                    (key.strip_prefix("@xmlns:"), value)
+                {
+                    prefixes.0.insert(0, (prefix.to_owned(), uri.clone()));
+                }
+            }
+        }
+        prefixes
+    }
+
+    fn uri(&self, prefix: &str) -> Option<&str> {
+        self.0
+            .iter()
+            .find(|(bound, _)| bound == prefix)
+            .map(|(_, uri)| uri.as_str())
+    }
+
+    /// `element`'s `xsi:nil` attribute, by whatever prefix these bind to
+    /// [`XSI`]: its key, and whether it says the element is nil (`true` or
+    /// `1`, around whitespace).
+    fn nil<'n>(&self, element: &'n Node<XmlLeaf>) -> Option<(&'n str, &'n Node<XmlLeaf>, bool)> {
+        let Node::Map(map) = element else {
+            return None;
+        };
+        map.iter().find_map(|(key, value)| {
+            let (prefix, local) = key.strip_prefix(ATTRIBUTE_PREFIX)?.split_once(':')?;
+            (local == "nil" && self.uri(prefix) == Some(XSI)).then(|| {
+                let nil = matches!(value, Node::Leaf(XmlLeaf(text))
+                    if matches!(text.trim_matches(is_xml_space), "true" | "1"));
+                (key.as_str(), value, nil)
+            })
+        })
+    }
+}
+
+/// Whether `element` holds content: text, or a child element. An element
+/// written empty holds none.
+fn has_content(element: &Node<XmlLeaf>) -> bool {
+    match element {
+        Node::Leaf(XmlLeaf(text)) => !text.is_empty(),
+        Node::Map(map) => map.iter().any(|(key, value)| {
+            if key == TEXT_KEY {
+                matches!(value, Node::Leaf(XmlLeaf(text)) if !text.is_empty())
+            } else {
+                is_child(key, value)
+            }
+        }),
+        Node::Array(_) => false,
+    }
+}
+
+/// Whether `element` holds a child element.
+fn has_children(element: &Node<XmlLeaf>) -> bool {
+    matches!(element, Node::Map(map) if map.iter().any(|(key, value)| is_child(key, value)))
+}
+
+/// Settles `xsi:nil` between TARGET and DESIRED, at each element both hold
+/// outside any list, where the merge pairs them by name. A nil element holds
+/// no content, so a value DESIRED gives one and TARGET's nil cannot both stand:
+///
+/// - DESIRED's content, where DESIRED says nothing of nil, removes TARGET's
+///   nil, with a warning;
+/// - DESIRED's nil, holding no content, removes TARGET's text, with a warning,
+///   and is refused over TARGET's child elements, which are the app's;
+/// - DESIRED's nil beside content of its own is refused.
+///
+/// Each removal is made by the prune, from BASE, which this gives TARGET's
+/// value there (and a run with no BASE a BASE of only that), so `--diff` shows
+/// it and `--no-prune` leaves it, with a warning that the element holds both.
+/// DESIRED's and BASE's nil are spelled as TARGET's own nil at that element, so
+/// the element never holds the attribute twice, unless the prune removes
+/// TARGET's or DESIRED binds its prefix to another namespace.
+fn settle_nil(
+    prune: bool,
+    target: &mut Node<XmlLeaf>,
+    desired: &mut Node<XmlLeaf>,
+    base: &mut Option<Node<XmlLeaf>>,
+) -> Result<Vec<Warning<XmlLeaf>>, Error> {
+    let mut settlement = NilSettlement {
+        prune,
+        base,
+        warnings: Vec::new(),
+    };
+    let scope = Prefixes::default();
+    settlement.children(target, desired, &scope, &scope, &mut Vec::new())?;
+    Ok(settlement.warnings)
+}
+
+struct NilSettlement<'b> {
+    prune: bool,
+    base: &'b mut Option<Node<XmlLeaf>>,
+    warnings: Vec<Warning<XmlLeaf>>,
+}
+
+impl NilSettlement<'_> {
+    /// Settles each element `target` and `desired` both hold one of by a name.
+    fn children(
+        &mut self,
+        target: &mut Node<XmlLeaf>,
+        desired: &mut Node<XmlLeaf>,
+        target_scope: &Prefixes,
+        desired_scope: &Prefixes,
+        path: &mut Vec<String>,
+    ) -> Result<(), Error> {
+        let (Node::Map(target), Node::Map(desired)) = (target, desired) else {
+            return Ok(());
+        };
+        for (name, desired) in desired.iter_mut() {
+            if is_value_key(name) || matches!(desired, Node::Array(_)) {
+                continue;
+            }
+            let Some(target) = target
+                .get_mut(name)
+                .filter(|t| !matches!(t, Node::Array(_)))
+            else {
+                continue;
+            };
+            path.push(name.clone());
+            self.element(target, desired, target_scope, desired_scope, path)?;
+            path.pop();
+        }
+        Ok(())
+    }
+
+    fn element(
+        &mut self,
+        target: &mut Node<XmlLeaf>,
+        desired: &mut Node<XmlLeaf>,
+        target_scope: &Prefixes,
+        desired_scope: &Prefixes,
+        path: &mut Vec<String>,
+    ) -> Result<(), Error> {
+        let target_scope = target_scope.within(target);
+        let desired_scope = desired_scope.within(desired);
+        let content = has_content(desired);
+        match desired_scope
+            .nil(desired)
+            .map(|(key, _, nil)| (key.to_owned(), nil))
+        {
+            Some((_, true)) if content => {
+                return Err(Error::XmlNilBesideContent {
+                    path: path.join("/"),
+                });
+            }
+            Some((key, nil)) => {
+                let targets = target_scope
+                    .nil(target)
+                    .map(|(spelling, value, _)| (spelling.to_owned(), value.clone()));
+                if let Some((spelling, value)) = targets.filter(|(spelling, _)| *spelling != key) {
+                    let pruned = self.prune && self.base_holds(path, &spelling, &value);
+                    let rebound = spelling
+                        .strip_prefix(ATTRIBUTE_PREFIX)
+                        .and_then(|name| name.split_once(':'))
+                        .and_then(|(prefix, _)| desired_scope.uri(prefix))
+                        .is_some_and(|uri| uri != XSI);
+                    if !pruned && !rebound {
+                        respell(desired, &key, &spelling);
+                        self.respell_base(path, &spelling);
+                    }
+                }
+                if nil {
+                    if has_children(target) {
+                        return Err(Error::XmlNilOverChildren {
+                            path: path.join("/"),
+                        });
+                    }
+                    let text = match &*target {
+                        Node::Map(map) => map.get(TEXT_KEY),
+                        _ => None,
+                    };
+                    if let Some(text @ Node::Leaf(XmlLeaf(held))) = text {
+                        if !held.is_empty() {
+                            if self.prune {
+                                self.prune_from_target(path, TEXT_KEY, text.clone());
+                                self.warn(path, WarningKind::XmlNilDropsText);
+                            } else {
+                                self.warn(path, WarningKind::XmlNilKept);
+                            }
+                        }
+                    }
+                }
+            }
+            None if content => {
+                if let Some((key, value, true)) = target_scope.nil(target) {
+                    if self.prune {
+                        let (key, value) = (key.to_owned(), value.clone());
+                        self.prune_from_target(path, &key, value);
+                        self.warn(path, WarningKind::XmlNilCleared);
+                    } else {
+                        self.warn(path, WarningKind::XmlNilKept);
+                    }
+                }
+            }
+            None => {}
+        }
+        self.children(target, desired, &target_scope, &desired_scope, path)
+    }
+
+    fn warn(&mut self, path: &[String], kind: WarningKind<XmlLeaf>) {
+        self.warnings.push(Warning {
+            path: path.iter().cloned().map(Step::Key).collect(),
+            kind,
+        });
+    }
+
+    /// Has the prune remove TARGET's `key`, holding `value`, from the element
+    /// at `path`: BASE then holds it there, as though a run had applied it.
+    fn prune_from_target(&mut self, path: &[String], key: &str, value: Node<XmlLeaf>) {
+        let mut node = self.base.get_or_insert_with(Node::empty_map);
+        for name in path {
+            let Node::Map(map) = node else {
+                return;
+            };
+            node = map.entry(name.clone()).or_insert_with(Node::empty_map);
+        }
+        if let Node::Map(map) = node {
+            map.insert(key.to_owned(), value);
+        }
+    }
+
+    /// Whether BASE's element at `path` holds `key` as `value`.
+    fn base_holds(&self, path: &[String], key: &str, value: &Node<XmlLeaf>) -> bool {
+        let mut node = self.base.as_ref();
+        for name in path {
+            node = node.and_then(|node| node.as_map()?.get(name));
+        }
+        node.and_then(|node| node.as_map()?.get(key)) == Some(value)
+    }
+
+    /// Spells BASE's `xsi:nil` at `path`, under whatever prefix BASE binds,
+    /// as `spelling`.
+    fn respell_base(&mut self, path: &[String], spelling: &str) {
+        let Some(mut node) = self.base.as_mut() else {
+            return;
+        };
+        let mut scope = Prefixes::default();
+        for name in path {
+            let Node::Map(map) = node else {
+                return;
+            };
+            let Some(child) = map.get_mut(name) else {
+                return;
+            };
+            scope = scope.within(child);
+            node = child;
+        }
+        if let Some((key, _, _)) = scope.nil(node) {
+            let key = key.to_owned();
+            respell(node, &key, spelling);
+        }
+    }
+}
+
+/// `element`'s attribute `key` renamed `spelling`, where it stood.
+fn respell(element: &mut Node<XmlLeaf>, key: &str, spelling: &str) {
+    if let Node::Map(map) = element {
+        if let Some((at, _, value)) = map.shift_remove_full(key) {
+            map.shift_insert(at, spelling.to_owned(), value);
+        }
+    }
+}
+
 /// Whether `value` is a list the merge left empty. XML has no way to write one:
 /// it is no element at all.
 fn is_empty_list(value: &Node<XmlLeaf>) -> bool {
@@ -2064,14 +2344,11 @@ mod tests {
             .collect();
         let (mut target, mut desired) = (parse(target), parse(desired));
         let mut base = base.map(parse);
-        Xml::unify(
-            &MergeKeys::parse(&specs, "/").unwrap(),
-            &lists,
-            &mut target,
-            &mut desired,
-            base.as_mut(),
-        )
-        .unwrap();
+        let options = Options {
+            prune: true,
+            merge_keys: MergeKeys::parse(&specs, "/").unwrap(),
+        };
+        Xml::unify(&options, &lists, &mut target, &mut desired, &mut base).unwrap();
         [target, desired, base.unwrap_or_else(Node::empty_map)]
     }
 
@@ -2192,23 +2469,61 @@ mod tests {
     }
 
     #[test]
+    fn xsi_nil_is_settled_through_base_in_targets_spelling() {
+        let xsi = "http://www.w3.org/2001/XMLSchema-instance";
+        let declared = |prefix: &str, body: &str| format!("<r xmlns:{prefix}='{xsi}'>{body}</r>");
+        let [_, desired, base] = unified(
+            &declared("xsi", "<p xsi:nil='true'/>"),
+            &declared("i", "<p i:nil='true'/>"),
+            Some(&declared("i", "<p i:nil='true'/>")),
+            &[],
+            &[],
+        );
+        for input in [&desired, &base] {
+            assert_eq!(
+                child(input, &["r", "p"]),
+                &map([("@xsi:nil", leaf("true"))]),
+                "{input:?}"
+            );
+        }
+        // With no BASE, the prune is given one holding only what it removes.
+        let [_, _, base] = unified(
+            &declared("xsi", "<p xsi:nil='true'/>"),
+            "<r><p>v</p></r>",
+            None,
+            &[],
+            &[],
+        );
+        assert_eq!(
+            base,
+            map([("r", map([("p", map([("@xsi:nil", leaf("true"))]))]))])
+        );
+        // An element of a list is left to the merge, which takes it whole.
+        let target = declared("xsi", "<p xsi:nil='true'/><p/>");
+        let [unified_target, _, base] = unified(&target, "<r><p>v</p></r>", None, &[], &[]);
+        assert_eq!(base, map([]));
+        let [as_read, _, _] = unified(&target, &target, None, &[], &[]);
+        assert_eq!(unified_target, as_read);
+    }
+
+    #[test]
     fn different_root_elements_are_refused() {
         let error = Xml::unify(
-            &MergeKeys::default(),
+            &Options::default(),
             &Vec::new(),
             &mut parse("<a/>"),
             &mut parse("<b/>"),
-            None,
+            &mut None,
         )
         .err()
         .expect("different roots are refused");
         assert!(matches!(error, Error::XmlRootMismatch { .. }), "{error}");
         assert!(Xml::unify(
-            &MergeKeys::default(),
+            &Options::default(),
             &Vec::new(),
             &mut parse("<a/>"),
             &mut parse(""),
-            Some(&mut parse("<b/>")),
+            &mut Some(parse("<b/>")),
         )
         .is_ok());
     }
@@ -2344,11 +2659,11 @@ mod tests {
                 .map(|path| path.split('/').map(String::from).collect())
                 .collect();
             let Ok(warnings) = Xml::unify(
-                &MergeKeys::default(),
+                &Options::default(),
                 &lists,
                 &mut parse("<r><a><b/></a></r>"),
                 &mut parse("<r/>"),
-                None,
+                &mut None,
             ) else {
                 panic!("same root elements are unified");
             };
