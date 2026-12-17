@@ -482,9 +482,9 @@ impl Format for Plist {
         Plist::decode(&value)
     }
 
-    fn session(current: &[u8], plist_format: PlistFormat) -> PlistSession {
+    fn session(current: &[u8], plist_format: &PlistFormat) -> PlistSession {
         let current = CurrentBytes::classify(current);
-        let encoding = match plist_format {
+        let encoding = match *plist_format {
             PlistFormat::Follow if current == CurrentBytes::Binary => Encoding::Binary,
             // An XML target keeps its encoding; absent and unrecognized ones have
             // nothing to follow, so they get the canonical encoding.
@@ -1358,7 +1358,7 @@ mod tests {
     /// A whole run's value path: decode, normalize for the chosen output
     /// encoding (as `read_inputs` does), then serialize.
     fn run_to_bytes(value: &plist::Value, plist_format: PlistFormat) -> Vec<u8> {
-        let session = Plist::session(&[], plist_format);
+        let session = Plist::session(&[], &plist_format);
         let mut node = Plist::decode(value).unwrap();
         if let Some(n) = Plist::normalize_for_run(&node, &session).unwrap() {
             node = n.node;
@@ -1591,7 +1591,7 @@ mod tests {
     #[test]
     fn only_the_binary_magic_changes_the_encoding_a_follow_run_writes() {
         let writes_xml =
-            |bytes: &[u8]| Plist::session(bytes, PlistFormat::Follow).encoding == Encoding::Xml;
+            |bytes: &[u8]| Plist::session(bytes, &PlistFormat::Follow).encoding == Encoding::Xml;
         assert!(writes_xml(b"<!-- c -->\n<?xml version=\"1.0\"?>"));
         assert!(writes_xml(b""));
         assert!(writes_xml(b"hello"));
