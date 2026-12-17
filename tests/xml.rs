@@ -867,3 +867,14 @@ fn a_list_naming_the_root_is_reported_as_the_root() {
          so it applies to nothing; a path below it starts with its name\n"
     );
 }
+
+#[test]
+fn an_xml_1_1_target_is_read_as_1_1_reads_it_and_edited_in_place() {
+    let target = "<?xml version=\"1.1\"?>\n<r\u{85}a=\"1\">\n  <note>one\u{85}two</note>\n  \
+                  <k>&#x1;</k>\n</r>\n";
+    let desired = "<?xml version=\"1.1\"?><r a=\"2\"><note>one\ntwo</note></r>";
+    assert_eq!(
+        reconciled_twice(target, desired, desired, &[]),
+        target.replace("a=\"1\"", "a=\"2\"")
+    );
+}

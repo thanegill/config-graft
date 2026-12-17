@@ -1077,12 +1077,12 @@ fn xml_corpus() {
                 128,
             ),
             ("W3C invalid", "target", "unchanged", 104),
-            ("W3C not-wf", "desired", "refused: Syntax", 293),
+            ("W3C not-wf", "desired", "refused: Syntax", 324),
             (
                 "W3C not-wf",
                 "desired",
                 "refused: unsupported a document declared in an encoding other than UTF-8",
-                27,
+                26,
             ),
             (
                 "W3C not-wf",
@@ -1094,7 +1094,7 @@ fn xml_corpus() {
                 "W3C not-wf",
                 "desired",
                 "refused: unsupported an internal DTD subset",
-                1086,
+                1087,
             ),
             (
                 "W3C not-wf",
@@ -1103,14 +1103,14 @@ fn xml_corpus() {
                 8,
             ),
             ("W3C not-wf", "desired", "unchanged", 2),
-            ("W3C not-wf", "desired", "wrote", 80),
-            ("W3C not-wf", "target", "refused: RootMismatch", 80),
-            ("W3C not-wf", "target", "refused: Syntax", 293),
+            ("W3C not-wf", "desired", "wrote", 49),
+            ("W3C not-wf", "target", "refused: RootMismatch", 49),
+            ("W3C not-wf", "target", "refused: Syntax", 324),
             (
                 "W3C not-wf",
                 "target",
                 "refused: unsupported a document declared in an encoding other than UTF-8",
-                27,
+                26,
             ),
             (
                 "W3C not-wf",
@@ -1122,7 +1122,7 @@ fn xml_corpus() {
                 "W3C not-wf",
                 "target",
                 "refused: unsupported an internal DTD subset",
-                1086,
+                1087,
             ),
             (
                 "W3C not-wf",

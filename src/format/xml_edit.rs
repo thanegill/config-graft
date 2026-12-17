@@ -13,8 +13,8 @@ use std::ops::Range;
 use indexmap::IndexMap;
 
 use super::xml::{
-    canonical, escape_attribute, escape_text, is_xml_space, scan_prolog, start_tag, write_element,
-    written_name, Empty, Parts, StartTag, Style, XmlLeaf, TEXT_KEY,
+    canonical, escape_attribute, escape_text, is_xml_space, start_tag, write_element, written_name,
+    Empty, Parts, Source, StartTag, Style, Version, XmlLeaf, TEXT_KEY,
 };
 use super::{Format, Xml};
 use crate::error::{Error, Refusal};
@@ -36,11 +36,9 @@ pub(super) fn apply(
 }
 
 fn edit(text: &str, target: &Node<XmlLeaf>, result: &Node<XmlLeaf>) -> Result<String, Refusal> {
-    let options = roxmltree::ParsingOptions {
-        allow_dtd: scan_prolog(text).map_err(|_| refuse("TARGET would not read again"))?,
-        ..roxmltree::ParsingOptions::default()
-    };
-    let document = roxmltree::Document::parse_with_options(text, options)
+    let source = Source::of(text).map_err(|_| refuse("TARGET would not read again"))?;
+    let document = source
+        .document()
         .map_err(|_| refuse("TARGET would not read again"))?;
     let root = document.root_element();
     let name = written_name(text, root);
@@ -61,7 +59,8 @@ fn edit(text: &str, target: &Node<XmlLeaf>, result: &Node<XmlLeaf>) -> Result<St
     let lines = Lines::new(text);
     let mut editor = Editor {
         text,
-        style: Style::of(&lines, &document),
+        version: source.version,
+        style: Style::of(&lines, &document, source.version),
         lines,
         edits: Vec::new(),
         removed: HashSet::new(),
@@ -83,6 +82,8 @@ fn refuse_at(why: &'static str, path: &DiagnosticPath) -> Refusal {
 /// The edits to one document, applied together by [`Editor::finish`].
 struct Editor<'t> {
     text: &'t str,
+    /// Which XML `text` is written in.
+    version: Version,
     style: Style,
     lines: Lines<'t>,
     /// Replacements of byte ranges of `text`, in the order they were made.
@@ -133,7 +134,7 @@ impl<'t> Editor<'t> {
         if canonical(original) == canonical(result) {
             return Ok(());
         }
-        let tag = start_tag(text, element)
+        let tag = start_tag(text, self.version, element)
             .map_err(|_| refuse_at("an element of TARGET would not read again", path))?;
         let parts = Parts::of(result, path)?;
         self.attributes(&tag, &parts);
@@ -599,7 +600,7 @@ impl Style {
     /// How `text` is already written, for what an edit adds to it: the
     /// indentation one level adds, its line ending, how it closes an empty
     /// element and how it quotes an attribute.
-    fn of(lines: &Lines<'_>, document: &roxmltree::Document<'_>) -> Style {
+    fn of(lines: &Lines<'_>, document: &roxmltree::Document<'_>, version: Version) -> Style {
         let text = lines.text;
         let mut style = Style {
             newline: if super::mostly_crlf(text) {
@@ -633,7 +634,9 @@ impl Style {
             style.unit = unit;
         }
         let tags: Vec<(StartTag<'_>, usize)> = elements()
-            .filter_map(|element| Some((start_tag(text, element).ok()?, element.range().end)))
+            .filter_map(|element| {
+                Some((start_tag(text, version, element).ok()?, element.range().end))
+            })
             .collect();
         if let Some(quote) = tags
             .iter()

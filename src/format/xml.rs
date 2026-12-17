@@ -13,6 +13,7 @@
 //! told from the documents that hold it, so [`Xml::unify`] settles both across
 //! TARGET, DESIRED and BASE before they are reconciled.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 
@@ -73,21 +74,17 @@ impl Format for Xml {
         if text.chars().all(is_xml_space) {
             return Ok(Node::empty_map());
         }
-        let has_doctype = scan_prolog(text)?;
-        let options = roxmltree::ParsingOptions {
-            allow_dtd: has_doctype,
-            ..roxmltree::ParsingOptions::default()
-        };
-        let document = roxmltree::Document::parse_with_options(text, options).map_err(syntax)?;
+        let source = Source::of(text)?;
+        let document = source.document()?;
         let root = document.root_element();
         check_depth(root)?;
-        check_character_references(&document, root)?;
+        check_character_references(text, &document, root, source.version)?;
         let name = written_name(text, root);
         if name == "plist" {
             return Err(ParseFailure::Unsupported(PLIST));
         }
         let mut map = IndexMap::with_capacity(1);
-        map.insert(name.to_owned(), decode_element(text, root)?);
+        map.insert(name.to_owned(), decode_element(&source, root)?);
         Ok(Node::Map(map))
     }
 
@@ -175,7 +172,11 @@ impl EditsInPlace for Xml {
         let Some((name, element)) = only_root(result)? else {
             return Ok(String::new());
         };
-        let mut out = String::from(DECLARATION);
+        let mut out = String::from(if needs_1_1(element) {
+            DECLARATION_1_1
+        } else {
+            DECLARATION
+        });
         write_element(
             &mut out,
             name,
@@ -199,6 +200,14 @@ impl EditsInPlace for Xml {
     /// together, so an element the editor left written empty across lines, which
     /// the result holds as empty, reads back as it.
     fn reads_back(text: &str, result: &Node<XmlLeaf>, _how: Written) -> Result<(), Refusal> {
+        if scan_prolog(text).is_ok_and(|prolog| prolog.version == Version::V1_0)
+            && needs_1_1(result)
+        {
+            return Err(Refusal::because(
+                "the result holds a control character XML 1.0 cannot, \
+                 which only an XML 1.1 document can hold, as a reference",
+            ));
+        }
         let mut written = Xml::parse(text.as_bytes())
             .map_err(|_| Refusal::because("the written document would not parse"))?;
         let mut expected = with_root_kept(&written, result);
@@ -242,9 +251,151 @@ fn with_root_kept(document: &Node<XmlLeaf>, result: &Node<XmlLeaf>) -> Node<XmlL
 /// The declaration a document config-graft writes from nothing opens with.
 const DECLARATION: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
 
+/// The declaration a new document opens with when it holds a control character
+/// only XML 1.1 allows (see [`needs_1_1`]).
+const DECLARATION_1_1: &str = "<?xml version=\"1.1\" encoding=\"UTF-8\"?>\n";
+
+/// Whether `node` holds a control character XML 1.0 forbids and 1.1 allows as
+/// a reference, which only a 1.1 input can have given it.
+fn needs_1_1(node: &Node<XmlLeaf>) -> bool {
+    match node {
+        Node::Leaf(XmlLeaf(text)) => text.chars().any(|c| {
+            let code = u32::from(c);
+            is_xml_char(code, Version::V1_1) && !is_xml_char(code, Version::V1_0)
+        }),
+        Node::Map(map) => map.values().any(needs_1_1),
+        Node::Array(items) => items.iter().any(needs_1_1),
+    }
+}
+
 /// Whitespace as XML defines it: space, tab, line feed and carriage return.
 pub(super) fn is_xml_space(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\r')
+}
+
+/// Whitespace inside a tag the parser accepted: XML's, and the two line ends
+/// XML 1.1 adds, NEL and U+2028, which the parser is given as spaces. A 1.0
+/// document holding either inside a tag is refused before this reads it.
+fn is_tag_space(c: char) -> bool {
+    is_xml_space(c) || matches!(c, NEL | LINE_SEPARATOR)
+}
+
+/// NEXT LINE, a line end in XML 1.1 and an ordinary character in 1.0.
+const NEL: char = '\u{85}';
+
+/// LINE SEPARATOR, a line end in XML 1.1 and an ordinary character in 1.0.
+const LINE_SEPARATOR: char = '\u{2028}';
+
+/// Which XML a document is written in: 1.1 when its declaration says so, and
+/// 1.0 otherwise, as a 1.0 processor reads any other `1.x`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Version {
+    V1_0,
+    V1_1,
+}
+
+/// A document as config-graft reads it. The parser implements XML 1.0, so a
+/// 1.1 document is given to it with what 1.1 reads differently made into what
+/// 1.0 reads alike, byte for byte the same length, so every range the parser
+/// reports is a range of `text`: a NEL or U+2028 becomes spaces, and a
+/// character reference to a control character 1.0 forbids becomes one to a
+/// tab. Text and attribute values are then read from `text` itself, by
+/// [`decode_content`] and [`attribute_value`], which apply 1.1's rules. What
+/// the parser alone compares is compared as it was given: two namespace names
+/// differing only in which such control character they reference are one name
+/// to it, so attributes they qualify alike are refused as a repeat.
+pub(super) struct Source<'t> {
+    pub(super) text: &'t str,
+    input: Cow<'t, str>,
+    pub(super) version: Version,
+    has_doctype: bool,
+}
+
+impl<'t> Source<'t> {
+    /// `text`'s source, or why its prolog or, for XML 1.1, its characters are
+    /// refused before the parser sees them.
+    pub(super) fn of(text: &'t str) -> Result<Source<'t>, ParseFailure> {
+        let Prolog {
+            has_doctype,
+            version,
+        } = scan_prolog(text)?;
+        let input = match version {
+            Version::V1_0 => Cow::Borrowed(text),
+            Version::V1_1 => Cow::Owned(input_1_1(text)?),
+        };
+        Ok(Source {
+            text,
+            input,
+            version,
+            has_doctype,
+        })
+    }
+
+    /// The parsed document. Its ranges are ranges of `text`; what it reads as
+    /// text and attribute values is not used.
+    pub(super) fn document(&self) -> Result<roxmltree::Document<'_>, ParseFailure> {
+        let options = roxmltree::ParsingOptions {
+            allow_dtd: self.has_doctype,
+            ..roxmltree::ParsingOptions::default()
+        };
+        roxmltree::Document::parse_with_options(&self.input, options).map_err(syntax)
+    }
+}
+
+/// `text`, an XML 1.1 document, as the parser is given it (see [`Source`]).
+/// Refuses a character 1.1 restricts to references, which may not appear
+/// as itself, and a NEL or U+2028 in the XML declaration, which 1.1 forbids
+/// there: it is read before the version that makes it a line end is known.
+fn input_1_1(text: &str) -> Result<String, ParseFailure> {
+    let declaration_end = text
+        .starts_with("<?xml")
+        .then(|| text.find("?>"))
+        .flatten()
+        .unwrap_or(0);
+    let mut input = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let at = text.len() - rest.len();
+        if matches!(c, '\u{7f}'..='\u{84}' | '\u{86}'..='\u{9f}') {
+            return Err(ParseFailure::syntax_at(
+                text,
+                at,
+                format!(
+                    "U+{:04X} may appear in XML 1.1 only as a character reference",
+                    u32::from(c)
+                ),
+            ));
+        }
+        if matches!(c, NEL | LINE_SEPARATOR) {
+            if at < declaration_end {
+                return Err(ParseFailure::syntax_at(
+                    text,
+                    at,
+                    "XML 1.1 does not allow a NEL or U+2028 in the XML declaration",
+                ));
+            }
+            input.extend(std::iter::repeat_n(' ', c.len_utf8()));
+            rest = &rest[c.len_utf8()..];
+            continue;
+        }
+        let restricted = rest
+            .strip_prefix("&#")
+            .and_then(character_reference)
+            .filter(|&(code, _)| {
+                is_xml_char(code, Version::V1_1) && !is_xml_char(code, Version::V1_0)
+            });
+        if let Some((_, length)) = restricted {
+            let digits_at = if rest[2..].starts_with('x') { 3 } else { 2 };
+            input.push_str(&rest[..digits_at]);
+            input.extend(std::iter::repeat_n('0', length - digits_at));
+            input.push_str("9;");
+            rest = &rest[2 + length..];
+            continue;
+        }
+        input.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    Ok(input)
 }
 
 /// A `roxmltree` error as a syntax failure at its line and column.
@@ -260,8 +411,15 @@ fn syntax(error: roxmltree::Error) -> ParseFailure {
     ParseFailure::syntax_at_line(pos.row as usize, pos.col as usize, message)
 }
 
+/// What [`scan_prolog`] found ahead of the root element.
+pub(super) struct Prolog {
+    pub(super) has_doctype: bool,
+    pub(super) version: Version,
+}
+
 /// Refuses what the prolog holds that config-graft does not read, before the
-/// parser sees it, and says whether there is a DOCTYPE.
+/// parser sees it, and says whether there is a DOCTYPE and which XML the
+/// declaration names.
 ///
 /// An internal DTD subset is refused: it is the only place an entity can be
 /// declared, and an entity is how a small file expands into a large one. A
@@ -271,24 +429,31 @@ fn syntax(error: roxmltree::Error) -> ParseFailure {
 /// UTF-8 whatever the declaration says.
 ///
 /// Anything malformed is passed over here and refused by the parser.
-pub(super) fn scan_prolog(text: &str) -> Result<bool, ParseFailure> {
+pub(super) fn scan_prolog(text: &str) -> Result<Prolog, ParseFailure> {
+    let mut prolog = Prolog {
+        has_doctype: false,
+        version: Version::V1_0,
+    };
+    // Only the document's first characters can be its declaration.
+    if let Some(declaration) = text
+        .strip_prefix("<?xml")
+        .filter(|after| after.starts_with(is_xml_space))
+    {
+        if let Some(end) = declaration.find("?>") {
+            prolog.version = read_declaration(&declaration[..end])?;
+        }
+    }
     let mut rest = text;
     loop {
         rest = rest.trim_start_matches(is_xml_space);
         if let Some(after) = rest.strip_prefix("<?") {
             let Some(end) = after.find("?>") else {
-                return Ok(false);
+                return Ok(prolog);
             };
-            let instruction = &after[..end];
-            if let Some(declaration) = instruction.strip_prefix("xml") {
-                if declaration.starts_with(is_xml_space) {
-                    check_encoding(declaration)?;
-                }
-            }
             rest = &after[end + 2..];
         } else if let Some(after) = rest.strip_prefix("<!--") {
             let Some(end) = after.find("-->") else {
-                return Ok(false);
+                return Ok(prolog);
             };
             rest = &after[end + 3..];
         } else if let Some(after) = rest.strip_prefix("<!DOCTYPE") {
@@ -299,34 +464,40 @@ pub(super) fn scan_prolog(text: &str) -> Result<bool, ParseFailure> {
             if has_subset {
                 return Err(ParseFailure::Unsupported("an internal DTD subset"));
             }
-            return Ok(true);
+            prolog.has_doctype = true;
+            return Ok(prolog);
         } else {
-            return Ok(false);
+            return Ok(prolog);
         }
     }
 }
 
-/// Refuses an XML declaration's `encoding` unless it is UTF-8. The declaration
-/// is read a pseudo-attribute at a time, so a quoted value cannot pass for one.
-fn check_encoding(declaration: &str) -> Result<(), ParseFailure> {
+/// Which XML an XML declaration, the text after `<?xml` and before `?>`,
+/// names, refusing its `encoding` unless it is UTF-8. The declaration is read
+/// a pseudo-attribute at a time, so a quoted value cannot pass for one.
+fn read_declaration(declaration: &str) -> Result<Version, ParseFailure> {
+    let mut version = Version::V1_0;
     let mut rest = declaration;
     loop {
         rest = rest.trim_start_matches(is_xml_space);
         let Some((name, after)) = rest.split_once('=') else {
-            return Ok(());
+            return Ok(version);
         };
         let after = after.trim_start_matches(is_xml_space);
         let Some(quote) = after.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
-            return Ok(());
+            return Ok(version);
         };
         let Some((value, after)) = after[1..].split_once(quote) else {
-            return Ok(());
+            return Ok(version);
         };
-        if name.trim_end_matches(is_xml_space) == "encoding" && !value.eq_ignore_ascii_case("UTF-8")
-        {
-            return Err(ParseFailure::Unsupported(
-                "a document declared in an encoding other than UTF-8",
-            ));
+        match name.trim_end_matches(is_xml_space) {
+            "encoding" if !value.eq_ignore_ascii_case("UTF-8") => {
+                return Err(ParseFailure::Unsupported(
+                    "a document declared in an encoding other than UTF-8",
+                ));
+            }
+            "version" if value == "1.1" => version = Version::V1_1,
+            _ => {}
         }
         rest = after;
     }
@@ -358,12 +529,14 @@ fn scan_doctype(after: &str) -> (&str, bool) {
 /// then put in the file in its place. With no internal DTD subset only XML's
 /// five entities exist, and an attribute value cannot hold `<`, so within the
 /// root element every `&#` outside a comment, CDATA section or processing
-/// instruction starts a character reference.
+/// instruction starts a character reference. `text` is the document's own,
+/// not what the parser was given (see [`Source`]).
 fn check_character_references(
+    text: &str,
     document: &roxmltree::Document<'_>,
     root: roxmltree::Node<'_, '_>,
+    version: Version,
 ) -> Result<(), ParseFailure> {
-    let text = document.input_text();
     let element = root.range();
     let mut at = element.start;
     while let Some(found) = text[at..element.end].find(['<', '&']) {
@@ -386,7 +559,7 @@ fn check_character_references(
                 Some(hex) => u32::from_str_radix(hex, 16).ok(),
                 None => number.parse().ok(),
             };
-            if !code.is_some_and(is_xml_char) {
+            if !code.is_some_and(|code| is_xml_char(code, version)) {
                 let pos = document.text_pos_at(at);
                 return Err(ParseFailure::syntax_at_line(
                     pos.row as usize,
@@ -400,12 +573,31 @@ fn check_character_references(
     Ok(())
 }
 
-/// XML 1.0's `Char`.
-fn is_xml_char(code: u32) -> bool {
-    matches!(
-        code,
-        0x9 | 0xA | 0xD | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF
-    )
+/// `version`'s `Char`: 1.1 adds the control characters 1.0 forbids, except
+/// NUL; a document may hold them only as references.
+fn is_xml_char(code: u32, version: Version) -> bool {
+    match code {
+        0x9 | 0xA | 0xD | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF => true,
+        0x1..=0x1F => version == Version::V1_1,
+        _ => false,
+    }
+}
+
+/// The code point a character reference names, and how much of
+/// `after_hash`, the text after its `&#`, it takes up to and including its
+/// `;`. `None` unless it is written as XML writes one, decimal digits or `x`
+/// and hex digits, or when the number does not fit a `u32`.
+fn character_reference(after_hash: &str) -> Option<(u32, usize)> {
+    let (radix, number) = match after_hash.strip_prefix('x') {
+        Some(hex) => (16, hex),
+        None => (10, after_hash),
+    };
+    let digits = number.len() - number.trim_start_matches(|c: char| c.is_digit(radix)).len();
+    if digits == 0 || !number[digits..].starts_with(';') {
+        return None;
+    }
+    let code = u32::from_str_radix(&number[..digits], radix).ok()?;
+    Some((code, after_hash.len() - number.len() + digits + 1))
 }
 
 /// Refuses elements nested deeper than [`MAX_ELEMENT_DEPTH`], before anything
@@ -427,13 +619,10 @@ fn check_depth(root: roxmltree::Node<'_, '_>) -> Result<(), ParseFailure> {
 }
 
 /// An element's name as its start tag spells it, prefix included.
-pub(super) fn written_name<'input>(
-    text: &'input str,
-    element: roxmltree::Node<'_, 'input>,
-) -> &'input str {
+pub(super) fn written_name<'t>(text: &'t str, element: roxmltree::Node<'_, '_>) -> &'t str {
     let tag = &text[element.range().start + 1..];
     let end = tag
-        .find(|c: char| is_xml_space(c) || c == '/' || c == '>')
+        .find(|c: char| is_tag_space(c) || c == '/' || c == '>')
         .unwrap_or(tag.len());
     &tag[..end]
 }
@@ -466,10 +655,13 @@ pub(super) struct WrittenAttribute<'input> {
     pub(super) quote: char,
 }
 
-pub(super) fn start_tag<'input>(
-    text: &'input str,
-    element: roxmltree::Node<'_, 'input>,
-) -> Result<StartTag<'input>, ParseFailure> {
+/// `element`'s start tag in `text`, its attribute values read as `version`
+/// reads them.
+pub(super) fn start_tag<'t>(
+    text: &'t str,
+    version: Version,
+    element: roxmltree::Node<'_, '_>,
+) -> Result<StartTag<'t>, ParseFailure> {
     let unreadable = || ParseFailure::syntax("a start tag config-graft could not take apart");
     let name = written_name(text, element);
     let mut position = element.range().start + 1 + name.len();
@@ -477,7 +669,7 @@ pub(super) fn start_tag<'input>(
     let mut attributes = Vec::new();
     loop {
         let rest = &text[position..];
-        let trimmed = rest.trim_start_matches(is_xml_space);
+        let trimmed = rest.trim_start_matches(is_tag_space);
         let at = position + rest.len() - trimmed.len();
         if let Some(after) = trimmed.strip_prefix("/>") {
             let end = text.len() - after.len();
@@ -499,7 +691,7 @@ pub(super) fn start_tag<'input>(
             });
         }
         let (attribute, after) = trimmed.split_once('=').ok_or_else(unreadable)?;
-        let after_equals = after.trim_start_matches(is_xml_space);
+        let after_equals = after.trim_start_matches(is_tag_space);
         let quote = after_equals
             .chars()
             .next()
@@ -511,8 +703,8 @@ pub(super) fn start_tag<'input>(
             .ok_or_else(unreadable)?;
         let value_end = value_start + raw.len();
         attributes.push(WrittenAttribute {
-            name: attribute.trim_end_matches(is_xml_space),
-            value: attribute_value(raw).ok_or_else(unreadable)?,
+            name: attribute.trim_end_matches(is_tag_space),
+            value: attribute_value(raw, version).ok_or_else(unreadable)?,
             span: position..value_end + 1,
             value_span: value_start..value_end,
             quote,
@@ -522,23 +714,29 @@ pub(super) fn start_tag<'input>(
     }
 }
 
-/// An attribute value as XML reads it: every line break, tab and newline a
-/// space (a CRLF one space), and every reference resolved, a character
-/// reference to a whitespace character included as that character.
-fn attribute_value(raw: &str) -> Option<String> {
+/// An attribute value as `version` reads it: every line end and tab a space
+/// (a CRLF one space, and in XML 1.1 a CR NEL too), and every reference
+/// resolved, a character reference to a whitespace character included as that
+/// character.
+fn attribute_value(raw: &str, version: Version) -> Option<String> {
     let mut value = String::with_capacity(raw.len());
     let mut rest = raw;
     while let Some(c) = rest.chars().next() {
         rest = &rest[c.len_utf8()..];
         match c {
-            '\r' => {
-                rest = rest.strip_prefix('\n').unwrap_or(rest);
-                value.push(' ');
+            '\r' | '\n' | '\t' | NEL | LINE_SEPARATOR => {
+                if let Some(after) = line_end(c, rest, version) {
+                    rest = after;
+                    value.push(' ');
+                } else if c == '\t' {
+                    value.push(' ');
+                } else {
+                    value.push(c);
+                }
             }
-            '\n' | '\t' => value.push(' '),
             '&' => {
-                let (reference, after) = rest.split_once(';')?;
-                value.push(resolve_reference(reference)?);
+                let (resolved, after) = resolve_reference(rest)?;
+                value.push(resolved);
                 rest = after;
             }
             c => value.push(c),
@@ -547,43 +745,117 @@ fn attribute_value(raw: &str) -> Option<String> {
     Some(value)
 }
 
-/// The character a reference between `&` and `;` stands for: one of XML's five
-/// predefined entities, or a character reference.
-fn resolve_reference(reference: &str) -> Option<char> {
-    match reference {
-        "lt" => Some('<'),
-        "gt" => Some('>'),
-        "amp" => Some('&'),
-        "apos" => Some('\''),
-        "quot" => Some('"'),
-        _ => {
-            let number = reference.strip_prefix('#')?;
-            let code = match number.strip_prefix('x') {
-                Some(hex) => u32::from_str_radix(hex, 16).ok()?,
-                None => number.parse().ok()?,
-            };
-            char::from_u32(code)
+/// The character the reference opening `after_ampersand`, the text after its
+/// `&`, stands for, and the text after its `;`: one of XML's five predefined
+/// entities, or a character reference.
+fn resolve_reference(after_ampersand: &str) -> Option<(char, &str)> {
+    if let Some(after_hash) = after_ampersand.strip_prefix('#') {
+        let (code, length) = character_reference(after_hash)?;
+        return Some((char::from_u32(code)?, &after_hash[length..]));
+    }
+    let (name, after) = after_ampersand.split_once(';')?;
+    let resolved = match name {
+        "lt" => '<',
+        "gt" => '>',
+        "amp" => '&',
+        "apos" => '\'',
+        "quot" => '"',
+        _ => return None,
+    };
+    Some((resolved, after))
+}
+
+/// Whether `c`, followed by `rest`, ends a line as `version` reads it, and if
+/// so what follows the line end: a CR takes the LF after it, and in XML 1.1 the
+/// NEL after it too, and 1.1 also ends a line at a NEL or U+2028.
+fn line_end(c: char, rest: &str, version: Version) -> Option<&str> {
+    match c {
+        '\r' => Some(match version {
+            Version::V1_0 => rest.strip_prefix('\n').unwrap_or(rest),
+            Version::V1_1 => rest
+                .strip_prefix('\n')
+                .or_else(|| rest.strip_prefix(NEL))
+                .unwrap_or(rest),
+        }),
+        '\n' => Some(rest),
+        NEL | LINE_SEPARATOR if version == Version::V1_1 => Some(rest),
+        _ => None,
+    }
+}
+
+/// Appends to `out` the text `raw`, a stretch of content between markup the
+/// parser reported, holds as `version` reads it: each line end a line feed,
+/// each reference resolved and each CDATA section's text taken as written.
+/// The parser has already accepted `raw`, so every `&` starts a reference and
+/// every `<` a CDATA section; `None` for a reference this cannot resolve.
+fn decode_content(raw: &str, version: Version, out: &mut String) -> Option<()> {
+    let mut rest = raw;
+    while let Some(c) = rest.chars().next() {
+        rest = &rest[c.len_utf8()..];
+        if let Some(after) = line_end(c, rest, version) {
+            out.push('\n');
+            rest = after;
+        } else if c == '&' {
+            let (resolved, after) = resolve_reference(rest)?;
+            out.push(resolved);
+            rest = after;
+        } else if let Some(section) = (c == '<').then(|| rest.strip_prefix("![CDATA[")).flatten() {
+            let (cdata, after) = section.split_once("]]>").unwrap_or((section, ""));
+            decode_cdata(cdata, version, out);
+            rest = after;
+        } else {
+            out.push(c);
+        }
+    }
+    Some(())
+}
+
+/// A CDATA section's text as `version` reads it: as written, but for its line
+/// ends.
+fn decode_cdata(raw: &str, version: Version, out: &mut String) {
+    let mut rest = raw;
+    while let Some(c) = rest.chars().next() {
+        rest = &rest[c.len_utf8()..];
+        match line_end(c, rest, version) {
+            Some(after) => {
+                out.push('\n');
+                rest = after;
+            }
+            None => out.push(c),
         }
     }
 }
 
 /// An element as a node: a leaf when it has only text, a map otherwise.
-pub(super) fn decode_element(
-    text: &str,
+fn decode_element(
+    source: &Source<'_>,
     element: roxmltree::Node<'_, '_>,
 ) -> Result<Node<XmlLeaf>, ParseFailure> {
-    let attributes = start_tag(text, element)?.attributes;
+    let text = source.text;
+    let tag = start_tag(text, source.version, element)?;
+    let attributes = tag.attributes;
     let mut children: IndexMap<&str, Vec<Node<XmlLeaf>>> = IndexMap::new();
     let mut content = String::new();
-    for child in element.children() {
+    let mut cursor = tag.end;
+    for child in element.children().filter(|child| !child.is_text()) {
+        let range = child.range();
+        decode_content(&text[cursor..range.start], source.version, &mut content)
+            .ok_or_else(|| ParseFailure::syntax("a reference config-graft could not resolve"))?;
+        cursor = range.end;
         if child.is_element() {
             children
                 .entry(written_name(text, child))
                 .or_default()
-                .push(decode_element(text, child)?);
-        } else if child.is_text() {
-            content.push_str(child.text().unwrap_or_default());
+                .push(decode_element(source, child)?);
         }
+    }
+    if !tag.self_closing {
+        let end_tag = text[..element.range().end]
+            .rfind("</")
+            .filter(|&at| at >= cursor)
+            .ok_or_else(|| ParseFailure::syntax("an element config-graft could not take apart"))?;
+        decode_content(&text[cursor..end_tag], source.version, &mut content)
+            .ok_or_else(|| ParseFailure::syntax("a reference config-graft could not resolve"))?;
     }
     if children.is_empty() && attributes.is_empty() {
         return Ok(Node::Leaf(XmlLeaf(content)));
@@ -1137,9 +1409,19 @@ pub(super) fn escape_attribute(out: &mut String, value: &str, quote: char) {
 
 /// Whether `c` is written as a character reference wherever it appears: XML 1.1
 /// forbids the C1 controls raw and reads U+0085 and U+2028 as line ends, and the
-/// reference reads back as `c` under either version.
+/// reference reads back as `c` under either version. A control character XML
+/// 1.0 forbids (which only a 1.1 input can hold) can only be a reference, which
+/// a 1.0 document refuses when the write is read back.
 fn needs_reference(c: char) -> bool {
-    matches!(c, '\u{7f}'..='\u{9f}' | '\u{2028}')
+    matches!(
+        c,
+        '\u{1}'..='\u{8}'
+            | '\u{b}'
+            | '\u{c}'
+            | '\u{e}'..='\u{1f}'
+            | '\u{7f}'..='\u{9f}'
+            | '\u{2028}'
+    )
 }
 
 fn push_reference(out: &mut String, c: char) {
@@ -1230,7 +1512,11 @@ mod tests {
             let text = format!("<r a=\"{raw}\"/>");
             let document = roxmltree::Document::parse(&text).unwrap();
             let expected = document.root_element().attribute("a").unwrap();
-            assert_eq!(attribute_value(&raw).as_deref(), Some(expected), "{raw:?}");
+            assert_eq!(
+                attribute_value(&raw, Version::V1_0).as_deref(),
+                Some(expected),
+                "{raw:?}"
+            );
         }
     }
 
@@ -1839,6 +2125,110 @@ mod tests {
     }
 
     #[test]
+    fn text_is_read_as_the_parser_reads_it() {
+        let contents = [
+            "plain",
+            "a&amp;b&lt;c&gt;d&apos;e&quot;f",
+            "&#9;&#10;&#13;&#x20AC;&#65;",
+            "x<![CDATA[<y>&amp;]]>z",
+            "<![CDATA[one\r\ntwo\rthree]]>",
+            "l1\r\nl2\rl3\n\r\nl4",
+            "a<!-- c -->b<?pi x?>c",
+            "a\r<!--c-->\nb",
+            "<![CDATA[a\r]]>\nb",
+            "  spaced  \t",
+            "",
+        ];
+        for content in contents {
+            let text = format!("<r>{content}</r>");
+            let expected: String = roxmltree::Document::parse(&text)
+                .unwrap()
+                .root_element()
+                .children()
+                .filter(roxmltree::Node::is_text)
+                .filter_map(|child| child.text())
+                .collect();
+            assert_eq!(parse(&text), map([("r", leaf(&expected))]), "{content:?}");
+        }
+    }
+
+    #[test]
+    fn xml_1_1_line_ends_and_control_references_are_read_as_it_reads_them() {
+        let text = "<?xml version=\"1.1\"?>\n<r\u{85}a=\"x&#x1;y\u{85}z\r\u{85}w\">\
+                    p\u{85}q\r\u{85}s\u{2028}t&#x1F;<![CDATA[u\u{85}v]]></r>";
+        assert_eq!(
+            parse(text),
+            map([(
+                "r",
+                map([
+                    ("@a", leaf("x\u{1}y z w")),
+                    ("#text", leaf("p\nq\ns\nt\u{1f}u\nv")),
+                ])
+            )])
+        );
+        // In XML 1.0 both are characters like any other, and a reference to a
+        // control character is not a character at all.
+        assert_eq!(
+            parse("<r>p\u{85}q\u{2028}</r>"),
+            map([("r", leaf("p\u{85}q\u{2028}"))])
+        );
+        assert!(matches!(refused("<r>&#x1;</r>"), ParseFailure::Syntax(_)));
+        // Only a reference to such a control character is given to the parser
+        // as a tab, so other namespace names stay apart, and two that differ
+        // only in which control character they name are one to it.
+        let names = |a: &str, b: &str| {
+            format!("<?xml version='1.1'?><r xmlns:a='u{a}' xmlns:b='u{b}' a:x='1' b:x='2'/>")
+        };
+        assert!(matches!(parse(&names("&#65;", "&#66;")), Node::Map(_)));
+        assert!(matches!(
+            refused(&names("&#1;", "&#2;")),
+            ParseFailure::Syntax(_)
+        ));
+    }
+
+    #[test]
+    fn what_xml_1_1_restricts_to_references_is_refused_written_as_itself() {
+        let ParseFailure::Syntax(detail) = refused("<?xml version='1.1'?>\n<r>a\u{80}</r>") else {
+            panic!("a raw C1 control was read");
+        };
+        assert_eq!(
+            detail,
+            "line 2, column 5: U+0080 may appear in XML 1.1 only as a character reference"
+        );
+        let ParseFailure::Syntax(detail) = refused("<?xml version='1.1'\u{85}?><r/>") else {
+            panic!("a NEL in the declaration was read");
+        };
+        assert_eq!(
+            detail,
+            "line 1, column 20: XML 1.1 does not allow a NEL or U+2028 in the XML declaration"
+        );
+        assert!(matches!(
+            refused("<?xml version='1.1'?><r>&#0;</r>"),
+            ParseFailure::Syntax(_)
+        ));
+    }
+
+    #[test]
+    fn a_control_character_is_written_as_a_reference_only_xml_1_1_reads() {
+        let node = map([("r", leaf("a\u{1}b"))]);
+        assert_eq!(
+            written(&node, "<?xml version=\"1.1\"?><r/>"),
+            "<?xml version=\"1.1\"?><r>a&#x1;b</r>"
+        );
+        // A first apply writes XML 1.1, the only XML that can hold it.
+        assert_eq!(
+            Xml::write_canonical(&node).unwrap(),
+            "<?xml version=\"1.1\" encoding=\"UTF-8\"?>\n<r>a&#x1;b</r>\n"
+        );
+        let target = Xml::parse(b"<r/>").unwrap();
+        let error = Xml::serialize(&node, &target, b"<r/>", &()).unwrap_err();
+        let Error::UnsafeEdit { refusal, .. } = error else {
+            panic!("{error}");
+        };
+        assert!(refusal.why.contains("XML 1.0 cannot"), "{}", refusal.why);
+    }
+
+    #[test]
     fn a_doctype_is_scanned_for_its_name_and_subset() {
         assert_eq!(scan_doctype(" r SYSTEM \"r.dtd\">"), ("r", false));
         assert_eq!(scan_doctype(" r[<!ENTITY e 'x'>]>"), ("r", true));
@@ -1854,8 +2244,11 @@ mod tests {
             refused("<?xml version=\"1.0encoding='UTF-8'\" encoding=\"ISO-8859-1\"?><r/>"),
             ParseFailure::Unsupported(_)
         ));
-        assert!(check_encoding(" version='1.0' encoding = 'utf-8' standalone='yes'").is_ok());
-        assert!(check_encoding(" version='1.0'").is_ok());
+        assert_eq!(
+            read_declaration(" version='1.0' encoding = 'utf-8' standalone='yes'").unwrap(),
+            Version::V1_0
+        );
+        assert_eq!(read_declaration(" version='1.1'").unwrap(), Version::V1_1);
     }
 
     #[test]
