@@ -57,7 +57,7 @@ let
   # The plan of a hand-built `entry` (`planFileEntry`), with what a platform module
   # adds: `target` (the entry's own by default), `domain` (its `cfprefsdDomain`
   # as given) and whatever else `args` fixes (`desired`, `unpruned`, `credential`,
-  # `leftoverBase`).
+  # `leftoverBase`, `seed`).
   filePlan =
     args:
     configGraftLib.planFileEntry {
@@ -80,6 +80,7 @@ let
       "unpruned"
       "credential"
       "leftoverBase"
+      "seed"
     ]) args;
 
   # A renderer's own arguments, picked out of a test's `args`. An argument neither
@@ -98,9 +99,11 @@ let
         "unpruned"
         "credential"
         "leftoverBase"
+        "seed"
         "commands"
         "restartUser"
         "honourDryRun"
+        "systemctl"
       ] (builtins.attrNames args);
     in
     assert lib.assertMsg (unknown == [ ]) "unknown renderer arguments: ${toString unknown}";
@@ -111,6 +114,7 @@ let
       "commands"
       "restartUser"
       "honourDryRun"
+      "systemctl"
     ]) args;
 
   fileReconcile =

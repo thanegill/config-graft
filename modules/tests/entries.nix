@@ -252,7 +252,7 @@ in
           failed = failedAssertions home;
         in
         {
-          target = lib.hasInfix "_target=/home/probe/.config/abs.json\n" home.home.activation.managedJson.data;
+          target = lib.hasInfix "--target /home/probe/.config/abs.json " home.home.activation.managedJson.data;
           overlap = map (message: builtins.head (lib.splitString " and a config-graft" message)) (
             builtins.filter (lib.hasInfix "both manage") failed
           );

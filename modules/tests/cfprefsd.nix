@@ -16,7 +16,6 @@ let
     scenario
     script
     spacedSourceFile
-    stubDefaults
     stubPgrep
     systemConfig
     ;

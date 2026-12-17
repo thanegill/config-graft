@@ -21,7 +21,6 @@ let
     scenario
     script
     scriptOn
-    stubDefaults
     stubPgrep
     whileRunning
     ;
@@ -218,7 +217,8 @@ let
   # lists the apps `open` must be called for, `grafted` whether the target was
   # reconciled, and `warning` a substring the skip warning must carry (`-` for no
   # warning). A failed reconcile must still relaunch, then fail the activation
-  # under errexit and let the next entry run without it.
+  # under errexit and let the next entry run without it. A dry run quits nothing
+  # and grafts nothing, as home-manager hands its `DRY_RUN` to both scripts.
   restartRuns =
     pkgs.runCommand "config-graft-module-restart"
       {
@@ -272,7 +272,7 @@ let
         timesOut true true ok stuck good no First com.example.Second_did_not_quit_within_1_second
         graftFails true false ok ok bad no First -
         skip true true ok ok good no - MeetingBar_is_running
-        dryRun true true ok ok good yes - -
+        dryRun true true ok ok good no - -
         CASES
         echo "whileRunning.restart ok" > $out
       '';
