@@ -125,6 +125,7 @@
             config-graft-activate-cfprefsd
             config-graft-activate-file
             config-graft-start-path
+            config-graft-start-path-seed
             ;
         }
         # A NixOS VM test, so Linux only; it needs KVM to build.

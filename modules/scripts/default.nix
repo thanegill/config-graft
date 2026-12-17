@@ -31,4 +31,8 @@ in
   config-graft-start-path = pkgs.callPackage ./config-graft-start-path/package.nix {
     inherit writeShellspecApplication runSpecs;
   };
+
+  config-graft-start-path-seed = pkgs.callPackage ./config-graft-start-path-seed/package.nix {
+    inherit writeShellspecApplication runSpecs;
+  };
 }

@@ -342,7 +342,7 @@ in
     {
       # An empty /etc/config-graft marks a generation activated with no entries, so
       # the next generation's new entries start from an empty BASE.
-      # NixOS activates with no entries too, to sweep the seeds of entries that
+      # NixOS activates with no entries too, to clean out the seeds of entries that
       # left the start path.
       name = "NixOS links /etc/config-graft and activates even with no entries, and nix-darwin never does";
       expected = {

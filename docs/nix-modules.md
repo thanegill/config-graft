@@ -55,6 +55,7 @@ Most entries are a short snippet in the activation script that calls helper scri
 - `config-graft-activate-cfprefsd`: a `cfprefsdDomain` entry's `defaults export`, graft and `defaults import`.
 - `config-graft-while-running`: `whileRunning`'s skip, quit and relaunch.
 - `config-graft-start-path` (NixOS): a `"startPath"` entry's merge. Each such entry is an `ExecStartPre=` line of its own in the service's drop-in, so `systemctl cat` lists one per entry.
+- `config-graft-start-path-seed` (NixOS): the copy of BASE an entry moving into `"startPath"` starts from.
 
 A directory entry calls config-graft directly. The helpers' own messages start with `config-graft:`, under home-manager too, and warnings go to stderr; a home-manager dry run prints the commands it would run instead.
 
