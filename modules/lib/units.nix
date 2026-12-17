@@ -25,7 +25,7 @@
           plan.exe
           plan.format.name
         ]
-        + lib.concatMapStrings (flag: " ${flag}") plan.flags;
+        + lib.optionalString (plan.flags != [ ]) " ${lib.escapeShellArgs plan.flags}";
     in
     pkgs.writeShellScript "config-graft-unit-${lib.strings.sanitizeDerivationName plan.name}" ''
       set -euo pipefail

@@ -163,8 +163,7 @@ in
       isDomain = plan.kind == "domain";
       entry = if isDomain then plan.domain else plan.target;
 
-      # A plan's flags are shell words already (`--merge-key='my servers=name'`).
-      graftFlags = flags: lib.optionalString (flags != [ ]) " -- ${lib.concatStringsSep " " flags}";
+      graftFlags = flags: lib.optionalString (flags != [ ]) " -- ${lib.escapeShellArgs flags}";
       dryRunFlag = lib.optionalString honourDryRun " \${DRY_RUN+--dry-run}";
 
       # The round trip is `config-graft-activate-cfprefsd`'s, which exits 1 when the
@@ -259,7 +258,7 @@ in
     let
       inherit (plan) removing target;
       graft = ''
-        run ${plan.exe} directory ${lib.concatStringsSep " " plan.flags} "$_target" ${lib.escapeShellArg "${plan.desired}"} "$_prev"
+        run ${plan.exe} directory ${lib.escapeShellArgs plan.flags} "$_target" ${lib.escapeShellArg "${plan.desired}"} "$_prev"
       '';
     in
     guardRunning {

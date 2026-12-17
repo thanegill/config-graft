@@ -187,7 +187,7 @@ in
       # The domain's arrays merge in the scratch file, by the same keys.
       name = "cfprefsd path passes `mergeKeys` too";
       expected = true;
-      actual = lib.hasInfix " -- --merge-key=name\n" (script {
+      actual = lib.hasInfix " -- '--merge-key=name'\n" (script {
         cfprefsdDomain = "com.example.app";
         mergeKeys = [ "name" ];
       });
