@@ -35,4 +35,8 @@ in
   config-graft-start-path-seed = pkgs.callPackage ./config-graft-start-path-seed/package.nix {
     inherit writeShellspecApplication runSpecs;
   };
+
+  config-graft-codec = pkgs.callPackage ./config-graft-codec/package.nix {
+    inherit writeShellspecApplication runSpecs;
+  };
 }
