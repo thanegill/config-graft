@@ -102,18 +102,23 @@
 
       checks = forAllSystems (
         pkgs:
-        {
-          modules = import ./modules/tests {
-            inherit pkgs;
-            inherit (pkgs) lib;
-            package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
-          };
+        let
           golden = import ./modules/tests/golden.nix {
             inherit pkgs;
             inherit (pkgs) lib;
             linuxPkgs = nixpkgs.legacyPackages.x86_64-linux;
             darwinPkgs = nixpkgs.legacyPackages.aarch64-darwin;
           };
+        in
+        {
+          modules = import ./modules/tests {
+            inherit pkgs;
+            inherit (pkgs) lib;
+            package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+          };
+          inherit golden;
+          # Shellcheck over the shell golden's configurations generate.
+          inline-shell = golden.inlineShell;
           corpus = import ./tests/corpus.nix {
             inherit pkgs;
             package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;

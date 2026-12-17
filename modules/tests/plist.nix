@@ -62,7 +62,6 @@ let
         plistutil -f bin -i target.xml -o target.plist
 
         run() { "$@"; }
-        _i() { :; }
         _prev=""
         ${fileReconcile {
           inherit lib pkgs;

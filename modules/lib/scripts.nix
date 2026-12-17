@@ -274,15 +274,15 @@ in
         dryRun = honourDryRun;
         body = ''
           _target=${lib.escapeShellArg target}
-          _i "${
+          printf 'config-graft: ${
             if removing then "Removing what was last applied to" else "Reconciling"
-          } managed directory tree %s" "$_target"
+          } managed directory tree %s\n' "$_target"
         ''
         + (
           if removing then
             ''
               if [[ ! -d "$_target" ]]; then
-                _i "Nothing to remove from %s: it is not a directory" "$_target"
+                printf 'config-graft: Nothing to remove from %s: it is not a directory\n' "$_target"
               else
               ${graft}
               fi

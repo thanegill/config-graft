@@ -45,8 +45,6 @@ let
       script = pkgs.writeShellScript "removal-${name}" ''
         if [[ $STRICT == 1 ]]; then set -euo pipefail; fi
         run() { "$@"; }
-        _i() { :; }
-        _iWarn() { :; }
         _prev=''${PREV-}
         ${fileReconcile {
           inherit
@@ -70,7 +68,6 @@ let
     script = pkgs.writeShellScript "removal-tree" ''
       if [[ $STRICT == 1 ]]; then set -euo pipefail; fi
       run() { "$@"; }
-      _i() { :; }
       _prev=''${PREV-}
       ${directoryReconcile {
         inherit lib pkgs;

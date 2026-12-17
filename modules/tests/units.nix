@@ -436,11 +436,6 @@ let
     pkgs.writeShellScript "create-${lib.boolToString createIfMissing}" ''
       set -euo pipefail
       run() { "$@"; }
-      _i() {
-        _fmt=$1
-        shift
-        printf "$_fmt\n" "$@"
-      }
       _prev=""
       ${fileReconcile {
         inherit lib pkgs;

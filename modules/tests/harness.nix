@@ -220,12 +220,6 @@ let
       if [[ $STRICT == 1 ]]; then set -euo pipefail; fi
       export CONFIG_GRAFT_DEFAULTS=${stubDefaults}
       run() { "$@"; }
-      _i() { :; }
-      _iWarn() {
-        _fmt="$1"
-        shift
-        printf "warning: $_fmt\n" "$@"
-      }
       _prev=""
       ${reconcile}
       echo "reached the next entry"

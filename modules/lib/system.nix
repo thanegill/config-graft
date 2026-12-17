@@ -393,9 +393,8 @@ let
   '';
 
   # A single activation script for all managed system files. The system activation
-  # environment has none of home-manager's helpers, so define pass-through `run`,
-  # `_i` and `_iWarn` shims (the reconcile body, shared with home-manager, calls
-  # them).
+  # environment has none of home-manager's helpers, so define a pass-through `run`
+  # (the directory body, shared with home-manager, calls it).
   #
   # A failing entry must not stop the ones after it, yet the activation has to see
   # the failure: the ERR trap records it, every entry still runs, and the script
@@ -424,21 +423,10 @@ let
       _failed=0
       trap '_failed=1' ERR
 
-      # The reconcile body (shared with home-manager) calls `run`, `_i` and
-      # `_iWarn`. home-manager defines them in its activation context; here there
-      # are none, so shim them: `run` executes its arguments, `_i` prints an info
-      # line, `_iWarn` a warning on stderr.
+      # The directory body (shared with home-manager) runs config-graft through
+      # `run`, which home-manager defines in its activation context to honour
+      # `DRY_RUN`; here it just runs it.
       run() { "$@"; }
-      _i() {
-        _fmt="$1"
-        shift
-        printf "config-graft: $_fmt\n" "$@"
-      }
-      _iWarn() {
-        _fmt="$1"
-        shift
-        printf "config-graft: warning: $_fmt\n" "$@" >&2
-      }
     ''
     + lib.concatMapStringsSep "\n" (
       e:
@@ -483,7 +471,7 @@ let
         elif [[ -n "$_prev" ]]; then
           if ! { ${pkgs.coreutils}/bin/install -d -m 0700 ${seedRoot} \
             && ${pkgs.coreutils}/bin/install -m 0400 -- "$_prev" ${lib.escapeShellArg e.seed}; }; then
-            _iWarn "could not keep the BASE of %s for its first start, which prunes nothing" ${lib.escapeShellArg e.target}
+            printf 'config-graft: warning: could not keep the BASE of %s for its first start, which prunes nothing\n' ${lib.escapeShellArg e.target} >&2
           fi
         fi
       ''
