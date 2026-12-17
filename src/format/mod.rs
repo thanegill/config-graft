@@ -225,6 +225,12 @@ pub trait Format {
     ) -> Result<Vec<Warning<Self::Leaf>>, Error> {
         Ok(Vec::new())
     }
+    /// Settle in the reconciled `result`, against `target`, what only the format
+    /// can (what its writer adds to any document, or a combination its syntax
+    /// cannot hold), so `--diff` and change detection compare it with TARGET as it
+    /// would land. Runs once a pass, after the reconcile. Default: the result as
+    /// the reconcile gave it.
+    fn settle_result(_target: &Node<Self::Leaf>, _result: &mut Node<Self::Leaf>) {}
     /// Serialize `result` to bytes, so plist can write binary. `current` is the
     /// target's existing on-disk bytes and `target` what they parsed to: YAML and
     /// TOML edit them in place through [`write_in_place`] to keep comments, and

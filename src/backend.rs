@@ -132,6 +132,11 @@ pub(crate) trait Backend {
         Ok(Vec::new())
     }
 
+    /// Settle in the reconciled `result`, against `target`, what only the writer
+    /// can judge, before `--diff` and [`Backend::prepare`] compare them. Default:
+    /// nothing.
+    fn settle_result(_target: &Node<Self::Leaf>, _result: &mut Node<Self::Leaf>) {}
+
     /// Prepare the reconciled `result` for the output phase: its [`Backend::Output`]
     /// and whether applying it would change on-disk state. Both come from
     /// `target_bytes`, the bytes `target` was parsed from: serializing from a later
@@ -193,12 +198,13 @@ pub(crate) trait Backend {
         };
         let mut warnings = Self::unify(args, &mut target.node, &mut desired.node, base.as_mut())?;
         // Diagnostics only: none of these change the exit code.
-        let (result, reconciled) = collapse::reconcile_and_judge(
+        let (mut result, reconciled) = collapse::reconcile_and_judge(
             target.for_audit(),
             desired.for_audit(),
             base.as_ref(),
             &opts,
         );
+        Self::settle_result(target.as_read(), &mut result);
         warnings.extend(reconciled);
         emit(&warnings, Self::PATH_SEP);
 
@@ -362,6 +368,10 @@ impl<F: Format> Backend for ByteBackend<F> {
             desired,
             base,
         )
+    }
+
+    fn settle_result(target: &Node<F::Leaf>, result: &mut Node<F::Leaf>) {
+        F::settle_result(target, result);
     }
 
     /// Read through a symlinked TARGET, so under `--follow-symlinks` this is the
