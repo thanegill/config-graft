@@ -65,6 +65,29 @@
           {
             home.managedDirectory.".config/app/plugins".source = ./plugins;
           }
+
+          # config-graft (5): `preGraft` and `postGraft` for a file config-graft
+          # can't parse as it stands. Firefox lz4-compresses its search engines;
+          # this hides a built-in engine and leaves the rest, the default included
+          # (which Firefox guards with a hash), to Firefox. See
+          # docs/nix-modules.md, "A file in a wrapper".
+          (
+            { pkgs, ... }:
+            {
+              home.managedJson.".mozilla/firefox/default/search.json.mozlz4" = {
+                settings.engines = [
+                  {
+                    id = "bing";
+                    _metaData.hidden = true;
+                  }
+                ];
+                mergeKeys = [ "engines=id" ];
+                whileRunning.skip = [ "firefox" ];
+                preGraft = ''${pkgs.mozlz4a}/bin/mozlz4a -d "$original" "$decoded"'';
+                postGraft = ''${pkgs.mozlz4a}/bin/mozlz4a "$decoded" "$out"'';
+              };
+            }
+          )
         ];
       };
 
