@@ -5,7 +5,7 @@
 }:
 
 writeShellspecApplication {
-  name = "config-graft-guard";
+  name = "config-graft-while-running";
   src = ./.;
   inherit runSpecs;
   specHelpers = [ ../spec_helper.sh ];

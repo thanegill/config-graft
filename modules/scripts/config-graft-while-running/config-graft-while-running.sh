@@ -8,12 +8,12 @@
 #             ahead, and 1, after a warning naming it, when one does or pgrep
 #             fails. Any other status (2 for a usage error) is the guard's own
 #             failure, which the snippet reports as the entry's.
-#   quit      asks each running app to quit, writing to the --state file each
+#   quit      asks each running app to quit, writing to the --quit-list file each
 #             app the request reached; exits 0 once none is running, and 1, after
 #             a warning, when the entry must be skipped; any other status fails
 #             the entry after the relaunch. With --dry-run it only says what it
 #             would quit.
-#   relaunch  relaunches each app in the --state file that is no longer
+#   relaunch  relaunches each app in the --quit-list file that is no longer
 #             running; a relaunch that fails is a warning, never a failure.
 #
 # Running is asked of AppleScript by bundle id, which never launches the app;
@@ -34,11 +34,12 @@
 
 usage() {
   cat >&2 <<'USAGE'
-usage: config-graft-guard skip --label <entry> --pgrep <path> [--comm-bytes <n>]
-         -- <process>...
-       config-graft-guard quit --label <entry> --state <file> --quit-timeout <s>
-         [--as-user <user>] [--dry-run] -- <bundle-id>...
-       config-graft-guard relaunch --label <entry> --state <file> [--as-user <user>]
+usage: config-graft-while-running skip --entry <entry> --pgrep <path>
+         [--name-limit <n>] -- <process>...
+       config-graft-while-running quit --entry <entry> --quit-list <file>
+         --quit-timeout <s> [--as-user <user>] [--dry-run] -- <bundle-id>...
+       config-graft-while-running relaunch --entry <entry> --quit-list <file>
+         [--as-user <user>]
 USAGE
   exit 2
 }
@@ -56,10 +57,10 @@ warn() { printf 'config-graft: warning: %s\n' "$1" >&2; }
 (($# > 0)) || usage
 command=$1
 shift
-label=""
+entry=""
 pgrep=""
-commBytes=""
-state=""
+nameLimit=""
+quitList=""
 quitTimeout=""
 user=""
 dryRun=""
@@ -77,17 +78,17 @@ while (($# > 0)); do
   esac
   (($# >= 2)) || usage
   case $1 in
-    --label) label=$2 ;;
+    --entry) entry=$2 ;;
     --pgrep) pgrep=$2 ;;
-    --comm-bytes) commBytes=$2 ;;
-    --state) state=$2 ;;
+    --name-limit) nameLimit=$2 ;;
+    --quit-list) quitList=$2 ;;
     --quit-timeout) quitTimeout=$2 ;;
     --as-user) user=$2 ;;
     *) usage ;;
   esac
   shift 2
 done
-[[ -n $label ]] || usage
+[[ -n $entry ]] || usage
 
 asUser() {
   if [[ -n $user ]]; then
@@ -100,7 +101,7 @@ asUser() {
 isRunning() { asUser "$OSASCRIPT" -e "application id \"$1\" is running"; }
 
 # The ERE `pgrep -x` matches a process name by, in `_pattern`: the name cut to
-# --comm-bytes bytes when given (Linux's pgrep matches the kernel's 15-byte comm,
+# --name-limit bytes when given (Linux's pgrep matches the kernel's 15-byte comm,
 # macOS's the whole basename of argv[0]), with each character `lib.escapeRegex`
 # escapes backslashed. Built byte by byte in the C locale, so a cut can split a
 # character as the kernel's does; the locale is local to the function, so pgrep
@@ -108,7 +109,7 @@ isRunning() { asUser "$OSASCRIPT" -e "application id \"$1\" is running"; }
 # survives.
 pattern() {
   local LC_ALL=C name=$1 char k
-  if [[ -n $commBytes ]]; then name=${name:0:commBytes}; fi
+  if [[ -n $nameLimit ]]; then name=${name:0:nameLimit}; fi
   _pattern=""
   for ((k = 0; k < ${#name}; k++)); do
     char=${name:k:1}
@@ -130,17 +131,17 @@ skip() {
     status=0
     "$pgrep" -x -- "$_pattern" >/dev/null 2>&1 || status=$?
     if ((status == 0)); then
-      warn "Skipping $label: $name is running (whileRunning.skip)"
+      warn "Skipping $entry: $name is running (whileRunning.skip)"
       exit 1
     elif ((status != 1)); then
-      warn "Skipping $label: pgrep exited $status looking for $name (whileRunning.skip)"
+      warn "Skipping $entry: pgrep exited $status looking for $name (whileRunning.skip)"
       exit 1
     fi
   done
 }
 
 quit() {
-  if [[ -z $state || -z $quitTimeout ]] || (($# == 0)); then usage; fi
+  if [[ -z $quitList || -z $quitTimeout ]] || (($# == 0)); then usage; fi
   local id answer request reply deadline tries blocked="" errors seconds="$quitTimeout seconds"
   ((quitTimeout != 1)) || seconds="1 second"
   errors=$(mktemp)
@@ -163,11 +164,11 @@ quit() {
         if [[ $reply == *-1743* || $reply == *-1744* ]]; then
           blocked="not allowed to ask $id to quit; allow it under Privacy & Security > Automation"
         else
-          printf '%s\n' "$id" >>"$state"
+          printf '%s\n' "$id" >>"$quitList"
           blocked="asking $id to quit failed: $reply"
         fi
       else
-        printf '%s\n' "$id" >>"$state"
+        printf '%s\n' "$id" >>"$quitList"
         tries=0
         until [[ "$(isRunning "$id" 2>/dev/null)" == false ]]; do
           if ((++tries > quitTimeout * 2 || SECONDS > deadline)); then
@@ -182,18 +183,18 @@ quit() {
   done
   rm -f "$errors"
   if [[ -n $blocked ]]; then
-    warn "Skipping $label: $blocked (whileRunning.restart)"
+    warn "Skipping $entry: $blocked (whileRunning.restart)"
     exit 1
   fi
 }
 
 relaunch() {
-  [[ -n $state ]] || usage
+  [[ -n $quitList ]] || usage
   local id ids=()
-  [[ -e $state ]] && mapfile -t ids <"$state"
+  [[ -e $quitList ]] && mapfile -t ids <"$quitList"
   for id in "${ids[@]}"; do
     if [[ "$(isRunning "$id" 2>/dev/null)" != true ]]; then
-      asUser "$OPEN" -g -b "$id" || warn "Could not relaunch $id after $label (whileRunning.restart)"
+      asUser "$OPEN" -g -b "$id" || warn "Could not relaunch $id after $entry (whileRunning.restart)"
     fi
   done
 }

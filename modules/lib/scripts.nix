@@ -1,21 +1,21 @@
 # The activation renderers: each turns one plan into the shell its platform runs
 # during activation, inside the `whileRunning` guards.
 let
-  # The packaged `config-graft-guard`, as a module builds it: with the platform's
-  # own `pkgs` and no suite, which this flake's checks run.
-  guardExe =
+  # The packaged `config-graft-while-running`, as a module builds it: with the
+  # platform's own `pkgs` and no suite, which this flake's checks run.
+  whileRunningExe =
     pkgs:
     pkgs.lib.getExe
       (import ../scripts {
         inherit pkgs;
         runSpecs = false;
-      }).config-graft-guard;
+      }).config-graft-while-running;
 
-  # Wraps an entry's reconcile `body` in `config-graft-guard quit`, which asks the
-  # running apps in `ids` to quit, and `relaunch`, which brings back each one the
-  # request reached. `user` is who they run as (null for home-manager, which alone
-  # has a dry run: the system script's `run` shim would still reconcile, so
-  # honouring `DRY_RUN` there would graft with the app up).
+  # Wraps an entry's reconcile `body` in `config-graft-while-running quit`, which
+  # asks the running apps in `ids` to quit, and `relaunch`, which brings back each
+  # one the request reached. `user` is who they run as (null for home-manager,
+  # which alone has a dry run: the system script's `run` shim would still
+  # reconcile, so honouring `DRY_RUN` there would graft with the app up).
   #
   # The body runs in a subshell with errexit on, so it stops at its first failure
   # and its status can be taken: home-manager's own errexit is lifted around the
@@ -29,19 +29,19 @@ let
       pkgs,
       ids,
       quitTimeout,
-      label,
+      entry,
       user,
       body,
     }:
     let
-      guard = guardExe pkgs;
+      whileRunning = whileRunningExe pkgs;
       asUser = lib.optionals (user != null) [
         "--as-user"
         user
       ];
       common = [
-        "--label"
-        label
+        "--entry"
+        entry
       ]
       ++ asUser;
     in
@@ -49,10 +49,10 @@ let
       body
     else
       ''
-        _guardState=$(mktemp)
+        _quitList=$(mktemp)
         _graftStatus=0
         _quitStatus=0
-        ${guard} quit ${
+        ${whileRunning} quit ${
           lib.escapeShellArgs (
             common
             ++ [
@@ -60,7 +60,7 @@ let
               (toString quitTimeout)
             ]
           )
-        } --state "$_guardState"${
+        } --quit-list "$_quitList"${
           lib.optionalString (user == null) " \${DRY_RUN+--dry-run}"
         } -- ${lib.escapeShellArgs ids} || _quitStatus=$?
         if (( _quitStatus == 0 )); then
@@ -75,8 +75,8 @@ let
         elif (( _quitStatus != 1 )); then
           _graftStatus=$_quitStatus
         fi
-        ${guard} relaunch ${lib.escapeShellArgs common} --state "$_guardState"
-        rm -f "$_guardState"
+        ${whileRunning} relaunch ${lib.escapeShellArgs common} --quit-list "$_quitList"
+        rm -f "$_quitList"
         if (( _graftStatus != 0 )); then false; fi
       '';
 
@@ -130,17 +130,17 @@ let
     '';
 
   # Wraps an entry's reconcile `body` so it runs only while none of the processes in
-  # `names` runs (`config-graft-guard skip`, which warns when one does and exits 1,
-  # a skip; any other failure is the guard's own, and fails the entry). macOS's
-  # pgrep matches the untruncated basename of argv[0], while Linux's matches the
-  # 15-byte kernel comm, hence the cut there; `commands.pgrep` replaces pgrep for
-  # tests. An empty `names` adds no guard.
+  # `names` runs (`config-graft-while-running skip`, which warns when one does and
+  # exits 1, a skip; any other failure is the guard's own, and fails the entry).
+  # macOS's pgrep matches the untruncated basename of argv[0], while Linux's
+  # matches the 15-byte kernel comm, hence the cut there; `commands.pgrep`
+  # replaces pgrep for tests. An empty `names` adds no guard.
   guardRunning =
     {
       lib,
       pkgs,
       names,
-      label,
+      entry,
       commands,
       body,
     }:
@@ -153,16 +153,16 @@ let
     else
       ''
         _skipStatus=0
-        ${guardExe pkgs} skip ${
+        ${whileRunningExe pkgs} skip ${
           lib.escapeShellArgs (
             [
-              "--label"
-              label
+              "--entry"
+              entry
               "--pgrep"
               pgrep
             ]
             ++ lib.optionals (!isDarwin) [
-              "--comm-bytes"
+              "--name-limit"
               "15"
             ]
           )
@@ -204,7 +204,7 @@ in
       leftoverBase = plan.leftoverBase or null;
       defaults = commands.defaults or "/usr/bin/defaults";
       isDomain = plan.kind == "domain";
-      label = if isDomain then plan.domain else plan.target;
+      entry = if isDomain then plan.domain else plan.target;
       verb = if removing then "Removing what was last applied to" else "Reconciling";
 
       roundTrip = domainRoundTrip {
@@ -293,9 +293,9 @@ in
     guardRunning {
       inherit lib pkgs commands;
       names = plan.skip;
-      inherit label;
+      inherit entry;
       body = guardRestart {
-        inherit lib pkgs label;
+        inherit lib pkgs entry;
         inherit (plan) quitTimeout;
         ids = plan.restart;
         user = restartUser;
@@ -325,12 +325,12 @@ in
     guardRunning {
       inherit lib pkgs commands;
       names = plan.skip;
-      label = target;
+      entry = target;
       body = guardRestart {
         inherit lib pkgs;
         inherit (plan) quitTimeout;
         ids = plan.restart;
-        label = target;
+        entry = target;
         user = restartUser;
         body = ''
           _target=${lib.escapeShellArg target}

@@ -1,11 +1,11 @@
 Include modules/scripts/spec_helper.sh
 
-Describe 'config-graft-guard'
+Describe 'config-graft-while-running'
   # From the dev shell, at the repository root:
-  #   d=modules/scripts/config-graft-guard
-  #   CONFIG_GRAFT_GUARD_SH=$d/config-graft-guard.sh shellspec --shell bash \
-  #     "$d/config-graft-guard_spec.sh"
-  sut="${CONFIG_GRAFT_GUARD_SH:?set by the config-graft-guard checkPhase}"
+  #   d=modules/scripts/config-graft-while-running
+  #   CONFIG_GRAFT_WHILE_RUNNING_SH=$d/config-graft-while-running.sh \
+  #     shellspec --shell bash "$d/config-graft-while-running_spec.sh"
+  sut="${CONFIG_GRAFT_WHILE_RUNNING_SH:?set by the config-graft-while-running checkPhase}"
 
   # Every tool the guard runs is a stub (never the real pgrep, osascript or open),
   # named stub-<tool> so none shadows a tool shellspec itself runs.
@@ -26,7 +26,7 @@ Describe 'config-graft-guard'
     STUB_DIR="$SHELLSPEC_TMPBASE/apps"
     rm -rf "$STUB_DIR"
     mkdir -p "$STUB_DIR"
-    STATE="$STUB_DIR/state"
+    QUIT_LIST="$STUB_DIR/quit-list"
     export STUB_DIR STUB_QUIT_FIRST=ok STUB_QUIT_SECOND=ok
     unset STUB_OPEN_FAILS PGREP_RUNNING PGREP_FAILS
     stub_tool stub-osascript <<'STUB'
@@ -130,7 +130,7 @@ STUB
   }
   BeforeEach 'setup'
 
-  guard() { run_script "$sut" "$@"; }
+  while_running() { run_script "$sut" "$@"; }
 
   # The process names that pattern examples look for, NUL-separated in a file so
   # a trailing newline survives: every character the escape touches and some it
@@ -148,7 +148,7 @@ STUB
       [ "$name" = "$(printf 'Trailing\nx')" ] && name=${name%x}
       args+=("$name")
     done < <(names)
-    guard skip --label app.json --pgrep "$(command -v stub-pgrep)" "$@" -- "${args[@]}"
+    while_running skip --entry app.json --pgrep "$(command -v stub-pgrep)" "$@" -- "${args[@]}"
   }
 
   # What `lib.escapeRegex` makes of each name, whole (macOS) or cut to 15 bytes
@@ -169,7 +169,7 @@ STUB
 
   Describe 'skip'
     It 'lets the entry go ahead while nothing runs, looking for every name'
-      When call guard skip --label app.json --pgrep "$(command -v stub-pgrep)" -- MeetingBar 'Other App'
+      When call while_running skip --entry app.json --pgrep "$(command -v stub-pgrep)" -- MeetingBar 'Other App'
       The status should be success
       The stderr should equal ''
       The contents of file "$STUB_DIR/patterns" should equal "$(printf 'MeetingBar\nOther App')"
@@ -177,7 +177,7 @@ STUB
 
     It 'skips the entry when the first name runs, without looking for the second'
       export PGREP_RUNNING=MeetingBar
-      When call guard skip --label app.json --pgrep "$(command -v stub-pgrep)" -- MeetingBar 'Other App'
+      When call while_running skip --entry app.json --pgrep "$(command -v stub-pgrep)" -- MeetingBar 'Other App'
       The status should equal 1
       The stderr should equal 'config-graft: warning: Skipping app.json: MeetingBar is running (whileRunning.skip)'
       The contents of file "$STUB_DIR/patterns" should equal 'MeetingBar'
@@ -185,14 +185,14 @@ STUB
 
     It 'skips the entry when a later name runs'
       export PGREP_RUNNING='Other App'
-      When call guard skip --label com.example.app --pgrep "$(command -v stub-pgrep)" -- MeetingBar 'Other App'
+      When call while_running skip --entry com.example.app --pgrep "$(command -v stub-pgrep)" -- MeetingBar 'Other App'
       The status should equal 1
       The stderr should equal 'config-graft: warning: Skipping com.example.app: Other App is running (whileRunning.skip)'
     End
 
     It 'skips the entry when pgrep fails, naming its status'
       export PGREP_FAILS='Other App'
-      When call guard skip --label target-dir --pgrep "$(command -v stub-pgrep)" -- MeetingBar 'Other App'
+      When call while_running skip --entry target-dir --pgrep "$(command -v stub-pgrep)" -- MeetingBar 'Other App'
       The status should equal 1
       The stderr should equal 'config-graft: warning: Skipping target-dir: pgrep exited 2 looking for Other App (whileRunning.skip)'
     End
@@ -201,7 +201,7 @@ STUB
     Describe 'patterns'
       Parameters
         darwin
-        linux --comm-bytes 15
+        linux --name-limit 15
       End
 
       It "are what lib.escapeRegex makes of each name, on $1"
@@ -219,10 +219,10 @@ STUB
   # them, for First and Second; `grafted` marks the reconcile.
   cycle() {
     local status=0
-    guard quit --label app.json --state "$STATE" --quit-timeout 1 "$@" \
+    while_running quit --entry app.json --quit-list "$QUIT_LIST" --quit-timeout 1 "$@" \
       -- com.example.First com.example.Second || status=$?
     [ "$status" -ne 0 ] || touch "$STUB_DIR/grafted"
-    guard relaunch --label app.json --state "$STATE" "${@:1:2}"
+    while_running relaunch --entry app.json --quit-list "$QUIT_LIST" "${@:1:2}"
     return "$status"
   }
 
@@ -314,7 +314,7 @@ STUB
     End
 
     It 'relaunches nothing when quit never ran'
-      When call guard relaunch --label app.json --state "$STATE"
+      When call while_running relaunch --entry app.json --quit-list "$QUIT_LIST"
       The status should be success
       Assert not_called stub-open
     End
@@ -324,7 +324,7 @@ STUB
     It 'gives up at the deadline, however few polls it has made'
       echo true > "$STUB_DIR/app.com.example.First"
       export STUB_QUIT_FIRST=slowstuck
-      When call guard quit --label app.json --state "$STATE" --quit-timeout 1 -- com.example.First
+      When call while_running quit --entry app.json --quit-list "$QUIT_LIST" --quit-timeout 1 -- com.example.First
       The status should equal 1
       The stderr should include 'com.example.First did not quit within 1 second'
       Assert not_called stub-sleep
@@ -334,7 +334,7 @@ STUB
     It 'polls an app that will not quit every half second until the timeout'
       echo true > "$STUB_DIR/app.com.example.First"
       export STUB_QUIT_FIRST=stuck
-      When call guard quit --label app.json --state "$STATE" --quit-timeout 1 -- com.example.First
+      When call while_running quit --entry app.json --quit-list "$QUIT_LIST" --quit-timeout 1 -- com.example.First
       The status should equal 1
       The stderr should include 'com.example.First did not quit within 1 second'
       Assert test "$(grep -c '^stub-sleep 0.5$' "$CALLS")" = 2
@@ -343,7 +343,7 @@ STUB
     It 'says seconds, plural, for a longer timeout'
       echo true > "$STUB_DIR/app.com.example.First"
       export STUB_QUIT_FIRST=stuck
-      When call guard quit --label app.json --state "$STATE" --quit-timeout 2 -- com.example.First
+      When call while_running quit --entry app.json --quit-list "$QUIT_LIST" --quit-timeout 2 -- com.example.First
       The status should equal 1
       The stderr should include 'com.example.First did not quit within 2 seconds'
     End
@@ -352,22 +352,22 @@ STUB
   Describe 'usage'
     Parameters
       'no subcommand'
-      'an unknown subcommand' frobnicate --label x
-      'an unknown option' skip --label x --frobnicate y
-      'an option missing its value' skip --label
-      'no label' skip --pgrep /p -- a
-      'skip without pgrep' skip --label x -- a
-      'skip without a name' skip --label x --pgrep /p --
-      'quit without state' quit --label x --quit-timeout 1 -- a
-      'quit without a timeout' quit --label x --state /s -- a
-      'relaunch without state' relaunch --label x
+      'an unknown subcommand' frobnicate --entry x
+      'an unknown option' skip --entry x --frobnicate y
+      'an option missing its value' skip --entry
+      'no entry' skip --pgrep /p -- a
+      'skip without pgrep' skip --entry x -- a
+      'skip without a name' skip --entry x --pgrep /p --
+      'quit without a quit list' quit --entry x --quit-timeout 1 -- a
+      'quit without a timeout' quit --entry x --quit-list /s -- a
+      'relaunch without a quit list' relaunch --entry x
     End
 
     It "refuses $1"
       shift
-      When call guard "$@"
+      When call while_running "$@"
       The status should equal 2
-      The stderr should include 'usage: config-graft-guard'
+      The stderr should include 'usage: config-graft-while-running'
     End
   End
 End
