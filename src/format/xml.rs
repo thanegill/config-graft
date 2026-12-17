@@ -2617,10 +2617,7 @@ mod tests {
         let ParseFailure::Syntax(detail) = refused("<r>\n  <k></r>") else {
             panic!("expected a syntax failure");
         };
-        assert_eq!(
-            detail,
-            "line 2, column 6: expected \\'k\\' tag, not \\'r\\'"
-        );
+        assert_eq!(detail, "line 2, column 6: expected 'k' tag, not 'r'");
     }
 
     #[test]

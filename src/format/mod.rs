@@ -439,9 +439,15 @@ impl ParseFailure {
 }
 
 /// `message` on one line with nothing in it that could write to the terminal
-/// through a refusal.
+/// through a refusal. A single quote, which XML's messages quote names in, is
+/// left as it is: it writes nothing.
 fn printable(message: &str) -> String {
-    escape_debug(message.trim())
+    message
+        .trim()
+        .split('\'')
+        .map(escape_debug)
+        .collect::<Vec<_>>()
+        .join("'")
 }
 
 /// How a [`write_in_place`] came by its text, which words a read-back refusal.
