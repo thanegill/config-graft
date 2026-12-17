@@ -253,10 +253,12 @@ fn different_root_elements_are_refused_with_target_untouched() {
     fs::write(&target, "<app/>").unwrap();
     fs::write(&desired, "<settings/>").unwrap();
     let stderr = stderr_of(&["xml", target.to_str().unwrap(), desired.to_str().unwrap()]);
-    assert!(
-        stderr.contains("TARGET's root element is <app> but DESIRED's is <settings>"),
-        "{stderr}"
+    let refusal = format!(
+        "TARGET at {} has the root element <app> but DESIRED at {} has <settings>",
+        target.display(),
+        desired.display()
     );
+    assert!(stderr.contains(&refusal), "{stderr}");
     assert_eq!(fs::read_to_string(&target).unwrap(), "<app/>");
 }
 

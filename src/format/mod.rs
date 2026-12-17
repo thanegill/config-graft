@@ -66,6 +66,12 @@ struct FormatInfo {
     depth: (usize, &'static str),
 }
 
+/// Where a pass reads TARGET and DESIRED, for a refusal that names them.
+pub(crate) struct InputPaths<'p> {
+    pub(crate) target: &'p Path,
+    pub(crate) desired: &'p Path,
+}
+
 /// How many containers a document may nest. The bound is the engine's, not any
 /// one codec's -- `deep_merge`, `Display`, `--diff` and `encode` all recurse over
 /// [`Node`] -- so a codec whose parser caps nothing enforces this one instead, and
@@ -259,6 +265,7 @@ pub trait Format {
     fn unify(
         _options: &Options,
         _flags: &Self::Flags,
+        _paths: &InputPaths<'_>,
         _target: &mut Node<Self::Leaf>,
         _desired: &mut Node<Self::Leaf>,
         _base: &mut Option<Node<Self::Leaf>>,

@@ -105,7 +105,7 @@ impl Refusal {
             Refusal::TooDeep
         } else if stderr.contains("once each value it shares is copied") {
             Refusal::TooLarge
-        } else if stderr.contains("TARGET's root element is <") {
+        } else if stderr.contains(" has the root element <") {
             Refusal::RootMismatch
         } else if stderr.contains("but its root is not") || stderr.contains("DESIRED must be") {
             Refusal::NotMapping

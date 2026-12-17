@@ -19,7 +19,9 @@ use std::fmt;
 
 use indexmap::IndexMap;
 
-use super::{write_in_place, EditsInPlace, Format, FormatKind, ParseFailure, Written, MAX_DEPTH};
+use super::{
+    write_in_place, EditsInPlace, Format, FormatKind, InputPaths, ParseFailure, Written, MAX_DEPTH,
+};
 use crate::error::{Error, Refusal};
 use crate::reconcile::merged::for_each_merged;
 use crate::reconcile::{ManagedPath, MergeKeys, Options};
@@ -116,6 +118,7 @@ impl Format for Xml {
     fn unify(
         options: &Options,
         lists: &Vec<ManagedPath>,
+        paths: &InputPaths<'_>,
         target: &mut Node<XmlLeaf>,
         desired: &mut Node<XmlLeaf>,
         base: &mut Option<Node<XmlLeaf>>,
@@ -126,6 +129,8 @@ impl Format for Xml {
                 return Err(Error::XmlRootMismatch {
                     target: target_root.to_owned(),
                     desired: desired_root.to_owned(),
+                    target_path: paths.target.to_owned(),
+                    desired_path: paths.desired.to_owned(),
                 });
             }
         }
@@ -2330,11 +2335,20 @@ fn push_reference(out: &mut String, c: char) {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
     use crate::format::BYTE_ORDER_MARK;
 
     fn parse(text: &str) -> Node<XmlLeaf> {
         Xml::parse(text.as_bytes()).unwrap_or_else(|failure| panic!("{text}: {failure:?}"))
+    }
+
+    fn paths() -> InputPaths<'static> {
+        InputPaths {
+            target: Path::new("target.xml"),
+            desired: Path::new("desired.xml"),
+        }
     }
 
     fn refused(text: &str) -> ParseFailure {
@@ -2652,7 +2666,15 @@ mod tests {
             prune: true,
             merge_keys: MergeKeys::parse(&specs, "/").unwrap(),
         };
-        Xml::unify(&options, &lists, &mut target, &mut desired, &mut base).unwrap();
+        Xml::unify(
+            &options,
+            &lists,
+            &paths(),
+            &mut target,
+            &mut desired,
+            &mut base,
+        )
+        .unwrap();
         [target, desired, base.unwrap_or_else(Node::empty_map)]
     }
 
@@ -2815,6 +2837,7 @@ mod tests {
         let error = Xml::unify(
             &Options::default(),
             &Vec::new(),
+            &paths(),
             &mut parse("<a/>"),
             &mut parse("<b/>"),
             &mut None,
@@ -2825,6 +2848,7 @@ mod tests {
         assert!(Xml::unify(
             &Options::default(),
             &Vec::new(),
+            &paths(),
             &mut parse("<a/>"),
             &mut parse(""),
             &mut Some(parse("<b/>")),
@@ -2965,6 +2989,7 @@ mod tests {
             let Ok(warnings) = Xml::unify(
                 &Options::default(),
                 &lists,
+                &paths(),
                 &mut parse("<r><a><b/></a></r>"),
                 &mut parse("<r/>"),
                 &mut None,

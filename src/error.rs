@@ -87,7 +87,12 @@ pub enum Error {
     UnsafeEdit { kind: FormatKind, refusal: Refusal },
     /// TARGET's and DESIRED's root elements differ. A document holds one, so the
     /// result could not be written as XML.
-    XmlRootMismatch { target: String, desired: String },
+    XmlRootMismatch {
+        target: String,
+        desired: String,
+        target_path: PathBuf,
+        desired_path: PathBuf,
+    },
     /// DESIRED's XML element at `path` is `xsi:nil` and holds content, which a
     /// nil element cannot.
     XmlNilBesideContent { path: DiagnosticPath },
@@ -355,11 +360,18 @@ impl fmt::Display for Error {
                  render (0 to 9999); pass --plist-format binary to write it unchanged"
             ),
             Error::UnsafeEdit { kind, refusal } => refusal.write(f, *kind),
-            Error::XmlRootMismatch { target, desired } => write!(
+            Error::XmlRootMismatch {
+                target,
+                desired,
+                target_path,
+                desired_path,
+            } => write!(
                 f,
-                "TARGET's root element is <{}> but DESIRED's is <{}>; an XML document has \
-                 one root element, so there is nothing to merge DESIRED into",
+                "TARGET at {} has the root element <{}> but DESIRED at {} has <{}>; an XML \
+                 document has one root element, so there is nothing to merge DESIRED into",
+                target_path.display(),
                 escape_debug(target),
+                desired_path.display(),
                 escape_debug(desired)
             ),
             Error::XmlNilBesideContent { path } => write!(

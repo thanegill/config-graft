@@ -15,7 +15,9 @@ use std::path::Path;
 
 use crate::error::{Error, Outcome, Role};
 use crate::format::directory::{self, FsLeaf};
-use crate::format::{is_blank, parse_file, read_bytes, read_file, Format, Normalization};
+use crate::format::{
+    is_blank, parse_file, read_bytes, read_file, Format, InputPaths, Normalization,
+};
 use crate::reconcile::collapse::{self, Normalized, NormalizedInput};
 use crate::reconcile::{MergeKeys, Options};
 use crate::run::{deliver, run_passes, Disposition, Pass};
@@ -385,7 +387,18 @@ impl<F: Format> Backend for ByteBackend<F> {
         desired: &mut Node<F::Leaf>,
         base: &mut Option<Node<F::Leaf>>,
     ) -> Result<Vec<Warning<F::Leaf>>, Error> {
-        F::unify(options, &args.flags.format_flags, target, desired, base)
+        let paths = InputPaths {
+            target: &args.target,
+            desired: &args.desired,
+        };
+        F::unify(
+            options,
+            &args.flags.format_flags,
+            &paths,
+            target,
+            desired,
+            base,
+        )
     }
 
     fn settle_result(
