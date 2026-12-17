@@ -19,6 +19,10 @@
 //! 3. A run that changes nothing writes nothing. A mapping reconciled with an
 //!    empty DESIRED, and with itself as DESIRED (no BASE either time), is left
 //!    byte-identical, or the run refuses or warns, which is counted.
+//! 4. For a format that edits in place and can say what one more key looks
+//!    like in a given file (XML), a file it reads, reconciled with itself plus
+//!    that key as DESIRED, is written, and the same run again then changes
+//!    nothing; or the edit is refused, which is counted.
 //!
 //! The tests are `#[ignore]`d so plain `cargo test` stays hermetic and fast; the
 //! `corpus` flake check (`tests/corpus.nix`) runs them with `--ignored` and each
@@ -45,37 +49,90 @@ const MAX_DEPTH: usize = 512;
 
 /// A format's subcommand and two DESIRED documents: `empty`, the no-op, and
 /// `probe`, one key, given to a malformed TARGET so that reading it as empty
-/// would write the key over it.
+/// would write the key over it. `with_probe`, for invariant 4, is a file with
+/// one key added, when the format can say where.
 struct Codec {
     name: &'static str,
     empty: &'static [u8],
     probe: &'static [u8],
+    with_probe: Option<WithProbe>,
 }
+
+/// A file with one key added, or `None` where there is nowhere to add it.
+type WithProbe = fn(&[u8]) -> Option<Vec<u8>>;
 
 const JSON: Codec = Codec {
     name: "json",
     empty: b"{}",
     probe: br#"{"config-graft-probe": 1}"#,
+    with_probe: None,
 };
 const YAML: Codec = Codec {
     name: "yaml",
     empty: b"{}\n",
     probe: b"config-graft-probe: 1\n",
+    with_probe: None,
 };
 const TOML: Codec = Codec {
     name: "toml",
     empty: b"",
     probe: b"config-graft-probe = 1\n",
+    with_probe: None,
 };
 const XML: Codec = Codec {
     name: "xml",
     empty: b"",
     probe: b"<config-graft-probe>1</config-graft-probe>",
+    with_probe: Some(xml_with_probe),
 };
+
+/// `bytes`, an XML document, with a `<config-graft-probe>` element last in its
+/// root element, or `None` if roxmltree cannot read it (an XML 1.1 document,
+/// say), which the run reports for itself.
+fn xml_with_probe(bytes: &[u8]) -> Option<Vec<u8>> {
+    const PROBE: &str = "<config-graft-probe>1</config-graft-probe>";
+    let text = std::str::from_utf8(bytes).ok()?;
+    let (bom, text) = match text.strip_prefix('\u{feff}') {
+        Some(rest) => ("\u{feff}", rest),
+        None => ("", text),
+    };
+    let options = roxmltree::ParsingOptions {
+        allow_dtd: true,
+        ..roxmltree::ParsingOptions::default()
+    };
+    let document = roxmltree::Document::parse_with_options(text, options).ok()?;
+    let range = document.root_element().range();
+    let element = &text[range.clone()];
+    let with_probe = match element.strip_suffix("/>") {
+        Some(start_tag) => {
+            let name_end = element[1..]
+                .find(|c: char| c.is_whitespace() || c == '/')
+                .map_or(element.len(), |end| end + 1);
+            format!(
+                "{}>{PROBE}</{}>",
+                start_tag.trim_end(),
+                &element[1..name_end]
+            )
+        }
+        None => {
+            let end_tag = element.rfind("</")?;
+            format!("{}{PROBE}{}", &element[..end_tag], &element[end_tag..])
+        }
+    };
+    Some(
+        format!(
+            "{bom}{}{with_probe}{}",
+            &text[..range.start],
+            &text[range.end..]
+        )
+        .into_bytes(),
+    )
+}
 const PLIST: Codec = Codec {
     name: "plist",
     empty: br#"<plist version="1.0"><dict/></plist>"#,
     probe: br#"<plist version="1.0"><dict><key>config-graft-probe</key><integer>1</integer></dict></plist>"#,
+    with_probe: None,
 };
 
 /// Why a run exited 1, read from its message.
@@ -169,13 +226,35 @@ impl Outcome {
 /// Run `format` over TARGET `target` (absent when `None`) toward `desired`, with
 /// no BASE, in a scratch directory of its own.
 fn reconcile(format: &str, target: Option<&[u8]>, desired: &[u8]) -> Outcome {
+    reconcile_keeping(format, target, desired).0
+}
+
+/// [`reconcile`], and what TARGET holds afterwards.
+fn reconcile_keeping(
+    format: &str,
+    target: Option<&[u8]>,
+    desired: &[u8],
+) -> (Outcome, Option<Vec<u8>>) {
     let fx = Fixture::new(format);
     let (target_path, desired_path) = (fx.target(), fx.desired());
+    let outcome = run_in(format, &target_path, &desired_path, target, desired);
+    (outcome, fs::read(&target_path).ok())
+}
+
+/// [`reconcile`] in `fx`'s scratch directory.
+fn run_in(
+    format: &str,
+    target_path: &Path,
+    desired_path: &Path,
+    target: Option<&[u8]>,
+    desired: &[u8],
+) -> Outcome {
+    let dir = target_path.parent().unwrap();
     if let Some(bytes) = target {
-        fs::write(&target_path, bytes).unwrap();
+        fs::write(target_path, bytes).unwrap();
     }
-    fs::write(&desired_path, desired).unwrap();
-    let before = written_state(&target_path);
+    fs::write(desired_path, desired).unwrap();
+    let before = written_state(target_path);
 
     let mut stderr_file = tempfile::tempfile().unwrap();
     let mut child = Command::new(BIN)
@@ -214,7 +293,7 @@ fn reconcile(format: &str, target: Option<&[u8]>, desired: &[u8]) -> Outcome {
     if crashed {
         return Outcome::Broken(format!("crashed ({status}): {}", tail(&stderr)));
     }
-    let strays: Vec<_> = fs::read_dir(fx.dir())
+    let strays: Vec<_> = fs::read_dir(dir)
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .filter(|path| *path != target_path && *path != desired_path)
@@ -222,7 +301,7 @@ fn reconcile(format: &str, target: Option<&[u8]>, desired: &[u8]) -> Outcome {
     if !strays.is_empty() {
         return Outcome::Broken(format!("left {strays:?} behind"));
     }
-    let untouched = written_state(&target_path) == before;
+    let untouched = written_state(target_path) == before;
     match (status.code(), untouched) {
         (Some(0), true) => Outcome::Unchanged,
         (Some(0), false) => Outcome::Wrote {
@@ -347,6 +426,25 @@ fn check(codec: &Codec, case: &Case) -> Checked {
             Outcome::Wrote { warned: false } | Outcome::Broken(_)
         ) {
             violations.push(format!("with itself as DESIRED: {as_both:?}"));
+        }
+    }
+
+    if let Some(desired) = codec
+        .with_probe
+        .filter(|_| read)
+        .and_then(|f| f(&case.bytes))
+    {
+        let (edited, written) = reconcile_keeping(format, Some(&case.bytes), &desired);
+        runs.push(("edit", edited.clone()));
+        match edited {
+            Outcome::Wrote { .. } => {
+                let again = reconcile(format, written.as_deref(), &desired);
+                if again != Outcome::Unchanged {
+                    violations.push(format!("with a key added, a second run: {again:?}"));
+                }
+            }
+            Outcome::Refused(_) => {}
+            other => violations.push(format!("with a key added: {other:?}")),
         }
     }
 
@@ -1052,6 +1150,7 @@ fn xml_corpus() {
                 20,
             ),
             ("W3C error", "desired", "wrote", 2),
+            ("W3C error", "edit", "wrote", 2),
             ("W3C error", "self", "unchanged", 2),
             ("W3C error", "target", "refused: Syntax", 9),
             (
@@ -1081,6 +1180,14 @@ fn xml_corpus() {
                 128,
             ),
             ("W3C invalid", "desired", "wrote", 103),
+            (
+                "W3C invalid",
+                "edit",
+                "refused: unsupported text beside child elements (mixed content)",
+                4,
+            ),
+            ("W3C invalid", "edit", "wrote", 91),
+            ("W3C invalid", "edit", "wrote, warned", 8),
             ("W3C invalid", "self", "unchanged", 95),
             ("W3C invalid", "self", "wrote, warned", 8),
             ("W3C invalid", "target", "refused: Syntax", 7),
@@ -1150,6 +1257,7 @@ fn xml_corpus() {
                 309,
             ),
             ("W3C not-wf before 5th edition", "desired", "wrote", 2),
+            ("W3C not-wf before 5th edition", "edit", "wrote", 2),
             ("W3C not-wf before 5th edition", "self", "unchanged", 2),
             (
                 "W3C not-wf before 5th edition",
@@ -1178,6 +1286,13 @@ fn xml_corpus() {
                 8,
             ),
             ("W3C not-wf, external", "desired", "wrote", 26),
+            (
+                "W3C not-wf, external",
+                "edit",
+                "refused: unsupported text beside child elements (mixed content)",
+                2,
+            ),
+            ("W3C not-wf, external", "edit", "wrote", 24),
             ("W3C not-wf, external", "self", "unchanged", 26),
             ("W3C not-wf, external", "target", "refused: Syntax", 7),
             (
@@ -1213,6 +1328,14 @@ fn xml_corpus() {
                 6,
             ),
             ("W3C valid", "desired", "wrote", 53),
+            (
+                "W3C valid",
+                "edit",
+                "refused: unsupported text beside child elements (mixed content)",
+                6,
+            ),
+            ("W3C valid", "edit", "wrote", 46),
+            ("W3C valid", "edit", "wrote, warned", 1),
             ("W3C valid", "self", "unchanged", 52),
             ("W3C valid", "self", "wrote, warned", 1),
             ("W3C valid", "target", "refused: Syntax", 23),
@@ -1235,6 +1358,7 @@ fn xml_corpus() {
                 6,
             ),
             ("W3C valid", "target", "unchanged", 53),
+            ("built", "edit", "wrote", 2),
             ("built", "self", "unchanged", 2),
             ("built", "target", "refused: TooDeep", 2),
             (
@@ -1250,6 +1374,7 @@ fn xml_corpus() {
                 1,
             ),
             ("built", "target", "unchanged", 2),
+            ("fontconfig", "edit", "wrote", 43),
             ("fontconfig", "self", "unchanged", 43),
             (
                 "fontconfig",
@@ -1258,11 +1383,15 @@ fn xml_corpus() {
                 1,
             ),
             ("fontconfig", "target", "unchanged", 43),
+            ("maven", "edit", "wrote", 2),
             ("maven", "self", "unchanged", 2),
             ("maven", "target", "unchanged", 2),
+            ("syncthing", "edit", "wrote", 17),
+            ("syncthing", "edit", "wrote, warned", 2),
             ("syncthing", "self", "unchanged", 17),
             ("syncthing", "self", "wrote, warned", 2),
             ("syncthing", "target", "unchanged", 19),
+            ("tomcat", "edit", "wrote", 7),
             ("tomcat", "self", "unchanged", 7),
             ("tomcat", "target", "unchanged", 7),
         ],
