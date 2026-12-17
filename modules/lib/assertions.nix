@@ -2,6 +2,8 @@
 # (`mkEntryAssertions`), and the shared target and domain guard each platform feeds
 # its own way.
 let
+  inherit (import ./xml.nix) xmlShape isListablePath;
+
   # Build-time guard against two entries sharing a BASE path, which happens when
   # their names are one path once simplified (`a` and `./a`, `a//b` and `a/b`).
   # home-manager would keep one link and reconcile the other entry against its BASE,
@@ -19,7 +21,8 @@ let
     }) (builtins.groupBy (e: e.base) plans);
 
   # Build-time guards for one format's active plans: `cfprefsdDomain` drives
-  # macOS-only tooling, and `settings`/`source` are mutually exclusive.
+  # macOS-only tooling, XML settings must have an XML form (`xmlShape`), and
+  # `settings`/`source` are mutually exclusive.
   fileAssertions =
     {
       lib,
@@ -95,6 +98,47 @@ let
             ]
       ) plans
     )
+    # `pkgs.formats.xml` writes these as a Python repr rather than failing.
+    ++ lib.optionals (format.name == "xml") (
+      lib.concatMap (
+        plan:
+        map
+          (
+            field:
+            let
+              describe =
+                finding:
+                "${field}.${lib.showAttrPath finding.path}: ${
+                  {
+                    list = "a list whose path holds an empty name or a `/`, which `--list` cannot name";
+                    nested = "a list directly inside a list";
+                    markup = "a list or an attribute set as an attribute's value or as `#text`";
+                    undeclare = "a namespace prefix that is null or empty, which XML 1.0 cannot undeclare";
+                  }
+                  .${finding.kind}
+                }";
+              unwritable = lib.unique (
+                map describe (
+                  builtins.filter (finding: finding.kind != "list" || !(isListablePath lib finding.path)) (
+                    xmlShape lib (plan.entry.${field} or { })
+                  )
+                )
+              );
+            in
+            {
+              assertion = unwritable == [ ];
+              message = ''
+                ${plan.option}."${plan.name}" has `${field}` with no XML form:
+                ${lib.concatMapStringsSep "\n" (problem: "  - ${problem}") unwritable}
+              '';
+            }
+          )
+          [
+            "settings"
+            "unprunedSettings"
+          ]
+      ) plans
+    )
     ++ map (plan: {
       assertion = !(plan.entry.settings != { } && plan.entry.source != null);
       message = ''
@@ -139,7 +183,7 @@ let
 in
 {
   # The build-time guards both platforms run over their plans, in one order: per
-  # format, the plist checks then `settings`/`source` (`fileAssertions`); per
+  # format, the plist and XML checks then `settings`/`source` (`fileAssertions`); per
   # format, then for the directories, `whileRunning.restart`; then two plans sharing
   # a BASE path. `fileGroups` is a list of `{ format, plans }` holding the active
   # file plans, `directoryPlans` every directory plan, and `basePlans` the plans

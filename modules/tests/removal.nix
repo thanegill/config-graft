@@ -92,6 +92,7 @@ let
     yaml = removal "removed" "yaml" { };
     toml = removal "removed" "toml" { };
     plist = removal "removed" "plist" { };
+    xml = removal "pruned" "xml" { };
     binary = removal "binary" "plist" { binary = true; };
     linked = removal "linked" "json" { };
     followed = removal "followed" "json" { followSymlinks = true; };
@@ -131,6 +132,8 @@ let
           printf 'managed: 1\n' > removed.yaml
           printf 'managed = 1\n' > prev/removed.toml
           printf 'managed = 1\n# app\napp = 2\n' > removed.toml
+          printf '<r><managed>1</managed></r>' > prev/pruned.xml
+          printf '<!-- app -->\n<r><managed>1</managed><app>2</app></r>' > pruned.xml
           plist prev/removed.plist '<key>managed</key><integer>1</integer>'
           plist removed.plist '<key>managed</key><integer>1</integer><key>app</key><integer>2</integer>'
           printf '<plist version="1.0"><dict><key>managed</key><integer>1</integer><key>app</key><integer>2</integer></dict></plist>' > binary.plist
@@ -162,6 +165,9 @@ let
           [ "$(cat removed.yaml)" = '{}' ] || fail "yaml: an all-managed file did not become {}"
           apply ${removals.toml.script} prev/removed.toml 0
           [ "$(cat removed.toml)" = "$(printf '# app\napp = 2')" ] || fail "toml: not pruned"
+          apply ${removals.xml.script} prev/pruned.xml 0
+          grep -q '<!-- app -->' pruned.xml && grep -q '<app>2</app>' pruned.xml \
+            && ! grep -q managed pruned.xml || fail "xml: not pruned: $(cat pruned.xml)"
           apply ${removals.plist.script} prev/removed.plist 0
           apply ${removals.binary.script} prev/removed.plist 0
           for f in removed binary; do
@@ -207,6 +213,7 @@ let
           apply ${removals.json.script} ${removals.json.desired} 0
           apply ${removals.yaml.script} ${removals.yaml.desired} 0
           apply ${removals.toml.script} ${removals.toml.desired} 0
+          apply ${removals.xml.script} ${removals.xml.desired} 0
           apply ${removals.plist.script} ${removals.plist.desired} 0
           apply ${removals.binary.script} ${removals.binary.desired} 0
           apply ${removals.followed.script} ${removals.followed.desired} 0
