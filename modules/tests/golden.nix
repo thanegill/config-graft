@@ -406,20 +406,34 @@ let
 
   darwinGoodEvaluation = darwinConfig darwinGood;
 
+  homeLinuxEvaluation = homeConfig linuxPkgs {
+    home.managedJson.".config/app/config.json" = {
+      settings.a = 1;
+      whileRunning.skip = [ "a-very-long-process-name" ];
+    };
+  };
+
+  nixosGoodScript = nixosScript nixosGoodEvaluation nixosGood.environment;
+
+  darwinGoodScript =
+    scriptOf "darwin.nix"
+      darwinGoodEvaluation.config.system.activationScripts.postActivation.text.content
+      (
+        systemScript darwinPkgs darwinSinks (
+          { config, ... }:
+          {
+            restartUser = config.system.primaryUser;
+          }
+        ) darwinGood
+      );
+
   facts = {
     home-manager = {
       empty = homeFacts (homeConfig darwinPkgs { });
 
       darwin = homeFacts homeDarwinEvaluation;
 
-      linux = homeFacts (
-        homeConfig linuxPkgs {
-          home.managedJson.".config/app/config.json" = {
-            settings.a = 1;
-            whileRunning.skip = [ "a-very-long-process-name" ];
-          };
-        }
-      );
+      linux = homeFacts homeLinuxEvaluation;
 
       # Its `source` takes a path literal or a store path, not NixOS's any
       # absolute path.
@@ -479,7 +493,7 @@ let
         assert builtins.seq nixosWrapperWrites.config.system.activationScripts true;
         nixosFacts nixosGoodEvaluation
         // {
-          activationScript = nixosScript nixosGoodEvaluation nixosGood.environment;
+          activationScript = nixosGoodScript;
         };
 
       bad = systemBadFacts (nixosConfig {
@@ -581,14 +595,7 @@ let
       empty = darwinFacts (darwinConfig { });
 
       good = darwinFacts darwinGoodEvaluation // {
-        activationScript =
-          scriptOf "darwin.nix"
-            darwinGoodEvaluation.config.system.activationScripts.postActivation.text.content
-            (
-              systemScript darwinPkgs darwinSinks ({ config, ... }: {
-                restartUser = config.system.primaryUser;
-              }) darwinGood
-            );
+        activationScript = darwinGoodScript;
       };
 
       bad = systemBadFacts (darwinConfig {
@@ -614,14 +621,90 @@ let
 
   generated = (pkgs.formats.json { }).generate "golden.json" (withoutContext facts);
 
+  # `checks.<system>.inline-shell`: shellcheck over every piece of shell the good
+  # configurations generate, as they generate it: each home-manager snippet, the
+  # system reconcile scripts (inline directory entries and BASE root chain
+  # included), NixOS's wiring snippets and the system builder's commands. A
+  # drop-in holds no shell: each `ExecStartPre=` runs a packaged script. Nothing is
+  # built: the text loses its string context first. A snippet runs inside its
+  # platform's activation (or the toplevel's builder), so each file opens with what
+  # that context declares.
+  shellFile =
+    name: preamble: text:
+    pkgs.writeText name (preamble + builtins.unsafeDiscardStringContext text);
+
+  # What home-manager's activation gives the snippets: `run` (which honours
+  # `DRY_RUN`), `verboseEcho`, and `oldGenPath` once a previous generation exists.
+  homeContext = ''
+    #!/usr/bin/env bash
+    declare DRY_RUN oldGenPath
+    run() { "$@"; }
+    verboseEcho() { :; }
+  '';
+
+  # One file per snippet, as each is its own activation step.
+  homeSnippets =
+    platform: evaluation:
+    lib.mapAttrsToList (
+      name: entry: shellFile "home-${platform}-${name}.sh" homeContext entry.data
+    ) evaluation.config.home.activation;
+
+  # NixOS's activation defines `systemConfig` for every snippet.
+  nixosContext = ''
+    #!/usr/bin/env bash
+    declare systemConfig
+  '';
+
+  nixosWiring =
+    lib.concatMapStrings (name: nixosGoodEvaluation.config.system.activationScripts.${name}.text + "\n")
+      [
+        "config-graft-etc-static"
+        "config-graft"
+      ];
+
+  inlineShell =
+    pkgs.runCommand "config-graft-inline-shell"
+      {
+        nativeBuildInputs = [ pkgs.shellcheck ];
+        scripts = [
+          (shellFile "nixos-reconcile.sh" "" nixosGoodScript)
+          (shellFile "nixos-reconcile-empty.sh" "" (nixosScript nixosEmptyEvaluation { }))
+          (shellFile "nixos-wiring.sh" nixosContext nixosWiring)
+          (shellFile "darwin-reconcile.sh" "" darwinGoodScript)
+          # The toplevel's builder runs these, where stdenv declares `out`.
+          (shellFile "system-builder.sh" "#!/usr/bin/env bash\ndeclare out\n" (
+            lib.concatStrings (
+              moduleDefinitions nixosGoodEvaluation.options [
+                "system"
+                "systemBuilderCommands"
+              ]
+            )
+            + darwinGoodEvaluation.config.system.systemBuilderCommands
+          ))
+        ]
+        ++ homeSnippets "darwin" homeDarwinEvaluation
+        ++ homeSnippets "linux" homeLinuxEvaluation;
+      }
+      ''
+        shellcheck --shell=bash $scripts
+        touch $out
+      '';
+
   regenerate = ''cat "$(nix build --no-link --print-out-paths ".#checks.$(nix config show system).golden.json")" > modules/tests/golden.json'';
 in
-pkgs.runCommand "config-graft-module-golden" { passthru.json = generated; } ''
-  if ! diff -u ${./golden.json} ${generated}; then
-    echo "modules/tests/golden.json does not match what the modules generate (diff above)."
-    echo "If the change is intended, regenerate it and commit the diff:"
-    echo ${lib.escapeShellArg "  ${regenerate}"}
-    exit 1
-  fi
-  touch $out
-''
+pkgs.runCommand "config-graft-module-golden"
+  {
+    passthru = {
+      json = generated;
+      inherit inlineShell;
+    };
+  }
+  ''
+    if ! diff -u ${./golden.json} ${generated}; then
+      echo "modules/tests/golden.json does not match what the modules generate (diff above)."
+      echo "If the change is intended, regenerate it and commit the diff:"
+      echo ${lib.escapeShellArg "  ${regenerate}"}
+      exit 1
+    fi
+    touch $out
+  ''
