@@ -117,7 +117,7 @@ let
       inherit platformSinks;
       modules = [
         (
-          { config, ... }:
+          moduleArguments@{ config, utils, ... }:
           import ../lib/system.nix (
             {
               inherit config lib;
@@ -125,7 +125,7 @@ let
               defaultPackage = self.packages.${hostPkgs.stdenv.hostPlatform.system}.default;
               activationWiring = script: { config-graft-script = script; };
             }
-            // wrapperArguments config
+            // wrapperArguments moduleArguments
           )
         )
         module
@@ -175,29 +175,12 @@ let
     };
   };
 
-  # A start-path `ExecStartPre` script reaches its drop-in only as a store path,
-  # whose hash golden.json no longer keeps, so each of the module's scripts but
-  # the activation one (which `scriptOf` matches by its real path) interpolates
-  # as its text instead, marked where it starts and ends.
-  inlineScripts = _: prev: {
-    writeShellScript =
-      name: text:
-      let
-        script = prev.writeShellScript name text;
-      in
-      if lib.hasPrefix "config-graft-" name && name != "config-graft-activation" then
-        script // { outPath = "<script ${name}>\n${text}<end ${name}>"; }
-      else
-        script;
-  };
-
   nixosConfig =
     module:
     nixosEval {
       pkgs = linuxPkgs;
       inherit self;
       modules = [
-        { nixpkgs.overlays = [ inlineScripts ]; }
         nixosServices
         module
       ];
@@ -405,11 +388,15 @@ let
     scriptOf "nixos.nix"
       (builtins.head (lib.splitString " " evaluation.config.system.activationScripts.config-graft.text))
       (
-        systemScript (linuxPkgs.extend inlineScripts) nixosSinks
-          (_: {
-            baseInEtc = true;
-            unitScoped = true;
-          })
+        systemScript linuxPkgs nixosSinks
+          (
+            { utils, ... }:
+            {
+              baseInEtc = true;
+              unitScoped = true;
+              inherit utils;
+            }
+          )
           {
             imports = [ nixosServices ];
             inherit environment;
@@ -432,9 +419,12 @@ let
     scriptOf "darwin.nix"
       darwinGoodEvaluation.config.system.activationScripts.postActivation.text.content
       (
-        systemScript darwinPkgs darwinSinks (config: {
-          restartUser = config.system.primaryUser;
-        }) darwinGood
+        systemScript darwinPkgs darwinSinks (
+          { config, ... }:
+          {
+            restartUser = config.system.primaryUser;
+          }
+        ) darwinGood
       );
 
   facts = {
@@ -634,11 +624,11 @@ let
   # `checks.<system>.inline-shell`: shellcheck over every piece of shell the good
   # configurations generate, as they generate it: each home-manager snippet, the
   # system reconcile scripts (inline directory entries and BASE root chain
-  # included), NixOS's wiring snippets, the system builder's commands and each
-  # drop-in's `ExecStartPre` script, taken from where `inlineScripts` inlined it.
-  # Nothing is built: the text loses its string context first. A snippet runs
-  # inside its platform's activation (or the toplevel's builder), so each file
-  # opens with what that context declares.
+  # included), NixOS's wiring snippets and the system builder's commands. A
+  # drop-in holds no shell: each `ExecStartPre=` runs a packaged script. Nothing is
+  # built: the text loses its string context first. A snippet runs inside its
+  # platform's activation (or the toplevel's builder), so each file opens with what
+  # that context declares.
   shellFile =
     name: preamble: text:
     pkgs.writeText name (preamble + builtins.unsafeDiscardStringContext text);
@@ -694,44 +684,9 @@ let
         ]
         ++ homeSnippets "darwin" homeDarwinEvaluation
         ++ homeSnippets "linux" homeLinuxEvaluation;
-        dropins = map (dropin: shellFile "${dropin.name}.conf" "" dropin.text) (
-          lib.concatLists (
-            moduleDefinitions nixosGoodEvaluation.options [
-              "systemd"
-              "packages"
-            ]
-          )
-        );
       }
       ''
-        # Each drop-in's ExecStartPre script, inlined between `<script NAME>` and
-        # `<end NAME>` markers, becomes a file of its own; a script inlined inside
-        # another stands there as the store path it is run by, after whatever
-        # preceded it on its line. Unbalanced markers fail the check.
-        mkdir dropins
-        for dropin in $dropins; do
-          awk -v dir=dropins '
-            match($0, /<script [^>]*>$/) {
-              name = substr($0, RSTART + 8, RLENGTH - 9)
-              if (depth) {
-                print substr($0, 1, RSTART - 1) "/nix/store/00000000000000000000000000000000-" name > file[depth]
-              }
-              file[++depth] = dir "/" name ".sh"
-              print "#!/usr/bin/env bash" > file[depth]
-              next
-            }
-            /^<end [^>]*>$/ { close(file[depth--]); next }
-            depth { print > file[depth] }
-            END {
-              if (depth) {
-                print "unbalanced <script>/<end> markers in " FILENAME > "/dev/stderr"
-                exit 1
-              }
-            }
-          ' "$dropin"
-        done
-        ls dropins/*.sh > /dev/null
-        shellcheck --shell=bash $scripts dropins/*.sh
+        shellcheck --shell=bash $scripts
         touch $out
       '';
 

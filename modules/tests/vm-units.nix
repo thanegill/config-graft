@@ -329,7 +329,7 @@
     with subtest("start path: a missing target is skipped, and the app creates it"):
         assert read(settings) == app_default, read(settings)
         machine.fail(f"test -e {settings_base}")
-        machine.succeed("journalctl -u app.service | grep -F 'settings.json does not exist yet'")
+        machine.succeed("journalctl -u app.service | grep -F 'settings.json alone: it does not exist yet'")
 
     with subtest("start path: createIfMissing creates a missing target as the unit's user"):
         assert read(app_created) == {"theme": "dark"}, read(app_created)

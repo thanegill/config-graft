@@ -40,6 +40,8 @@ in
   restartUser ? null,
   baseInEtc ? false,
   unitScoped ? false,
+  # NixOS's module argument, for `escapeSystemdExecArgs`; read under `unitScoped`.
+  utils ? null,
 }:
 let
   managedOption =
@@ -295,14 +297,7 @@ let
 
   activationPlans = builtins.filter (e: !(inStartPath e)) activePlans;
 
-  # Each start-path entry with its `ExecStartPre` script.
-  unitPlans = map (
-    plan:
-    plan
-    // {
-      script = configGraftLib.mkUnitReconcileScript { inherit lib pkgs plan; };
-    }
-  ) (builtins.filter inStartPath activePlans);
+  unitPlans = builtins.filter inStartPath activePlans;
 
   # The units named by any declared entry's `systemdService`, active or not, so
   # a unit whose entries all went inactive keeps a drop-in, now without
@@ -324,6 +319,8 @@ let
   # the unit file, in file-name order, and NixOS puts a unit that a package also
   # ships in `overrides.conf`, so the `zz-` keeps the merge's `ExecStartPre`
   # after the unit's own `preStart`, and after any `ExecStartPre=` reset there.
+  # Each start-path entry is an `ExecStartPre=` line of its own; systemd runs them
+  # in turn, and the first that fails fails the start without running the rest.
   unitDropins = map (
     unit:
     let
@@ -332,12 +329,6 @@ let
       triggers = lib.concatMap (
         e: lib.optional e.desiredInStore e.desired ++ lib.optional (e.unpruned != null) e.unpruned
       ) ofUnit;
-      startScript = pkgs.writeShellScript "config-graft-${lib.strings.sanitizeDerivationName unit}" (
-        ''
-          set -euo pipefail
-        ''
-        + lib.concatMapStrings (e: "${e.script}\n") startPathPlans
-      );
     in
     pkgs.writeTextFile {
       name = "config-graft-${lib.strings.sanitizeDerivationName unit}-dropin";
@@ -350,8 +341,13 @@ let
         ''
 
           [Service]
-          ExecStartPre=${startScript}
         ''
+        + lib.concatMapStrings (
+          plan:
+          "ExecStartPre=${
+            utils.escapeSystemdExecArgs (configGraftLib.mkStartPathArgs { inherit lib pkgs plan; })
+          }\n"
+        ) startPathPlans
         + lib.concatMapStrings (
           e:
           "LoadCredential=${e.credential}:${e.desired}\n"
