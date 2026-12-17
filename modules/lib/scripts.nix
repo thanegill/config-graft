@@ -128,20 +128,20 @@ let
       '';
 in
 {
-  # The per-entry reconcile script of a `planFileEntry` plan, shared by every
-  # platform. It uses `run` (run a command), `_i` (info log) and `_iWarn` (warning):
-  # home-manager provides these in its activation context, and the system module
-  # defines pass-through shims. The caller sets `_prev` (the path BASE is kept at)
-  # beforehand; the plan carries the resolved `target`, the `domain` as `defaults`
-  # addresses it on that platform, and on NixOS `leftoverBase`. `commands.pgrep`
-  # replaces the pgrep the script calls by absolute path, for tests that run it
-  # against stubs; the modules never pass it. `restartUser` is who
-  # `whileRunning.restart` quits and relaunches apps as: null (home-manager) runs
-  # them as the activating user, a name (the system modules) goes through `launchctl
-  # asuser` and `sudo --user`. `honourDryRun` (home-manager alone) hands its
-  # `DRY_RUN` to `config-graft-while-running` and `config-graft-activate-cfprefsd`,
-  # which cannot see home-manager's `run`; the system script never honours it,
-  # since its `run` shim would still reconcile.
+  # The per-entry reconcile snippet of a `planFileEntry` plan, shared by every
+  # platform: a call to `config-graft-activate-file` or
+  # `config-graft-activate-cfprefsd` inside the `whileRunning` guards. The caller
+  # sets `_prev` (the path BASE is kept at) beforehand; the plan carries the
+  # resolved `target`, the `domain` as `defaults` addresses it on that platform,
+  # and on NixOS `leftoverBase` and `seed`. `commands.pgrep` replaces the pgrep
+  # the guard runs, for tests that run it against stubs; the modules never pass
+  # it. `restartUser` is who `whileRunning.restart` quits and relaunches apps as:
+  # null (home-manager) runs them as the activating user, a name (the system
+  # modules) goes through `launchctl asuser` and `sudo --user`. `honourDryRun`
+  # (home-manager alone) hands its `DRY_RUN` to the scripts, which cannot see
+  # home-manager's `run`; the system script never honours it, since its `run`
+  # shim would still reconcile. `systemctl` (NixOS) tells whether an
+  # activation-mode `systemdService` entry's unit runs.
   #
   # Shell vars are `_`-prefixed because home-manager runs this inline in its
   # activation shell, shared with every other module's activation code, so bare
@@ -155,13 +155,17 @@ in
       commands ? { },
       restartUser ? null,
       honourDryRun ? false,
+      systemctl ? null,
     }:
     let
       inherit (plan) removing unpruned;
       leftoverBase = plan.leftoverBase or null;
       isDomain = plan.kind == "domain";
       entry = if isDomain then plan.domain else plan.target;
-      verb = if removing then "Removing what was last applied to" else "Reconciling";
+
+      # A plan's flags are shell words already (`--merge-key='my servers=name'`).
+      graftFlags = flags: lib.optionalString (flags != [ ]) " -- ${lib.concatStringsSep " " flags}";
+      dryRunFlag = lib.optionalString honourDryRun " \${DRY_RUN+--dry-run}";
 
       # The round trip is `config-graft-activate-cfprefsd`'s, which exits 1 when the
       # graft or the import fails: a plain command here, so home-manager's errexit
@@ -179,66 +183,50 @@ in
             ]
             ++ lib.optional removing "--no-create"
           )
-        } --base "$_prev"${lib.optionalString honourDryRun " \${DRY_RUN+--dry-run}"}${
-          lib.optionalString (plan.domainFlags != [ ]) " -- ${lib.concatStringsSep " " plan.domainFlags}"
-        }
+        } --base "$_prev"${dryRunFlag}${graftFlags plan.domainFlags}
       '';
 
-      writeFlags = lib.concatMapStrings (flag: " ${flag}") plan.flags;
-
-      # `unpruned` (NixOS `unprunedSettings`) goes second, never against BASE.
-      grafts = [
-        ''run ${plan.exe} ${plan.format.name} "$_target" ${lib.escapeShellArg "${plan.desired}"} "$_prev"${writeFlags}''
-      ]
-      ++
-        lib.optional (unpruned != null)
-          ''run ${plan.exe} ${plan.format.name} "$_target" ${lib.escapeShellArg "${unpruned}"} --no-prune${writeFlags}'';
-
-      # `leftoverBase` (NixOS) is the `basePath` a start-path merge left. When the
-      # caller took it as BASE, it is deleted once both grafts succeed, and kept
-      # for the retry otherwise.
-      graft =
-        if leftoverBase == null then
-          lib.concatMapStrings (command: command + "\n") grafts
-        else
-          ''
-            if ${lib.concatStringsSep " && " grafts}; then
-              if [[ "$_prev" == ${lib.escapeShellArg leftoverBase} ]]; then
-                run rm -f -- "$_prev"
-                _i "Removed %s, the BASE left from its start path" "$_prev"
-              fi
-            else
-              false
-            fi
-          '';
-
-      # A missing or empty TARGET is a first apply, writing the empty document,
-      # unless the entry removes or leaves the file for its app to create
-      # (NixOS `createIfMissing`).
-      fileScript = ''
-        _target=${lib.escapeShellArg plan.target}
-        _i "${verb} managed ${plan.format.name} file %s" "$_target"
-      ''
-      + (
-        if removing then
-          ''
-            if [[ ! -s "$_target" ]]; then
-              _i "Nothing to remove from %s: it does not exist or is empty" "$_target"
-            else
-            ${graft}
-            fi
-          ''
-        else if !plan.createIfMissing then
-          ''
-            if [[ ! -s "$_target" ]]; then
-              _i "Leaving %s for its app to create: it does not exist yet or is empty" "$_target"
-            else
-            ${graft}
-            fi
-          ''
-        else
-          graft
-      );
+      # The graft is `config-graft-activate-file`'s: a missing or empty target,
+      # `createIfMissing`, `unprunedSettings`, and on NixOS the BASE a start-path
+      # merge left (or a seed) and the unit that, while it runs, leaves an
+      # activation-mode entry alone.
+      fileScript =
+        assert lib.assertMsg (
+          plan.unit == null || systemctl != null
+        ) "an entry tied to a systemd unit needs `systemctl`";
+        ''
+          ${scriptExe pkgs "config-graft-activate-file"} ${
+            lib.escapeShellArgs (
+              [
+                "--format"
+                plan.format.name
+                "--target"
+                plan.target
+                "--desired"
+                "${plan.desired}"
+                "--config-graft"
+                plan.exe
+              ]
+              ++ lib.optionals (unpruned != null) [
+                "--unpruned-settings"
+                "${unpruned}"
+              ]
+              ++ lib.optionals (leftoverBase != null) [
+                "--base-path"
+                leftoverBase
+                "--seed"
+                plan.seed
+              ]
+              ++ lib.optional (removing || !plan.createIfMissing) "--no-create"
+              ++ lib.optionals (plan.unit != null) [
+                "--skip-while-active"
+                plan.unit
+                "--systemctl"
+                systemctl
+              ]
+            )
+          } --base "$_prev"${dryRunFlag}${graftFlags plan.flags}
+        '';
     in
     guardRunning {
       inherit lib pkgs commands;

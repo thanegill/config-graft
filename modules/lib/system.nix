@@ -446,41 +446,10 @@ let
         reconcile = configGraftLib.mkEntryReconcileScript {
           inherit lib pkgs restartUser;
           plan = e;
+          systemctl = if unitScoped then "${config.systemd.package}/bin/systemctl" else null;
         };
       in
-      prevBase e.baseRel
-      # An entry that has just left the start path has no BASE in the generation.
-      # Its leftover `basePath` is what was last applied, so it is BASE until a
-      # merge succeeds and deletes it; it is the unit user's file, so a symlink is
-      # not followed. With none, a seed the start path never used is BASE.
-      + lib.optionalString (e.leftoverBase != null) ''
-        if [[ -f ${lib.escapeShellArg e.leftoverBase} && ! -L ${lib.escapeShellArg e.leftoverBase} ]]; then
-          _prev=${lib.escapeShellArg e.leftoverBase}
-        elif [[ -z "$_prev" && -e ${lib.escapeShellArg e.seed} ]]; then
-          _prev=${lib.escapeShellArg e.seed}
-        fi
-      ''
-      + (
-        if e.unit == null then
-          reconcile
-        else
-          # switch-to-configuration stops a unit whose settings changed before
-          # activation, and boot activates before any unit starts; a unit still
-          # running had no change, and merging under it would be overwritten.
-          # The state is read from the output, not the exit status: in a chroot,
-          # as the systemd initrd activates, systemctl ignores the request,
-          # prints nothing and exits 0.
-          ''
-            case "$(${config.systemd.package}/bin/systemctl is-active ${lib.escapeShellArg "${e.unit}.service"} 2>/dev/null)" in
-              active | activating | deactivating | reloading | refreshing)
-                _i "Leaving %s alone: %s is running and its settings did not change" ${lib.escapeShellArg e.target} ${lib.escapeShellArg e.unit}
-                ;;
-              *)
-                ${reconcile}
-                ;;
-            esac
-          ''
-      )
+      prevBase e.baseRel + reconcile
     ) activationPlans
     # A start-path entry with no `basePath` takes the BASE kept in the previous
     # generation: the entry has just entered the start path, and its

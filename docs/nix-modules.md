@@ -47,6 +47,18 @@ A skipped entry still advances BASE. When the activation warns about an entry an
 
 A failed graft or `defaults import` fails the activation (above), which under home-manager and nix-darwin ends it before BASE moves, so the next activation retries against the old one. On nix-darwin that holds only until a reboot: `darwin-rebuild` has already pointed the system profile at the failed generation, and boot re-links `/run/current-system` to it. It cuts both ways: entries that did succeed in a failed run are next reconciled against the older BASE too. NixOS never ends early: it records a failed snippet and carries on, so there every skip and failure advances BASE. This is deliberate: BASE comes from the previous generation, not from mutable state.
 
+### What activation runs
+
+Most entries are a short snippet in the activation script that calls helper scripts packaged with the modules and built with your nixpkgs:
+
+- `config-graft-activate-file`: a file entry's graft, then its `unprunedSettings`.
+- `config-graft-activate-cfprefsd`: a `cfprefsdDomain` entry's `defaults export`, graft and `defaults import`.
+- `config-graft-while-running`: `whileRunning`'s skip, quit and relaunch.
+
+A directory entry calls config-graft directly. The helpers' own messages start with `config-graft:`, under home-manager too, and warnings go to stderr; a home-manager dry run prints the commands it would run instead.
+
+The helpers read `CONFIG_GRAFT_DEFAULTS`, `CONFIG_GRAFT_OSASCRIPT`, `CONFIG_GRAFT_OPEN`, `CONFIG_GRAFT_LAUNCHCTL`, `CONFIG_GRAFT_SUDO`, `CONFIG_GRAFT_ID` and `CONFIG_GRAFT_SLEEP` to locate the tools they run. home-manager's activation runs in your environment, so leave these unset: one set in your shell replaces that tool for the whole activation.
+
 ### BASE across reboots (NixOS)
 
 NixOS runs activation at every boot (and under `nixos-enter` and `nixos-install`) where `/run/current-system` doesn't exist, and the generation it activates need not be the one last activated. So each BASE also goes into the etc tree, as `/etc/config-graft` (empty on a system with no entries), and a NixOS entry takes BASE from the first of these roots that applies:

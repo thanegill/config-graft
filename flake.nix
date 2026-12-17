@@ -123,6 +123,7 @@
           inherit (import ./modules/scripts { inherit pkgs; })
             config-graft-while-running
             config-graft-activate-cfprefsd
+            config-graft-activate-file
             ;
         }
         # A NixOS VM test, so Linux only; it needs KVM to build.

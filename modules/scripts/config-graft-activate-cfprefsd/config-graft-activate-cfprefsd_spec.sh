@@ -2,7 +2,7 @@ Include modules/scripts/spec_helper.sh
 
 Describe 'config-graft-activate-cfprefsd'
   # From the dev shell, at the repository root:
-  #   d=modules/scripts/config-graft-activate-cfprefsd
+  #   d=$PWD/modules/scripts/config-graft-activate-cfprefsd
   #   CONFIG_GRAFT_ACTIVATE_CFPREFSD_SH=$d/config-graft-activate-cfprefsd.sh \
   #     shellspec --shell bash "$d/config-graft-activate-cfprefsd_spec.sh"
   sut="${CONFIG_GRAFT_ACTIVATE_CFPREFSD_SH:?set by the config-graft-activate-cfprefsd checkPhase}"

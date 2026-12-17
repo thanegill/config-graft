@@ -23,4 +23,8 @@ in
   config-graft-activate-cfprefsd = pkgs.callPackage ./config-graft-activate-cfprefsd/package.nix {
     inherit writeShellspecApplication runSpecs;
   };
+
+  config-graft-activate-file = pkgs.callPackage ./config-graft-activate-file/package.nix {
+    inherit writeShellspecApplication runSpecs;
+  };
 }

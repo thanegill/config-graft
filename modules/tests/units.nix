@@ -294,9 +294,10 @@ let
       })
     ).system.activationScripts.config-graft;
 
-  # Activation leaves an entry alone while its unit runs, and merges it when the
-  # unit is stopped or systemctl cannot tell: with no systemd at all, or in the
-  # systemd initrd's chroot, where systemctl prints nothing and exits 0.
+  # The system script hands an activation-mode entry's unit and its systemctl to
+  # config-graft-activate-file, which leaves the entry alone while the unit runs
+  # and merges it when the unit is stopped; every state systemctl can report,
+  # the initrd chroot's silence among them, is its spec's.
   guardRun = pkgs.runCommand "config-graft-module-unit-guard" { nativeBuildInputs = [ pkgs.jq ]; } ''
     fail() { echo "$1"; cat out; exit 1; }
     expect() {
@@ -308,12 +309,7 @@ let
     merged='{"app":1,"theme":"dark"}'
     expect active 0 "$left"
     grep -q "Leaving app.json alone: app is running" out || fail "a running unit was skipped silently"
-    expect activating 3 "$left"
-    expect reloading 0 "$left"
     expect inactive 3 "$merged"
-    expect failed 3 "$merged"
-    expect "" 0 "$merged"
-    expect "" 1 "$merged"
     echo "unit activation guard ok" > $out
   '';
 
@@ -465,7 +461,7 @@ let
         json() { jq -cS . "$1"; }
         ${createScript false} > out 2>&1 || fail "a missing target failed the activation"
         [ ! -e app.json ] || fail "a missing target was created"
-        grep -q "Leaving app.json for its app to create" out || fail "a missing target was skipped silently"
+        grep -q "Leaving app.json alone: it does not exist yet" out || fail "a missing target was skipped silently"
         : > app.json
         ${createScript false} > out 2>&1 || fail "an empty target failed the activation"
         [ ! -s app.json ] || fail "an empty target was written"
@@ -567,9 +563,11 @@ in
     }
     {
       # Each mode runs two grafts with `unprunedSettings`; both must get the flag.
+      # In activation, config-graft-activate-file hands the flags it is given to
+      # both of its grafts (its spec pins that); the start path still has two.
       name = "a unit entry passes `mergeKeys` to both grafts, in either mode";
       expected = {
-        activation = 2;
+        activation = 1;
         startPath = 2;
       };
       actual =

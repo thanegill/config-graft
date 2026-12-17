@@ -403,8 +403,8 @@
         assert f"Leaving {http} alone: hass is running" in out, out
         assert {unit: invocation(unit) for unit in ("app", "hass", "pkgapp")} == before
         script = machine.succeed("grep -o '/nix/store/[^ ]*-config-graft-activation' /run/current-system/activate").strip()
-        machine.succeed(f"grep -F {http} {script}")
-        machine.fail(f"grep -F _target=/var/lib/app/ {script}")
+        machine.succeed(f"grep -E 'config-graft-activate-file --format [a-z]+ --target {http} ' {script}")
+        machine.fail(f"grep -E 'config-graft-activate-file --format [a-z]+ --target /var/lib/app/' {script}")
 
     with subtest("a settings change restarts both apps and prunes what was dropped"):
         before = {unit: invocation(unit) for unit in ("app", "hass")}
