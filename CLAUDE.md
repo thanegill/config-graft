@@ -10,7 +10,7 @@ nix develop --command cargo clippy --workspace --all-targets -- -D warnings   # 
 nix develop --command cargo fmt --all -- --check
 nix develop --command cargo mutants --in-diff <(git diff origin/master)   # mutation-test only the code the diff touches
 nix build                            # hermetic; runs the test suite in checkPhase
-nix flake check                      # the module layer (modules/tests/, the golden diff included), which cargo covers none of, the packaged scripts' suites, shfmt and the inline-shell lint, and the corpus check
+nix flake check                      # the module layer (modules/tests/, the golden diff included), which cargo covers none of, the packaged scripts' suites (each alone, and all in one process: shellspec-all), shfmt and the inline-shell lint, and the corpus check
 nix build .#checks.<system>.corpus   # tests/corpus.rs over pinned conformance suites + SchemaStore; #[ignore]d in plain cargo test
 nix develop --command cargo xtask man <dir>   # render the man pages (section 1 and 7) into <dir>
 ```
@@ -179,6 +179,7 @@ Rules for the scripts:
   - `checks` builds each script with its suite (`checks.<system>.config-graft-while-running`, `.config-graft-activate-cfprefsd`, `.config-graft-activate-file`, `.config-graft-start-path`, `.config-graft-start-path-seed`).
   - On a Linux build the suite runs under kcov, held to the script's `coverageFloor`, which is 100 for all five. A floor is set from the script's first Linux run and raised as examples are added. Restructure a line kcov misattributes (a `while ... done < <(...)` loop reads its list with `mapfile` first). Lower a floor only when kcov's miscount of a multi-line string accounts for it, and say so in the commit.
   - Those builds are what exercise the builder. By the user's decision it has no self-test of its own, so two of its promises go unchecked: that a failing suite fails the build, and that `runSpecs = false` keeps the tools `postInstall` needs. Don't re-add a stand-in fixture.
+- **`checks.<system>.shellspec-all` runs every spec in one shellspec process**, without kcov (`shellspec-all.nix`). A package's checkPhase runs its own spec alone, so a spec that leaves something behind for the next spec file passes there: a stub named after a real tool left in the stub directory every spec shares, say, which a later spec's `rm` would then run. The check runs the scripts `default.nix` builds, refuses one without `<name>/<name>_spec.sh`, points `<NAME>_SH` at `<name>.sh`, and gives the suite every tool any package's suite gets, so a new script needs no edit to it. It runs the specs in one order, so it catches a leak into a later spec file, not into an earlier one.
 - **A spec drives the script file, not `$out/bin`** (the wrapper's `runtimeInputs` would shadow its stubs).
   - It stubs a tool with `spec_helper.sh`'s `stub_tool`, which logs every call to `$CALLS` and rebuilds `PATH` rather than prepending.
   - A `stub_tool` stub stays in that shared directory after its example, so its name is `stub-<tool>`, never a real tool's. A stub that must stand in for a tool other specs run for real (`rm`) is written to the example's own work directory and put on that example's `PATH` alone, as `config-graft-start-path-seed`'s `rm_fails_once` is.
