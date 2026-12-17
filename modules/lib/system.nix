@@ -221,6 +221,13 @@ let
 
   seedRoot = "/run/config-graft/seeds";
 
+  startPathSeedExe =
+    lib.getExe
+      (import ../scripts {
+        inherit pkgs;
+        runSpecs = false;
+      }).config-graft-start-path-seed;
+
   # The active plans, every directory's included, split by what each reconciles:
   # its `target`, or a `cfprefsdDomain`, which ignores the target.
   targetPlans = builtins.filter (e: e.kind != "domain") (activePlans ++ directoryPlans);
@@ -436,42 +443,45 @@ let
       prevBase e.baseRel + reconcile
     ) activationPlans
     # A start-path entry with no `basePath` takes the BASE kept in the previous
-    # generation: the entry has just entered the start path, and its
-    # `ExecStartPre` can no longer reach that generation. Activation copies it
-    # root-only, since a BASE from the store may resolve to a secret, and the
-    # drop-in loads it as a credential. Seeds of entries no longer in the start
-    # path go first, so a seed never outlives the move it was made for; a reboot
+    # generation, through a seed (`config-graft-start-path-seed refresh`): the entry
+    # has just entered the start path, and its `ExecStartPre` can no longer reach
+    # that generation. Seeds of entries no longer in the start path are cleaned
+    # first (`clean`), so a seed never outlives the move it was made for; a reboot
     # clears the rest, and so does the first activation that finds `basePath`.
-    + lib.optionalString unitScoped ''
-      if [[ -d ${seedRoot} ]]; then
-        _seeds=(${lib.concatMapStringsSep " " (e: lib.escapeShellArg e.seed) unitPlans})
-        while IFS= read -r -d "" _seedFile; do
-          _current=0
-          for _keep in "''${_seeds[@]}"; do
-            if [[ "$_seedFile" == "$_keep" ]]; then
-              _current=1
-            fi
-          done
-          if (( ! _current )); then
-            ${pkgs.coreutils}/bin/rm -f -- "$_seedFile"
-          fi
-        done < <(${pkgs.findutils}/bin/find ${seedRoot} -type f -print0)
-      fi
-    ''
-    + lib.concatMapStrings (
-      e:
-      prevBase e.baseRel
-      + ''
-        if [[ -e ${lib.escapeShellArg e.basePath} ]]; then
-          ${pkgs.coreutils}/bin/rm -f -- ${lib.escapeShellArg e.seed}
-        elif [[ -n "$_prev" ]]; then
-          if ! { ${pkgs.coreutils}/bin/install -d -m 0700 ${seedRoot} \
-            && ${pkgs.coreutils}/bin/install -m 0400 -- "$_prev" ${lib.escapeShellArg e.seed}; }; then
-            printf 'config-graft: warning: could not keep the BASE of %s for its first start, which prunes nothing\n' ${lib.escapeShellArg e.target} >&2
-          fi
-        fi
+    + lib.optionalString unitScoped (
       ''
-    ) unitPlans
+        ${startPathSeedExe} ${
+          lib.escapeShellArgs (
+            [
+              "clean"
+              "--root"
+              seedRoot
+            ]
+            ++ lib.concatMap (e: [
+              "--keep"
+              e.seed
+            ]) unitPlans
+          )
+        }
+      ''
+      + lib.concatMapStrings (
+        e:
+        prevBase e.baseRel
+        + ''
+          ${startPathSeedExe} ${
+            lib.escapeShellArgs [
+              "refresh"
+              "--seed"
+              e.seed
+              "--base-path"
+              e.basePath
+              "--target"
+              e.target
+            ]
+          } --base "$_prev"
+        ''
+      ) unitPlans
+    )
     + lib.concatMapStringsSep "\n" (e: prevBase e.baseRel + e.script) directoryPlans
     + ''
       if (( _failed )); then
@@ -514,7 +524,7 @@ in
         };
       }
       # Always on NixOS, so a generation with no start-path entry left still
-      # sweeps the seeds of entries that were.
+      # cleans out the seeds of entries that were.
       (lib.mkIf (unitScoped || activationPlans != [ ] || directoryPlans != [ ]) {
         # Embed each DESIRED into the toplevel closure at its BASE path (a
         # directory DESIRED is a symlink to its store tree, followed as BASE).

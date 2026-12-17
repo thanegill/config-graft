@@ -201,8 +201,9 @@ let
   # as BASE, deletes it after a merge, and keeps it after a failure or while
   # the unit runs; it never follows a symlinked `basePath`. With no `basePath`
   # and no BASE in the generation, a seed the start path never used is BASE, and
-  # the sweep then removes it. A BASE in the generation is left alone. The
-  # script is `guardScript`'s, so `$FAKE_STATE` decides whether the unit runs.
+  # `config-graft-start-path-seed clean` then removes it. A BASE in the generation
+  # is left alone. The script is `guardScript`'s, so `$FAKE_STATE` decides
+  # whether the unit runs.
   leftoverRun =
     pkgs.runCommand "config-graft-module-leftover-base" { nativeBuildInputs = [ pkgs.jq ]; }
       ''
@@ -284,36 +285,34 @@ let
   # `app.json`'s credential, which names its seed.
   appSeed = "config-graft-json-${builtins.substring 0 16 (builtins.hashString "sha256" "app.json")}";
 
-  # An entry entering the start path: activation copies the previous
-  # generation's BASE to its seed while `basePath` is absent, leaves a seed
-  # alone when that generation keeps none, and removes it once `basePath` exists.
+  # An entry entering the start path, through the activation script: the
+  # previous generation's BASE, found by the BASE root chain, reaches
+  # config-graft-start-path-seed as the entry's seed; with a generation that keeps
+  # none, a seed of an entry outside the start path is cleaned out while the
+  # entry's own is kept as it was; and the seed goes once `basePath` exists. Each
+  # of those decisions, and the seed's modes, is the script's spec's
+  # (config-graft-start-path-seed_spec.sh).
   seedRun = pkgs.runCommand "config-graft-module-seed" { } ''
-    fail() { echo "$1"; exit 1; }
+    fail() { echo "$1"; cat out; exit 1; }
     sed "s|/run/config-graft/seeds|$PWD/seeds|g" ${seedScript} > activate
     seed=seeds/${appSeed}
     mkdir -p last/config-graft/managed-json
     echo '{"theme": "light"}' > last-base.json
     ln -s $PWD/last-base.json last/config-graft/${appBaseRel}
 
-    bash ./activate "" $PWD/last > out 2>&1 || { cat out; fail "the activation failed"; }
+    echo '{"stale": 1}' > gone
+    bash ./activate "" $PWD/last > out 2>&1 || fail "the activation failed"
     [ "$(cat $seed)" = '{"theme": "light"}' ] || fail "the previous generation's BASE was not seeded"
-    [ "$(stat -c %a $seed)" = 400 ] || fail "the seed is not private"
-    [ "$(stat -c %a seeds)" = 700 ] || fail "the seed directory is not private"
 
-    mkdir empty
-    echo '{"theme": "kept"}' > last-base.json
-    bash ./activate "" $PWD/empty > out 2>&1 || { cat out; fail "the activation failed"; }
+    install -m 0400 gone seeds/config-graft-json-gone
     mkdir -p empty/config-graft
-    bash ./activate "" $PWD/empty > out 2>&1 || { cat out; fail "the activation failed"; }
+    bash ./activate "" $PWD/empty > out 2>&1 || fail "the activation failed"
+    [ ! -e seeds/config-graft-json-gone ] || fail "the seed of an entry outside the start path was kept"
+    [ -e $seed ] || fail "clean removed a current entry's seed"
     [ "$(cat $seed)" = '{"theme": "light"}' ] || fail "a seed was replaced with no BASE to take"
 
-    echo '{"stale": 1}' > seeds/config-graft-json-gone
-    bash ./activate "" $PWD/empty > out 2>&1 || { cat out; fail "the activation failed"; }
-    [ ! -e seeds/config-graft-json-gone ] || fail "the seed of an entry outside the start path was kept"
-    [ -e $seed ] || fail "the sweep removed a current entry's seed"
-
     echo '{}' > .app.json.config-graft-base
-    bash ./activate "" $PWD/last > out 2>&1 || { cat out; fail "the activation failed"; }
+    bash ./activate "" $PWD/last > out 2>&1 || fail "the activation failed"
     [ ! -e $seed ] || fail "a seed was kept once basePath existed"
     echo "start-path seed ok" > $out
   '';
