@@ -133,10 +133,18 @@ pub(crate) trait Backend {
         Ok(Vec::new())
     }
 
-    /// Settle in the reconciled `result`, against `target`, what only the writer
-    /// can judge, before `--diff` and [`Backend::prepare`] compare them. Default:
-    /// nothing.
-    fn settle_result(_target: &Node<Self::Leaf>, _result: &mut Node<Self::Leaf>) {}
+    /// Settle in the reconciled `result`, against `target` and `desired` as the
+    /// reconcile saw them, what only the writer can judge, before `--diff` and
+    /// [`Backend::prepare`] compare them, with a warning for what that removed.
+    /// Default: nothing.
+    fn settle_result(
+        _options: &Options,
+        _target: &Node<Self::Leaf>,
+        _desired: &Node<Self::Leaf>,
+        _result: &mut Node<Self::Leaf>,
+    ) -> Vec<Warning<Self::Leaf>> {
+        Vec::new()
+    }
 
     /// Prepare the reconciled `result` for the output phase: its [`Backend::Output`]
     /// and whether applying it would change on-disk state. Both come from
@@ -206,8 +214,9 @@ pub(crate) trait Backend {
             base.as_ref(),
             &opts,
         );
-        Self::settle_result(target.as_read(), &mut result);
+        let settled = Self::settle_result(&opts, &target.node, &desired.node, &mut result);
         warnings.extend(reconciled);
+        warnings.extend(settled);
         drop_superseded(&mut warnings);
         emit(&warnings, Self::PATH_SEP);
 
@@ -368,8 +377,13 @@ impl<F: Format> Backend for ByteBackend<F> {
         F::unify(options, &args.flags.format_flags, target, desired, base)
     }
 
-    fn settle_result(target: &Node<F::Leaf>, result: &mut Node<F::Leaf>) {
-        F::settle_result(target, result);
+    fn settle_result(
+        options: &Options,
+        target: &Node<F::Leaf>,
+        desired: &Node<F::Leaf>,
+        result: &mut Node<F::Leaf>,
+    ) -> Vec<Warning<F::Leaf>> {
+        F::settle_result(options, target, desired, result)
     }
 
     /// Read through a symlinked TARGET, so under `--follow-symlinks` this is the

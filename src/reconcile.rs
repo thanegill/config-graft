@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 
 mod arrays;
 pub(crate) mod collapse;
+pub(crate) mod merged;
 
 /// What the engine can address, and so manage: a sequence of object keys. Arrays
 /// and scalars are atomic leaves, so nothing inside an array is separately managed

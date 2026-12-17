@@ -164,9 +164,9 @@ pub enum WarningKind<L: Leaf> {
     /// TARGET's XML element was `xsi:nil`, and DESIRED gives it content without
     /// saying it is nil, so the nil is removed.
     XmlNilCleared,
-    /// DESIRED makes an XML element `xsi:nil`, so the text TARGET gave it is
-    /// removed.
-    XmlNilDropsText,
+    /// DESIRED makes an XML element `xsi:nil`, so the content TARGET gave it is
+    /// removed: its child elements, by name, or its text when `children` is empty.
+    XmlNilDropsContent { children: Vec<String> },
     /// An XML element keeps TARGET's `xsi:nil` or text beside what DESIRED gives
     /// it, because `--no-prune` removes neither.
     XmlNilKept,
@@ -288,9 +288,18 @@ impl<L: Leaf> Warning<L> {
                 "`{at}` was xsi:nil in TARGET, and DESIRED gives it content, which a nil \
                  element cannot hold, so its xsi:nil is removed"
             ),
-            WarningKind::XmlNilDropsText => format!(
-                "DESIRED makes `{at}` xsi:nil, which holds no content, so the text TARGET \
-                 gave it is removed"
+            WarningKind::XmlNilDropsContent { children } => format!(
+                "DESIRED makes `{at}` xsi:nil, which holds no content, so the content TARGET \
+                 gave it is removed: {}",
+                if children.is_empty() {
+                    "its text".to_owned()
+                } else {
+                    let names: Vec<String> = children
+                        .iter()
+                        .map(|name| format!("`{}`", name.escape_debug()))
+                        .collect();
+                    format!("its child elements {}", names.join(", "))
+                }
             ),
             WarningKind::XmlNilKept => format!(
                 "`{at}` holds both xsi:nil and content, which a nil element cannot: DESIRED \

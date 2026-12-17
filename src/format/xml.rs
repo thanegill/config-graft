@@ -21,6 +21,7 @@ use indexmap::IndexMap;
 
 use super::{write_in_place, EditsInPlace, Format, FormatKind, ParseFailure, Written, MAX_DEPTH};
 use crate::error::{Error, Refusal};
+use crate::reconcile::merged::for_each_merged;
 use crate::reconcile::{ManagedPath, MergeKeys, Options};
 use crate::render::quote;
 use crate::value::{Leaf, Node};
@@ -156,19 +157,29 @@ impl Format for Xml {
             })
             .chain(unkeyed_scopes)
             .collect();
-        document.reshape(target, Role::Target, false);
-        document.reshape(desired, Role::Declared, false);
+        document.reshape(target, Role::Target, false, &Prefixes::default());
+        document.reshape(desired, Role::Declared, false, &Prefixes::default());
         if let Some(base) = base.as_mut() {
-            document.reshape(base, Role::Declared, false);
+            document.reshape(base, Role::Declared, false, &Prefixes::default());
         }
+        refuse_nil_beside_content(desired, &Prefixes::default(), &mut DiagnosticPath::new())?;
         warnings.extend(settle_nil(options.prune, target, desired, base)?);
         Ok(warnings)
     }
 
     /// A result the prune emptied of TARGET's root element keeps it, emptied, as
-    /// the write does: a document needs one.
-    fn settle_result(target: &Node<XmlLeaf>, result: &mut Node<XmlLeaf>) {
+    /// the write does: a document needs one. An element the merge left holding
+    /// text or an `xsi:nil` beside child elements takes DESIRED's side (see
+    /// [`settle_content`]).
+    fn settle_result(
+        options: &Options,
+        target: &Node<XmlLeaf>,
+        desired: &Node<XmlLeaf>,
+        result: &mut Node<XmlLeaf>,
+    ) -> Vec<Warning<XmlLeaf>> {
+        let warnings = settle_content(options, target, desired, result);
         *result = with_root_kept(target, result);
+        warnings
     }
 
     fn serialize(
@@ -233,8 +244,8 @@ impl EditsInPlace for Xml {
         let mut document = Shape::default();
         document.observe(&written, None, Input::Base);
         document.observe(&expected, None, Input::Base);
-        document.reshape(&mut written, Role::Declared, false);
-        document.reshape(&mut expected, Role::Declared, false);
+        document.reshape(&mut written, Role::Declared, false, &Prefixes::default());
+        document.reshape(&mut expected, Role::Declared, false, &Prefixes::default());
         match canonical(&written).first_difference(&canonical(&expected)) {
             None => Ok(()),
             Some(at) => {
@@ -253,6 +264,85 @@ fn only_root(result: &Node<XmlLeaf>) -> Result<Option<(&String, &Node<XmlLeaf>)>
         ));
     }
     Ok(result.as_map().and_then(IndexMap::first))
+}
+
+/// Settles each element the merge made of TARGET's and DESIRED's, a record the
+/// merge paired by its key included, that it left holding text beside child
+/// elements, which XML cannot write, to DESIRED's side, as a value of another type
+/// DESIRED gives replaces TARGET's in JSON: DESIRED's children replace TARGET's
+/// text, and DESIRED's text replaces TARGET's children. No input holding children
+/// keeps whitespace text beside them (see [`Shape`]), so any left is a value on one
+/// line (`<sep> </sep>`) and settles the same way. DESIRED's `xsi:nil`, where
+/// TARGET's element is not nil, replaces TARGET's children as its text would, with
+/// a warning naming them, and inside a keyed record, where [`settle_nil`] does not
+/// reach, TARGET's text likewise; each input's nil, and the result's, is judged by
+/// its value, in its own namespace scope, so two spellings of one nil are one, and
+/// a nil the result does not write as one removes nothing.
+fn settle_content(
+    options: &Options,
+    target: &Node<XmlLeaf>,
+    desired: &Node<XmlLeaf>,
+    result: &mut Node<XmlLeaf>,
+) -> Vec<Warning<XmlLeaf>> {
+    fn is_nil(scope: &Prefixes, element: &Node<XmlLeaf>) -> bool {
+        scope.nil(element).is_some_and(|(_, _, nil)| nil)
+    }
+    let mut warnings = Vec::new();
+    for_each_merged(
+        target,
+        desired,
+        result,
+        options,
+        &(
+            Prefixes::default(),
+            Prefixes::default(),
+            Prefixes::default(),
+        ),
+        &mut |(target_scope, desired_scope, result_scope), merged, element| {
+            let target_scope = target_scope.within(merged.target);
+            let desired_scope = desired_scope.within(merged.desired);
+            let result_scope = result_scope.within(element);
+            let nil_over_target = is_nil(&desired_scope, merged.desired)
+                && is_nil(&result_scope, element)
+                && !is_nil(&target_scope, merged.target);
+            let in_record = merged
+                .path
+                .iter()
+                .any(|step| matches!(step, Step::Selector { .. }));
+            let mixed = has_children(element)
+                && element
+                    .as_map()
+                    .is_some_and(|map| map.contains_key(TEXT_KEY));
+            if let Node::Map(map) = element {
+                if nil_over_target || mixed && !has_children(merged.desired) {
+                    let children: Vec<String> = map
+                        .iter()
+                        .filter(|(key, value)| is_child(key, value))
+                        .map(|(key, _)| key.clone())
+                        .collect();
+                    map.retain(|key, value| !is_child(key, value));
+                    if nil_over_target && !children.is_empty() {
+                        warnings.push(Warning {
+                            path: merged.path.clone(),
+                            kind: WarningKind::XmlNilDropsContent { children },
+                        });
+                    }
+                    if nil_over_target && in_record && map.shift_remove(TEXT_KEY).is_some() {
+                        warnings.push(Warning {
+                            path: merged.path.clone(),
+                            kind: WarningKind::XmlNilDropsContent {
+                                children: Vec::new(),
+                            },
+                        });
+                    }
+                } else if mixed {
+                    map.shift_remove(TEXT_KEY);
+                }
+            }
+            (target_scope, desired_scope, result_scope)
+        },
+    );
+    warnings
 }
 
 /// `result`, or, when it holds no root element and `document` does, that root
@@ -1412,8 +1502,10 @@ impl Shape {
     }
 
     /// Wraps a single element where the path is a list, and gives an element the
-    /// form a map takes where some input holds a map there.
-    fn reshape(&self, node: &mut Node<XmlLeaf>, role: Role, in_list: bool) {
+    /// form a map takes where some input holds a map there. `scope` is the
+    /// prefixes in scope at `node`, its own declarations included.
+    fn reshape(&self, node: &mut Node<XmlLeaf>, role: Role, in_list: bool, scope: &Prefixes) {
+        let nil = scope.nil(node).is_some_and(|(_, _, nil)| nil);
         let Node::Map(map) = node else {
             return;
         };
@@ -1431,13 +1523,13 @@ impl Shape {
             match value {
                 Node::Array(elements) => {
                     for element in elements {
-                        child.reshape_element(element, role, true);
+                        child.reshape_element(element, role, true, scope);
                     }
                 }
-                element => child.reshape_element(element, role, in_list),
+                element => child.reshape_element(element, role, in_list, scope),
             }
         }
-        if role == Role::Target && !in_list {
+        if role == Role::Target && !in_list && !nil && !map.contains_key(TEXT_KEY) {
             for (name, child) in &self.children {
                 if child.listed && child.in_desired && child.in_base && !map.contains_key(name) {
                     map.insert(name.clone(), Node::Array(Vec::new()));
@@ -1452,7 +1544,13 @@ impl Shape {
     /// as it is beside children, and is dropped, in every input alike: dropped
     /// from one and kept in another, two copies of one record would differ, and
     /// a list would keep both. Whitespace on one line (`<sep> </sep>`) is a value.
-    fn reshape_element(&self, element: &mut Node<XmlLeaf>, role: Role, in_list: bool) {
+    fn reshape_element(
+        &self,
+        element: &mut Node<XmlLeaf>,
+        role: Role,
+        in_list: bool,
+        scope: &Prefixes,
+    ) {
         if self.mapped {
             match element {
                 Node::Leaf(XmlLeaf(text)) => {
@@ -1470,7 +1568,8 @@ impl Shape {
                 _ => {}
             }
         }
-        self.reshape(element, role, in_list);
+        let scope = scope.within(element);
+        self.reshape(element, role, in_list, &scope);
     }
 }
 
@@ -1509,7 +1608,9 @@ enum Input {
 /// copies in DESIRED and BASE lack would differ from them, be kept beside
 /// DESIRED's and never be pruned. Inside a record, the run after one that
 /// empties a list adds DESIRED's elements back, and the run after that changes
-/// nothing.
+/// nothing. Nor where TARGET's element holds text or is `xsi:nil`: the app wrote
+/// text or nil there, not an emptied list, and DESIRED's children replace it (see
+/// [`settle_content`] and [`settle_nil`]).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Role {
     Target,
@@ -1599,15 +1700,56 @@ fn has_children(element: &Node<XmlLeaf>) -> bool {
     matches!(element, Node::Map(map) if map.iter().any(|(key, value)| is_child(key, value)))
 }
 
+/// Refuses an element of `document` (DESIRED), at any depth and in any list,
+/// that is `xsi:nil` and holds content of its own, which a nil element cannot.
+/// `path` names it, an element of a list by its position.
+fn refuse_nil_beside_content(
+    document: &Node<XmlLeaf>,
+    scope: &Prefixes,
+    path: &mut DiagnosticPath,
+) -> Result<(), Error> {
+    let Node::Map(map) = document else {
+        return Ok(());
+    };
+    for (name, value) in map.iter().filter(|(name, _)| !is_value_key(name)) {
+        let elements = match value {
+            Node::Array(elements) => elements
+                .iter()
+                .enumerate()
+                .map(|(i, e)| (Some(i), e))
+                .collect(),
+            element => vec![(None, element)],
+        };
+        path.push(Step::Key(name.clone()));
+        for (index, element) in elements {
+            if let Some(index) = index {
+                path.push(Step::Index(index));
+            }
+            let scope = scope.within(element);
+            if scope.nil(element).is_some_and(|(_, _, nil)| nil) && has_content(element) {
+                return Err(Error::XmlNilBesideContent { path: path.clone() });
+            }
+            refuse_nil_beside_content(element, &scope, path)?;
+            if index.is_some() {
+                path.pop();
+            }
+        }
+        path.pop();
+    }
+    Ok(())
+}
+
 /// Settles `xsi:nil` between TARGET and DESIRED, at each element both hold
 /// outside any list, where the merge pairs them by name. A nil element holds
 /// no content, so a value DESIRED gives one and TARGET's nil cannot both stand:
 ///
 /// - DESIRED's content, where DESIRED says nothing of nil, removes TARGET's
 ///   nil, with a warning;
-/// - DESIRED's nil, holding no content, removes TARGET's text, with a warning,
-///   and is refused over TARGET's child elements, which are the app's;
-/// - DESIRED's nil beside content of its own is refused.
+/// - DESIRED's nil, holding no content, removes TARGET's text, with a warning
+///   (its child elements are [`settle_content`]'s).
+///
+/// DESIRED's nil beside content of its own is refused beforehand, by
+/// [`refuse_nil_beside_content`].
 ///
 /// Each removal is made by the prune, from BASE, which this gives TARGET's
 /// value there (and a run with no BASE a BASE of only that), so `--diff` shows
@@ -1682,11 +1824,6 @@ impl NilSettlement<'_> {
             .nil(desired)
             .map(|(key, _, nil)| (key.to_owned(), nil))
         {
-            Some((_, true)) if content => {
-                return Err(Error::XmlNilBesideContent {
-                    path: path.join("/"),
-                });
-            }
             Some((key, nil)) => {
                 let targets = target_scope
                     .nil(target)
@@ -1704,11 +1841,6 @@ impl NilSettlement<'_> {
                     }
                 }
                 if nil {
-                    if has_children(target) {
-                        return Err(Error::XmlNilOverChildren {
-                            path: path.join("/"),
-                        });
-                    }
                     let text = match &*target {
                         Node::Map(map) => map.get(TEXT_KEY),
                         _ => None,
@@ -1717,7 +1849,12 @@ impl NilSettlement<'_> {
                         if !held.is_empty() {
                             if self.prune {
                                 self.prune_from_target(path, TEXT_KEY, text.clone());
-                                self.warn(path, WarningKind::XmlNilDropsText);
+                                self.warn(
+                                    path,
+                                    WarningKind::XmlNilDropsContent {
+                                        children: Vec::new(),
+                                    },
+                                );
                             } else {
                                 self.warn(path, WarningKind::XmlNilKept);
                             }
