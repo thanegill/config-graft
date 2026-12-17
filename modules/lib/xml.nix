@@ -3,7 +3,8 @@
 # text beside them, any other `#` key (`#comment`) is not an element, and a list
 # repeats its element. From it come the entry's `--list` paths (`xmlListPaths`),
 # the `settings` its generator is handed (`xmlAttributeValues`), and the settings
-# with no XML form that `mkEntryAssertions` refuses (`xmlShape`).
+# config-graft cannot take as generated, which `mkEntryAssertions` refuses
+# (`xmlShape`).
 let
   # One record per finding, `path` being the attribute path from `settings` with
   # list items adding no segment:
@@ -15,6 +16,9 @@ let
   # - `undeclare`: an `@xmlns` prefix that is null or empty, which XML 1.0 (the
   #   version xmltodict declares) cannot undeclare and config-graft refuses. The
   #   default namespace (the empty prefix) may be empty.
+  # - `mixed`: an element's `#text` beside a child element, which config-graft
+  #   refuses unless the text is only XML whitespace, which it reads as layout. An
+  #   empty list writes no child.
   # xmltodict writes `nested` and `markup` as a Python repr (`<a>[1, 2]</a>`). A
   # store path or derivation is a leaf: walking a derivation's attributes would
   # not end.
@@ -24,6 +28,10 @@ let
       isLeaf = value: !(builtins.isAttrs value) || lib.isStringLike value;
       isScalar = value: !(builtins.isList value) && isLeaf value;
       isNotElement = name: lib.hasPrefix "@" name || lib.hasPrefix "#" name;
+      isText =
+        value: value != null && !(builtins.isString value && builtins.match "[ \t\r\n]*" value != null);
+      hasChildElement =
+        value: lib.any (name: !(isNotElement name) && value.${name} != [ ]) (builtins.attrNames value);
       element =
         path: value:
         if builtins.isList value then
@@ -48,7 +56,13 @@ let
       content =
         path: value:
         lib.optionals (!isLeaf value) (
-          lib.concatLists (
+          lib.optional
+            (value ? "#text" && isScalar value."#text" && isText value."#text" && hasChildElement value)
+            {
+              kind = "mixed";
+              path = path ++ [ "#text" ];
+            }
+          ++ lib.concatLists (
             lib.mapAttrsToList (
               name: child:
               if !(isNotElement name) then

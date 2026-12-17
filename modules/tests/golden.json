@@ -18,10 +18,11 @@
             ""
           ],
           [
-            "home.managedXml.\"shape.xml\" has `settings` with no XML form:",
+            "home.managedXml.\"shape.xml\" has `settings` that config-graft cannot take as generated:",
             "  - settings.r.\"\": a list whose path holds an empty name or a `/`, which `--list` cannot name",
             "  - settings.r.\"@b\": a list or an attribute set as an attribute's value or as `#text`",
             "  - settings.r.a: a list directly inside a list",
+            "  - settings.r.d.\"#text\": text beside child elements (mixed content), which config-graft refuses",
             ""
           ],
           [

@@ -21,9 +21,9 @@ let
     }) (builtins.groupBy (e: e.base) plans);
 
   # Build-time guards for one format's active plans: `cfprefsdDomain` drives
-  # macOS-only tooling, XML settings must have an XML form (`xmlShape`) and an XML
-  # entry's `lists` must be paths `--list` takes, and `settings`/`source` are
-  # mutually exclusive.
+  # macOS-only tooling, XML settings must be generated as config-graft reads them
+  # (`xmlShape`) and an XML entry's `lists` must be paths `--list` takes, and
+  # `settings`/`source` are mutually exclusive.
   fileAssertions =
     {
       lib,
@@ -99,7 +99,8 @@ let
             ]
       ) plans
     )
-    # `pkgs.formats.xml` writes these as a Python repr rather than failing.
+    # `pkgs.formats.xml` writes these rather than failing, as a Python repr or as
+    # mixed content config-graft refuses at activation.
     ++ lib.optionals (format.name == "xml") (
       lib.concatMap (
         plan:
@@ -115,6 +116,7 @@ let
                     nested = "a list directly inside a list";
                     markup = "a list or an attribute set as an attribute's value or as `#text`";
                     undeclare = "a namespace prefix that is null or empty, which XML 1.0 cannot undeclare";
+                    mixed = "text beside child elements (mixed content), which config-graft refuses";
                   }
                   .${finding.kind}
                 }";
@@ -129,7 +131,7 @@ let
             {
               assertion = unwritable == [ ];
               message = ''
-                ${plan.option}."${plan.name}" has `${field}` with no XML form:
+                ${plan.option}."${plan.name}" has `${field}` that config-graft cannot take as generated:
                 ${lib.concatMapStringsSep "\n" (problem: "  - ${problem}") unwritable}
               '';
             }
