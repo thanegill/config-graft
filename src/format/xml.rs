@@ -976,7 +976,7 @@ fn check_processing_instructions(
 }
 
 /// Whether `c` is whitespace in markup under `version`.
-fn is_space(c: char, version: Version) -> bool {
+pub(super) fn is_space(c: char, version: Version) -> bool {
     match version {
         Version::V1_0 => is_xml_space(c),
         Version::V1_1 => is_tag_space(c),
