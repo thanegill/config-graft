@@ -64,6 +64,7 @@ fn edit(text: &str, target: &Node<XmlLeaf>, result: &Node<XmlLeaf>) -> Result<St
         lines,
         edits: Vec::new(),
         removed: HashSet::new(),
+        removals: Vec::new(),
     };
     let mut path = DiagnosticPath::new();
     path.push(Step::Key(name.to_owned()));
@@ -91,6 +92,9 @@ struct Editor<'t> {
     /// Where each element [`Editor::remove`] removed started, so nothing new
     /// is placed after one.
     removed: HashSet<usize>,
+    /// The ranges of the elements removed, taken out of the text by
+    /// [`Editor::finish`] once all of them are known.
+    removals: Vec<Range<usize>>,
 }
 
 impl<'t> Editor<'t> {
@@ -105,6 +109,7 @@ impl<'t> Editor<'t> {
     /// `text` with every edit made. Edits at one offset are made in the order
     /// they were asked for, an insertion before a replacement starting there.
     fn finish(mut self) -> Result<String, Refusal> {
+        self.take_out_removals();
         self.edits
             .sort_by_key(|(range, _)| (range.start, range.end));
         let mut out = String::with_capacity(self.text.len());
@@ -502,32 +507,65 @@ impl<'t> Editor<'t> {
         at
     }
 
-    /// Removes `element`. Alone on its line, it goes with the line; first on
-    /// its line with a comment after it, with the space up to the comment,
-    /// which keeps the line; otherwise with the whitespace before it.
+    /// Removes `element`, once every removal is known (see
+    /// [`Editor::take_out_removals`]).
     fn remove(&mut self, element: roxmltree::Node<'_, 't>) {
+        let range = element.range();
+        self.removed.insert(range.start);
+        self.removals.push(range);
+    }
+
+    /// Edits out each run of removed elements that stand on one line with only
+    /// spaces and tabs between them, as one. A run alone on its line goes with
+    /// the line. One that opens its line keeps the line's indentation for what
+    /// follows it there, going with the spaces after it, unless an end tag
+    /// follows, which moves up to close the line before. Any other run goes with
+    /// the whitespace before it, or with none there, the spaces and tabs after
+    /// it.
+    fn take_out_removals(&mut self) {
         let text = self.text;
-        let Range { start, end } = element.range();
-        self.removed.insert(start);
-        if self.lines.starts_line(start) {
-            let line_rest = self.lines.rest_of_line(end);
-            if let Some(next_line) = self
-                .lines
-                .next_start(end)
-                .filter(|_| line_rest.chars().all(is_xml_space))
-            {
-                self.replace(self.lines.start_of(start)..next_line, String::new());
-                return;
-            }
-            let after_space = line_rest.trim_start_matches([' ', '\t']);
-            if after_space.starts_with("<!--") {
-                let space = line_rest.len() - after_space.len();
-                self.replace(start..end + space, String::new());
-                return;
+        let mut removals = std::mem::take(&mut self.removals);
+        removals.sort_by_key(|range| range.start);
+        let mut runs: Vec<Range<usize>> = Vec::new();
+        for range in removals {
+            match runs.last_mut() {
+                Some(run)
+                    if text[run.end..range.start]
+                        .chars()
+                        .all(|c| c == ' ' || c == '\t') =>
+                {
+                    run.end = range.end;
+                }
+                _ => runs.push(range),
             }
         }
-        let before = text[..start].trim_end_matches(is_xml_space).len();
-        self.replace(before..end, String::new());
+        for Range { start, end } in runs {
+            if self.lines.starts_line(start) {
+                let line_rest = self.lines.rest_of_line(end);
+                if let Some(next_line) = self
+                    .lines
+                    .next_start(end)
+                    .filter(|_| line_rest.chars().all(is_xml_space))
+                {
+                    self.replace(self.lines.start_of(start)..next_line, String::new());
+                    continue;
+                }
+                let after_space = line_rest.trim_start_matches([' ', '\t']);
+                if !after_space.starts_with("</") {
+                    let space = line_rest.len() - after_space.len();
+                    self.replace(start..end + space, String::new());
+                    continue;
+                }
+            }
+            let before = text[..start].trim_end_matches(is_xml_space).len();
+            if before < start {
+                self.replace(before..end, String::new());
+                continue;
+            }
+            let line_rest = self.lines.rest_of_line(end);
+            let space = line_rest.len() - line_rest.trim_start_matches([' ', '\t']).len();
+            self.replace(start..end + space, String::new());
+        }
     }
 }
 
@@ -836,6 +874,32 @@ mod tests {
     }
 
     #[test]
+    fn a_removed_element_opening_its_line_leaves_what_follows_on_that_line() {
+        assert_eq!(
+            edited("<r>\n  <k/>\n  <a/> <b/>\n</r>", "<r><k/><b/></r>"),
+            "<r>\n  <k/>\n  <b/>\n</r>"
+        );
+        assert_eq!(
+            edited("<r>\n  <k/>\n  <a/> <x/>\t<b/>\n</r>", "<r><k/><b/></r>"),
+            "<r>\n  <k/>\n  <b/>\n</r>"
+        );
+        assert_eq!(
+            edited("<r>\n  <k/>\n  <a/> <b/> <c/></r>", "<r><k/><c/></r>"),
+            "<r>\n  <k/>\n  <c/></r>"
+        );
+        // An end tag after it closes the line before, rather than standing
+        // indented as a child.
+        assert_eq!(
+            edited("<r>\n  <k/>\n  <a/> <b/></r>", "<r><k/></r>"),
+            "<r>\n  <k/></r>"
+        );
+        assert_eq!(
+            edited("<r>\r\n  <a/><b/>\r\n  <c/>\r\n</r>\r\n", "<r><b/></r>"),
+            "<r>\r\n  <b/>\r\n</r>\r\n"
+        );
+    }
+
+    #[test]
     fn same_line_siblings_removed_together_take_their_line() {
         assert_eq!(
             edited("<r>\n  <k/>\n  <a/> <b/>\n</r>", "<r><k/></r>"),
@@ -862,6 +926,16 @@ mod tests {
                 "<r><x>2</x><x>1</x></r>"
             ),
             "<r>\n  <x>2</x>\n  <x>1<!--k--></x>\n</r>"
+        );
+    }
+
+    #[test]
+    fn a_removal_with_nothing_before_it_takes_the_spaces_after_it() {
+        assert_eq!(edited("<r><a/> <b/></r>", "<r><b/></r>"), "<r><b/></r>");
+        assert_eq!(edited("<r><b/> <a/></r>", "<r><b/></r>"), "<r><b/></r>");
+        assert_eq!(
+            edited("<r><a/>\t<c/> <b/></r>", "<r><b/></r>"),
+            "<r><b/></r>"
         );
     }
 
