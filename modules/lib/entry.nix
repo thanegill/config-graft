@@ -36,6 +36,18 @@ let
   # `=` keeps a spec that starts with `-` from reading as a flag of its own.
   mergeKeyFlags = { entry }: map (spec: "--merge-key=${spec}") entry.mergeKeys;
 
+  # A `decode` or `encode` hook as the program a script runs: a package's main
+  # program, or the store path given.
+  hookExe =
+    { lib }:
+    hook:
+    if hook == null then
+      null
+    else if lib.isDerivation hook then
+      lib.getExe hook
+    else
+      "${hook}";
+
   # Whether a byte-format entry does anything: one with `settings = {}` and no
   # `source` is inert. `settings = null` is active: it removes what was applied.
   isActive = entry: entry.settings != { } || entry.source != null;
@@ -179,6 +191,10 @@ in
       basePath = entry.basePath or null;
       inherit (entry.whileRunning) skip restart quitTimeout;
       exe = lib.getExe entry.package;
+      # The `decode` and `encode` hooks as programs to run, or null; a plist entry
+      # has neither option.
+      decode = hookExe { inherit lib; } (entry.decode or null);
+      encode = hookExe { inherit lib; } (entry.encode or null);
     };
 
   # A directory entry's facts, as `planFileEntry` gives a byte-format entry's; the

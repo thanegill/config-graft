@@ -8,10 +8,10 @@
 # plain expected/actual. `binaryTargetRun`, `homeFileMigrationRun`, `homeBaseRun`,
 # `mergeKeyRun`, `domainRuns`, `runningRuns`, `restartRuns`, `failingSystemRun`,
 # `bootBaseRun`, `spacedSourceRun`, `removeRuns`, `unitRun`, `createRuns`,
-# `guardRun`, `leftoverRun` and `seedRun` are the exceptions: they run the generated
-# script (for `unitRun`, the drop-in's `ExecStartPre=` lines), with the real binary,
-# against files the builder makes. `yamlDefaultRun`
-# runs the real binary itself, on the DESIRED the module generates, and
+# `guardRun`, `leftoverRun`, `seedRun` and `codecRun` are the exceptions: they
+# run the generated script (for `unitRun`, the drop-in's `ExecStartPre=` lines),
+# with the real binary, against files the builder makes. `yamlDefaultRun` runs
+# the real binary itself, on the DESIRED the module generates, and
 # `spacedNameRun` only runs the system builder's commands. A `systemdService` entry
 # inside systemd is vm-units.nix's, a VM test. `hmActivation` evaluates the
 # home-manager module itself, with home-manager's own pieces stubbed, `homeBaseRun`
@@ -41,6 +41,7 @@ let
     ./removal.nix
     ./activation.nix
     ./units.nix
+    ./codec.nix
   ];
 
   inputs = {
@@ -95,4 +96,5 @@ pkgs.runCommand "config-graft-module-tests" { } ''
   cat ${t.leftoverRun} >> $out
   cat ${t.seedRun} >> $out
   cat ${t.unprunedBinaryRun} >> $out
+  cat ${t.codecRun} >> $out
 ''

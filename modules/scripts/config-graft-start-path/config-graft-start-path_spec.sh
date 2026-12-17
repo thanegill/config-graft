@@ -66,6 +66,22 @@ STUB
       The contents of file .base should equal '{"theme": "dark"}'
     End
 
+    It 'runs both grafts through the codec, with the hooks'
+      stub_tool stub-codec <<'STUB'
+:
+STUB
+      echo app >app.json
+      cg=$(command -v stub-config-graft)
+      When call merge --unpruned-settings /unpruned.json --decode /decode --encode /encode \
+        --codec "$(command -v stub-codec)" -- --merge-key=name
+      The status should be success
+      The output should include 'Reconciling'
+      Assert called "stub-codec --decode /decode --encode /encode --config-graft $cg -- json app.json $desired  --merge-key=name"
+      Assert called "stub-codec --decode /decode --encode /encode --config-graft $cg -- json app.json /unpruned.json --no-prune --merge-key=name"
+      Assert not_called 'stub-config-graft json'
+      The contents of file .base should equal '{"theme": "dark"}'
+    End
+
     It 'creates a missing target as a first apply, private'
       When call merge
       The status should be success
@@ -204,6 +220,7 @@ STUB
       'no config-graft' --format json --target t --base-path b --credential c
       'an unknown option' --format json --target t --base-path b --credential c --config-graft g --frobnicate y
       'an option missing its value' --format json --target t --base-path b --credential c --config-graft
+      'hooks without the codec' --format json --target t --base-path b --credential c --config-graft g --decode x --encode y
     End
 
     It "refuses $1"

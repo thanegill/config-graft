@@ -101,6 +101,13 @@ let
         ${plan.option}."${plan.name}" sets both `settings` and
         `source`; they are mutually exclusive; use one.
       '';
+    }) plans
+    ++ map (plan: {
+      assertion = (plan.decode == null) == (plan.encode == null);
+      message = ''
+        ${plan.option}."${plan.name}" sets only one of `decode` and `encode`;
+        what is decoded must be encoded back, so set both or neither.
+      '';
     }) plans;
 
   # Build-time guards for `whileRunning.restart` on any plan: it drives osascript
@@ -139,12 +146,13 @@ let
 in
 {
   # The build-time guards both platforms run over their plans, in one order: per
-  # format, the plist checks then `settings`/`source` (`fileAssertions`); per
-  # format, then for the directories, `whileRunning.restart`; then two plans sharing
-  # a BASE path. `fileGroups` is a list of `{ format, plans }` holding the active
-  # file plans, `directoryPlans` every directory plan, and `basePlans` the plans
-  # whose BASE is kept in the generation, each with its `base` path. `needsUser`
-  # (the system modules) requires `restartUser` for a restart.
+  # format, the plist checks, `settings`/`source`, then `decode`/`encode`
+  # (`fileAssertions`); per format, then for the directories,
+  # `whileRunning.restart`; then two plans sharing a BASE path. `fileGroups` is
+  # a list of `{ format, plans }` holding the active file plans,
+  # `directoryPlans` every directory plan, and `basePlans` the plans whose BASE
+  # is kept in the generation, each with its `base` path. `needsUser` (the
+  # system modules) requires `restartUser` for a restart.
   mkEntryAssertions =
     {
       lib,

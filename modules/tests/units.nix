@@ -4,6 +4,7 @@
 let
   inherit (t)
     configGraftLib
+    bannerEntry
     dropinOf
     entry
     escSettings
@@ -89,10 +90,10 @@ let
   # A start-path entry whose name needs quoting in an `Exec` line.
   quotedName = ''my "servers" \ $HOME 100%.json'';
 
-  # The drop-in the module gives a unit with three start-path entries: one active,
-  # one emptied (inactive) while its BASE is still on disk, and one with
-  # `mergeKeys` and `unprunedSettings` under `quotedName`. Targets are relative, so
-  # they land in the build directory.
+  # The drop-in the module gives a unit with four start-path entries: one active,
+  # one emptied (inactive) while its BASE is still on disk, one with `mergeKeys`
+  # and `unprunedSettings` under `quotedName`, and one through the banner
+  # `decode` and `encode` pair. Relative targets land in the build directory.
   unitStartConfig = nixosConfig (_: {
     systemd.services.app.serviceConfig.ExecStart = "/bin/app";
     environment.managedJson = {
@@ -102,6 +103,7 @@ let
         mode = "startPath";
       };
       ${quotedName} = mergeKeyUnitEntry;
+      "banner.json" = startPathEntry // bannerEntry;
     };
   });
 
@@ -138,6 +140,7 @@ let
     echo '{"theme": "dark"}' > .off.json.config-graft-base
     echo '{"my servers": [{"-id": "a", "port": 1, "app": true}]}' > "$name"
     echo '{"my servers": [{"-id": "a", "port": 1}]}' > ".$name.config-graft-base"
+    printf '// banner\n{"app": 1}' > banner.json
     for line in ${lib.escapeShellArgs unitStartDropin.preStartLines}; do
       execStartPre "$line" >> out 2>&1 || fail "an ExecStartPre line failed: $line"
     done
@@ -148,6 +151,9 @@ let
       || fail "the record was not merged by its key in both grafts: $(cat "$name")"
     [ "$(json ".$name.config-graft-base")" = '{"my servers":[{"-id":"a","port":2}]}' ] \
       || fail "BASE is not DESIRED: $(cat ".$name.config-graft-base")"
+    [ "$(head -n 1 banner.json)" = '// banner' ] || fail "the hooks did not keep the banner: $(cat banner.json)"
+    [ "$(tail -n +2 banner.json | jq -cS .)" = '{"app":1,"theme":"dark"}' ] \
+      || fail "the decoded document was not merged: $(cat banner.json)"
     echo "unit ExecStartPre ok" > $out
   '';
 

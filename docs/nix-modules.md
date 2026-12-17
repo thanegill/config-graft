@@ -119,6 +119,106 @@ A target the first activation creates (a `cfprefsdDomain` entry creates none) is
 
 There is no owner or mode option. On NixOS and nix-darwin, which activate as root, a rewrite keeps the owner and mode the file already has, so set them once with `chown` and `chmod` after the first activation. On NixOS a `systemd.tmpfiles` `z` rule can do that, and puts them back at every boot.
 
+### A file in a wrapper: `decode` and `encode`
+
+Some apps wrap a configuration that is otherwise plain JSON, YAML or TOML in something config-graft can't parse: a version header, a banner, a second document. A JSON, YAML or TOML entry can take two programs that unwrap and rewrap it, and the merge then works on the document inside:
+
+- `decode` reads the target on stdin and prints the document to reconcile.
+- `encode` reads the reconciled document on stdin and prints the bytes to write. Its one argument is the path of a private copy of the target as decode was given it, so it can put back what decode set aside.
+
+Each is a package, run as its `lib.getExe` (one with a `bin/` program, as `pkgs.writers.writePython3Bin` and `writeShellApplication` make), or the store path of an executable, such as `"${pkgs.writeShellScript "decode" "..."}"`. Set both or neither. DESIRED and BASE stay plain documents in the entry's format; only the target goes through the hooks.
+
+A merge through them:
+
+1. reads the target once, into a private directory beside it;
+2. decodes it, unless it is missing or holds only whitespace, which is a first apply;
+3. merges DESIRED into the decoded document, as for any entry;
+4. stops there when the merge changed nothing, so encode does not run and the file is left alone;
+5. otherwise encodes the result and puts it in place of the target with a rename, giving it the target's mode (and, as root, its owner), or the umask's mode for a new file.
+
+On a first apply, encode's copy of the target is empty (or holds the target's whitespace), and encode decides what a new file looks like.
+
+The merge fails, and the file is left as it is, when either hook exits non-zero or prints nothing for input that holds something, when the merge refuses the decoded document (one that is not the entry's format, say), when the target changed between the read and the rename, which keeps the app's write, or, as root, when the target's owner can't be kept. A message from the merge itself names the decoded copy in the private directory, a path ending in `.bannered.json.config-graft.XXXXXX/document/bannered.json`, not the target. Nothing compares the hooks' output with anything else, so a pair that loses something loses it from the file: decode and encode should split and rejoin the file's own bytes, not re-serialize it.
+
+The hooks run as the merge does, with its environment and working directory: as the activating user (root for a NixOS or nix-darwin entry), or as the service's user in a start path (`mode = "startPath"`, see [Entries tied to a service](#entries-tied-to-a-service-nixos)). For an entry with `systemdService`, a change to either hook restarts the service, as a change to `settings` does. In activation on NixOS and nix-darwin, the hooks run as root, and their private directory sits inside the target's directory, where nothing checks who else can write. A user who can write that directory, such as an app's own user in its state directory, can swap the private directory for a symlink and redirect root's writes wherever it points. Give an entry in an app-owned directory its service's start path where it has one (NixOS: `systemdService` and `mode = "startPath"`, as the NixOS examples below do), which runs as the owner, and otherwise manage it from that user's home-manager. `whileRunning`, `createIfMissing`, `followSymlinks`, `settings = null` and `unprunedSettings` work as for any entry. A home-manager dry run prints the merge's command and runs neither hook. plist entries don't take the hooks, nor `cfprefsdDomain` and directory entries, which have no single file to decode.
+
+Three pairs follow. Each is two `writeShellApplication` scripts, and each is tested through the real binary in the module tests.
+
+**Firefox's search engines (home-manager).** Firefox keeps its search engines in `search.json.mozlz4`: JSON compressed with lz4 behind Mozilla's own header, which `mozlz4a` reads and writes. Firefox rewrites the file whenever its search settings change, and it sets aside a file it can't read, or one holding no engines, and starts over from its defaults. Its default engine is guarded: `metaData.defaultEngineId` counts for an engine the user added only with `defaultEngineIdHash`, a SHA-256 of the profile directory's name, the engine's id and a disclaimer naming the app, and Firefox drops a default whose hash doesn't match (it skips the check for its built-in engines). home-manager's own `programs.firefox.profiles.<name>.search` computes that hash and writes the whole file, replacing what Firefox saved. An entry here merges instead, so leave the default to Firefox and manage what needs no hash, such as which built-in engines are hidden. Engines are records keyed by `id`, so `mergeKeys` merges into Firefox's own:
+
+```nix
+home.managedJson.".mozilla/firefox/default/search.json.mozlz4" = {
+  settings.engines = [
+    {
+      id = "bing";
+      _metaData.hidden = true;
+    }
+  ];
+  mergeKeys = [ "engines=id" ];
+  whileRunning.skip = [ "firefox" ];
+  decode = pkgs.writeShellApplication {
+    name = "mozlz4-decode";
+    runtimeInputs = [ pkgs.mozlz4a ];
+    text = "mozlz4a -d -";
+  };
+  encode = pkgs.writeShellApplication {
+    name = "mozlz4-encode";
+    runtimeInputs = [ pkgs.mozlz4a ];
+    text = "mozlz4a -";
+  };
+};
+```
+
+Replace `default` with the profile's directory, such as `xxxxxxxx.default-release` for a profile Firefox created, and `.mozilla/firefox` with where its profiles live: `.mozilla/firefox` on older Linux installs, `.config/mozilla/firefox` on newer ones (home-manager's `programs.firefox.profilesPath`), and `Library/Application Support/Firefox/Profiles` on macOS. `whileRunning.skip` leaves the file alone while Firefox runs, since Firefox writes it from memory. Don't also set that profile's `search` options in home-manager's Firefox module, which would replace the file. Each `id` must name an engine Firefox ships for the user's region: Firefox drops a record it doesn't know at its next save, and the next activation adds it back. On a profile Firefox has not started yet, the first activation creates the profile directory and a file holding only these records; Firefox hides the built-in engine, and logs an error for the bare record until it next saves a whole file. Start Firefox once first to avoid that.
+
+**A gzipped file (NixOS).** An app that keeps its JSON gzipped, as `config.json.gz`, needs the plainest pair. `-n` leaves out gzip's name and time stamp, so the same document always compresses to the same bytes:
+
+```nix
+environment.managedJson."/var/lib/example-app/config.json.gz" = {
+  systemdService = "example-app";
+  mode = "startPath";
+  settings.theme = "dark";
+  decode = pkgs.writeShellApplication {
+    name = "gzip-decode";
+    runtimeInputs = [ pkgs.gzip ];
+    text = "gzip -dc";
+  };
+  encode = pkgs.writeShellApplication {
+    name = "gzip-encode";
+    runtimeInputs = [ pkgs.gzip ];
+    text = "gzip -cn";
+  };
+};
+```
+
+**A comment banner (NixOS).** An app that writes a line such as `// generated by example-app; do not edit` above its JSON needs decode to drop the line and encode to put it back. encode takes the banner from its copy of the target, byte for byte, and writes `banner`, a default, when the target has none: a file without a banner line, or a new one where `createIfMissing` is on. A file holding only a banner is refused, since decode leaves the line in and it doesn't parse. It is off by default for an entry with `systemdService`, as here, so the app creates the file at its first start and the entry merges into it at the next:
+
+```nix
+environment.managedJson."/var/lib/example-app/bannered.json" = {
+  systemdService = "example-app";
+  mode = "startPath";
+  settings.theme = "dark";
+  decode = pkgs.writeShellApplication {
+    name = "banner-decode";
+    text = ''
+      original=$(cat)
+      if [[ $original == //* ]]; then original=''${original#*$'\n'}; fi
+      printf '%s' "$original"
+    '';
+  };
+  encode = pkgs.writeShellApplication {
+    name = "banner-encode";
+    text = ''
+      banner=$'// generated by example-app; do not edit\n'
+      original=$(cat -- "$1")
+      if [[ $original == //* ]]; then banner=''${original%%$'\n'*}$'\n'; fi
+      printf '%s' "$banner"
+      cat
+    '';
+  };
+};
+```
+
 ## Entries tied to a service (NixOS)
 
 An app that keeps its configuration in memory and rewrites the whole file (Music Assistant and Home Assistant do, on a timer and on shutdown) overwrites a merge made while it runs within seconds, and never reads one it didn't load at start. On NixOS, set `systemdService` to the systemd service that owns the file, and the entry is merged only while that service is stopped. A change to a DESIRED in the store restarts the service, and `mode` says where the merge runs:

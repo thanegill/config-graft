@@ -12,13 +12,14 @@
       pkgs,
       plan,
     }:
+    let
+      scripts = import ../scripts {
+        inherit pkgs;
+        runSpecs = false;
+      };
+    in
     [
-      (lib.getExe
-        (import ../scripts {
-          inherit pkgs;
-          runSpecs = false;
-        }).config-graft-start-path
-      )
+      (lib.getExe scripts.config-graft-start-path)
       "--format"
       plan.format.name
       "--target"
@@ -33,6 +34,14 @@
     ++ lib.optionals (plan.unpruned != null) [
       "--unpruned-settings"
       "${plan.unpruned}"
+    ]
+    ++ lib.optionals (plan.decode != null) [
+      "--decode"
+      plan.decode
+      "--encode"
+      plan.encode
+      "--codec"
+      (lib.getExe scripts.config-graft-codec)
     ]
     ++ lib.optional (plan.removing || !plan.createIfMissing) "--no-create"
     ++ lib.optionals (plan.flags != [ ]) ([ "--" ] ++ plan.flags);

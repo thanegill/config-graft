@@ -253,6 +253,11 @@ let
       ".config/app/removed.json".settings = null;
       ".config/app/inert.json".followSymlinks = true;
       "/home/golden/.config/app/absolute.json".settings.a = 1;
+      ".config/app/wrapped.json" = {
+        settings.a = 1;
+        decode = darwinPkgs.writeShellScriptBin "decode" "tail -n +2";
+        encode = "${darwinPkgs.writeShellScript "encode" ''head -n 1 "$1"; cat''}";
+      };
     };
     home.managedYaml.".config/app/config.yaml".settings.plugins = [ "git" ];
     home.managedPlist = {
@@ -324,6 +329,19 @@ let
         mode = "startPath";
         unprunedSettings.b = 2;
       };
+      "/etc/app/start-wrapped.json" = {
+        systemdService = "app";
+        mode = "startPath";
+        settings.a = 1;
+        decode = linuxPkgs.writeShellScriptBin "decode" "tail -n +2";
+        encode = linuxPkgs.writeShellScriptBin "encode" ''head -n 1 "$1"; cat'';
+      };
+    };
+    environment.managedToml."/etc/app/wrapped.toml" = {
+      systemdService = "app";
+      settings.a = 1;
+      decode = linuxPkgs.writeShellScriptBin "decode" "tail -n +2";
+      encode = linuxPkgs.writeShellScriptBin "encode" ''head -n 1 "$1"; cat'';
     };
     environment.managedPlist."/etc/app/start.plist" = {
       systemdService = "app";
@@ -451,6 +469,10 @@ let
               "both.json" = {
                 settings.a = 1;
                 source = darwinPkgs.writeText "both.json" "{}";
+              };
+              "decode-only.json" = {
+                settings.a = 1;
+                decode = darwinPkgs.writeShellScriptBin "decode" "cat";
               };
             };
             home.managedYaml."shared.json".settings.a = 1;

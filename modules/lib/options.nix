@@ -260,6 +260,57 @@ in
               '';
             };
           }
+          // lib.optionalAttrs (format.name != "plist") {
+            decode = mkOption {
+              type = types.nullOr (types.either types.package types.pathInStore);
+              default = null;
+              example = literalExpression ''pkgs.writers.writePython3Bin "decode" { } "..."'';
+              description = ''
+                For an app that wraps its ${format.name} configuration in something
+                config-graft cannot parse (a version header, a banner, a second
+                document): a program that reads {option}`target` on stdin and prints
+                the ${format.name} document to reconcile, which DESIRED and BASE are
+                merged into as usual. A package, run as its `lib.getExe` (so one
+                with a `bin/` program, such as `writers.writePython3Bin` makes), or
+                the store path of an executable (`"''${pkgs.writeShellScript ...}"`).
+                Requires {option}`encode`.
+
+                It runs as the merge does, with the merge's environment and working
+                directory. A target that is missing or holds only whitespace is not
+                decoded. A non-zero exit, or nothing printed for a target that holds
+                something, fails the merge and leaves the target untouched.
+
+                In activation on NixOS and nix-darwin it runs as root, and its work
+                files sit in a private directory inside the target's directory. A
+                user who can write that directory can redirect root's writes there
+                through a symlink, so an entry in an app-owned directory belongs in
+                its unit's start path where it has one (NixOS), and otherwise in the
+                owning user's home-manager, both of which run as that user.
+              '';
+            };
+
+            encode = mkOption {
+              type = types.nullOr (types.either types.package types.pathInStore);
+              default = null;
+              example = literalExpression ''pkgs.writers.writePython3Bin "encode" { } "..."'';
+              description = ''
+                The inverse of {option}`decode`: a program that reads the reconciled
+                ${format.name} document on stdin and prints the bytes to write to
+                {option}`target`. Its one argument is the path of a private copy of
+                the target as {option}`decode` was given it, so it can put back what
+                decode set aside; on a first apply that copy is empty (or holds the
+                target's whitespace), and encode decides what a new file looks like.
+                Like {option}`decode`, a package or a store path, and set with it.
+
+                It runs only when the merge changed the document. Its output
+                replaces the target atomically, with the target's mode (and owner,
+                as root), unless the target changed while the merge ran, which fails
+                the merge and keeps the app's write; so does a non-zero exit,
+                printing nothing for a document that holds something, or, as root,
+                an owner that can't be kept.
+              '';
+            };
+          }
           // lib.optionalAttrs unitScoped {
             systemdService = mkOption {
               type = types.nullOr types.str;

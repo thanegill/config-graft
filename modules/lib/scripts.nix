@@ -223,6 +223,14 @@ in
                 "--systemctl"
                 systemctl
               ]
+              ++ lib.optionals (plan.decode != null) [
+                "--decode"
+                plan.decode
+                "--encode"
+                plan.encode
+                "--codec"
+                (scriptExe pkgs "config-graft-codec")
+              ]
             )
           } --base "$_prev"${dryRunFlag}${graftFlags plan.flags}
         '';
