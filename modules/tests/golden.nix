@@ -473,6 +473,7 @@ let
             };
             home.managedYaml."shared.json".settings.a = 1;
             home.managedXml."shape.xml" = {
+              settings."!DOCTYPE" = "r [ ]";
               settings.r = {
                 a = [ [ 1 ] ];
                 "@b".c = 1;

@@ -2,7 +2,7 @@
 # (`mkEntryAssertions`), and the shared target and domain guard each platform feeds
 # its own way.
 let
-  inherit (import ./xml.nix) xmlShape isListablePath;
+  inherit (import ./xml.nix) xmlShape isListablePath doctypeKey;
 
   # Build-time guard against two entries sharing a BASE path, which happens when
   # their names are one path once simplified (`a` and `./a`, `a//b` and `a/b`).
@@ -117,6 +117,7 @@ let
                     markup = "a list or an attribute set as an attribute's value or as `#text`";
                     undeclare = "a namespace prefix that is null or empty, which XML 1.0 cannot undeclare";
                     mixed = "text beside child elements (mixed content), which config-graft refuses";
+                    doctype = "a document type that is not a string, or holds an internal subset (`[`), which config-graft refuses";
                   }
                   .${finding.kind}
                 }";
@@ -149,7 +150,7 @@ let
           rootsOf =
             value:
             lib.optionals (builtins.isAttrs value && !(lib.isStringLike value)) (
-              builtins.filter (name: !(lib.hasPrefix "#" name)) (builtins.attrNames value)
+              builtins.filter (name: !(lib.hasPrefix "#" name) && name != doctypeKey) (builtins.attrNames value)
             );
           roots = lib.unique (rootsOf plan.entry.settings ++ rootsOf (plan.entry.unprunedSettings or { }));
           unlistable = builtins.filter (

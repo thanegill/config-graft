@@ -221,6 +221,7 @@ A float in plist `settings` goes through nixpkgs' `lib.generators.toPlist`, whic
 
 - A `@name` key is an attribute, and `#text` is the text of an element that also has attributes. Any other key is a child element, and a list repeats its element.
 - `null` is an empty element.
+- `"!DOCTYPE"`, beside the root element's key, is the document type, as one string: `name`, `name SYSTEM "sys"` or `name PUBLIC "pub" "sys"` (`"!DOCTYPE" = ''fontconfig SYSTEM "urn:fontconfig:fonts.dtd"'';`). It is reconciled like any value, so a changed one replaces the app's and one dropped from `settings` is pruned. The module writes it after the XML declaration itself, since `pkgs.formats.xml` would take it for a second root. One that is not a string, or that holds an internal subset (`[`), which config-graft refuses, fails evaluation.
 - An attribute's bool is written `true` or `false`, and its `null` as an empty value, as an element's text is. `pkgs.formats.xml` alone writes them as Python spells them (`True`, `False`, `None`), so the module converts them first, under a `format` override too. A DESIRED built from the same `settings` with `pkgs.formats.xml` directly differs there.
 - A float is written as Python prints it (`1e+20`, `0.1`). Use a string for exact text.
 - Siblings and attributes come out in Nix's attribute order, which is sorted, so a first apply writes them alphabetically, uppercase first. Order is not part of the value, so an app's own order is kept.

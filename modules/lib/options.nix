@@ -182,7 +182,9 @@ in
               ''
               + lib.optionalString (format.name == "xml") ''
 
-                The document is `{ root = ...; }`. Below it, a `@name` key is an
+                The document is `{ root = ...; }`, with its document type, if any,
+                beside the root as `"!DOCTYPE" = "name SYSTEM \"sys\""`; it may not
+                hold an internal subset. Below the root, a `@name` key is an
                 attribute, `#text` is the text of an element that also has
                 attributes, and a list repeats its element. `null` writes an empty
                 element. Each list below the root element is passed as `--list`, so

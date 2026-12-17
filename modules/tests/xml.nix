@@ -234,6 +234,75 @@ let
         || { echo "a second activation rewrote the target:"; diff first.xml target.xml; exit 1; }
       echo "managedXml lists ok" > $out
     '';
+
+  # A document type reaches DESIRED on the line after the XML declaration, or
+  # first where a `format` override writes none, with the generator never seeing
+  # it as a second root. Through the live reconcile script and the real binary,
+  # it replaces the app's own document type, keeping the app's elements, a second
+  # activation changes nothing, and dropping it from `settings` prunes it.
+  xmlDoctypeRun =
+    let
+      settings = {
+        "!DOCTYPE" = ''fontconfig SYSTEM "urn:fontconfig:fonts.dtd"'';
+        fontconfig.dir = "/a";
+      };
+      desired =
+        format: settings:
+        configGraftLib.mkDesired {
+          inherit lib pkgs;
+          format = formatsByName.xml;
+          name = "doctype";
+          entry = entry { inherit format settings; };
+        };
+      withoutDeclaration = {
+        type = lib.types.raw;
+        generate = name: _: pkgs.writeText name "<fontconfig/>\n";
+      };
+      reconcile =
+        settings:
+        let
+          liveEntry = entry {
+            inherit package settings;
+            format = pkgs.formats.xml { };
+          };
+        in
+        fileReconcile {
+          inherit lib pkgs;
+          format = formatsByName.xml;
+          entry = liveEntry;
+          desired = desired liveEntry.format settings;
+          target = "target.xml";
+        };
+      withDoctype = desired (pkgs.formats.xml { }) settings;
+      withoutDoctype = builtins.removeAttrs settings [ "!DOCTYPE" ];
+    in
+    pkgs.runCommand "config-graft-module-xml-doctype" { } ''
+      printf '%s\n' '<?xml version="1.0" encoding="utf-8"?>' \
+        '<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">' \
+        '<fontconfig>' '  <dir>/a</dir>' '</fontconfig>' > expected.xml
+      diff expected.xml ${withDoctype}
+      printf '%s\n' '<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">' \
+        '<fontconfig/>' > expected.xml
+      diff expected.xml ${desired withoutDeclaration settings}
+
+      run() { "$@"; }
+      printf '%s\n' '<!DOCTYPE fontconfig SYSTEM "app.dtd">' \
+        '<fontconfig><dir>/a</dir><cache>/c</cache></fontconfig>' > target.xml
+      _prev=""
+      ${reconcile settings}
+      grep -qF '<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">' target.xml \
+        && ! grep -qF 'app.dtd' target.xml && grep -qF '<cache>/c</cache>' target.xml \
+        || { echo "the document type was not replaced, or the app's element was lost:"; cat target.xml; exit 1; }
+      cp target.xml first.xml
+      _prev=${withDoctype}
+      ${reconcile settings}
+      cmp -s first.xml target.xml \
+        || { echo "a second activation rewrote the target:"; diff first.xml target.xml; exit 1; }
+      ${reconcile withoutDoctype}
+      ! grep -qF '<!DOCTYPE' target.xml && grep -qF '<cache>/c</cache>' target.xml \
+        || { echo "the dropped document type was not pruned:"; cat target.xml; exit 1; }
+      echo "managedXml doctype ok" > $out
+    '';
 in
 {
   inherit
@@ -245,6 +314,7 @@ in
     xmlCommentRun
     xmlRun
     xmlSourceRun
+    xmlDoctypeRun
     ;
 
   cases = [
@@ -770,6 +840,72 @@ in
       actual = xmlFailures {
         good.settings = xmlSettings;
         removed.settings = null;
+      };
+    }
+    {
+      name = "an XML document type that is not a string or holds an internal subset fails evaluation";
+      expected = [
+        false
+        true
+        true
+      ];
+      actual =
+        map
+          (
+            doctype:
+            lib.hasInfix "settings.\"!DOCTYPE\": a document type" (
+              lib.concatStrings (xmlFailures {
+                probe.settings = {
+                  "!DOCTYPE" = doctype;
+                  r.a = 1;
+                };
+              })
+            )
+          )
+          [
+            ''r PUBLIC "-//p//EN" "r.dtd"''
+            ''r [ <!ENTITY e "x"> ]''
+            { name = "r"; }
+          ];
+    }
+    {
+      # Beside the root it is no element, so no second root, list or mixed text.
+      name = "an XML document type is neither an element nor a root `lists` may start at";
+      expected = {
+        failures = [ "`!DOCTYPE/a`" ];
+        lists = [ "r/a" ];
+      };
+      actual = {
+        failures =
+          builtins.filter
+            (
+              path:
+              lib.hasInfix path (
+                lib.concatStrings (xmlFailures {
+                  probe = {
+                    settings = {
+                      "!DOCTYPE" = "r";
+                      r.a = [ 1 ];
+                    };
+                    lists = [
+                      "r/a"
+                      "!DOCTYPE/a"
+                    ];
+                  };
+                })
+              )
+            )
+            [
+              "`r/a`"
+              "`!DOCTYPE/a`"
+              "settings."
+            ];
+        lists = xmlLists {
+          settings = {
+            "!DOCTYPE" = "r";
+            r.a = [ 1 ];
+          };
+        };
       };
     }
   ];
