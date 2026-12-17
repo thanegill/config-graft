@@ -78,7 +78,8 @@ impl Format for Xml {
         let document = source.document()?;
         let root = document.root_element();
         check_depth(root)?;
-        check_character_references(text, &document, root, source.version)?;
+        check_character_references(text, root, source.version)?;
+        check_processing_instructions(text, &document, source.version)?;
         let name = written_name(text, root);
         if name == "plist" {
             return Err(ParseFailure::Unsupported(PLIST));
@@ -208,8 +209,13 @@ impl EditsInPlace for Xml {
                  which only an XML 1.1 document can hold, as a reference",
             ));
         }
-        let mut written = Xml::parse(text.as_bytes())
-            .map_err(|_| Refusal::because("the written document would not parse"))?;
+        let mut written = Xml::parse(text.as_bytes()).map_err(|failure| match failure {
+            ParseFailure::Unsupported(UNDECLARED_PREFIX) => Refusal::because(
+                "the written document would use a namespace prefix whose declaration \
+                 the result drops",
+            ),
+            _ => Refusal::because("the written document would not parse"),
+        })?;
         let mut expected = with_root_kept(&written, result);
         let mut document = Shape::default();
         document.observe(&written, None, Input::Base);
@@ -338,27 +344,80 @@ impl<'t> Source<'t> {
             allow_dtd: self.has_doctype,
             ..roxmltree::ParsingOptions::default()
         };
-        roxmltree::Document::parse_with_options(&self.input, options).map_err(syntax)
+        roxmltree::Document::parse_with_options(&self.input, options)
+            .map_err(|error| self.syntax(error))
     }
+
+    /// A `roxmltree` error as a syntax failure at its line and column in
+    /// `text`. The parser counts them in what it was given, where a 1.1
+    /// document's NEL and U+2028 are spaces, so for one it is placed again.
+    fn syntax(&self, error: roxmltree::Error) -> ParseFailure {
+        if let roxmltree::Error::UnknownNamespace(..) = error {
+            return ParseFailure::Unsupported(UNDECLARED_PREFIX);
+        }
+        let pos = error.pos();
+        let message = error.to_string();
+        let message = message
+            .strip_suffix(&format!(" at {pos}"))
+            .unwrap_or(&message);
+        match self.version {
+            Version::V1_0 => {
+                ParseFailure::syntax_at_line(pos.row as usize, pos.col as usize, message)
+            }
+            Version::V1_1 => {
+                let line_start: usize = self
+                    .input
+                    .split_inclusive('\n')
+                    .take(pos.row.saturating_sub(1) as usize)
+                    .map(str::len)
+                    .sum();
+                let at = self.input[line_start..]
+                    .char_indices()
+                    .nth(pos.col.saturating_sub(1) as usize)
+                    .map_or(self.input.len(), |(offset, _)| line_start + offset);
+                syntax_at(self.text, self.version, at, message)
+            }
+        }
+    }
+}
+
+/// What a document using a namespace prefix it does not declare is refused as.
+const UNDECLARED_PREFIX: &str = "a namespace prefix the document does not declare";
+
+/// A syntax failure at byte `at` of `text`, at the line and column `version`
+/// reads there: 1.1 also ends a line at a NEL or U+2028.
+fn syntax_at(text: &str, version: Version, at: usize, message: impl fmt::Display) -> ParseFailure {
+    if version == Version::V1_0 {
+        return ParseFailure::syntax_at(text, at, message);
+    }
+    let mut at = at.min(text.len());
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    let (mut line, mut column) = (1, 1);
+    for c in text[..at].chars() {
+        if matches!(c, '\n' | NEL | LINE_SEPARATOR) {
+            line += 1;
+            column = 1;
+        } else {
+            column += 1;
+        }
+    }
+    ParseFailure::syntax_at_line(line, column, message)
 }
 
 /// `text`, an XML 1.1 document, as the parser is given it (see [`Source`]).
 /// Refuses a character 1.1 restricts to references, which may not appear
-/// as itself, and a NEL or U+2028 in the XML declaration, which 1.1 forbids
-/// there: it is read before the version that makes it a line end is known.
+/// as itself.
 fn input_1_1(text: &str) -> Result<String, ParseFailure> {
-    let declaration_end = text
-        .starts_with("<?xml")
-        .then(|| text.find("?>"))
-        .flatten()
-        .unwrap_or(0);
     let mut input = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(c) = rest.chars().next() {
         let at = text.len() - rest.len();
         if matches!(c, '\u{7f}'..='\u{84}' | '\u{86}'..='\u{9f}') {
-            return Err(ParseFailure::syntax_at(
+            return Err(syntax_at(
                 text,
+                Version::V1_1,
                 at,
                 format!(
                     "U+{:04X} may appear in XML 1.1 only as a character reference",
@@ -367,13 +426,6 @@ fn input_1_1(text: &str) -> Result<String, ParseFailure> {
             ));
         }
         if matches!(c, NEL | LINE_SEPARATOR) {
-            if at < declaration_end {
-                return Err(ParseFailure::syntax_at(
-                    text,
-                    at,
-                    "XML 1.1 does not allow a NEL or U+2028 in the XML declaration",
-                ));
-            }
             input.extend(std::iter::repeat_n(' ', c.len_utf8()));
             rest = &rest[c.len_utf8()..];
             continue;
@@ -398,19 +450,6 @@ fn input_1_1(text: &str) -> Result<String, ParseFailure> {
     Ok(input)
 }
 
-/// A `roxmltree` error as a syntax failure at its line and column.
-fn syntax(error: roxmltree::Error) -> ParseFailure {
-    if let roxmltree::Error::UnknownNamespace(..) = error {
-        return ParseFailure::Unsupported("a namespace prefix the document does not declare");
-    }
-    let pos = error.pos();
-    let message = error.to_string();
-    let message = message
-        .strip_suffix(&format!(" at {pos}"))
-        .unwrap_or(&message);
-    ParseFailure::syntax_at_line(pos.row as usize, pos.col as usize, message)
-}
-
 /// What [`scan_prolog`] found ahead of the root element.
 pub(super) struct Prolog {
     pub(super) has_doctype: bool,
@@ -428,24 +467,23 @@ pub(super) struct Prolog {
 /// declared encoding other than UTF-8 is refused, since the bytes are read as
 /// UTF-8 whatever the declaration says.
 ///
-/// Anything malformed is passed over here and refused by the parser.
+/// A malformed declaration or public identifier is refused here; anything
+/// else malformed is passed over and left to the parser.
 pub(super) fn scan_prolog(text: &str) -> Result<Prolog, ParseFailure> {
     let mut prolog = Prolog {
         has_doctype: false,
         version: Version::V1_0,
     };
     // Only the document's first characters can be its declaration.
-    if let Some(declaration) = text
+    if text
         .strip_prefix("<?xml")
-        .filter(|after| after.starts_with(is_xml_space))
+        .is_some_and(|after| after.starts_with(is_xml_space))
     {
-        if let Some(end) = declaration.find("?>") {
-            prolog.version = read_declaration(&declaration[..end])?;
-        }
+        prolog.version = read_declaration(text)?;
     }
     let mut rest = text;
     loop {
-        rest = rest.trim_start_matches(is_xml_space);
+        rest = rest.trim_start_matches(|c| is_space(c, prolog.version));
         if let Some(after) = rest.strip_prefix("<?") {
             let Some(end) = after.find("?>") else {
                 return Ok(prolog);
@@ -457,13 +495,14 @@ pub(super) fn scan_prolog(text: &str) -> Result<Prolog, ParseFailure> {
             };
             rest = &after[end + 3..];
         } else if let Some(after) = rest.strip_prefix("<!DOCTYPE") {
-            let (name, has_subset) = scan_doctype(after);
+            let (name, has_subset) = scan_doctype(after, prolog.version);
             if name == "plist" {
                 return Err(ParseFailure::Unsupported(PLIST));
             }
             if has_subset {
                 return Err(ParseFailure::Unsupported("an internal DTD subset"));
             }
+            check_public_id(text, after, prolog.version)?;
             prolog.has_doctype = true;
             return Ok(prolog);
         } else {
@@ -472,43 +511,119 @@ pub(super) fn scan_prolog(text: &str) -> Result<Prolog, ParseFailure> {
     }
 }
 
-/// Which XML an XML declaration, the text after `<?xml` and before `?>`,
-/// names, refusing its `encoding` unless it is UTF-8. The declaration is read
-/// a pseudo-attribute at a time, so a quoted value cannot pass for one.
-fn read_declaration(declaration: &str) -> Result<Version, ParseFailure> {
-    let mut version = Version::V1_0;
-    let mut rest = declaration;
-    loop {
-        rest = rest.trim_start_matches(is_xml_space);
-        let Some((name, after)) = rest.split_once('=') else {
-            return Ok(version);
-        };
-        let after = after.trim_start_matches(is_xml_space);
-        let Some(quote) = after.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
-            return Ok(version);
-        };
-        let Some((value, after)) = after[1..].split_once(quote) else {
-            return Ok(version);
-        };
-        match name.trim_end_matches(is_xml_space) {
-            "encoding" if !value.eq_ignore_ascii_case("UTF-8") => {
-                return Err(ParseFailure::Unsupported(
-                    "a document declared in an encoding other than UTF-8",
-                ));
-            }
-            "version" if value == "1.1" => version = Version::V1_1,
-            _ => {}
-        }
-        rest = after;
+/// Which XML the declaration that opens `text` names. Its settings are read as
+/// XML 1.0 gives them, the parser checking none of their values: `version`,
+/// then optionally `encoding` and `standalone`, in that order, each after
+/// whitespace. An encoding other than UTF-8 is refused as unsupported, and a
+/// version `1.` followed by digits other than `1.1` is read as 1.0, as an XML
+/// 1.0 processor reads it.
+fn read_declaration(text: &str) -> Result<Version, ParseFailure> {
+    let Some(end) = text.find("?>") else {
+        // Unclosed, which the parser refuses.
+        return Ok(Version::V1_0);
+    };
+    let malformed = |at: usize, what: String| {
+        ParseFailure::syntax_at(text, at, format!("the XML declaration {what}"))
+    };
+    // XML 1.1 forbids its line ends here: the declaration is read before the
+    // version that makes them line ends is known.
+    if let Some(at) = text[..end].find([NEL, LINE_SEPARATOR]) {
+        return Err(malformed(at, "cannot hold a NEL or U+2028".into()));
     }
+    let mut settings = Vec::new();
+    let mut at = "<?xml".len();
+    loop {
+        let rest = text[at..end].trim_start_matches(is_xml_space);
+        let name_at = end - rest.len();
+        if rest.is_empty() {
+            break;
+        }
+        if name_at == at {
+            return Err(malformed(at, "needs whitespace before each setting".into()));
+        }
+        let name_len = rest
+            .find(|c: char| is_xml_space(c) || c == '=')
+            .unwrap_or(rest.len());
+        let Some(value) = rest[name_len..]
+            .trim_start_matches(is_xml_space)
+            .strip_prefix('=')
+            .map(|after| after.trim_start_matches(is_xml_space))
+        else {
+            return Err(malformed(name_at, "gives a setting without `=`".into()));
+        };
+        let value_at = end - value.len();
+        let Some(quote) = value.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
+            return Err(malformed(value_at, "gives a value without quotes".into()));
+        };
+        let Some(close) = value[1..].find(quote) else {
+            return Err(malformed(value_at, "leaves a value unclosed".into()));
+        };
+        settings.push((&rest[..name_len], &value[1..=close], value_at));
+        at = value_at + close + 2;
+    }
+    let mut settings = settings.into_iter();
+    let mut next = settings.next();
+    let Some(("version", version, version_at)) = next else {
+        return Err(malformed(
+            next.map_or(end, |(_, _, at)| at),
+            "must give its version first".into(),
+        ));
+    };
+    let Some(minor) = version
+        .strip_prefix("1.")
+        .filter(|minor| !minor.is_empty() && minor.bytes().all(|b| b.is_ascii_digit()))
+    else {
+        return Err(malformed(
+            version_at,
+            format!("names version `{version}`, not `1.` and digits"),
+        ));
+    };
+    next = settings.next();
+    if let Some(("encoding", encoding, at)) = next {
+        let mut chars = encoding.chars();
+        if !chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+            || !chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        {
+            return Err(malformed(
+                at,
+                format!("names encoding `{encoding}`, which is not an encoding name"),
+            ));
+        }
+        if !encoding.eq_ignore_ascii_case("UTF-8") {
+            return Err(ParseFailure::Unsupported(
+                "a document declared in an encoding other than UTF-8",
+            ));
+        }
+        next = settings.next();
+    }
+    if let Some(("standalone", standalone, at)) = next {
+        if !matches!(standalone, "yes" | "no") {
+            return Err(malformed(
+                at,
+                format!("gives standalone `{standalone}`, not `yes` or `no`"),
+            ));
+        }
+        next = settings.next();
+    }
+    if let Some((name, _, at)) = next {
+        return Err(malformed(
+            at,
+            format!("gives `{name}`, where only version, encoding and standalone may follow, in that order"),
+        ));
+    }
+    Ok(if minor == "1" {
+        Version::V1_1
+    } else {
+        Version::V1_0
+    })
 }
 
 /// A DOCTYPE's name, and whether it opens an internal subset, from the text
 /// after `<!DOCTYPE`. A `[` inside a quoted system or public literal is not one.
-fn scan_doctype(after: &str) -> (&str, bool) {
-    let body = after.trim_start_matches(is_xml_space);
+fn scan_doctype(after: &str, version: Version) -> (&str, bool) {
+    let body = after.trim_start_matches(|c| is_space(c, version));
     let name_end = body
-        .find(|c: char| is_xml_space(c) || c == '[' || c == '>')
+        .find(|c: char| is_space(c, version) || c == '[' || c == '>')
         .unwrap_or(body.len());
     let mut quote = None;
     for c in body[name_end..].chars() {
@@ -524,6 +639,156 @@ fn scan_doctype(after: &str) -> (&str, bool) {
     (&body[..name_end], false)
 }
 
+/// Refuses a DOCTYPE's public identifier, from the text after `<!DOCTYPE`
+/// (a suffix of `text`), holding a character a public identifier cannot: the
+/// parser does not check them.
+fn check_public_id(text: &str, after: &str, version: Version) -> Result<(), ParseFailure> {
+    let space = |c| is_space(c, version);
+    let body = after.trim_start_matches(space);
+    let Some(id) = body
+        .find(|c: char| space(c) || c == '>')
+        .and_then(|name_end| {
+            body[name_end..]
+                .trim_start_matches(space)
+                .strip_prefix("PUBLIC")
+        })
+        .map(|after| after.trim_start_matches(space))
+    else {
+        return Ok(());
+    };
+    let Some(quote) = id.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
+        return Ok(());
+    };
+    let literal = &id[1..];
+    let literal = &literal[..literal.find(quote).unwrap_or(literal.len())];
+    let is_pubid_char = |c: char| {
+        c.is_ascii_alphanumeric()
+            || matches!(c, ' ' | '\r' | '\n')
+            || (version == Version::V1_1 && matches!(c, NEL | LINE_SEPARATOR))
+            || "-'()+,./:=?;!*#@$_%".contains(c)
+    };
+    match literal.char_indices().find(|&(_, c)| !is_pubid_char(c)) {
+        Some((at, c)) => Err(syntax_at(
+            text,
+            version,
+            text.len() - id.len() + 1 + at,
+            format!("a public identifier cannot hold `{c}`"),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Refuses a processing instruction XML or its namespaces forbid but the
+/// parser reads: one whose target is `xml` in any case, which only the
+/// declaration that opens a document may be, one whose target holds a colon,
+/// and one whose target runs into its content with no whitespace between.
+fn check_processing_instructions(
+    text: &str,
+    document: &roxmltree::Document<'_>,
+    version: Version,
+) -> Result<(), ParseFailure> {
+    for node in document.descendants() {
+        let Some(instruction) = node.pi() else {
+            continue;
+        };
+        let start = node.range().start;
+        let after_target = &text[start + "<?".len() + instruction.target.len()..];
+        let refusal = if instruction.target.eq_ignore_ascii_case("xml") {
+            "the target of a processing instruction cannot be `xml`, in any case"
+        } else if instruction.target.contains(':') {
+            "the target of a processing instruction cannot hold a colon"
+        } else if !after_target.starts_with("?>")
+            && !after_target.starts_with(|c| is_space(c, version))
+        {
+            "the target of a processing instruction needs whitespace after it"
+        } else {
+            continue;
+        };
+        return Err(syntax_at(text, version, start, refusal));
+    }
+    Ok(())
+}
+
+/// Whether `c` is whitespace in markup under `version`.
+fn is_space(c: char, version: Version) -> bool {
+    match version {
+        Version::V1_0 => is_xml_space(c),
+        Version::V1_1 => is_tag_space(c),
+    }
+}
+
+/// Refuses what the namespaces recommendation forbids in `element`'s start tag
+/// and the parser reads: a name with a colon anywhere but between a prefix and
+/// a local name, a declaration of the `xmlns` prefix, and a prefix declared
+/// empty, which XML 1.0's namespaces cannot do and 1.1's take as undeclaring
+/// it, so that a name using it has no namespace to be in.
+fn check_names(
+    source: &Source<'_>,
+    element: roxmltree::Node<'_, '_>,
+    tag: &StartTag<'_>,
+) -> Result<(), ParseFailure> {
+    let text = source.text;
+    let element_at = element.range().start;
+    let name_at = |attribute: &WrittenAttribute<'_>| {
+        let spelled = &text[attribute.span.clone()];
+        attribute.span.start + spelled.len()
+            - spelled
+                .trim_start_matches(|c| is_space(c, source.version))
+                .len()
+    };
+    let names = std::iter::once((tag.name, element_at + 1)).chain(
+        tag.attributes
+            .iter()
+            .map(|attribute| (attribute.name, name_at(attribute))),
+    );
+    for (name, at) in names {
+        let parts = name.split(':').collect::<Vec<_>>();
+        if parts.len() > 2 || parts.iter().any(|part| part.is_empty()) {
+            return Err(syntax_at(
+                text,
+                source.version,
+                at,
+                format!("`{name}` is not a namespace name: a colon can only separate a prefix from a local name"),
+            ));
+        }
+    }
+    for attribute in &tag.attributes {
+        let Some(prefix) = attribute.name.strip_prefix("xmlns:") else {
+            continue;
+        };
+        if prefix == "xmlns" {
+            return Err(syntax_at(
+                text,
+                source.version,
+                name_at(attribute),
+                "the `xmlns` prefix cannot be declared",
+            ));
+        }
+        if attribute.value.is_empty() && source.version == Version::V1_0 {
+            return Err(syntax_at(
+                text,
+                source.version,
+                name_at(attribute),
+                format!("XML 1.0 cannot undeclare the namespace prefix `{prefix}`"),
+            ));
+        }
+    }
+    let prefixes = std::iter::once(tag.name)
+        .chain(
+            tag.attributes
+                .iter()
+                .map(|attribute| attribute.name)
+                .filter(|name| !name.starts_with("xmlns:")),
+        )
+        .filter_map(|name| name.split_once(':').map(|(prefix, _)| prefix));
+    for prefix in prefixes {
+        if prefix != "xml" && element.lookup_namespace_uri(Some(prefix)) == Some("") {
+            return Err(ParseFailure::Unsupported(UNDECLARED_PREFIX));
+        }
+    }
+    Ok(())
+}
+
 /// Refuses a character reference to what is not an XML character. The parser
 /// reads one to a surrogate, or past U+10FFFF, as U+FFFD, which a write would
 /// then put in the file in its place. With no internal DTD subset only XML's
@@ -533,7 +798,6 @@ fn scan_doctype(after: &str) -> (&str, bool) {
 /// not what the parser was given (see [`Source`]).
 fn check_character_references(
     text: &str,
-    document: &roxmltree::Document<'_>,
     root: roxmltree::Node<'_, '_>,
     version: Version,
 ) -> Result<(), ParseFailure> {
@@ -552,18 +816,15 @@ fn check_character_references(
             continue;
         }
         if let Some(reference) = rest.strip_prefix("&#") {
-            let number = reference
-                .split_once(';')
-                .map_or(reference, |(number, _)| number);
-            let code = match number.strip_prefix('x') {
-                Some(hex) => u32::from_str_radix(hex, 16).ok(),
-                None => number.parse().ok(),
-            };
+            let code = character_reference(reference).map(|(code, _)| code);
             if !code.is_some_and(|code| is_xml_char(code, version)) {
-                let pos = document.text_pos_at(at);
-                return Err(ParseFailure::syntax_at_line(
-                    pos.row as usize,
-                    pos.col as usize,
+                let number = reference
+                    .split_once(';')
+                    .map_or(reference, |(number, _)| number);
+                return Err(syntax_at(
+                    text,
+                    version,
+                    at,
                     format!("&#{number}; is not a character XML allows"),
                 ));
             }
@@ -833,6 +1094,7 @@ fn decode_element(
 ) -> Result<Node<XmlLeaf>, ParseFailure> {
     let text = source.text;
     let tag = start_tag(text, source.version, element)?;
+    check_names(source, element, &tag)?;
     let attributes = tag.attributes;
     let mut children: IndexMap<&str, Vec<Node<XmlLeaf>>> = IndexMap::new();
     let mut content = String::new();
@@ -1651,6 +1913,31 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_offset_inside_a_character_is_placed_at_that_character() {
+        let ParseFailure::Syntax(detail) = syntax_at("<r>\u{85}x", Version::V1_1, 4, "m") else {
+            panic!("expected a syntax failure");
+        };
+        assert_eq!(detail, "line 1, column 4: m");
+    }
+
+    #[test]
+    fn an_xml_1_1_error_is_placed_by_1_1_line_ends() {
+        let declared = "<?xml version='1.1'?>\n";
+        for (body, at) in [
+            ("<r>\u{85}\u{2028}  <k></r>", "line 4, column 6: "),
+            ("<r>\u{85}x&#xD800;</r>", "line 3, column 2: "),
+            ("<r>\u{2028}\u{86}</r>", "line 3, column 1: "),
+            ("<r>\u{85}<?Xml x?></r>", "line 3, column 1: "),
+            ("<r\u{85}a:b:c='1'/>", "line 3, column 1: "),
+        ] {
+            let ParseFailure::Syntax(detail) = refused(&format!("{declared}{body}")) else {
+                panic!("expected a syntax failure: {body:?}");
+            };
+            assert!(detail.starts_with(at), "{body:?}: {detail}");
+        }
+    }
+
     fn unified(
         target: &str,
         desired: &str,
@@ -2184,6 +2471,40 @@ mod tests {
             refused(&names("&#1;", "&#2;")),
             ParseFailure::Syntax(_)
         ));
+        // A NEL is whitespace wherever 1.1 reads markup, the prolog included.
+        assert_eq!(
+            parse(
+                "<?xml version='1.1'?>\u{85}<!DOCTYPE\u{85}r\u{85}PUBLIC\u{85}'-//A\u{85}B'\u{85}'r.dtd'>\
+                 <r><?pi\u{85}x?></r>"
+            ),
+            map([("r", leaf(""))])
+        );
+        assert!(matches!(
+            refused("<!DOCTYPE r PUBLIC '-//A\u{85}B' 'r.dtd'><r/>"),
+            ParseFailure::Syntax(_)
+        ));
+    }
+
+    #[test]
+    fn a_character_reference_is_read_only_as_xml_writes_one() {
+        for text in [
+            "<r>&#+65;</r>",
+            "<r a='&#+65;'/>",
+            "<r>&#x+41;</r>",
+            "<?xml version='1.1'?><r>&#+1;</r>",
+            "<?xml version='1.1'?><r a='&#x+1;'/>",
+        ] {
+            assert!(matches!(refused(text), ParseFailure::Syntax(_)), "{text}");
+        }
+        assert_eq!(
+            parse("<?xml version='1.1'?><r>&#0001;&#x01;&#65;</r>"),
+            map([("r", leaf("\u{1}\u{1}A"))])
+        );
+        assert_eq!(character_reference("65;"), Some((65, 3)));
+        assert_eq!(character_reference("x41;rest"), Some((65, 4)));
+        for after_hash in ["+65;", "x;", ";", "65", "x4g;", "99999999999;"] {
+            assert_eq!(character_reference(after_hash), None, "{after_hash}");
+        }
     }
 
     #[test]
@@ -2195,13 +2516,18 @@ mod tests {
             detail,
             "line 2, column 5: U+0080 may appear in XML 1.1 only as a character reference"
         );
-        let ParseFailure::Syntax(detail) = refused("<?xml version='1.1'\u{85}?><r/>") else {
-            panic!("a NEL in the declaration was read");
-        };
-        assert_eq!(
-            detail,
-            "line 1, column 20: XML 1.1 does not allow a NEL or U+2028 in the XML declaration"
-        );
+        for (text, column) in [
+            ("<?xml version='1.1'\u{85}?><r/>", 20),
+            ("<?xml version='1.1' \u{2028}?><r/>", 21),
+        ] {
+            let ParseFailure::Syntax(detail) = refused(text) else {
+                panic!("a line end in the declaration was read");
+            };
+            assert_eq!(
+                detail,
+                format!("line 1, column {column}: the XML declaration cannot hold a NEL or U+2028")
+            );
+        }
         assert!(matches!(
             refused("<?xml version='1.1'?><r>&#0;</r>"),
             ParseFailure::Syntax(_)
@@ -2230,25 +2556,185 @@ mod tests {
 
     #[test]
     fn a_doctype_is_scanned_for_its_name_and_subset() {
-        assert_eq!(scan_doctype(" r SYSTEM \"r.dtd\">"), ("r", false));
-        assert_eq!(scan_doctype(" r[<!ENTITY e 'x'>]>"), ("r", true));
-        assert_eq!(scan_doctype(" plist>"), ("plist", false));
-        assert_eq!(scan_doctype(" r SYSTEM \"a[b\" [ ]>"), ("r", true));
-        assert_eq!(scan_doctype(" r PUBLIC 'p\"[' \"s\">"), ("r", false));
-        assert_eq!(scan_doctype(" r SYSTEM \"x\"> [ "), ("r", false));
+        assert_eq!(
+            scan_doctype(" r SYSTEM \"r.dtd\">", Version::V1_0),
+            ("r", false)
+        );
+        assert_eq!(
+            scan_doctype(" r[<!ENTITY e 'x'>]>", Version::V1_0),
+            ("r", true)
+        );
+        assert_eq!(scan_doctype(" plist>", Version::V1_0), ("plist", false));
+        assert_eq!(
+            scan_doctype(" r SYSTEM \"a[b\" [ ]>", Version::V1_0),
+            ("r", true)
+        );
+        assert_eq!(
+            scan_doctype(" r PUBLIC 'p\"[' \"s\">", Version::V1_0),
+            ("r", false)
+        );
+        assert_eq!(
+            scan_doctype(" r SYSTEM \"x\"> [ ", Version::V1_0),
+            ("r", false)
+        );
+    }
+
+    fn syntax_detail(text: &str) -> String {
+        match refused(text) {
+            ParseFailure::Syntax(detail) => detail,
+            other => panic!("{text}: {other:?}"),
+        }
     }
 
     #[test]
-    fn only_the_declarations_own_encoding_is_read() {
+    fn the_declaration_is_read_as_xml_gives_it() {
+        for (declaration, version) in [
+            (
+                "<?xml version='1.0' encoding = 'utf-8' standalone='yes'?>",
+                Version::V1_0,
+            ),
+            ("<?xml version=\"1.1\" standalone=\"no\" ?>", Version::V1_1),
+            ("<?xml version='1.10'?>", Version::V1_0),
+            ("<?xml\tversion='1.0'\nencoding='UTF-8'?>", Version::V1_0),
+        ] {
+            assert_eq!(
+                read_declaration(declaration).unwrap(),
+                version,
+                "{declaration}"
+            );
+        }
+        for (declaration, detail) in [
+            (
+                "<?xml version=\"1.0 \"?><r/>",
+                "line 1, column 15: the XML declaration names version `1.0 `, not `1.` and digits",
+            ),
+            (
+                "<?xml version='1.0' standalone='YES'?><r/>",
+                "line 1, column 32: the XML declaration gives standalone `YES`, not `yes` or `no`",
+            ),
+            (
+                "<?xml encoding='UTF-8' version='1.0'?><r/>",
+                "line 1, column 16: the XML declaration must give its version first",
+            ),
+            (
+                "<?xml version='1.0' standalone='yes' encoding='UTF-8'?><r/>",
+                "line 1, column 47: the XML declaration gives `encoding`, where only version, \
+                 encoding and standalone may follow, in that order",
+            ),
+            (
+                "<?xml version='1.0'encoding='UTF-8'?><r/>",
+                "line 1, column 20: the XML declaration needs whitespace before each setting",
+            ),
+            (
+                "<?xml version='1.0' encoding='8bit'?><r/>",
+                "line 1, column 30: the XML declaration names encoding `8bit`, which is not an \
+                 encoding name",
+            ),
+            (
+                "<?xml version=1.0?><r/>",
+                "line 1, column 15: the XML declaration gives a value without quotes",
+            ),
+            (
+                "<?xml version?><r/>",
+                "line 1, column 7: the XML declaration gives a setting without `=`",
+            ),
+        ] {
+            assert_eq!(syntax_detail(declaration), detail, "{declaration}");
+        }
+        // A quoted value cannot pass for a setting.
         assert!(matches!(
             refused("<?xml version=\"1.0encoding='UTF-8'\" encoding=\"ISO-8859-1\"?><r/>"),
+            ParseFailure::Syntax(_)
+        ));
+        assert!(matches!(
+            refused("<?xml version='1.0' encoding='ISO-8859-1'?><r/>"),
+            ParseFailure::Unsupported(_)
+        ));
+    }
+
+    #[test]
+    fn a_processing_instruction_the_parser_reads_but_xml_forbids_is_refused() {
+        for (text, detail) in [
+            (
+                "<?XML version='1.0'?><r/>",
+                "line 1, column 1: the target of a processing instruction cannot be `xml`, in any case",
+            ),
+            (
+                "<r>\n<?xMl version='1.0'?></r>",
+                "line 2, column 1: the target of a processing instruction cannot be `xml`, in any case",
+            ),
+            (
+                "<?a:b c?><r/>",
+                "line 1, column 1: the target of a processing instruction cannot hold a colon",
+            ),
+            (
+                "<r/><?pi+++?>",
+                "line 1, column 5: the target of a processing instruction needs whitespace after it",
+            ),
+        ] {
+            assert_eq!(syntax_detail(text), detail, "{text}");
+        }
+        assert_eq!(
+            parse("<?xml-stylesheet href='a'?><r><?pi?><?pi x?></r>"),
+            map([("r", leaf(""))])
+        );
+    }
+
+    #[test]
+    fn a_public_identifier_holds_only_what_one_can() {
+        assert_eq!(
+            syntax_detail("<!DOCTYPE r PUBLIC \"-//A//B[\" \"r.dtd\"><r/>"),
+            "line 1, column 28: a public identifier cannot hold `[`"
+        );
+        assert_eq!(
+            parse("<!DOCTYPE r PUBLIC \"-//A//DTD 'B' (1.0)//EN\" 'r.dtd'><r/>"),
+            map([("r", leaf(""))])
+        );
+    }
+
+    #[test]
+    fn names_are_read_by_the_namespaces_rules() {
+        for (text, detail) in [
+            (
+                "<:r/>",
+                "line 1, column 2: `:r` is not a namespace name: a colon can only separate a \
+                 prefix from a local name",
+            ),
+            (
+                "<r xmlns:xmlns='u'/>",
+                "line 1, column 4: the `xmlns` prefix cannot be declared",
+            ),
+            (
+                "<r a='1'\n   xmlns:xmlns='u'/>",
+                "line 2, column 4: the `xmlns` prefix cannot be declared",
+            ),
+            (
+                "<a:r xmlns:a='u'><a:s xmlns:a=''/></a:r>",
+                "line 1, column 23: XML 1.0 cannot undeclare the namespace prefix `a`",
+            ),
+        ] {
+            assert_eq!(syntax_detail(text), detail, "{text}");
+        }
+        // XML 1.1 undeclares the prefix, so a name below that uses it is in
+        // no namespace.
+        let undeclared = "<?xml version='1.1'?><r xmlns:a='u'><s xmlns:a=''><a:t/></s></r>";
+        assert!(matches!(refused(undeclared), ParseFailure::Unsupported(_)));
+        let on_an_attribute = "<?xml version='1.1'?><r xmlns:a='u'><s xmlns:a='' a:x='1'/></r>";
+        assert!(matches!(
+            refused(on_an_attribute),
             ParseFailure::Unsupported(_)
         ));
         assert_eq!(
-            read_declaration(" version='1.0' encoding = 'utf-8' standalone='yes'").unwrap(),
-            Version::V1_0
+            parse("<?xml version='1.1'?><r xmlns:a='u'><s xmlns:a=''><t/></s><a:t/></r>"),
+            map([(
+                "r",
+                map([
+                    ("@xmlns:a", leaf("u")),
+                    ("s", map([("@xmlns:a", leaf("")), ("t", leaf(""))])),
+                    ("a:t", leaf("")),
+                ])
+            )])
         );
-        assert_eq!(read_declaration(" version='1.1'").unwrap(), Version::V1_1);
     }
 
     #[test]
