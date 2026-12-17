@@ -40,6 +40,8 @@ in
   restartUser ? null,
   baseInEtc ? false,
   unitScoped ? false,
+  # NixOS's module argument, for `escapeSystemdExecArgs`; read under `unitScoped`.
+  utils ? null,
 }:
 let
   managedOption =
@@ -219,6 +221,13 @@ let
 
   seedRoot = "/run/config-graft/seeds";
 
+  startPathSeedExe =
+    lib.getExe
+      (import ../scripts {
+        inherit pkgs;
+        runSpecs = false;
+      }).config-graft-start-path-seed;
+
   # The active plans, every directory's included, split by what each reconciles:
   # its `target`, or a `cfprefsdDomain`, which ignores the target.
   targetPlans = builtins.filter (e: e.kind != "domain") (activePlans ++ directoryPlans);
@@ -295,14 +304,7 @@ let
 
   activationPlans = builtins.filter (e: !(inStartPath e)) activePlans;
 
-  # Each start-path entry with its `ExecStartPre` script.
-  unitPlans = map (
-    plan:
-    plan
-    // {
-      script = configGraftLib.mkUnitReconcileScript { inherit lib pkgs plan; };
-    }
-  ) (builtins.filter inStartPath activePlans);
+  unitPlans = builtins.filter inStartPath activePlans;
 
   # The units named by any declared entry's `systemdService`, active or not, so
   # a unit whose entries all went inactive keeps a drop-in, now without
@@ -324,6 +326,8 @@ let
   # the unit file, in file-name order, and NixOS puts a unit that a package also
   # ships in `overrides.conf`, so the `zz-` keeps the merge's `ExecStartPre`
   # after the unit's own `preStart`, and after any `ExecStartPre=` reset there.
+  # Each start-path entry is an `ExecStartPre=` line of its own; systemd runs them
+  # in turn, and the first that fails fails the start without running the rest.
   unitDropins = map (
     unit:
     let
@@ -332,12 +336,6 @@ let
       triggers = lib.concatMap (
         e: lib.optional e.desiredInStore e.desired ++ lib.optional (e.unpruned != null) e.unpruned
       ) ofUnit;
-      startScript = pkgs.writeShellScript "config-graft-${lib.strings.sanitizeDerivationName unit}" (
-        ''
-          set -euo pipefail
-        ''
-        + lib.concatMapStrings (e: "${e.script}\n") startPathPlans
-      );
     in
     pkgs.writeTextFile {
       name = "config-graft-${lib.strings.sanitizeDerivationName unit}-dropin";
@@ -350,8 +348,13 @@ let
         ''
 
           [Service]
-          ExecStartPre=${startScript}
         ''
+        + lib.concatMapStrings (
+          plan:
+          "ExecStartPre=${
+            utils.escapeSystemdExecArgs (configGraftLib.mkStartPathArgs { inherit lib pkgs plan; })
+          }\n"
+        ) startPathPlans
         + lib.concatMapStrings (
           e:
           "LoadCredential=${e.credential}:${e.desired}\n"
@@ -393,9 +396,8 @@ let
   '';
 
   # A single activation script for all managed system files. The system activation
-  # environment has none of home-manager's helpers, so define pass-through `run`,
-  # `_i` and `_iWarn` shims (the reconcile body, shared with home-manager, calls
-  # them).
+  # environment has none of home-manager's helpers, so define a pass-through `run`
+  # (the directory body, shared with home-manager, calls it).
   #
   # A failing entry must not stop the ones after it, yet the activation has to see
   # the failure: the ERR trap records it, every entry still runs, and the script
@@ -424,21 +426,10 @@ let
       _failed=0
       trap '_failed=1' ERR
 
-      # The reconcile body (shared with home-manager) calls `run`, `_i` and
-      # `_iWarn`. home-manager defines them in its activation context; here there
-      # are none, so shim them: `run` executes its arguments, `_i` prints an info
-      # line, `_iWarn` a warning on stderr.
+      # The directory body (shared with home-manager) runs config-graft through
+      # `run`, which home-manager defines in its activation context to honour
+      # `DRY_RUN`; here it just runs it.
       run() { "$@"; }
-      _i() {
-        _fmt="$1"
-        shift
-        printf "config-graft: $_fmt\n" "$@"
-      }
-      _iWarn() {
-        _fmt="$1"
-        shift
-        printf "config-graft: warning: $_fmt\n" "$@" >&2
-      }
     ''
     + lib.concatMapStringsSep "\n" (
       e:
@@ -446,79 +437,51 @@ let
         reconcile = configGraftLib.mkEntryReconcileScript {
           inherit lib pkgs restartUser;
           plan = e;
+          systemctl = if unitScoped then "${config.systemd.package}/bin/systemctl" else null;
         };
       in
-      prevBase e.baseRel
-      # An entry that has just left the start path has no BASE in the generation.
-      # Its leftover `basePath` is what was last applied, so it is BASE until a
-      # merge succeeds and deletes it; it is the unit user's file, so a symlink is
-      # not followed. With none, a seed the start path never used is BASE.
-      + lib.optionalString (e.leftoverBase != null) ''
-        if [[ -f ${lib.escapeShellArg e.leftoverBase} && ! -L ${lib.escapeShellArg e.leftoverBase} ]]; then
-          _prev=${lib.escapeShellArg e.leftoverBase}
-        elif [[ -z "$_prev" && -e ${lib.escapeShellArg e.seed} ]]; then
-          _prev=${lib.escapeShellArg e.seed}
-        fi
-      ''
-      + (
-        if e.unit == null then
-          reconcile
-        else
-          # switch-to-configuration stops a unit whose settings changed before
-          # activation, and boot activates before any unit starts; a unit still
-          # running had no change, and merging under it would be overwritten.
-          # The state is read from the output, not the exit status: in a chroot,
-          # as the systemd initrd activates, systemctl ignores the request,
-          # prints nothing and exits 0.
-          ''
-            case "$(${config.systemd.package}/bin/systemctl is-active ${lib.escapeShellArg "${e.unit}.service"} 2>/dev/null)" in
-              active | activating | deactivating | reloading | refreshing)
-                _i "Leaving %s alone: %s is running and its settings did not change" ${lib.escapeShellArg e.target} ${lib.escapeShellArg e.unit}
-                ;;
-              *)
-                ${reconcile}
-                ;;
-            esac
-          ''
-      )
+      prevBase e.baseRel + reconcile
     ) activationPlans
     # A start-path entry with no `basePath` takes the BASE kept in the previous
-    # generation: the entry has just entered the start path, and its
-    # `ExecStartPre` can no longer reach that generation. Activation copies it
-    # root-only, since a BASE from the store may resolve to a secret, and the
-    # drop-in loads it as a credential. Seeds of entries no longer in the start
-    # path go first, so a seed never outlives the move it was made for; a reboot
+    # generation, through a seed (`config-graft-start-path-seed refresh`): the entry
+    # has just entered the start path, and its `ExecStartPre` can no longer reach
+    # that generation. Seeds of entries no longer in the start path are cleaned
+    # first (`clean`), so a seed never outlives the move it was made for; a reboot
     # clears the rest, and so does the first activation that finds `basePath`.
-    + lib.optionalString unitScoped ''
-      if [[ -d ${seedRoot} ]]; then
-        _seeds=(${lib.concatMapStringsSep " " (e: lib.escapeShellArg e.seed) unitPlans})
-        while IFS= read -r -d "" _seedFile; do
-          _current=0
-          for _keep in "''${_seeds[@]}"; do
-            if [[ "$_seedFile" == "$_keep" ]]; then
-              _current=1
-            fi
-          done
-          if (( ! _current )); then
-            ${pkgs.coreutils}/bin/rm -f -- "$_seedFile"
-          fi
-        done < <(${pkgs.findutils}/bin/find ${seedRoot} -type f -print0)
-      fi
-    ''
-    + lib.concatMapStrings (
-      e:
-      prevBase e.baseRel
-      + ''
-        if [[ -e ${lib.escapeShellArg e.basePath} ]]; then
-          ${pkgs.coreutils}/bin/rm -f -- ${lib.escapeShellArg e.seed}
-        elif [[ -n "$_prev" ]]; then
-          if ! { ${pkgs.coreutils}/bin/install -d -m 0700 ${seedRoot} \
-            && ${pkgs.coreutils}/bin/install -m 0400 -- "$_prev" ${lib.escapeShellArg e.seed}; }; then
-            _iWarn "could not keep the BASE of %s for its first start, which prunes nothing" ${lib.escapeShellArg e.target}
-          fi
-        fi
+    + lib.optionalString unitScoped (
       ''
-    ) unitPlans
+        ${startPathSeedExe} ${
+          lib.escapeShellArgs (
+            [
+              "clean"
+              "--root"
+              seedRoot
+            ]
+            ++ lib.concatMap (e: [
+              "--keep"
+              e.seed
+            ]) unitPlans
+          )
+        }
+      ''
+      + lib.concatMapStrings (
+        e:
+        prevBase e.baseRel
+        + ''
+          ${startPathSeedExe} ${
+            lib.escapeShellArgs [
+              "refresh"
+              "--seed"
+              e.seed
+              "--base-path"
+              e.basePath
+              "--target"
+              e.target
+            ]
+          } --base "$_prev"
+        ''
+      ) unitPlans
+    )
     + lib.concatMapStringsSep "\n" (e: prevBase e.baseRel + e.script) directoryPlans
     + ''
       if (( _failed )); then
@@ -561,7 +524,7 @@ in
         };
       }
       # Always on NixOS, so a generation with no start-path entry left still
-      # sweeps the seeds of entries that were.
+      # cleans out the seeds of entries that were.
       (lib.mkIf (unitScoped || activationPlans != [ ] || directoryPlans != [ ]) {
         # Embed each DESIRED into the toplevel closure at its BASE path (a
         # directory DESIRED is a symlink to its store tree, followed as BASE).

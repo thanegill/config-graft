@@ -8,7 +8,7 @@
 # - `options.nix`   the entry submodule types
 # - `entry.nix`     each entry's plan, DESIRED store path and BASE name
 # - `scripts.nix`   the activation renderers and their `whileRunning` guards
-# - `units.nix`     a NixOS `systemdService` entry's start-path script and key check
+# - `units.nix`     a NixOS `systemdService` entry's start-path argv and key check
 # - `assertions.nix`  the build-time guards over plans
 #
 # Beside them, not exported:
@@ -33,7 +33,7 @@
     systemDomain
     ;
   inherit (import ./scripts.nix) mkEntryReconcileScript mkDirectoryReconcileScript;
-  inherit (import ./units.nix) mkUnitReconcileScript overlappingKeys;
+  inherit (import ./units.nix) mkStartPathArgs overlappingKeys;
   inherit (import ./assertions.nix) mkEntryAssertions mkSharedTargetAssertions;
 
   # `formats.nix` is keyed by format name; re-export as a list of descriptors that

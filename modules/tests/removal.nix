@@ -45,8 +45,6 @@ let
       script = pkgs.writeShellScript "removal-${name}" ''
         if [[ $STRICT == 1 ]]; then set -euo pipefail; fi
         run() { "$@"; }
-        _i() { :; }
-        _iWarn() { :; }
         _prev=''${PREV-}
         ${fileReconcile {
           inherit
@@ -70,7 +68,6 @@ let
     script = pkgs.writeShellScript "removal-tree" ''
       if [[ $STRICT == 1 ]]; then set -euo pipefail; fi
       run() { "$@"; }
-      _i() { :; }
       _prev=''${PREV-}
       ${directoryReconcile {
         inherit lib pkgs;
@@ -185,7 +182,7 @@ let
           [ -L followed.json ] && [ "$(json dotfiles/followed.json)" = '{"app":5}' ] \
             || fail "followSymlinks did not prune through the link"
 
-          # A domain that does not exist is config-graft-cfprefsd's spec's.
+          # A domain that does not exist is config-graft-activate-cfprefsd's spec's.
           export STUB_EXPORT=existing
           rm -f "$STUB_DIR/imported.plist" "$STUB_LOG"
           apply ${removals.domain.script} prev/removed.plist 0

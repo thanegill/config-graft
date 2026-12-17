@@ -18,7 +18,6 @@ let
     realNixosConfig
     systemConfig
     systemModuleConfig
-    unitReconcile
     ;
 
   # A NixOS configuration holding the service `app` and the given entries.
@@ -69,29 +68,6 @@ let
     mode = "startPath";
   };
 
-  # A unit entry's `ExecStartPre` script, run with the real binary and a
-  # credentials directory the builder makes, with the app stopped as the unit
-  # would have it. The target and BASE are relative, so they land in the build
-  # directory. Covers what the VM test (vm-units.nix) cannot isolate as cheaply:
-  # BASE untouched by a failed merge, and an empty target left alone.
-  unitScript =
-    createIfMissing:
-    unitReconcile {
-      inherit lib pkgs;
-      format = {
-        name = "json";
-      };
-      name = "app.json";
-      credential = "desired";
-      unpruned = pkgs.writeText "unpruned.json" ''{"providers": {"p1": {"domain": "demo"}}}'';
-      entry = entry {
-        inherit package createIfMissing;
-        settings.theme = "dark";
-        target = "app.json";
-        basePath = ".app.json.config-graft-base";
-      };
-    };
-
   # A unit entry with `mergeKeys` and an identity field of the same record in
   # `unprunedSettings`: both grafts must match the record by its key.
   mergeKeyUnitEntry = startPathEntry // {
@@ -110,44 +86,13 @@ let
     ];
   };
 
-  mergeKeyUnitScript = unitReconcile {
-    inherit lib pkgs;
-    format = {
-      name = "json";
-    };
-    name = "servers.json";
-    credential = "servers";
-    unpruned = pkgs.writeText "unpruned.json" (builtins.toJSON mergeKeyUnitEntry.unprunedSettings);
-    entry = entry {
-      inherit package;
-      inherit (mergeKeyUnitEntry) mergeKeys;
-      createIfMissing = false;
-      target = "servers.json";
-      basePath = ".servers.json.config-graft-base";
-    };
-  };
+  # A start-path entry whose name needs quoting in an `Exec` line.
+  quotedName = ''my "servers" \ $HOME 100%.json'';
 
-  # A start-path entry with `settings = null`, removing what it last applied.
-  unitRemovingScript = unitReconcile {
-    inherit lib pkgs;
-    format = {
-      name = "json";
-    };
-    name = "gone.json";
-    credential = "gone";
-    unpruned = null;
-    entry = entry {
-      inherit package;
-      settings = null;
-      createIfMissing = false;
-      target = "gone.json";
-      basePath = ".gone.json.config-graft-base";
-    };
-  };
-
-  # The `ExecStartPre` the module's drop-in gives a unit, with an active
-  # start-path entry and one emptied (inactive) while its BASE is still on disk.
-  # Targets are relative, so they land in the build directory.
+  # The drop-in the module gives a unit with three start-path entries: one active,
+  # one emptied (inactive) while its BASE is still on disk, and one with
+  # `mergeKeys` and `unprunedSettings` under `quotedName`. Targets are relative, so
+  # they land in the build directory.
   unitStartConfig = nixosConfig (_: {
     systemd.services.app.serviceConfig.ExecStart = "/bin/app";
     environment.managedJson = {
@@ -156,119 +101,53 @@ let
         systemdService = "app";
         mode = "startPath";
       };
+      ${quotedName} = mergeKeyUnitEntry;
     };
   });
 
   unitStartDropin = dropinOf unitStartConfig "app";
 
+  # Runs the drop-in's `ExecStartPre=` lines with the real binary, with a
+  # credentials directory built from its `LoadCredential=` lines. Each line is
+  # split into its arguments by undoing what `escapeSystemdExecArgs` writes (a JSON
+  # string per argument, `%` and `$` doubled), and must be exactly what escaping
+  # those arguments again gives, one word each, so a lone `%` (a specifier to
+  # systemd) or `$`, or two strings run together, fails here rather than in the
+  # unit. The script's own cases are its spec's (config-graft-start-path_spec.sh);
+  # this shows the drop-in hands it what it needs, and that an inactive entry gets
+  # no line.
   unitRun = pkgs.runCommand "config-graft-module-unit" { nativeBuildInputs = [ pkgs.jq ]; } ''
     fail() { echo "$1"; cat out; exit 1; }
     json() { jq -cS . "$1"; }
     mkdir creds
     export CREDENTIALS_DIRECTORY=$PWD/creds
-    echo '{"theme": "dark", "providers": {"p1": {"token": "t"}}}' > creds/desired
-
-    ${unitScript false} > out 2>&1 || fail "a missing target failed the start"
-    [ ! -e app.json ] && [ ! -e .app.json.config-graft-base ] || fail "a missing target was created"
-    grep -q "app.json does not exist yet" out || fail "a missing target was skipped silently"
-    : > app.json
-    ${unitScript false} > out 2>&1 || fail "an empty target failed the start"
-    [ ! -s app.json ] && [ ! -e .app.json.config-graft-base ] || fail "an empty target was written"
-
-    echo '{"theme": "light", "app": 1}' > app.json
-    chmod 640 app.json
-    ${unitScript false} > out 2>&1 || fail "the merge failed"
-    [ "$(json app.json)" = '{"app":1,"providers":{"p1":{"domain":"demo","token":"t"}},"theme":"dark"}' ] \
-      || fail "not merged: $(cat app.json)"
-    [ "$(json .app.json.config-graft-base)" = '{"providers":{"p1":{"token":"t"}},"theme":"dark"}' ] \
-      || fail "BASE is not DESIRED alone: $(cat .app.json.config-graft-base)"
-    [ "$(stat -c %a app.json)" = 640 ] || fail "the target lost its mode"
-    [ "$(stat -c %a .app.json.config-graft-base)" = 600 ] || fail "BASE is not private"
-
-    echo '{"theme": "dark"}' > creds/desired
-    ${unitScript false} > out 2>&1 || fail "the second merge failed"
-    [ "$(json app.json)" = '{"app":1,"providers":{"p1":{"domain":"demo"}},"theme":"dark"}' ] \
-      || fail "a dropped key was not pruned, or an unpruned one was: $(cat app.json)"
-
-    cp .app.json.config-graft-base base.before
-    echo '{"theme": "light"}' > creds/desired
-    echo 'not json' > app.json
-    ! ${unitScript false} > out 2>&1 || fail "a refused merge did not fail the start"
-    cmp -s base.before .app.json.config-graft-base || fail "a failed merge replaced BASE"
-
-    echo '{"app": 1}' > app.json
-    rm .app.json.config-graft-base
-    mkdir .app.json.config-graft-base
-    ! ${unitScript false} > out 2>&1 || fail "a basePath that is a directory did not fail the start"
-    [ -z "$(find . -maxdepth 1 -name '.app.json.config-graft-base.*')" ] \
-      || fail "a failed BASE write left its temporary copy behind"
-    rmdir .app.json.config-graft-base
-
-    rm app.json
-    echo '{"theme": "dark"}' > creds/desired
-    ${unitScript true} > out 2>&1 || fail "createIfMissing: a missing target failed the start"
-    [ "$(json app.json)" = '{"providers":{"p1":{"domain":"demo"}},"theme":"dark"}' ] \
-      || fail "createIfMissing: a missing target was not created from DESIRED: $(cat app.json)"
-    [ "$(stat -c %a app.json)" = 600 ] || fail "createIfMissing: the new target is not private"
-    [ "$(json .app.json.config-graft-base)" = '{"theme":"dark"}' ] \
-      || fail "createIfMissing: BASE was not written: $(cat .app.json.config-graft-base)"
-    : > app.json
-    ${unitScript true} > out 2>&1 || fail "createIfMissing: an empty target failed the start"
-    [ "$(json app.json)" = '{"providers":{"p1":{"domain":"demo"}},"theme":"dark"}' ] \
-      || fail "createIfMissing: an empty target was not merged: $(cat app.json)"
-
-    echo '{}' > creds/gone
-    ${unitRemovingScript} > out 2>&1 || fail "settings = null: a missing target failed the start"
-    [ ! -e gone.json ] || fail "settings = null: a missing target was created"
-    echo '{"theme": "dark", "app": 1}' > gone.json
-    echo '{"theme": "dark"}' > .gone.json.config-graft-base
-    ${unitRemovingScript} > out 2>&1 || fail "settings = null: the removal failed"
-    [ "$(json gone.json)" = '{"app":1}' ] || fail "settings = null: not reduced to the app's keys: $(cat gone.json)"
-    [ "$(json .gone.json.config-graft-base)" = '{}' ] \
-      || fail "settings = null: BASE is not the empty document: $(cat .gone.json.config-graft-base)"
-
-    echo '{"my servers": [{"-id": "a", "port": 2}]}' > creds/servers
-    echo '{"my servers": [{"-id": "a", "port": 1}]}' > .servers.json.config-graft-base
-    echo '{"my servers": [{"-id": "a", "port": 1, "app": true}]}' > servers.json
-    ${mergeKeyUnitScript} > out 2>&1 || fail "mergeKeys: the merge failed"
-    [ "$(json servers.json)" = '{"my servers":[{"-id":"a","app":true,"domain":"demo","port":2}]}' ] \
-      || fail "mergeKeys: the record was not merged by its key in both grafts: $(cat servers.json)"
-
-    rm .app.json.config-graft-base
-    echo '{"theme": "dark"}' > creds/desired
-    echo none > creds/desired-seed
-    echo '{"theme": "dark", "gone": 1, "app": 1}' > app.json
-    ${unitScript false} > out 2>&1 || fail "seed: the merge failed with no seed"
-    [ "$(json app.json)" = '{"app":1,"gone":1,"providers":{"p1":{"domain":"demo"}},"theme":"dark"}' ] \
-      || fail "seed: a seed of none was taken as BASE: $(cat app.json)"
-    ! grep -q "has no BASE yet" out || fail "seed: a seed of none was taken as BASE"
-    rm .app.json.config-graft-base
-    echo '{"theme": "dark", "gone": 1}' > creds/desired-seed
-    echo '{"theme": "dark", "gone": 1, "app": 1}' > app.json
-    ${unitScript false} > out 2>&1 || fail "seed: the merge failed"
-    [ "$(json app.json)" = '{"app":1,"providers":{"p1":{"domain":"demo"}},"theme":"dark"}' ] \
-      || fail "seed: with no basePath, a key the seed held was not pruned: $(cat app.json)"
-    grep -q "has no BASE yet" out || fail "seed: the seed was used silently"
-    [ "$(json .app.json.config-graft-base)" = '{"theme":"dark"}' ] || fail "seed: BASE was not written"
-    echo '{"theme": "dark", "kept": 1}' > creds/desired-seed
-    echo '{"theme": "dark", "kept": 1}' > app.json
-    ${unitScript false} > out 2>&1 || fail "seed: the second merge failed"
-    [ "$(json app.json)" = '{"kept":1,"providers":{"p1":{"domain":"demo"}},"theme":"dark"}' ] \
-      || fail "seed: the seed was taken over basePath: $(cat app.json)"
-    rm creds/desired-seed
-
-    rm -r creds app.json .app.json.config-graft-base
-    mkdir creds
     for spec in ${lib.escapeShellArgs unitStartDropin.credentials}; do
       ln -s "''${spec#*:}" "creds/''${spec%%:*}"
     done
+    execStartPre() {
+      local args
+      mapfile -t args < <(printf '%s' "$1" | sed 's/%%/%/g; s/\$\$/$/g' | jq -r .)
+      [ "$(printf '%s\n' "''${args[@]}" | jq -R . | sed 's/%/%%/g; s/\$/$$/g' | paste -sd ' ')" = "$1" ] \
+        || { echo "not one escaped word per argument: $1"; return 1; }
+      "''${args[@]}"
+    }
+
+    name=${lib.escapeShellArg quotedName}
     echo '{"app": 1}' > on.json
     echo '{"theme": "dark", "app": 1}' > off.json
     echo '{"theme": "dark"}' > .off.json.config-graft-base
-    ${unitStartDropin.preStart} > out 2>&1 \
-      || fail "the unit's ExecStartPre failed"
+    echo '{"my servers": [{"-id": "a", "port": 1, "app": true}]}' > "$name"
+    echo '{"my servers": [{"-id": "a", "port": 1}]}' > ".$name.config-graft-base"
+    for line in ${lib.escapeShellArgs unitStartDropin.preStartLines}; do
+      execStartPre "$line" >> out 2>&1 || fail "an ExecStartPre line failed: $line"
+    done
+
     [ "$(json on.json)" = '{"app":1,"theme":"dark"}' ] || fail "an active entry was not merged: $(cat on.json)"
     [ "$(json off.json)" = '{"app":1,"theme":"dark"}' ] || fail "an inactive entry was merged: $(cat off.json)"
+    [ "$(json "$name")" = '{"my servers":[{"-id":"a","app":true,"domain":"demo","port":2}]}' ] \
+      || fail "the record was not merged by its key in both grafts: $(cat "$name")"
+    [ "$(json ".$name.config-graft-base")" = '{"my servers":[{"-id":"a","port":2}]}' ] \
+      || fail "BASE is not DESIRED: $(cat ".$name.config-graft-base")"
     echo "unit ExecStartPre ok" > $out
   '';
 
@@ -277,9 +156,14 @@ let
   guardScript =
     (systemModuleConfig
       (
-        { config, ... }:
+        { config, utils, ... }:
         import ../lib/system.nix {
-          inherit config lib pkgs;
+          inherit
+            config
+            lib
+            pkgs
+            utils
+            ;
           defaultPackage = package;
           unitScoped = true;
           activationWiring = script: { config-graft = script; };
@@ -294,9 +178,10 @@ let
       })
     ).system.activationScripts.config-graft;
 
-  # Activation leaves an entry alone while its unit runs, and merges it when the
-  # unit is stopped or systemctl cannot tell: with no systemd at all, or in the
-  # systemd initrd's chroot, where systemctl prints nothing and exits 0.
+  # The system script hands an activation-mode entry's unit and its systemctl to
+  # config-graft-activate-file, which leaves the entry alone while the unit runs
+  # and merges it when the unit is stopped; every state systemctl can report,
+  # the initrd chroot's silence among them, is its spec's.
   guardRun = pkgs.runCommand "config-graft-module-unit-guard" { nativeBuildInputs = [ pkgs.jq ]; } ''
     fail() { echo "$1"; cat out; exit 1; }
     expect() {
@@ -308,12 +193,7 @@ let
     merged='{"app":1,"theme":"dark"}'
     expect active 0 "$left"
     grep -q "Leaving app.json alone: app is running" out || fail "a running unit was skipped silently"
-    expect activating 3 "$left"
-    expect reloading 0 "$left"
     expect inactive 3 "$merged"
-    expect failed 3 "$merged"
-    expect "" 0 "$merged"
-    expect "" 1 "$merged"
     echo "unit activation guard ok" > $out
   '';
 
@@ -321,8 +201,9 @@ let
   # as BASE, deletes it after a merge, and keeps it after a failure or while
   # the unit runs; it never follows a symlinked `basePath`. With no `basePath`
   # and no BASE in the generation, a seed the start path never used is BASE, and
-  # the sweep then removes it. A BASE in the generation is left alone. The
-  # script is `guardScript`'s, so `$FAKE_STATE` decides whether the unit runs.
+  # `config-graft-start-path-seed clean` then removes it. A BASE in the generation
+  # is left alone. The script is `guardScript`'s, so `$FAKE_STATE` decides
+  # whether the unit runs.
   leftoverRun =
     pkgs.runCommand "config-graft-module-leftover-base" { nativeBuildInputs = [ pkgs.jq ]; }
       ''
@@ -375,9 +256,14 @@ let
   seedScript =
     (systemModuleConfig
       (
-        { config, ... }:
+        { config, utils, ... }:
         import ../lib/system.nix {
-          inherit config lib pkgs;
+          inherit
+            config
+            lib
+            pkgs
+            utils
+            ;
           defaultPackage = package;
           unitScoped = true;
           activationWiring = script: { config-graft = script; };
@@ -399,36 +285,34 @@ let
   # `app.json`'s credential, which names its seed.
   appSeed = "config-graft-json-${builtins.substring 0 16 (builtins.hashString "sha256" "app.json")}";
 
-  # An entry entering the start path: activation copies the previous
-  # generation's BASE to its seed while `basePath` is absent, leaves a seed
-  # alone when that generation keeps none, and removes it once `basePath` exists.
+  # An entry entering the start path, through the activation script: the
+  # previous generation's BASE, found by the BASE root chain, reaches
+  # config-graft-start-path-seed as the entry's seed; with a generation that keeps
+  # none, a seed of an entry outside the start path is cleaned out while the
+  # entry's own is kept as it was; and the seed goes once `basePath` exists. Each
+  # of those decisions, and the seed's modes, is the script's spec's
+  # (config-graft-start-path-seed_spec.sh).
   seedRun = pkgs.runCommand "config-graft-module-seed" { } ''
-    fail() { echo "$1"; exit 1; }
+    fail() { echo "$1"; cat out; exit 1; }
     sed "s|/run/config-graft/seeds|$PWD/seeds|g" ${seedScript} > activate
     seed=seeds/${appSeed}
     mkdir -p last/config-graft/managed-json
     echo '{"theme": "light"}' > last-base.json
     ln -s $PWD/last-base.json last/config-graft/${appBaseRel}
 
-    bash ./activate "" $PWD/last > out 2>&1 || { cat out; fail "the activation failed"; }
+    echo '{"stale": 1}' > gone
+    bash ./activate "" $PWD/last > out 2>&1 || fail "the activation failed"
     [ "$(cat $seed)" = '{"theme": "light"}' ] || fail "the previous generation's BASE was not seeded"
-    [ "$(stat -c %a $seed)" = 400 ] || fail "the seed is not private"
-    [ "$(stat -c %a seeds)" = 700 ] || fail "the seed directory is not private"
 
-    mkdir empty
-    echo '{"theme": "kept"}' > last-base.json
-    bash ./activate "" $PWD/empty > out 2>&1 || { cat out; fail "the activation failed"; }
+    install -m 0400 gone seeds/config-graft-json-gone
     mkdir -p empty/config-graft
-    bash ./activate "" $PWD/empty > out 2>&1 || { cat out; fail "the activation failed"; }
+    bash ./activate "" $PWD/empty > out 2>&1 || fail "the activation failed"
+    [ ! -e seeds/config-graft-json-gone ] || fail "the seed of an entry outside the start path was kept"
+    [ -e $seed ] || fail "clean removed a current entry's seed"
     [ "$(cat $seed)" = '{"theme": "light"}' ] || fail "a seed was replaced with no BASE to take"
 
-    echo '{"stale": 1}' > seeds/config-graft-json-gone
-    bash ./activate "" $PWD/empty > out 2>&1 || { cat out; fail "the activation failed"; }
-    [ ! -e seeds/config-graft-json-gone ] || fail "the seed of an entry outside the start path was kept"
-    [ -e $seed ] || fail "the sweep removed a current entry's seed"
-
     echo '{}' > .app.json.config-graft-base
-    bash ./activate "" $PWD/last > out 2>&1 || { cat out; fail "the activation failed"; }
+    bash ./activate "" $PWD/last > out 2>&1 || fail "the activation failed"
     [ ! -e $seed ] || fail "a seed was kept once basePath existed"
     echo "start-path seed ok" > $out
   '';
@@ -440,11 +324,6 @@ let
     pkgs.writeShellScript "create-${lib.boolToString createIfMissing}" ''
       set -euo pipefail
       run() { "$@"; }
-      _i() {
-        _fmt=$1
-        shift
-        printf "$_fmt\n" "$@"
-      }
       _prev=""
       ${fileReconcile {
         inherit lib pkgs;
@@ -465,7 +344,7 @@ let
         json() { jq -cS . "$1"; }
         ${createScript false} > out 2>&1 || fail "a missing target failed the activation"
         [ ! -e app.json ] || fail "a missing target was created"
-        grep -q "Leaving app.json for its app to create" out || fail "a missing target was skipped silently"
+        grep -q "Leaving app.json alone: it does not exist yet" out || fail "a missing target was skipped silently"
         : > app.json
         ${createScript false} > out 2>&1 || fail "an empty target failed the activation"
         [ ! -s app.json ] || fail "an empty target was written"
@@ -485,10 +364,8 @@ in
     unitConfig
     unitEntry
     startPathEntry
-    unitScript
     mergeKeyUnitEntry
-    mergeKeyUnitScript
-    unitRemovingScript
+    quotedName
     unitStartConfig
     unitStartDropin
     unitRun
@@ -510,7 +387,7 @@ in
       expected = {
         seeds = true;
         basePaths = "";
-        preStarts = 1;
+        preStarts = 2;
         credentials = [
           "config-graft-json-${
             builtins.substring 0 16 (builtins.hashString "sha256" "/srv/b.json")
@@ -567,20 +444,27 @@ in
     }
     {
       # Each mode runs two grafts with `unprunedSettings`; both must get the flag.
+      # config-graft-activate-file and config-graft-start-path each hand the flags
+      # they are given to both of their grafts (their specs pin that).
       name = "a unit entry passes `mergeKeys` to both grafts, in either mode";
       expected = {
-        activation = 2;
-        startPath = 2;
+        activation = 1;
+        startPath = 1;
       };
       actual =
         let
-          flags = text: builtins.length (lib.splitString "--merge-key='my servers=-id'" text) - 1;
+          flags = text: pattern: builtins.length (lib.splitString pattern text) - 1;
           activation =
             (systemModuleConfig
               (
-                { config, ... }:
+                { config, utils, ... }:
                 import ../lib/system.nix {
-                  inherit config lib pkgs;
+                  inherit
+                    config
+                    lib
+                    pkgs
+                    utils
+                    ;
                   defaultPackage = package;
                   unitScoped = true;
                   activationWiring = script: { config-graft = script; };
@@ -594,8 +478,8 @@ in
             ).system.activationScripts.config-graft;
         in
         {
-          activation = flags activation.text;
-          startPath = flags mergeKeyUnitScript.text;
+          activation = flags activation.text "'--merge-key=my servers=-id'";
+          startPath = flags (lib.concatStrings unitStartDropin.preStartLines) ''"--merge-key=my servers=-id"'';
         };
     }
     {
@@ -946,7 +830,8 @@ in
           evaluates = builtins.isString config.system.build.toplevel.drvPath;
           unitPreStarts = builtins.length unitPreStarts;
           preStartInUnit = lib.hasInfix "ma-pre-start" (builtins.head unitPreStarts);
-          mergeInDropin = lib.hasInfix "config-graft-ma" (dropinOf config "ma").preStart;
+          mergeInDropin = builtins.any (lib.hasInfix "/bin/config-graft-start-path") (dropinOf config "ma")
+          .preStartLines;
         };
     }
     {

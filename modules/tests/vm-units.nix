@@ -329,7 +329,7 @@
     with subtest("start path: a missing target is skipped, and the app creates it"):
         assert read(settings) == app_default, read(settings)
         machine.fail(f"test -e {settings_base}")
-        machine.succeed("journalctl -u app.service | grep -F 'settings.json does not exist yet'")
+        machine.succeed("journalctl -u app.service | grep -F 'settings.json alone: it does not exist yet'")
 
     with subtest("start path: createIfMissing creates a missing target as the unit's user"):
         assert read(app_created) == {"theme": "dark"}, read(app_created)
@@ -403,8 +403,8 @@
         assert f"Leaving {http} alone: hass is running" in out, out
         assert {unit: invocation(unit) for unit in ("app", "hass", "pkgapp")} == before
         script = machine.succeed("grep -o '/nix/store/[^ ]*-config-graft-activation' /run/current-system/activate").strip()
-        machine.succeed(f"grep -F {http} {script}")
-        machine.fail(f"grep -F _target=/var/lib/app/ {script}")
+        machine.succeed(f"grep -E 'config-graft-activate-file --format [a-z]+ --target {http} ' {script}")
+        machine.fail(f"grep -E 'config-graft-activate-file --format [a-z]+ --target /var/lib/app/' {script}")
 
     with subtest("a settings change restarts both apps and prunes what was dropped"):
         before = {unit: invocation(unit) for unit in ("app", "hass")}

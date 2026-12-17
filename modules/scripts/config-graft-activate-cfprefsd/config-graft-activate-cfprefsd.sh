@@ -23,7 +23,7 @@
 
 usage() {
   cat >&2 <<'USAGE'
-usage: config-graft-cfprefsd --domain <domain> --desired <plist>
+usage: config-graft-activate-cfprefsd --domain <domain> --desired <plist>
          --config-graft <path> [--base <plist>] [--no-create] [--dry-run]
          [-- <graft flag>...]
 USAGE

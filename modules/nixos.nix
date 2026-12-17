@@ -19,10 +19,16 @@
   config,
   lib,
   pkgs,
+  utils,
   ...
 }:
 import ./lib/system.nix {
-  inherit config lib pkgs;
+  inherit
+    config
+    lib
+    pkgs
+    utils
+    ;
   defaultPackage = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
   baseInEtc = true;
   unitScoped = true;

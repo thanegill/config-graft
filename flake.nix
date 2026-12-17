@@ -102,25 +102,37 @@
 
       checks = forAllSystems (
         pkgs:
-        {
-          modules = import ./modules/tests {
-            inherit pkgs;
-            inherit (pkgs) lib;
-            package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
-          };
+        let
           golden = import ./modules/tests/golden.nix {
             inherit pkgs;
             inherit (pkgs) lib;
             linuxPkgs = nixpkgs.legacyPackages.x86_64-linux;
             darwinPkgs = nixpkgs.legacyPackages.aarch64-darwin;
           };
+        in
+        {
+          modules = import ./modules/tests {
+            inherit pkgs;
+            inherit (pkgs) lib;
+            package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+          };
+          inherit golden;
+          # Shellcheck over the shell golden's configurations generate.
+          inline-shell = golden.inlineShell;
           corpus = import ./tests/corpus.nix {
             inherit pkgs;
             package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
           };
           shfmt = import ./modules/scripts/shfmt.nix { inherit pkgs; };
+          shellspec-all = import ./modules/scripts/shellspec-all.nix { inherit pkgs; };
           # Each packaged script with its suite, which a module's build never runs.
-          inherit (import ./modules/scripts { inherit pkgs; }) config-graft-while-running config-graft-cfprefsd;
+          inherit (import ./modules/scripts { inherit pkgs; })
+            config-graft-while-running
+            config-graft-activate-cfprefsd
+            config-graft-activate-file
+            config-graft-start-path
+            config-graft-start-path-seed
+            ;
         }
         # A NixOS VM test, so Linux only; it needs KVM to build.
         // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {

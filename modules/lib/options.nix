@@ -124,7 +124,7 @@ in
   # `unitScoped` (NixOS) adds the options of an entry tied to a systemd unit
   # (`systemdService`, `mode`, `createIfMissing`, `basePath`, `unprunedSettings`),
   # and widens `source` to a runtime path, which the system module allows only for
-  # an entry merged in the unit's start path (`mkUnitReconcileScript`).
+  # an entry merged in the unit's start path (`mkStartPathArgs`).
   entryType =
     {
       lib,

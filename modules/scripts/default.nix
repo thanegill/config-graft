@@ -20,7 +20,19 @@ in
     inherit writeShellspecApplication runSpecs;
   };
 
-  config-graft-cfprefsd = pkgs.callPackage ./config-graft-cfprefsd/package.nix {
+  config-graft-activate-cfprefsd = pkgs.callPackage ./config-graft-activate-cfprefsd/package.nix {
+    inherit writeShellspecApplication runSpecs;
+  };
+
+  config-graft-activate-file = pkgs.callPackage ./config-graft-activate-file/package.nix {
+    inherit writeShellspecApplication runSpecs;
+  };
+
+  config-graft-start-path = pkgs.callPackage ./config-graft-start-path/package.nix {
+    inherit writeShellspecApplication runSpecs;
+  };
+
+  config-graft-start-path-seed = pkgs.callPackage ./config-graft-start-path-seed/package.nix {
     inherit writeShellspecApplication runSpecs;
   };
 }

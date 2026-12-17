@@ -2,7 +2,7 @@ Include modules/scripts/spec_helper.sh
 
 Describe 'config-graft-while-running'
   # From the dev shell, at the repository root:
-  #   d=modules/scripts/config-graft-while-running
+  #   d=$PWD/modules/scripts/config-graft-while-running
   #   CONFIG_GRAFT_WHILE_RUNNING_SH=$d/config-graft-while-running.sh \
   #     shellspec --shell bash "$d/config-graft-while-running_spec.sh"
   sut="${CONFIG_GRAFT_WHILE_RUNNING_SH:?set by the config-graft-while-running checkPhase}"

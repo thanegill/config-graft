@@ -47,6 +47,20 @@ A skipped entry still advances BASE. When the activation warns about an entry an
 
 A failed graft or `defaults import` fails the activation (above), which under home-manager and nix-darwin ends it before BASE moves, so the next activation retries against the old one. On nix-darwin that holds only until a reboot: `darwin-rebuild` has already pointed the system profile at the failed generation, and boot re-links `/run/current-system` to it. It cuts both ways: entries that did succeed in a failed run are next reconciled against the older BASE too. NixOS never ends early: it records a failed snippet and carries on, so there every skip and failure advances BASE. This is deliberate: BASE comes from the previous generation, not from mutable state.
 
+### What activation runs
+
+Most entries are a short snippet in the activation script that calls helper scripts packaged with the modules and built with your nixpkgs; a `"startPath"` entry's merge runs when its service starts instead:
+
+- `config-graft-activate-file`: a file entry's graft, then its `unprunedSettings`.
+- `config-graft-activate-cfprefsd`: a `cfprefsdDomain` entry's `defaults export`, graft and `defaults import`.
+- `config-graft-while-running`: `whileRunning`'s skip, quit and relaunch.
+- `config-graft-start-path` (NixOS): a `"startPath"` entry's merge. Each such entry is an `ExecStartPre=` line of its own in the service's drop-in, so `systemctl cat` lists one per entry.
+- `config-graft-start-path-seed` (NixOS): the copy of BASE an entry moving into `"startPath"` starts from.
+
+A directory entry calls config-graft directly. The helpers' own messages start with `config-graft:`, under home-manager too, and warnings go to stderr; a home-manager dry run prints the commands it would run instead.
+
+The helpers read `CONFIG_GRAFT_DEFAULTS`, `CONFIG_GRAFT_OSASCRIPT`, `CONFIG_GRAFT_OPEN`, `CONFIG_GRAFT_LAUNCHCTL`, `CONFIG_GRAFT_SUDO`, `CONFIG_GRAFT_ID` and `CONFIG_GRAFT_SLEEP` to locate the tools they run. home-manager's activation runs in your environment, so leave these unset: one set in your shell replaces that tool for the whole activation.
+
 ### BASE across reboots (NixOS)
 
 NixOS runs activation at every boot (and under `nixos-enter` and `nixos-install`) where `/run/current-system` doesn't exist, and the generation it activates need not be the one last activated. So each BASE also goes into the etc tree, as `/etc/config-graft` (empty on a system with no entries), and a NixOS entry takes BASE from the first of these roots that applies:
@@ -151,7 +165,7 @@ Everything the module adds to the service, its restart trigger and a `"startPath
 - The merge runs only when the service starts. A switch that changes DESIRED restarts it, but one that only reloads it (`reloadIfChanged`) or leaves it running (`restartIfChanged = false`, `RefuseManualStop`, `X-OnlyManualStart`) applies the change at its next real restart.
 - A `DynamicUser` service may get another UID at its next start; systemd hands its `StateDirectory` over to it, so the default `basePath` stays readable. A `basePath` outside that directory, or a service whose static `User=` changes, leaves BASE unreadable to the new user: config-graft warns and merges without pruning for that start, and the BASE it then writes replaces the old one.
 - The service's sandbox must let its user write the directories holding the target and `basePath`. A service with `confinement.enable` fails the build: its chroot holds only what the service's own options name, not the drop-in's `ExecStartPre`.
-- The `ExecStartPre` names the config-graft package, so upgrading config-graft changes every such service, and the next switch restarts it.
+- Each `ExecStartPre` names the config-graft package and its helper script, so upgrading config-graft, or a nixpkgs change that rebuilds the helper, changes every such service, and the next switch restarts it.
 
 ### In both modes
 

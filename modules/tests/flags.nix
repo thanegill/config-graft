@@ -45,7 +45,6 @@ let
     in
     pkgs.runCommand "config-graft-module-merge-keys" { nativeBuildInputs = [ pkgs.jq ]; } ''
       run() { "$@"; }
-      _i() { :; }
       printf '%s' '{"my servers":[{"-id":"a","port":1}]}' > base.json
       printf '%s' '{"my servers":[{"-id":"a","port":1,"app":true}]}' > target.json
       _prev=base.json
@@ -149,7 +148,7 @@ in
     {
       name = "file path passes each `mergeKeys` spec as its own `--merge-key=`";
       expected = true;
-      actual = lib.hasInfix " --merge-key=-id --merge-key='my servers=name'" (script {
+      actual = lib.hasInfix " '--merge-key=-id' '--merge-key=my servers=name'" (script {
         mergeKeys = [
           "-id"
           "my servers=name"
@@ -171,7 +170,7 @@ in
       # into the plist-only block unnoticed.
       name = "a home-manager managedJson entry maps `mergeKeys` to the flag";
       expected = true;
-      actual = lib.hasInfix " --merge-key=name" hmActivation.managedJson.data;
+      actual = lib.hasInfix " '--merge-key=name'" hmActivation.managedJson.data;
     }
     {
       name = "`followSymlinks` defaults to false";

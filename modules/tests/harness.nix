@@ -57,7 +57,7 @@ let
   # The plan of a hand-built `entry` (`planFileEntry`), with what a platform module
   # adds: `target` (the entry's own by default), `domain` (its `cfprefsdDomain`
   # as given) and whatever else `args` fixes (`desired`, `unpruned`, `credential`,
-  # `leftoverBase`).
+  # `leftoverBase`, `seed`).
   filePlan =
     args:
     configGraftLib.planFileEntry {
@@ -80,6 +80,7 @@ let
       "unpruned"
       "credential"
       "leftoverBase"
+      "seed"
     ]) args;
 
   # A renderer's own arguments, picked out of a test's `args`. An argument neither
@@ -98,9 +99,11 @@ let
         "unpruned"
         "credential"
         "leftoverBase"
+        "seed"
         "commands"
         "restartUser"
         "honourDryRun"
+        "systemctl"
       ] (builtins.attrNames args);
     in
     assert lib.assertMsg (unknown == [ ]) "unknown renderer arguments: ${toString unknown}";
@@ -111,13 +114,11 @@ let
       "commands"
       "restartUser"
       "honourDryRun"
+      "systemctl"
     ]) args;
 
   fileReconcile =
     args: configGraftLib.mkEntryReconcileScript (rendererArgs args // { plan = filePlan args; });
-
-  unitReconcile =
-    args: configGraftLib.mkUnitReconcileScript (rendererArgs args // { plan = filePlan args; });
 
   directoryReconcile =
     args:
@@ -216,12 +217,6 @@ let
       if [[ $STRICT == 1 ]]; then set -euo pipefail; fi
       export CONFIG_GRAFT_DEFAULTS=${stubDefaults}
       run() { "$@"; }
-      _i() { :; }
-      _iWarn() {
-        _fmt="$1"
-        shift
-        printf "warning: $_fmt\n" "$@"
-      }
       _prev=""
       ${reconcile}
       echo "reached the next entry"
@@ -338,6 +333,13 @@ let
           };
           config._module.args.pkgs = pkgs;
         }
+        # NixOS's own `utils`, which nixos.nix hands the system module.
+        (
+          { config, ... }:
+          {
+            _module.args.utils = import "${pkgs.path}/nixos/lib/utils.nix" { inherit lib config pkgs; };
+          }
+        )
         { options = platformSinks; }
       ]
       ++ modules;
@@ -496,9 +498,9 @@ let
     };
   };
 
-  # What the drop-in the module gives `unit` holds: how many `ExecStartPre`
-  # lines, the `LoadCredential` values and the store paths it triggers on, and
-  # whether systemd reads it after NixOS's `overrides.conf`.
+  # What the drop-in the module gives `unit` holds: its `ExecStartPre` lines, the
+  # `LoadCredential` values and the store paths it triggers on, and whether systemd
+  # reads it after NixOS's `overrides.conf`.
   dropinOf =
     config: unit:
     let
@@ -517,7 +519,7 @@ let
     {
       sortsAfterOverrides = builtins.lessThan "overrides.conf" (baseNameOf dropin.destination);
       preStarts = builtins.length (values "ExecStartPre");
-      preStart = lib.last (values "ExecStartPre");
+      preStartLines = values "ExecStartPre";
       credentials = values "LoadCredential";
       seedFallbacks = values "SetCredential";
       inherit triggerPaths;
@@ -531,7 +533,6 @@ in
     whileRunning
     filePlan
     fileReconcile
-    unitReconcile
     directoryReconcile
     hostPkgs
     scriptOn
