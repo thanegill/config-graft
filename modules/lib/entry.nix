@@ -83,11 +83,60 @@ let
     else
       throw "${option}.\"${name}\": an entry's name must be a path without a `..` it cannot resolve, and not `.`, since it names where the entry's BASE is kept.";
 
+  # DESIRED as `postGenerate` leaves it, or as built when the entry has none. The
+  # hook edits a writable copy, file or tree, as `$out`; the copy sits in the
+  # build directory, since a tool that writes a temporary file beside the one it
+  # edits (`sed -i`) cannot write to the store directory a single-file `$out`
+  # sits in. `-H` copies what a symlinked `source` (a file in a `symlinkJoin`)
+  # names, and leaves the links inside a tree as links.
+  withPostGenerate =
+    {
+      lib,
+      pkgs,
+      name,
+      entry,
+    }:
+    desired:
+    let
+      hook = entry.postGenerate or null;
+    in
+    if hook == null || builtins.match "[[:space:]]*" hook != null then
+      desired
+    else
+      pkgs.runCommandLocal name { } ''
+        cp -RH --preserve=mode -- ${lib.escapeShellArg "${desired}"} edited
+        chmod -R u+w -- edited
+        out=$PWD/edited ${
+          lib.getExe (
+            pkgs.writeShellApplication {
+              name = "config-graft-post-generate";
+              text = ''
+                : "''${out:?}"
+              ''
+              + hook;
+            }
+          )
+        }
+        cp -r -- edited "$out"
+      '';
+
   # A directory entry's DESIRED: its `source` tree, or an empty one when `source`
   # is null. It is also the entry's BASE, so a later generation prunes nothing.
+  # `postGenerate` edits a `source` tree, never the empty one.
   directoryDesired =
-    { pkgs, entry }:
-    if entry.source != null then entry.source else pkgs.emptyDirectory;
+    {
+      lib,
+      pkgs,
+      name,
+      entry,
+    }:
+    if entry.source != null then
+      withPostGenerate {
+        inherit lib pkgs entry;
+        name = lib.strings.sanitizeDerivationName "managed-directory-${name}";
+      } entry.source
+    else
+      pkgs.emptyDirectory;
 
   # DESIRED store path for one entry: a pre-built `source` when given, the format's
   # empty document when `settings` is null, otherwise generated from `settings` by
@@ -95,7 +144,8 @@ let
   # that same generator and converts its output to a binary plist with libplist's
   # `plistutil`, so the entry's `format` override still decides how `settings` is
   # serialized. `-s` sorts keys for byte-stable output; key order is irrelevant to
-  # reconcile.
+  # reconcile. `postGenerate` runs last, on the converted bytes, and never on the
+  # empty document.
   #
   # The intermediate is XML holding raw bytes that XML 1.0 forbids (the ESC 0x1B
   # separators in `NSUserKeyEquivalents`), which `plistutil` accepts. It exists only
@@ -113,16 +163,24 @@ let
       storeName = lib.strings.sanitizeDerivationName "managed-${format.name}-${name}";
       generated = entry.format.generate storeName entry.settings;
     in
-    if entry.source != null then
-      entry.source
-    else if entry.settings == null then
+    if entry.settings == null && entry.source == null then
       pkgs.writeText storeName format.emptyDocument
-    else if format.name == "plist" && entry.binary then
-      pkgs.runCommand storeName { nativeBuildInputs = [ pkgs.libplist ]; } ''
-        ${lib.getExe pkgs.libplist} -f bin -s -i ${generated} -o $out
-      ''
     else
-      generated;
+      withPostGenerate
+        {
+          inherit lib pkgs entry;
+          name = storeName;
+        }
+        (
+          if entry.source != null then
+            entry.source
+          else if format.name == "plist" && entry.binary then
+            pkgs.runCommand storeName { nativeBuildInputs = [ pkgs.libplist ]; } ''
+              ${lib.getExe pkgs.libplist} -f bin -s -i ${generated} -o $out
+            ''
+          else
+            generated
+        );
 in
 {
   inherit
@@ -225,7 +283,14 @@ in
         removing
         ;
       kind = "directory";
-      desired = directoryDesired { inherit pkgs entry; };
+      desired = directoryDesired {
+        inherit
+          lib
+          pkgs
+          name
+          entry
+          ;
+      };
       # The empty tree is a store directory, so managing the root would stamp its
       # mode and ownership onto the target.
       flags =

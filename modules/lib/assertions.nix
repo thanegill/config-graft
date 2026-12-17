@@ -104,6 +104,17 @@ let
       ) plans
     )
     ++ map (plan: {
+      assertion =
+        (plan.entry.postGenerate or null) == null
+        || builtins.match "[[:space:]]*" plan.entry.postGenerate != null
+        || plan.desiredInStore;
+      message = ''
+        ${plan.option}."${plan.name}" sets `postGenerate` with a `source`
+        outside the store, which the build cannot read to edit. Put the edit
+        where that file is produced, or unset `postGenerate`.
+      '';
+    }) plans
+    ++ map (plan: {
       assertion = !(plan.entry.settings != { } && plan.entry.source != null);
       message = ''
         ${plan.option}."${plan.name}" sets both `settings` and
@@ -147,13 +158,14 @@ let
 in
 {
   # The build-time guards both platforms run over their plans, in one order: per
-  # format, the plist checks (a domain's hooks among them) then
-  # `settings`/`source` (`fileAssertions`); per format, then for the
-  # directories, `whileRunning.restart`; then two plans sharing a BASE path.
-  # `fileGroups` is a list of `{ format, plans }` holding the active file plans,
-  # `directoryPlans` every directory plan, and `basePlans` the plans whose BASE
-  # is kept in the generation, each with its `base` path. `needsUser` (the
-  # system modules) requires `restartUser` for a restart.
+  # format, the plist checks (a domain's hooks among them), `postGenerate` on an
+  # out-of-store `source`, then `settings`/`source` (`fileAssertions`); per
+  # format, then for the directories, `whileRunning.restart`; then two plans
+  # sharing a BASE path. `fileGroups` is a list of `{ format, plans }` holding
+  # the active file plans, `directoryPlans` every directory plan, and
+  # `basePlans` the plans whose BASE is kept in the generation, each with its
+  # `base` path. `needsUser` (the system modules) requires `restartUser` for a
+  # restart.
   mkEntryAssertions =
     {
       lib,

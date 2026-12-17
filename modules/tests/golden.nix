@@ -257,6 +257,10 @@ let
         settings.a = 1;
         postGraft = ''{ head -n 1 "$original"; cat "$decoded"; } > "$out"'';
       };
+      ".config/app/generated.json" = {
+        settings.a = 1;
+        postGenerate = ''echo '{"a": 2}' > "$out"'';
+      };
     };
     home.managedYaml.".config/app/config.yaml".settings.plugins = [ "git" ];
     home.managedPlist = {
@@ -353,6 +357,7 @@ let
       manageRoot = true;
       noOwner = true;
       whileRunning.skip = [ "app" ];
+      postGenerate = ''echo '{}' > "$out/b.json"'';
     };
   };
 
@@ -526,6 +531,12 @@ let
           "/etc/app/shared.json".settings.a = 1;
           "/etc/app/./shared.json".settings.a = 1;
           "/etc/app/runtime.json".source = "/run/secrets/app.json";
+          "/etc/app/runtime-generated.json" = {
+            systemdService = "app";
+            mode = "startPath";
+            source = "/run/secrets/app.json";
+            postGenerate = "true";
+          };
           "/etc/app/unpruned.json".unprunedSettings.a = 1;
           "/etc/app/mode.json" = {
             mode = "startPath";

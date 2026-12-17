@@ -7,9 +7,13 @@
 { t }:
 let
   inherit (t)
+    configGraftLib
     entry
+    failedAssertions
     fileReconcile
+    formatsByName
     lib
+    nixosConfig
     package
     pkgs
     ;
@@ -127,12 +131,173 @@ let
         [ "$(tail -n +2 app.json | jq -cS .)" = '{"app":1,"theme":"dark"}' ] || fail "the file without a banner was not merged"
         echo "preGraft/postGraft ok" > $out
       '';
+
+  # DESIRED of a `format` entry with `overrides` on top.
+  desiredOf =
+    format: overrides:
+    configGraftLib.mkDesired {
+      inherit lib pkgs;
+      format = formatsByName.${format};
+      name = "post-generate";
+      entry = entry (
+        {
+          format = pkgs.formats.${format} { };
+        }
+        // overrides
+      );
+    };
+
+  # `postGenerate` edits a generated JSON DESIRED, a `source` (a symlinked one
+  # too), a binary plist after its conversion, a directory's tree and an entry's
+  # unpruned DESIRED, and leaves `settings = null`'s empty document alone.
+  postGenerateRun =
+    let
+      bump = ''${pkgs.gnused}/bin/sed -i 's/1/2/' "$out"'';
+      unpruned =
+        (configGraftLib.planFileEntry {
+          inherit lib pkgs;
+          format = formatsByName.json;
+          option = "test";
+          name = "unpruned";
+          entry = entry {
+            format = pkgs.formats.json { };
+            settings.a = 1;
+            unprunedSettings.b = 1;
+            postGenerate = bump;
+          };
+        }).unpruned;
+      # A `source` that is a link into another store path, as in a `symlinkJoin`.
+      linked = pkgs.runCommand "linked" { } ''
+        mkdir -p $out/etc
+        ln -s ${pkgs.writeText "app.json" ''{"a": 1}''} $out/etc/app.json
+      '';
+      tree = configGraftLib.directoryDesired {
+        inherit lib pkgs;
+        name = "tree";
+        entry = {
+          source = pkgs.runCommand "tree" { } "mkdir -p $out/sub; echo 1 > $out/sub/file";
+          postGenerate = ''
+            echo added > "$out/added"
+            ${pkgs.gnused}/bin/sed -i 's/1/2/' "$out/sub/file"
+          '';
+        };
+      };
+    in
+    pkgs.runCommand "config-graft-module-post-generate" { nativeBuildInputs = [ pkgs.jq ]; } ''
+      fail() { echo "$1"; exit 1; }
+      [ "$(jq -c . ${
+        desiredOf "json" {
+          settings.a = 1;
+          postGenerate = bump;
+        }
+      })" = '{"a":2}' ] \
+        || fail "a JSON DESIRED was not edited"
+      [ "$(jq -c . ${unpruned})" = '{"b":2}' ] || fail "the unpruned DESIRED was not edited"
+      [ "$(cat ${tree}/added)" = added ] && [ "$(cat ${tree}/sub/file)" = 2 ] \
+        || fail "the directory's tree was not edited"
+      [ "$(cat ${
+        desiredOf "json" {
+          settings = null;
+          postGenerate = "exit 1";
+        }
+      })" = '{}' ] \
+        || fail "an empty DESIRED was edited"
+      [ "$(tail -c 1 ${
+        desiredOf "plist" {
+          settings.a = 1;
+          binary = true;
+          postGenerate = ''
+            [ "$(head -c 6 "$out")" = bplist ]
+            printf X >> "$out"
+          '';
+        }
+      })" = X ] || fail "a binary plist's DESIRED was not edited"
+      [ "$(jq -c . ${
+        desiredOf "json" {
+          source = pkgs.writeText "source.json" ''{"a": 1}'';
+          postGenerate = bump;
+        }
+      })" = '{"a":2}' ] \
+        || fail "a source was not edited"
+      [ "$(jq -c . ${
+        desiredOf "json" {
+          source = "${linked}/etc/app.json";
+          postGenerate = bump;
+        }
+      })" = '{"a":2}' ] \
+        || fail "a symlinked source was not edited"
+      echo "postGenerate ok" > $out
+    '';
+  # A TOML datetime, which `pkgs.formats.toml` can only write as a string, made a
+  # datetime by `postGenerate`, as docs/nix-modules.md shows: it reaches the
+  # target unquoted, beside the app's own key and comment, a `start` in another
+  # table stays a string, and a second run leaves the file alone.
+  datetimeSettings = {
+    format = pkgs.formats.toml { };
+    settings = {
+      window.start = "2026-01-01T02:00:00Z";
+      job.start = "manual";
+    };
+    postGenerate = ''
+      ${pkgs.gnused}/bin/sed -i '/^\[window\]$/,/^\[/ s/^start = "\(.*\)"$/start = \1/' "$out"
+    '';
+  };
+  datetimeRun = pkgs.runCommand "config-graft-module-post-generate-datetime" { } ''
+    set -euo pipefail
+    run() { "$@"; }
+    fail() { echo "$1"; cat backup.toml; exit 1; }
+    _prev=""
+    reconcile() {
+      ${fileReconcile {
+        inherit lib pkgs;
+        format = {
+          name = "toml";
+        };
+        entry = entry (datetimeSettings // { inherit package; });
+        desired = desiredOf "toml" datetimeSettings;
+        target = "backup.toml";
+      }}
+    }
+    printf '# kept by the app\nretention = 7\n\n[window]\nstart = 2025-06-01T00:00:00Z\n' > backup.toml
+    reconcile
+    grep -A1 -x '\[window\]' backup.toml | grep -qx 'start = 2026-01-01T02:00:00Z' \
+      || fail "the datetime did not reach the target unquoted, under [window]"
+    grep -qx 'start = "manual"' backup.toml || fail "a string outside [window] was unquoted"
+    grep -qx 'retention = 7' backup.toml && grep -qx '# kept by the app' backup.toml \
+      || fail "the app's key or comment was lost"
+    before=$(stat -c %i:%Y backup.toml)
+    cp backup.toml written
+    reconcile
+    cmp -s backup.toml written && [ "$(stat -c %i:%Y backup.toml)" = "$before" ] || fail "a second run rewrote the file"
+    echo "postGenerate datetime ok" > $out
+  '';
+
 in
 {
   inherit
     phasesRun
+    postGenerateRun
+    datetimeRun
     bannerHooks
     ;
 
-  cases = [ ];
+  cases = [
+    {
+      name = "postGenerate is refused with a source outside the store";
+      expected = true;
+      actual = lib.any (lib.hasInfix "sets `postGenerate` with a `source`") (
+        failedAssertions (
+          nixosConfig (_: {
+            systemd.services.app.serviceConfig.ExecStart = "/bin/app";
+            environment.managedJson."/etc/app/runtime.json" = {
+              systemdService = "app";
+              mode = "startPath";
+              source = "/run/secrets/app.json";
+              postGenerate = "true";
+            };
+          })
+        )
+      );
+    }
+  ];
 }

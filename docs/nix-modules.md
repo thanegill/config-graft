@@ -108,6 +108,7 @@ Each JSON, plist, YAML or TOML entry takes:
 - `followSymlinks`: when the target is a symlink, write the file it resolves to (`--follow-symlinks`), for a target linked to a file kept elsewhere, such as a dotfiles checkout. Without it, an activation that would change a symlinked target fails rather than replacing the link; one with nothing to change still succeeds. A link into `/nix/store` can't be written through even with it set. It is ignored for a `cfprefsdDomain` entry.
 - `mergeKeys`: a list of `--merge-key` specs, so the records of an array of objects are matched by a field and merged in place, rather than an edited record being kept beside DESIRED's copy ([Keyed lists](arrays.md#keyed-lists---merge-key)). `"name"` keys every array of objects that has one; `"servers=name"` only the array at that path, written with the format's separator (`:` for plist). A `cfprefsdDomain` entry passes them too.
 - `preGraft` and `postGraft`: shell hooks that unwrap a target config-graft can't parse into the document to merge, and wrap the result back ([A file in a wrapper](#a-file-in-a-wrapper-pregraft-and-postgraft)).
+- `postGenerate`: shell commands that edit DESIRED in place at build time ([Editing DESIRED at build time](#editing-desired-at-build-time-postgenerate)).
 
 ```nix
 home.managedJson.".config/app/config.json".settings = {
@@ -198,6 +199,23 @@ environment.managedJson."/var/lib/example-app/bannered.json" = {
   '';
 };
 ```
+
+### Editing DESIRED at build time: `postGenerate`
+
+`postGenerate` edits DESIRED once it is built, as a derivation's `postInstall` edits its output: `$out` is a writable copy of the generated file, or of a `source` in the store, and the commands change it in place. They are shellchecked and run under `set -euo pipefail` in the build, with coreutils on `PATH`; name any other tool by its store path. The DESIRED of `unprunedSettings` gets them too, and a `binary` plist's is converted first, so they see its binary bytes. A `cfprefsdDomain` entry's DESIRED is a store file like any other, so it takes them as well. `settings = null`'s empty document is left alone. A `source` outside the store, such as a secret rendered at runtime, can't take them, since the build can't read it. A change to the commands changes DESIRED's store path, so for an entry with `systemdService` it restarts the service, as a change to `settings` does.
+
+It suits what a `pkgs.formats` generator can't write. TOML has a datetime type, but Nix has none, so `pkgs.formats.toml` writes a datetime given in `settings` as a quoted string, and an app that reads the value as a datetime gets a string. config-graft's TOML codec keeps a datetime a datetime, so unquoting it in DESIRED is enough, and it reaches the target as one:
+
+```nix
+environment.managedToml."/etc/example-app/backup.toml" = {
+  settings.window.start = "2026-01-01T02:00:00Z";
+  postGenerate = ''
+    ${pkgs.gnused}/bin/sed -i '/^\[window\]$/,/^\[/ s/^start = "\(.*\)"$/start = \1/' "$out"
+  '';
+};
+```
+
+The pattern relies on the generator's own output, `start = "..."` on a line of its own under `[window]`, and is kept to that table: unquoting a value that is not a datetime gives invalid TOML, which config-graft refuses at activation, not at build time. The commands run in the build's own directory, beside the copy, so a tool that writes a temporary file next to the one it edits, as `sed -i` does, works.
 
 ## Entries tied to a service (NixOS)
 
@@ -302,6 +320,7 @@ A float in plist `settings` goes through nixpkgs' `lib.generators.toPlist`, whic
 - `manageRoot`: also reconcile the target directory's own mode, owner and xattrs.
 - `noOwner`: leave uid/gid alone. It defaults to `true` under home-manager, whose non-root activation can't chown to the root owner of a store-built `source`, and to `false` under NixOS and nix-darwin, which activate as root.
 - `xattrs`: `all` (default), `safe` or `none`.
+- `postGenerate`: shell commands that edit a writable copy of the `source` tree, `$out`, at build time, as for a file entry ([Editing DESIRED at build time](#editing-desired-at-build-time-postgenerate)). A `null` `source`'s empty tree is left alone.
 
 ```nix
 home.managedDirectory.".config/app/plugins".source = ./plugins;

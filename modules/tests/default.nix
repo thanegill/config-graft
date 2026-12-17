@@ -8,16 +8,17 @@
 # plain expected/actual. `binaryTargetRun`, `homeFileMigrationRun`, `homeBaseRun`,
 # `mergeKeyRun`, `domainRuns`, `runningRuns`, `restartRuns`, `failingSystemRun`,
 # `bootBaseRun`, `spacedSourceRun`, `removeRuns`, `unitRun`, `createRuns`,
-# `guardRun`, `leftoverRun`, `seedRun` and `phasesRun` are the exceptions: they
-# run the generated script (for `unitRun`, the drop-in's `ExecStartPre=` lines),
-# with the real binary, against files the builder makes. `yamlDefaultRun` runs
-# the real binary itself, on the DESIRED the module generates, and
-# `spacedNameRun` only runs the system builder's commands. A `systemdService` entry
-# inside systemd is vm-units.nix's, a VM test. `hmActivation` evaluates the
-# home-manager module itself, with home-manager's own pieces stubbed, `homeBaseRun`
-# runs its activation, `failingSystemRun` the system module itself, `bootBaseRun`
-# the NixOS module, and `realNixosConfig` the NixOS module in a real NixOS
-# evaluation.
+# `guardRun`, `leftoverRun`, `seedRun`, `phasesRun` and `datetimeRun` are the
+# exceptions: they run the generated script (for `unitRun`, the drop-in's
+# `ExecStartPre=` lines), with the real binary, against files the builder makes.
+# `yamlDefaultRun` runs the real binary itself, on the DESIRED the module
+# generates, `postGenerateRun` builds DESIRED with `postGenerate` and checks its
+# bytes, and `spacedNameRun` only runs the system builder's commands. A
+# `systemdService` entry inside systemd is vm-units.nix's, a VM test.
+# `hmActivation` evaluates the home-manager module itself, with home-manager's own
+# pieces stubbed, `homeBaseRun` runs its activation, `failingSystemRun` the system
+# module itself, `bootBaseRun` the NixOS module, and `realNixosConfig` the NixOS
+# module in a real NixOS evaluation.
 #
 # harness.nix holds the shared helpers; each other file is one area and returns
 # its bindings and its `cases`. Every file reads the others' bindings from `t`,
@@ -97,4 +98,6 @@ pkgs.runCommand "config-graft-module-tests" { } ''
   cat ${t.seedRun} >> $out
   cat ${t.unprunedBinaryRun} >> $out
   cat ${t.phasesRun} >> $out
+  cat ${t.postGenerateRun} >> $out
+  cat ${t.datetimeRun} >> $out
 ''

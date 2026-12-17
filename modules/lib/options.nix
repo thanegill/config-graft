@@ -319,6 +319,27 @@ in
                 kept.
               '';
             };
+
+            postGenerate = mkOption {
+              type = types.nullOr types.lines;
+              default = null;
+              example = literalExpression ''
+                '''
+                  ''${pkgs.gnused}/bin/sed -i 's/@PORT@/8080/' "$out"
+                '''
+              '';
+              description = ''
+                Shell commands that edit DESIRED in place at build time, after it is
+                generated from {option}`settings` (and the binary conversion, for a
+                `binary` plist) or copied from a {option}`source` in the store: `$out`
+                is a writable copy of the file, as in a derivation's `postInstall`.
+                They run under `set -euo pipefail` and are shellchecked; name each
+                tool by its store path. The DESIRED of `unprunedSettings` gets them
+                too, and `settings = null`'s empty document does not. A
+                {option}`source` outside the store is refused with them, since the
+                build cannot read it. A blank string is the same as `null`.
+              '';
+            };
           }
           // lib.optionalAttrs unitScoped {
             systemdService = mkOption {
@@ -543,6 +564,24 @@ in
                 that generation, the next one has nothing left to remove from either:
                 restore the previous {option}`source` and set `null` again. Removing
                 the entry instead makes the module forget it, and its files stay.
+              '';
+            };
+
+            postGenerate = mkOption {
+              type = types.nullOr types.lines;
+              default = null;
+              example = literalExpression ''
+                '''
+                  rm -r "$out/cache"
+                '''
+              '';
+              description = ''
+                Shell commands that edit DESIRED in place at build time: `$out` is a
+                writable copy of {option}`source`'s tree, with its files' modes, as
+                in a derivation's `postInstall`. They run under `set -euo pipefail`
+                and are shellchecked; name each tool by its store path. A `null`
+                {option}`source`'s empty tree does not get them. A blank string is
+                the same as `null`.
               '';
             };
 

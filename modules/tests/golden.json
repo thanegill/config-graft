@@ -149,6 +149,13 @@
             "/nix/store/<hash>-config-graft-activate-file/bin/config-graft-activate-file --format json --target /home/golden/.config/app/config.json --desired /nix/store/<hash>-managed-json-.config-app-config.json --config-graft /nix/store/<hash>-config-graft/bin/config-graft --base \"$_prev\" ${DRY_RUN+--dry-run} -- --follow-symlinks '--merge-key=plugins=name'",
             "",
             "_prev=\"\"",
+            "if [[ -v oldGenPath && -e \"$oldGenPath/home-files\"/'.local/state/config-graft/base/managed-json/\\x2econfig-app-generated.json' ]]; then",
+            "  _prev=\"$oldGenPath/home-files\"/'.local/state/config-graft/base/managed-json/\\x2econfig-app-generated.json'",
+            "  verboseEcho \"Pruning against previous BASE $_prev\"",
+            "fi",
+            "/nix/store/<hash>-config-graft-activate-file/bin/config-graft-activate-file --format json --target /home/golden/.config/app/generated.json --desired /nix/store/<hash>-managed-json-.config-app-generated.json --config-graft /nix/store/<hash>-config-graft/bin/config-graft --base \"$_prev\" ${DRY_RUN+--dry-run}",
+            "",
+            "_prev=\"\"",
             "if [[ -v oldGenPath && -e \"$oldGenPath/home-files\"/'.local/state/config-graft/base/managed-json/\\x2econfig-app-literal.json' ]]; then",
             "  _prev=\"$oldGenPath/home-files\"/'.local/state/config-graft/base/managed-json/\\x2econfig-app-literal.json'",
             "  verboseEcho \"Pruning against previous BASE $_prev\"",
@@ -253,6 +260,7 @@
         "managed-directory/\\x2econfig-app-old\\x2dplugins": "/nix/store/<hash>-empty-directory",
         "managed-directory/\\x2econfig-app-root": "/nix/store/<hash>-a.json/plugins",
         "managed-json/\\x2econfig-app-config.json": "/nix/store/<hash>-managed-json-.config-app-config.json",
+        "managed-json/\\x2econfig-app-generated.json": "/nix/store/<hash>-managed-json-.config-app-generated.json",
         "managed-json/\\x2econfig-app-literal.json": "/nix/store/<hash>-golden-source.json",
         "managed-json/\\x2econfig-app-package.json": "/nix/store/<hash>-managed-json-.config-app-package.json",
         "managed-json/\\x2econfig-app-removed.json": "/nix/store/<hash>-managed-json-.config-app-removed.json",
@@ -290,6 +298,7 @@
       "home.managedJson.<name>.format: raw value = pkgs.formats.json { }",
       "home.managedJson.<name>.mergeKeys: list of non-empty string = [ ]",
       "home.managedJson.<name>.package: package = config.home.managed.package",
+      "home.managedJson.<name>.postGenerate: null or strings concatenated with \"\\n\" = null",
       "home.managedJson.<name>.postGraft: null or strings concatenated with \"\\n\" = null",
       "home.managedJson.<name>.preGraft: null or strings concatenated with \"\\n\" = null",
       "home.managedJson.<name>.settings: null or JSON value = { }",
@@ -473,6 +482,12 @@
   "nixos": {
     "bad": {
       "failedAssertions": [
+        [
+          "environment.managedJson.\"/etc/app/runtime-generated.json\" sets `postGenerate` with a `source`",
+          "outside the store, which the build cannot read to edit. Put the edit",
+          "where that file is produced, or unset `postGenerate`.",
+          ""
+        ],
         [
           "environment.managedPlist.\"/etc/app/domain.plist\".cfprefsdDomain is set,",
           "but cfprefsd and defaults exist only on macOS (this configuration",
@@ -723,6 +738,7 @@
       "environment.managedDirectory.<name>.manageRoot: boolean = false",
       "environment.managedDirectory.<name>.noOwner: boolean = false",
       "environment.managedDirectory.<name>.package: package = config.environment.managed.package",
+      "environment.managedDirectory.<name>.postGenerate: null or strings concatenated with \"\\n\" = null",
       "environment.managedDirectory.<name>.source: null or path literal or path in the Nix store = null",
       "environment.managedDirectory.<name>.target: string",
       "environment.managedDirectory.<name>.whileRunning: submodule = { }",
@@ -740,6 +756,7 @@
       "environment.managedPlist.<name>.mergeKeys: list of non-empty string = [ ]",
       "environment.managedPlist.<name>.mode: one of \"activation\", \"startPath\" = \"activation\"",
       "environment.managedPlist.<name>.package: package = config.environment.managed.package",
+      "environment.managedPlist.<name>.postGenerate: null or strings concatenated with \"\\n\" = null",
       "environment.managedPlist.<name>.postGraft: null or strings concatenated with \"\\n\" = null",
       "environment.managedPlist.<name>.preGraft: null or strings concatenated with \"\\n\" = null",
       "environment.managedPlist.<name>.settings: null or Property list (plist) value = { }",
@@ -830,7 +847,7 @@
         "if (( _skipStatus == 0 )); then",
         "_target=/etc/app/plugins",
         "printf 'config-graft: Reconciling managed directory tree %s\\n' \"$_target\"",
-        "run /nix/store/<hash>-config-graft/bin/config-graft directory --manage-root --no-owner \"$_target\" /nix/store/<hash>-a.json/plugins \"$_prev\"",
+        "run /nix/store/<hash>-config-graft/bin/config-graft directory --manage-root --no-owner \"$_target\" /nix/store/<hash>-managed-directory--etc-app-plugins \"$_prev\"",
         "",
         "elif (( _skipStatus != 1 )); then",
         "  false",
@@ -883,7 +900,7 @@
             "mkdir -p \"$(dirname \"$out\"/config-graft/managed-toml/etc-app-wrapped.toml)\"",
             "ln -s /nix/store/<hash>-managed-toml--etc-app-wrapped.toml \"$out\"/config-graft/managed-toml/etc-app-wrapped.toml",
             "mkdir -p \"$(dirname \"$out\"/config-graft/managed-directory/etc-app-plugins)\"",
-            "ln -s /nix/store/<hash>-a.json/plugins \"$out\"/config-graft/managed-directory/etc-app-plugins",
+            "ln -s /nix/store/<hash>-managed-directory--etc-app-plugins \"$out\"/config-graft/managed-directory/etc-app-plugins",
             ""
           ]
         ],

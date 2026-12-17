@@ -62,7 +62,8 @@ let
 
   directoryRemoval = {
     desired = configGraftLib.directoryDesired {
-      inherit pkgs;
+      inherit lib pkgs;
+      name = "tree";
       entry.source = null;
     };
     script = pkgs.writeShellScript "removal-tree" ''
