@@ -139,9 +139,9 @@ in
   # `whileRunning.restart` quits and relaunches apps as: null (home-manager) runs
   # them as the activating user, a name (the system modules) goes through `launchctl
   # asuser` and `sudo --user`. `honourDryRun` (home-manager alone) hands its
-  # `DRY_RUN` to `config-graft-while-running` and `config-graft-cfprefsd`, which
-  # cannot see home-manager's `run`; the system script never honours it, since its
-  # `run` shim would still reconcile.
+  # `DRY_RUN` to `config-graft-while-running` and `config-graft-activate-cfprefsd`,
+  # which cannot see home-manager's `run`; the system script never honours it,
+  # since its `run` shim would still reconcile.
   #
   # Shell vars are `_`-prefixed because home-manager runs this inline in its
   # activation shell, shared with every other module's activation code, so bare
@@ -163,11 +163,11 @@ in
       entry = if isDomain then plan.domain else plan.target;
       verb = if removing then "Removing what was last applied to" else "Reconciling";
 
-      # The round trip is `config-graft-cfprefsd`'s, which exits 1 when the graft or
-      # the import fails: a plain command here, so home-manager's errexit and the
-      # system script's ERR trap both see it.
+      # The round trip is `config-graft-activate-cfprefsd`'s, which exits 1 when the
+      # graft or the import fails: a plain command here, so home-manager's errexit
+      # and the system script's ERR trap both see it.
       domainScript = ''
-        ${scriptExe pkgs "config-graft-cfprefsd"} ${
+        ${scriptExe pkgs "config-graft-activate-cfprefsd"} ${
           lib.escapeShellArgs (
             [
               "--domain"

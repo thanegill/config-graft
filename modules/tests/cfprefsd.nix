@@ -1,6 +1,6 @@
 # `cfprefsdDomain` entries: how a domain is addressed, and what the snippets hand
-# `config-graft-cfprefsd`, whose spec covers each way an export can turn out
-# (issue #59); a run through a stub `defaults` checks the wiring.
+# `config-graft-activate-cfprefsd`, whose spec covers each way an export can turn
+# out (issue #59); a run through a stub `defaults` checks the wiring.
 { t }:
 let
   inherit (t)
@@ -16,7 +16,6 @@ let
     scenario
     script
     spacedSourceFile
-    stubDefaults
     stubPgrep
     systemConfig
     ;
@@ -166,8 +165,8 @@ in
           });
     }
     {
-      # config-graft-cfprefsd writes binary itself, whatever `binary` says (its
-      # spec); the snippet adds no encoding flag of its own.
+      # config-graft-activate-cfprefsd writes binary itself, whatever `binary` says
+      # (its spec); the snippet adds no encoding flag of its own.
       name = "cfprefsd path passes no --plist-format of its own, even when `binary` is false";
       expected = false;
       actual = lib.hasInfix "--plist-format" (script {
@@ -222,7 +221,7 @@ in
       # The script cannot see home-manager's `run`, so home-manager hands it
       # `DRY_RUN`; the system script never honours it (its `run` would still
       # reconcile).
-      name = "a home-manager domain hands DRY_RUN to config-graft-cfprefsd, a system one never";
+      name = "a home-manager domain hands DRY_RUN to config-graft-activate-cfprefsd, a system one never";
       expected = {
         home = true;
         system = false;

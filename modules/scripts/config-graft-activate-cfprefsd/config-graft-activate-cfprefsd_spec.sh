@@ -1,11 +1,11 @@
 Include modules/scripts/spec_helper.sh
 
-Describe 'config-graft-cfprefsd'
+Describe 'config-graft-activate-cfprefsd'
   # From the dev shell, at the repository root:
-  #   d=modules/scripts/config-graft-cfprefsd
-  #   CONFIG_GRAFT_CFPREFSD_SH=$d/config-graft-cfprefsd.sh shellspec --shell bash \
-  #     "$d/config-graft-cfprefsd_spec.sh"
-  sut="${CONFIG_GRAFT_CFPREFSD_SH:?set by the config-graft-cfprefsd checkPhase}"
+  #   d=modules/scripts/config-graft-activate-cfprefsd
+  #   CONFIG_GRAFT_ACTIVATE_CFPREFSD_SH=$d/config-graft-activate-cfprefsd.sh \
+  #     shellspec --shell bash "$d/config-graft-activate-cfprefsd_spec.sh"
+  sut="${CONFIG_GRAFT_ACTIVATE_CFPREFSD_SH:?set by the config-graft-activate-cfprefsd checkPhase}"
 
   # A stub `defaults` (never the real one) answers per $STUB_EXPORT: an export
   # that fails (`fail`), writes nothing (`nothing`), or writes the domain
@@ -152,7 +152,7 @@ STUB
       shift
       When call run_script "$sut" "$@"
       The status should equal 2
-      The stderr should include 'usage: config-graft-cfprefsd'
+      The stderr should include 'usage: config-graft-activate-cfprefsd'
     End
   End
 End

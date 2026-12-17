@@ -5,7 +5,7 @@
 }:
 
 writeShellspecApplication {
-  name = "config-graft-cfprefsd";
+  name = "config-graft-activate-cfprefsd";
   src = ./.;
   inherit runSpecs;
   specHelpers = [ ../spec_helper.sh ];

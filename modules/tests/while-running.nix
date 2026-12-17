@@ -21,7 +21,6 @@ let
     scenario
     script
     scriptOn
-    stubDefaults
     stubPgrep
     whileRunning
     ;
