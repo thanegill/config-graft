@@ -50,7 +50,6 @@ let
     in
     pkgs.runCommand "config-graft-module-home-file-migration" { } ''
       run() { "$@"; }
-      _i() { :; }
       _prev=""
       ln -s ${oldHomeFile} target.json
 
@@ -105,7 +104,6 @@ let
         (
           set -euo pipefail
           run() { "$@"; }
-          _i() { :; }
           verboseEcho() { :; }
           if [[ -n ''${3-} ]]; then oldGenPath=$PWD/old-generation; fi
           source ./activation

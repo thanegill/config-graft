@@ -45,7 +45,6 @@ let
     in
     pkgs.runCommand "config-graft-module-merge-keys" { nativeBuildInputs = [ pkgs.jq ]; } ''
       run() { "$@"; }
-      _i() { :; }
       printf '%s' '{"my servers":[{"-id":"a","port":1}]}' > base.json
       printf '%s' '{"my servers":[{"-id":"a","port":1,"app":true}]}' > target.json
       _prev=base.json

@@ -80,7 +80,6 @@ let
     pkgs.runCommand "config-graft-module-spaced-source" { nativeBuildInputs = [ pkgs.jq ]; }
       ''
         run() { "$@"; }
-        _i() { :; }
         _prev=""
         ${fileReconcile {
           inherit lib pkgs;
