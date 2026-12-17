@@ -2,7 +2,8 @@
 # (`planFileEntry`, `planDirectoryEntry`), and what they are built from: the DESIRED
 # store path, the flags each graft takes, and the name an entry's BASE is kept
 # under, plus the path a system module hands `defaults` for a domain
-# (`systemDomain`).
+# (`systemDomain`). Flags are kept as argv, one list element per argument, so a
+# renderer quotes them for whatever runs them: a shell, or a systemd `Exec` line.
 let
   # The attribute *policy* flags of a directory entry, separate from `--manage-root`:
   # the policy says which attributes are reconciled at all, `--manage-root` says
@@ -11,7 +12,10 @@ let
   directoryPolicyFlags =
     { lib, entry }:
     lib.optional entry.noOwner "--no-owner"
-    ++ lib.optional (entry.xattrs != "all") "--xattrs ${entry.xattrs}";
+    ++ lib.optionals (entry.xattrs != "all") [
+      "--xattrs"
+      entry.xattrs
+    ];
 
   # The write flags of a byte-format file entry: how the result is encoded, and
   # whether a symlinked target is written through. A `cfprefsdDomain` entry takes
@@ -22,13 +26,15 @@ let
       format,
       entry,
     }:
-    lib.optional (format.name == "plist" && entry.binary) "--plist-format binary"
+    lib.optionals (format.name == "plist" && entry.binary) [
+      "--plist-format"
+      "binary"
+    ]
     ++ lib.optional entry.followSymlinks "--follow-symlinks";
 
   # A byte-format entry's `mergeKeys`, one flag per spec, for every graft it runs.
   # `=` keeps a spec that starts with `-` from reading as a flag of its own.
-  mergeKeyFlags =
-    { lib, entry }: map (spec: "--merge-key=${lib.escapeShellArg spec}") entry.mergeKeys;
+  mergeKeyFlags = { entry }: map (spec: "--merge-key=${spec}") entry.mergeKeys;
 
   # Whether a byte-format entry does anything: one with `settings = {}` and no
   # `source` is inert. `settings = null` is active: it removes what was applied.
@@ -161,10 +167,10 @@ in
           };
       # Every graft of a file takes these, the main one and the unpruned one, in
       # activation and in the start path alike.
-      flags = fileWriteFlags { inherit lib format entry; } ++ mergeKeyFlags { inherit lib entry; };
+      flags = fileWriteFlags { inherit lib format entry; } ++ mergeKeyFlags { inherit entry; };
       # A domain's graft writes a scratch file of its own, so it takes only the
       # merge keys.
-      domainFlags = mergeKeyFlags { inherit lib entry; };
+      domainFlags = mergeKeyFlags { inherit entry; };
       createIfMissing = entry.createIfMissing or true;
       unit = entry.systemdService or null;
       # NixOS: where a `systemdService` entry is merged, and where its start path

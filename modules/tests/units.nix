@@ -567,7 +567,7 @@ in
       };
       actual =
         let
-          flags = text: builtins.length (lib.splitString "--merge-key='my servers=-id'" text) - 1;
+          flags = text: builtins.length (lib.splitString "'--merge-key=my servers=-id'" text) - 1;
           activation =
             (systemModuleConfig
               (
