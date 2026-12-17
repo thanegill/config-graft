@@ -52,6 +52,16 @@ pub(super) const ATTRIBUTE_PREFIX: char = '@';
 /// container of its own, so an element counts as two of [`MAX_DEPTH`]'s levels.
 const MAX_ELEMENT_DEPTH: usize = MAX_DEPTH / 2;
 
+/// How many attributes one element may have. The parser compares each with
+/// every one before it to find a repeat, so one start tag holding tens of
+/// thousands takes seconds; [`check_attribute_counts`] refuses a tag past this
+/// before the parser sees it.
+const MAX_ATTRIBUTES: usize = 1024;
+const _: () = assert!(
+    MAX_ATTRIBUTES == 1024,
+    "the refusal in check_attribute_counts names the cap"
+);
+
 /// What a document whose root element is `plist` is: one for the `plist`
 /// subcommand, whose `<key>` and value siblings pair up by position, which a
 /// mapping by element name would tear apart.
@@ -340,6 +350,7 @@ impl<'t> Source<'t> {
     /// The parsed document. Its ranges are ranges of `text`; what it reads as
     /// text and attribute values is not used.
     pub(super) fn document(&self) -> Result<roxmltree::Document<'_>, ParseFailure> {
+        check_attribute_counts(&self.input)?;
         let options = roxmltree::ParsingOptions {
             allow_dtd: self.has_doctype,
             ..roxmltree::ParsingOptions::default()
@@ -404,6 +415,56 @@ fn syntax_at(text: &str, version: Version, at: usize, message: impl fmt::Display
         }
     }
     ParseFailure::syntax_at_line(line, column, message)
+}
+
+/// Refuses a start tag holding more than [`MAX_ATTRIBUTES`] attributes, in one
+/// pass over `text` and before the parser's check for a repeated one, which
+/// takes time quadratic in their number. An attribute is counted by its `=`
+/// outside quotes; comments, CDATA sections, processing instructions, end tags
+/// and declarations (to their `>` outside quotes) are passed over, and anything
+/// malformed is left to the parser.
+fn check_attribute_counts(text: &str) -> Result<(), ParseFailure> {
+    let mut rest = text;
+    while let Some(open) = rest.find('<') {
+        rest = &rest[open + 1..];
+        let skip_to = |closer: &str, rest: &mut &str| match rest.find(closer) {
+            Some(end) => *rest = &rest[end + closer.len()..],
+            None => *rest = "",
+        };
+        if rest.starts_with("!--") {
+            skip_to("-->", &mut rest);
+        } else if rest.starts_with("![CDATA[") {
+            skip_to("]]>", &mut rest);
+        } else if rest.starts_with('?') {
+            skip_to("?>", &mut rest);
+        } else if rest.starts_with('/') {
+            skip_to(">", &mut rest);
+        } else {
+            let mut quote = None;
+            let mut attributes = 0;
+            let mut end = rest.len();
+            for (at, c) in rest.char_indices() {
+                match (quote, c) {
+                    (Some(open), _) if c == open => quote = None,
+                    (Some(_), _) => {}
+                    (None, '"' | '\'') => quote = Some(c),
+                    (None, '=') => attributes += 1,
+                    (None, '>') => {
+                        end = at + 1;
+                        break;
+                    }
+                    (None, _) => {}
+                }
+            }
+            if attributes > MAX_ATTRIBUTES && !rest.starts_with('!') {
+                return Err(ParseFailure::Unsupported(
+                    "an element with more than 1024 attributes",
+                ));
+            }
+            rest = &rest[end..];
+        }
+    }
+    Ok(())
 }
 
 /// `text`, an XML 1.1 document, as the parser is given it (see [`Source`]).
@@ -2655,6 +2716,33 @@ mod tests {
             panic!("{error}");
         };
         assert!(refusal.why.contains("XML 1.0 cannot"), "{}", refusal.why);
+    }
+
+    #[test]
+    fn an_element_with_more_attributes_than_the_cap_is_refused_before_parsing() {
+        let tag = |count: usize| {
+            let attributes: String = (0..count).map(|i| format!(" a{i}='>{i}'")).collect();
+            format!("<!-- <a x=1> --><?pi y=2?><r{attributes}><![CDATA[ z=3 ]]></r>")
+        };
+        let Node::Map(document) = parse(&tag(MAX_ATTRIBUTES)) else {
+            panic!("not a document");
+        };
+        assert_eq!(document["r"].as_map().unwrap().len(), MAX_ATTRIBUTES + 1);
+        assert!(matches!(
+            refused(&tag(MAX_ATTRIBUTES + 1)),
+            ParseFailure::Unsupported("an element with more than 1024 attributes")
+        ));
+        // Quick however many there are, so a run never waits on the parser.
+        let started = std::time::Instant::now();
+        refused(&tag(100_000));
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        // A quoted literal in a declaration holds no tag.
+        let attributes: String = (0..=MAX_ATTRIBUTES).map(|i| format!(" a{i}=1")).collect();
+        assert_eq!(
+            parse(&format!("<!DOCTYPE r SYSTEM \"a>b<r{attributes}>\"><r/>")),
+            map([("r", leaf(""))])
+        );
+        assert!(matches!(refused("<!--><r/>"), ParseFailure::Syntax(_)));
     }
 
     #[test]
