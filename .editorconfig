@@ -1,0 +1,14 @@
+root = true
+
+# The modules' packaged shell scripts, as shfmt formats them (checks.<system>.shfmt
+# runs a bare `shfmt`, so it reads these settings, as an editor does).
+[*.sh]
+indent_style = space
+indent_size = 2
+switch_case_indent = true
+binary_next_line = true
+
+# shellspec's DSL is not shell grammar to shfmt, which would flatten every
+# Describe, Context and It block to column 0.
+[*_spec.sh]
+ignore = true
