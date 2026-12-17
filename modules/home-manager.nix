@@ -170,7 +170,11 @@ let
     plan
     // {
       script =
-        prevBase plan.baseRel + configGraftLib.mkDirectoryReconcileScript { inherit lib pkgs plan; };
+        prevBase plan.baseRel
+        + configGraftLib.mkDirectoryReconcileScript {
+          inherit lib pkgs plan;
+          honourDryRun = true;
+        };
     }
   ) config.home.managedDirectory;
 
@@ -209,7 +213,12 @@ let
         _: plan:
         plan
         // {
-          script = prevBase plan.baseRel + configGraftLib.mkEntryReconcileScript { inherit lib pkgs plan; };
+          script =
+            prevBase plan.baseRel
+            + configGraftLib.mkEntryReconcileScript {
+              inherit lib pkgs plan;
+              honourDryRun = true;
+            };
         }
       ) activeByName;
     }

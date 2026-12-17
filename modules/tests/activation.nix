@@ -209,10 +209,10 @@ let
 
   # A failing entry fails the system activation without stopping the entries after
   # it: NixOS reports the snippet and fails the switch, nix-darwin aborts at the
-  # end. The script is the module's own, copied with `/usr/bin/defaults` and
-  # `pgrep` pointed at the stubs. `bad.json` sorts first and holds no JSON, so
-  # config-graft refuses it; a cfprefsd graft that fails counts as a failure, while
-  # a skip and a pgrep probe that finds nothing do not.
+  # end. The script is the module's own, copied with `pgrep` pointed at the stub,
+  # and reaches the stub `defaults` through `CONFIG_GRAFT_DEFAULTS`. `bad.json`
+  # sorts first and holds no JSON, so config-graft refuses it; a failed cfprefsd
+  # graft counts as a failure, while a skip and an empty pgrep probe do not.
   systemScenario = systemActivation {
     managedJson = {
       "bad.json".settings.a = 1;
@@ -231,13 +231,12 @@ let
         nativeBuildInputs = [ pkgs.libplist ];
       }
       ''
-        export STUB_DIR=$PWD STUB_LOG=$PWD/log STUB_FIRST=1
+        export STUB_DIR=$PWD STUB_LOG=$PWD/log STUB_FIRST=1 CONFIG_GRAFT_DEFAULTS=${stubDefaults}
         printf '<plist version="1.0"><dict/></plist>' > empty.xml
         plistutil -f bin -i empty.xml -o empty.plist
         printf '<plist version="1.0"><dict><key>appOwned</key><string>x</string></dict></plist>' > existing.xml
         plistutil -f bin -i existing.xml -o existing.plist
-        sed -e 's|/usr/bin/defaults|${stubDefaults}|g' \
-          -e 's|[^ ]*/bin/pgrep |${stubPgrep} |g' ${systemScenario} > activate
+        sed -e 's|[^ ]*/bin/pgrep |${stubPgrep} |g' ${systemScenario} > activate
         chmod +x activate
         grep -q -- '--pgrep ${stubPgrep} ' activate || { echo "pgrep was not stubbed"; exit 1; }
 

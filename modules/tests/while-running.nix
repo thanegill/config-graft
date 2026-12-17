@@ -21,6 +21,7 @@ let
     scenario
     script
     scriptOn
+    stubDefaults
     stubPgrep
     whileRunning
     ;
@@ -38,6 +39,7 @@ let
       desired = "/desired.plist";
       target = "/target.plist";
       restartUser = user;
+      honourDryRun = user == null;
     };
 
   # The messages of the `whileRunning.restart` assertions that fail for one entry
@@ -208,6 +210,7 @@ let
     desired = pkgs.writeText "desired.json" ''{"a": 1}'';
     target = "target.json";
     commands.pgrep = stubPgrep;
+    honourDryRun = true;
   });
 
   # What runs around the reconcile, one case per line: name, each app's state

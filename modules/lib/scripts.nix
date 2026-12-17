@@ -1,21 +1,24 @@
 # The activation renderers: each turns one plan into the shell its platform runs
 # during activation, inside the `whileRunning` guards.
 let
-  # The packaged `config-graft-while-running`, as a module builds it: with the
-  # platform's own `pkgs` and no suite, which this flake's checks run.
-  whileRunningExe =
-    pkgs:
+  # A packaged script, as a module builds it: with the platform's own `pkgs` and
+  # no suite, which this flake's checks run.
+  scriptExe =
+    pkgs: name:
     pkgs.lib.getExe
       (import ../scripts {
         inherit pkgs;
         runSpecs = false;
-      }).config-graft-while-running;
+      }).${name};
+
+  whileRunningExe = pkgs: scriptExe pkgs "config-graft-while-running";
 
   # Wraps an entry's reconcile `body` in `config-graft-while-running quit`, which
   # asks the running apps in `ids` to quit, and `relaunch`, which brings back each
-  # one the request reached. `user` is who they run as (null for home-manager,
-  # which alone has a dry run: the system script's `run` shim would still
-  # reconcile, so honouring `DRY_RUN` there would graft with the app up).
+  # one the request reached. `user` is who they run as (null for home-manager),
+  # and `dryRun` whether to hand the guard home-manager's `DRY_RUN`
+  # (`honourDryRun`): the system script's `run` shim would still reconcile, so
+  # honouring it there would graft with the app up.
   #
   # The body runs in a subshell with errexit on, so it stops at its first failure
   # and its status can be taken: home-manager's own errexit is lifted around the
@@ -31,6 +34,7 @@ let
       quitTimeout,
       entry,
       user,
+      dryRun,
       body,
     }:
     let
@@ -60,9 +64,7 @@ let
               (toString quitTimeout)
             ]
           )
-        } --quit-list "$_quitList"${
-          lib.optionalString (user == null) " \${DRY_RUN+--dry-run}"
-        } -- ${lib.escapeShellArgs ids} || _quitStatus=$?
+        } --quit-list "$_quitList"${lib.optionalString dryRun " \${DRY_RUN+--dry-run}"} -- ${lib.escapeShellArgs ids} || _quitStatus=$?
         if (( _quitStatus == 0 )); then
           _errexit=""
           if [[ $- == *e* ]]; then _errexit=1; set +e; fi
@@ -79,55 +81,6 @@ let
         rm -f "$_quitList"
         if (( _graftStatus != 0 )); then false; fi
       '';
-
-  # The cfprefsd round trip of one plist domain: export `$_domain`, graft
-  # `$_desired` into it with `$_prev` as BASE, and import the result. The three are
-  # shell variables the caller sets, so a domain this generation declares and one
-  # an earlier generation recorded go through the same guards. `onFailure` is shell
-  # code run once, after the scratch file is gone, when the graft or the import
-  # failed; a skip is not a failure. `flags` is a list of shell words that ends the
-  # graft's command line.
-  #
-  # Read the live domain through cfprefsd (not the on-disk file, which may be
-  # staler than cfprefsd's cache). A domain that does not exist yet exports as an
-  # empty dictionary with status 0, so a failed or empty export is never a first
-  # run: grafting onto nothing and importing the result would replace every key the
-  # domain holds with the managed ones alone. `--plist-format binary` is
-  # unconditional here, not `binary`-gated: XML would drop XML-illegal bytes and
-  # sub-second dates that both `defaults` ends carry, and the flag keeps the write
-  # from depending on what the export produced. A failed graft must not reach the
-  # import, which would rewrite the domain from a stale export. The failed `run`
-  # sits in a condition, which neither home-manager's errexit nor the system
-  # script's ERR trap sees, so `onFailure` is what reports it.
-  domainRoundTrip =
-    {
-      lib,
-      exe,
-      commands,
-      onFailure,
-      flags,
-    }:
-    let
-      defaults = commands.defaults or "/usr/bin/defaults";
-    in
-    ''
-      _live=$(mktemp)
-      _roundTripFailed=""
-      if ! ${defaults} export "$_domain" "$_live"; then
-        _iWarn "Skipping plist domain %s: defaults export failed, so it was left untouched" "$_domain"
-      elif [[ ! -s "$_live" ]]; then
-        _iWarn "Skipping plist domain %s: defaults export wrote nothing, so it was left untouched" "$_domain"
-      elif ! run ${exe} plist "$_live" "$_desired" "$_prev" --plist-format binary${
-        lib.concatMapStrings (flag: " ${flag}") flags
-      }; then
-        _iWarn "Skipping plist domain %s: config-graft failed, so it was left untouched" "$_domain"
-        _roundTripFailed=1
-      elif ! run ${defaults} import "$_domain" "$_live"; then
-        _roundTripFailed=1
-      fi
-      rm -f "$_live"
-      if [[ -n "$_roundTripFailed" ]]; then ${onFailure}; fi
-    '';
 
   # Wraps an entry's reconcile `body` so it runs only while none of the processes in
   # `names` runs (`config-graft-while-running skip`, which warns when one does and
@@ -180,12 +133,15 @@ in
   # home-manager provides these in its activation context, and the system module
   # defines pass-through shims. The caller sets `_prev` (the path BASE is kept at)
   # beforehand; the plan carries the resolved `target`, the `domain` as `defaults`
-  # addresses it on that platform, and on NixOS `leftoverBase`. `commands` replaces
-  # the system tools the script calls by absolute path, for tests that run it
+  # addresses it on that platform, and on NixOS `leftoverBase`. `commands.pgrep`
+  # replaces the pgrep the script calls by absolute path, for tests that run it
   # against stubs; the modules never pass it. `restartUser` is who
   # `whileRunning.restart` quits and relaunches apps as: null (home-manager) runs
   # them as the activating user, a name (the system modules) goes through `launchctl
-  # asuser` and `sudo --user`.
+  # asuser` and `sudo --user`. `honourDryRun` (home-manager alone) hands its
+  # `DRY_RUN` to `config-graft-while-running` and `config-graft-cfprefsd`, which
+  # cannot see home-manager's `run`; the system script never honours it, since its
+  # `run` shim would still reconcile.
   #
   # Shell vars are `_`-prefixed because home-manager runs this inline in its
   # activation shell, shared with every other module's activation code, so bare
@@ -198,41 +154,35 @@ in
       plan,
       commands ? { },
       restartUser ? null,
+      honourDryRun ? false,
     }:
     let
       inherit (plan) removing unpruned;
       leftoverBase = plan.leftoverBase or null;
-      defaults = commands.defaults or "/usr/bin/defaults";
       isDomain = plan.kind == "domain";
       entry = if isDomain then plan.domain else plan.target;
       verb = if removing then "Removing what was last applied to" else "Reconciling";
 
-      roundTrip = domainRoundTrip {
-        inherit lib commands;
-        inherit (plan) exe;
-        onFailure = "false";
-        flags = plan.domainFlags;
-      };
-
-      # `defaults export` writes an empty dictionary for a domain that does not
-      # exist, and importing it would create one, so a null entry asks first.
+      # The round trip is `config-graft-cfprefsd`'s, which exits 1 when the graft or
+      # the import fails: a plain command here, so home-manager's errexit and the
+      # system script's ERR trap both see it.
       domainScript = ''
-        _domain=${lib.escapeShellArg plan.domain}
-        _i "${verb} managed plist domain %s" "$_domain"
-        _desired=${lib.escapeShellArg "${plan.desired}"}
-      ''
-      + (
-        if removing then
-          ''
-            if ! ${defaults} read "$_domain" >/dev/null 2>&1; then
-              _i "Nothing to remove from plist domain %s: it does not exist" "$_domain"
-            else
-            ${roundTrip}
-            fi
-          ''
-        else
-          roundTrip
-      );
+        ${scriptExe pkgs "config-graft-cfprefsd"} ${
+          lib.escapeShellArgs (
+            [
+              "--domain"
+              plan.domain
+              "--desired"
+              "${plan.desired}"
+              "--config-graft"
+              plan.exe
+            ]
+            ++ lib.optional removing "--no-create"
+          )
+        } --base "$_prev"${lib.optionalString honourDryRun " \${DRY_RUN+--dry-run}"}${
+          lib.optionalString (plan.domainFlags != [ ]) " -- ${lib.concatStringsSep " " plan.domainFlags}"
+        }
+      '';
 
       writeFlags = lib.concatMapStrings (flag: " ${flag}") plan.flags;
 
@@ -299,6 +249,7 @@ in
         inherit (plan) quitTimeout;
         ids = plan.restart;
         user = restartUser;
+        dryRun = honourDryRun;
         body = if isDomain then domainScript else fileScript;
       };
     };
@@ -315,6 +266,7 @@ in
       plan,
       commands ? { },
       restartUser ? null,
+      honourDryRun ? false,
     }:
     let
       inherit (plan) removing target;
@@ -332,6 +284,7 @@ in
         ids = plan.restart;
         entry = target;
         user = restartUser;
+        dryRun = honourDryRun;
         body = ''
           _target=${lib.escapeShellArg target}
           _i "${

@@ -297,6 +297,7 @@ let
         manageRoot = true;
         noOwner = false;
         xattrs = "safe";
+        whileRunning.restart = [ "com.example.Plugins" ];
       };
       ".config/app/old-plugins" = {
         source = null;
