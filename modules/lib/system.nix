@@ -319,23 +319,31 @@ let
   # as its own `stopIfChanged`, `restartIfChanged` and `reloadIfChanged` say, as
   # `restartTriggers` would.
   #
-  # Every store DESIRED is in `X-ConfigGraft-Triggers`, so a settings change
-  # restarts the unit: a start-path entry merges as it starts, and an activation
-  # entry merges while switch-to-configuration has it stopped. A runtime one is
-  # not watched; its producer restarts the unit. systemd reads drop-ins after
-  # the unit file, in file-name order, and NixOS puts a unit that a package also
+  # Every store DESIRED is in `X-ConfigGraft-Triggers`, and every `preGraft` and
+  # `postGraft` script, each path once, so a settings or hook change restarts
+  # the unit: a start-path entry merges as it starts, and an activation entry
+  # merges while switch-to-configuration has it stopped. A runtime one is not
+  # watched; its producer restarts the unit. systemd reads drop-ins after the
+  # unit file, in file-name order, and NixOS puts a unit that a package also
   # ships in `overrides.conf`, so the `zz-` keeps the merge's `ExecStartPre`
   # after the unit's own `preStart`, and after any `ExecStartPre=` reset there.
-  # Each start-path entry is an `ExecStartPre=` line of its own; systemd runs them
-  # in turn, and the first that fails fails the start without running the rest.
+  # Each start-path entry is an `ExecStartPre=` line of its own; systemd runs
+  # them in turn, and the first that fails fails the start without running the
+  # rest.
   unitDropins = map (
     unit:
     let
       ofUnit = builtins.filter (e: e.unit == unit) activePlans;
       startPathPlans = builtins.filter (e: e.unit == unit) unitPlans;
-      triggers = lib.concatMap (
-        e: lib.optional e.desiredInStore e.desired ++ lib.optional (e.unpruned != null) e.unpruned
-      ) ofUnit;
+      triggers = lib.unique (
+        lib.concatMap (
+          e:
+          lib.optional e.desiredInStore e.desired
+          ++ lib.optional (e.unpruned != null) e.unpruned
+          ++ lib.optional (e.preGraft != null) e.preGraft
+          ++ lib.optional (e.postGraft != null) e.postGraft
+        ) ofUnit
+      );
     in
     pkgs.writeTextFile {
       name = "config-graft-${lib.strings.sanitizeDerivationName unit}-dropin";

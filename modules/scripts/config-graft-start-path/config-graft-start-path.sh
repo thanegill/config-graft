@@ -15,12 +15,16 @@
 # which has nothing to remove, or `createIfMissing = false`, whose app creates it
 # for the next start to merge); otherwise it is a first apply. Files are created
 # private (umask 077): BASE always, and the target when the merge creates it.
+#
+# --pre-graft and --post-graft, either or both, with --phases, run each graft
+# through --phases, `config-graft-phases`, with the entry's hooks.
 
 usage() {
   cat >&2 <<'USAGE'
 usage: config-graft-start-path --format <format> --target <file> --base-path <file>
          --credential <id> --config-graft <path> [--unpruned-settings <file>]
-         [--no-create] [-- <graft flag>...]
+         [--pre-graft <path>] [--post-graft <path>] [--phases <path>] [--no-create]
+         [-- <graft flag>...]
 USAGE
   exit 2
 }
@@ -33,6 +37,9 @@ basePath=""
 credential=""
 configGraft=""
 unprunedSettings=""
+preGraft=""
+postGraft=""
+phases=""
 noCreate=""
 while (($# > 0)); do
   case $1 in
@@ -54,11 +61,15 @@ while (($# > 0)); do
     --credential) credential=$2 ;;
     --config-graft) configGraft=$2 ;;
     --unpruned-settings) unprunedSettings=$2 ;;
+    --pre-graft) preGraft=$2 ;;
+    --post-graft) postGraft=$2 ;;
+    --phases) phases=$2 ;;
     *) usage ;;
   esac
   shift 2
 done
 if [[ -z $format || -z $target || -z $basePath || -z $credential || -z $configGraft ]]; then usage; fi
+if [[ -n $preGraft$postGraft && -z $phases ]] || [[ -n $phases && -z $preGraft$postGraft ]]; then usage; fi
 if [[ -z ${CREDENTIALS_DIRECTORY:-} ]]; then
   echo "config-graft-start-path: CREDENTIALS_DIRECTORY is not set; it runs as its unit's ExecStartPre" >&2
   exit 2
@@ -82,9 +93,16 @@ elif [[ -s $seed && "$(head -c 5 -- "$seed")" != none ]]; then
   info "$target has no BASE yet; using what activation applied last"
 fi
 
-"$configGraft" "$format" "$target" "$desired" "$base" "$@"
+graft=("$configGraft")
+if [[ -n $phases ]]; then
+  graft=("$phases")
+  if [[ -n $preGraft ]]; then graft+=(--pre-graft "$preGraft"); fi
+  if [[ -n $postGraft ]]; then graft+=(--post-graft "$postGraft"); fi
+  graft+=(--config-graft "$configGraft" --)
+fi
+"${graft[@]}" "$format" "$target" "$desired" "$base" "$@"
 if [[ -n $unprunedSettings ]]; then
-  "$configGraft" "$format" "$target" "$unprunedSettings" --no-prune "$@"
+  "${graft[@]}" "$format" "$target" "$unprunedSettings" --no-prune "$@"
 fi
 
 tmp=$(mktemp "$basePath.XXXXXX")

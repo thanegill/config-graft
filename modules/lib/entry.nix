@@ -36,6 +36,27 @@ let
   # `=` keeps a spec that starts with `-` from reading as a flag of its own.
   mergeKeyFlags = { entry }: map (spec: "--merge-key=${spec}") entry.mergeKeys;
 
+  # A `preGraft` or `postGraft` string as the program config-graft-phases runs, or
+  # null, for a blank one too. writeShellApplication shellchecks it and runs it
+  # under `set -euo pipefail`; the first line names the variables the runner
+  # exports, which shellcheck would otherwise call unassigned, and fails a run
+  # without them.
+  hookScript =
+    { pkgs, lib }:
+    name: text:
+    if text == null || builtins.match "[[:space:]]*" text != null then
+      null
+    else
+      lib.getExe (
+        pkgs.writeShellApplication {
+          name = lib.strings.sanitizeDerivationName "config-graft-${name}";
+          text = ''
+            : "''${target:?}" "''${original:?}" "''${decoded:?}" "''${out:?}"
+          ''
+          + text;
+        }
+      );
+
   # Whether a byte-format entry does anything: one with `settings = {}` and no
   # `source` is inert. `settings = null` is active: it removes what was applied.
   isActive = entry: entry.settings != { } || entry.source != null;
@@ -179,6 +200,8 @@ in
       basePath = entry.basePath or null;
       inherit (entry.whileRunning) skip restart quitTimeout;
       exe = lib.getExe entry.package;
+      preGraft = hookScript { inherit pkgs lib; } "pre-graft-${name}" (entry.preGraft or null);
+      postGraft = hookScript { inherit pkgs lib; } "post-graft-${name}" (entry.postGraft or null);
     };
 
   # A directory entry's facts, as `planFileEntry` gives a byte-format entry's; the

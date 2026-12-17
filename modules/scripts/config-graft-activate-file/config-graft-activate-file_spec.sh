@@ -87,6 +87,32 @@ STUB
       Assert called 'stub-config-graft yaml app.yaml /desired.yaml'
     End
 
+    It 'runs both grafts through the phases runner, with both hooks'
+      stub_tool stub-phases <<'STUB'
+:
+STUB
+      cg=$(command -v stub-config-graft)
+      When call reconcile --unpruned-settings /unpruned.json --pre-graft /pre --post-graft /post \
+        --phases "$(command -v stub-phases)" -- --merge-key=name
+      The status should be success
+      The output should include 'Reconciling'
+      Assert called "stub-phases --pre-graft /pre --post-graft /post --config-graft $cg -- json app.json /desired.json  --merge-key=name"
+      Assert called "stub-phases --pre-graft /pre --post-graft /post --config-graft $cg -- json app.json /unpruned.json --no-prune --merge-key=name"
+      Assert not_called 'stub-config-graft json'
+    End
+
+    It 'passes only the hook an entry has'
+      stub_tool stub-phases <<'STUB'
+:
+STUB
+      cg=$(command -v stub-config-graft)
+      When call reconcile --post-graft /post --phases "$(command -v stub-phases)"
+      The status should be success
+      The output should include 'Reconciling'
+      Assert called "stub-phases --post-graft /post --config-graft $cg -- json app.json /desired.json"
+      Assert not_called '--pre-graft'
+    End
+
     It 'prints each command on a dry run instead of running it'
       echo app > .base
       When call reconcile --dry-run --unpruned-settings /unpruned.json --base-path .base --seed /seed -- --merge-key=name
@@ -227,6 +253,8 @@ STUB
       'a unit without systemctl' --format json --target t --desired d --config-graft c --skip-while-active app
       'an unknown option' --format json --target t --desired d --config-graft c --frobnicate y
       'an option missing its value' --format json --target t --desired d --config-graft
+      'a hook without the runner' --format json --target t --desired d --config-graft c --pre-graft x
+      'the runner without a hook' --format json --target t --desired d --config-graft c --phases p
     End
 
     It "refuses $1"

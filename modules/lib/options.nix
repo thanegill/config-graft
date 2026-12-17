@@ -259,6 +259,66 @@ in
                 }
               '';
             };
+
+            preGraft = mkOption {
+              type = types.nullOr types.lines;
+              default = null;
+              example = literalExpression ''
+                '''
+                  tail -n +2 "$original" > "$decoded"
+                '''
+              '';
+              description = ''
+                Shell commands, run under `set -euo pipefail`, that turn the target's
+                bytes into the ${format.name} document to merge into, for an app that
+                wraps its configuration in something config-graft cannot parse (a
+                version header, a banner, a second document). They read
+                `$original`, a private copy of the target as read, and write
+                `$decoded`. `$target` names the file itself, to read only, and `$out`
+                is {option}`postGraft`'s. Without it, `$decoded` is a copy of
+                `$original`. Name each tool by its store path
+                (`''${pkgs.jq}/bin/jq`; coreutils is on `PATH`); the commands are
+                shellchecked at build time. A blank string is the same as `null`.
+
+                It is skipped on a first apply, when the target is missing or holds
+                only whitespace. A non-zero exit, or an empty `$decoded` for a
+                target that holds something, fails the merge and leaves the target
+                untouched. It runs as the merge does, with its environment and
+                working directory; in activation on NixOS and nix-darwin that is
+                root, with the work files in a private directory inside the target's
+                directory, where a user who can write that directory can redirect
+                root's writes through a symlink, so an entry in an app-owned
+                directory belongs in its unit's start path where it has one (NixOS),
+                and otherwise in the owning user's home-manager.${
+                  lib.optionalString (format.name == "plist") " Not for a `cfprefsdDomain` entry, which has no file."
+                }
+              '';
+            };
+
+            postGraft = mkOption {
+              type = types.nullOr types.lines;
+              default = null;
+              example = literalExpression ''
+                '''
+                  { head -n 1 "$original"; cat "$decoded"; } > "$out"
+                '''
+              '';
+              description = ''
+                Shell commands, as for {option}`preGraft`, that turn the merged
+                `$decoded` back into the bytes to write, `$out`, reading `$original`
+                to put back what {option}`preGraft` set aside. Without it, `$out` is
+                `$decoded`. Either hook may be set alone.
+
+                It runs only when the merge changed the document, and on a first
+                apply too, with `$original` empty (or the target's whitespace), so
+                it decides what a new file looks like. `$out` replaces the target
+                atomically, with the target's mode (and owner, as root), unless the
+                target changed while the merge ran, which fails the merge and keeps
+                the app's write; so does a non-zero exit, an empty `$out` for a
+                document that holds something, or, as root, an owner that can't be
+                kept.
+              '';
+            };
           }
           // lib.optionalAttrs unitScoped {
             systemdService = mkOption {

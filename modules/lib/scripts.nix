@@ -223,6 +223,18 @@ in
                 "--systemctl"
                 systemctl
               ]
+              ++ lib.optionals (plan.preGraft != null) [
+                "--pre-graft"
+                plan.preGraft
+              ]
+              ++ lib.optionals (plan.postGraft != null) [
+                "--post-graft"
+                plan.postGraft
+              ]
+              ++ lib.optionals (plan.preGraft != null || plan.postGraft != null) [
+                "--phases"
+                (scriptExe pkgs "config-graft-phases")
+              ]
             )
           } --base "$_prev"${dryRunFlag}${graftFlags plan.flags}
         '';

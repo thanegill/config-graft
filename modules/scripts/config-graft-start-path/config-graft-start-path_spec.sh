@@ -66,6 +66,34 @@ STUB
       The contents of file .base should equal '{"theme": "dark"}'
     End
 
+    It 'runs both grafts through the phases runner, with the hooks it has'
+      stub_tool stub-phases <<'STUB'
+:
+STUB
+      echo app >app.json
+      cg=$(command -v stub-config-graft)
+      When call merge --unpruned-settings /unpruned.json --pre-graft /pre \
+        --phases "$(command -v stub-phases)" -- --merge-key=name
+      The status should be success
+      The output should include 'Reconciling'
+      Assert called "stub-phases --pre-graft /pre --config-graft $cg -- json app.json $desired  --merge-key=name"
+      Assert called "stub-phases --pre-graft /pre --config-graft $cg -- json app.json /unpruned.json --no-prune --merge-key=name"
+      Assert not_called 'stub-config-graft json'
+      The contents of file .base should equal '{"theme": "dark"}'
+    End
+
+    It 'passes only the hook an entry has'
+      stub_tool stub-phases <<'STUB'
+:
+STUB
+      echo app >app.json
+      cg=$(command -v stub-config-graft)
+      When call merge --post-graft /post --phases "$(command -v stub-phases)"
+      The status should be success
+      The output should include 'Reconciling'
+      Assert called "stub-phases --post-graft /post --config-graft $cg -- json app.json $desired "
+    End
+
     It 'creates a missing target as a first apply, private'
       When call merge
       The status should be success
@@ -204,6 +232,8 @@ STUB
       'no config-graft' --format json --target t --base-path b --credential c
       'an unknown option' --format json --target t --base-path b --credential c --config-graft g --frobnicate y
       'an option missing its value' --format json --target t --base-path b --credential c --config-graft
+      'a hook without the runner' --format json --target t --base-path b --credential c --config-graft g --post-graft x
+      'the runner without a hook' --format json --target t --base-path b --credential c --config-graft g --phases p
     End
 
     It "refuses $1"

@@ -26,6 +26,9 @@
 # state is read from systemctl's output, never its status: in the systemd
 # initrd's chroot systemctl ignores the request, prints nothing and exits 0.
 #
+# --pre-graft and --post-graft, either or both, with --phases, run each graft
+# through --phases, `config-graft-phases`, with the entry's hooks.
+#
 # --dry-run (home-manager's DRY_RUN) prints each config-graft and rm command
 # instead of running it, as home-manager's `run` does.
 
@@ -34,7 +37,8 @@ usage() {
 usage: config-graft-activate-file --format <format> --target <file> --desired <file>
          --config-graft <path> [--base <file>] [--unpruned-settings <file>]
          [--base-path <file> --seed <file>] [--no-create]
-         [--skip-while-active <unit> --systemctl <path>] [--dry-run]
+         [--skip-while-active <unit> --systemctl <path>]
+         [--pre-graft <path>] [--post-graft <path>] [--phases <path>] [--dry-run]
          [-- <graft flag>...]
 USAGE
   exit 2
@@ -53,6 +57,9 @@ seed=""
 noCreate=""
 skipWhileActive=""
 systemctl=""
+preGraft=""
+postGraft=""
+phases=""
 dryRun=""
 while (($# > 0)); do
   case $1 in
@@ -83,12 +90,23 @@ while (($# > 0)); do
     --seed) seed=$2 ;;
     --skip-while-active) skipWhileActive=$2 ;;
     --systemctl) systemctl=$2 ;;
+    --pre-graft) preGraft=$2 ;;
+    --post-graft) postGraft=$2 ;;
+    --phases) phases=$2 ;;
     *) usage ;;
   esac
   shift 2
 done
 if [[ -z $format || -z $target || -z $desired || -z $configGraft ]]; then usage; fi
 if [[ -n $basePath && -z $seed ]] || [[ -n $skipWhileActive && -z $systemctl ]]; then usage; fi
+if [[ -n $preGraft$postGraft && -z $phases ]] || [[ -n $phases && -z $preGraft$postGraft ]]; then usage; fi
+graft=("$configGraft")
+if [[ -n $phases ]]; then
+  graft=("$phases")
+  if [[ -n $preGraft ]]; then graft+=(--pre-graft "$preGraft"); fi
+  if [[ -n $postGraft ]]; then graft+=(--post-graft "$postGraft"); fi
+  graft+=(--config-graft "$configGraft" --)
+fi
 
 run() {
   if [[ -n $dryRun ]]; then
@@ -122,9 +140,9 @@ if [[ -n $noCreate && ! -s $target ]]; then
   exit 0
 fi
 
-run "$configGraft" "$format" "$target" "$desired" "$base" "$@"
+run "${graft[@]}" "$format" "$target" "$desired" "$base" "$@"
 if [[ -n $unprunedSettings ]]; then
-  run "$configGraft" "$format" "$target" "$unprunedSettings" --no-prune "$@"
+  run "${graft[@]}" "$format" "$target" "$unprunedSettings" --no-prune "$@"
 fi
 if [[ -n $basePath && $base == "$basePath" ]]; then
   run rm -f -- "$base"

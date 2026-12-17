@@ -60,6 +60,14 @@ let
         in
         [
           {
+            assertion = entry.cfprefsdDomain == null || (plan.preGraft == null && plan.postGraft == null);
+            message = ''
+              ${plan.option}."${plan.name}" sets `cfprefsdDomain` and `preGraft` or
+              `postGraft`, but a domain has no file for the hooks to rewrite. Unset
+              the hooks, or unset `cfprefsdDomain` to edit the plist file in place.
+            '';
+          }
+          {
             assertion = entry.cfprefsdDomain == null || pkgs.stdenv.hostPlatform.isDarwin;
             message = ''
               ${plan.option}."${plan.name}".cfprefsdDomain is set,
@@ -139,12 +147,13 @@ let
 in
 {
   # The build-time guards both platforms run over their plans, in one order: per
-  # format, the plist checks then `settings`/`source` (`fileAssertions`); per
-  # format, then for the directories, `whileRunning.restart`; then two plans sharing
-  # a BASE path. `fileGroups` is a list of `{ format, plans }` holding the active
-  # file plans, `directoryPlans` every directory plan, and `basePlans` the plans
-  # whose BASE is kept in the generation, each with its `base` path. `needsUser`
-  # (the system modules) requires `restartUser` for a restart.
+  # format, the plist checks (a domain's hooks among them) then
+  # `settings`/`source` (`fileAssertions`); per format, then for the
+  # directories, `whileRunning.restart`; then two plans sharing a BASE path.
+  # `fileGroups` is a list of `{ format, plans }` holding the active file plans,
+  # `directoryPlans` every directory plan, and `basePlans` the plans whose BASE
+  # is kept in the generation, each with its `base` path. `needsUser` (the
+  # system modules) requires `restartUser` for a restart.
   mkEntryAssertions =
     {
       lib,

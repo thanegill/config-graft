@@ -253,12 +253,17 @@ let
       ".config/app/removed.json".settings = null;
       ".config/app/inert.json".followSymlinks = true;
       "/home/golden/.config/app/absolute.json".settings.a = 1;
+      ".config/app/wrapped.json" = {
+        settings.a = 1;
+        postGraft = ''{ head -n 1 "$original"; cat "$decoded"; } > "$out"'';
+      };
     };
     home.managedYaml.".config/app/config.yaml".settings.plugins = [ "git" ];
     home.managedPlist = {
       "Library/Preferences/com.example.binary.plist" = {
         settings = escSettings;
         binary = true;
+        postGraft = ''cp "$decoded" "$out"'';
       };
       "Library/Preferences/com.example.format.plist" = {
         settings.a = 1;
@@ -324,6 +329,18 @@ let
         mode = "startPath";
         unprunedSettings.b = 2;
       };
+      "/etc/app/start-wrapped.json" = {
+        systemdService = "app";
+        mode = "startPath";
+        settings.a = 1;
+        preGraft = ''tail -n +2 "$original" > "$decoded"'';
+        postGraft = ''{ head -n 1 "$original"; cat "$decoded"; } > "$out"'';
+      };
+    };
+    environment.managedToml."/etc/app/wrapped.toml" = {
+      systemdService = "app";
+      settings.a = 1;
+      preGraft = ''tail -n +2 "$original" > "$decoded"'';
     };
     environment.managedPlist."/etc/app/start.plist" = {
       systemdService = "app";
@@ -463,6 +480,11 @@ let
               "second" = {
                 cfprefsdDomain = "com.example.shared";
                 settings.b = 1;
+              };
+              "hooked-domain" = {
+                cfprefsdDomain = "com.example.hooked";
+                settings.a = 1;
+                preGraft = ''cp "$original" "$decoded"'';
               };
             };
           }

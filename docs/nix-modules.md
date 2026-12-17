@@ -107,6 +107,7 @@ Each JSON, plist, YAML or TOML entry takes:
 - `format`: a `pkgs.formats`-style generator used to build `settings`, for a validating or specially configured type. It defaults to `pkgs.formats.<format>`, except for YAML, which defaults to `pkgs.formats.yaml_1_2`: config-graft reads YAML 1.2, and nixpkgs' `yaml` writes 1.1, which leaves a string such as `"1e3"` or `"0o17"` unquoted, so it would reach the target as a number.
 - `followSymlinks`: when the target is a symlink, write the file it resolves to (`--follow-symlinks`), for a target linked to a file kept elsewhere, such as a dotfiles checkout. Without it, an activation that would change a symlinked target fails rather than replacing the link; one with nothing to change still succeeds. A link into `/nix/store` can't be written through even with it set. It is ignored for a `cfprefsdDomain` entry.
 - `mergeKeys`: a list of `--merge-key` specs, so the records of an array of objects are matched by a field and merged in place, rather than an edited record being kept beside DESIRED's copy ([Keyed lists](arrays.md#keyed-lists---merge-key)). `"name"` keys every array of objects that has one; `"servers=name"` only the array at that path, written with the format's separator (`:` for plist). A `cfprefsdDomain` entry passes them too.
+- `preGraft` and `postGraft`: shell hooks that unwrap a target config-graft can't parse into the document to merge, and wrap the result back ([A file in a wrapper](#a-file-in-a-wrapper-pregraft-and-postgraft)).
 
 ```nix
 home.managedJson.".config/app/config.json".settings = {
@@ -118,6 +119,85 @@ home.managedJson.".config/app/config.json".settings = {
 A target the first activation creates (a `cfprefsdDomain` entry creates none) is a new file owned by the user the activation runs as: root under NixOS and nix-darwin, so a service running as another user can't write it. The new file and any missing parent directories get the activation's umask applied: under NixOS and nix-darwin, which set umask 0022, the file is mode 0644 and the directories 0755. The same holds for home-manager as a NixOS or nix-darwin module, which activates under umask 0022 too; standalone home-manager applies the umask of the shell that runs `home-manager switch`.
 
 There is no owner or mode option. On NixOS and nix-darwin, which activate as root, a rewrite keeps the owner and mode the file already has, so set them once with `chown` and `chmod` after the first activation. On NixOS a `systemd.tmpfiles` `z` rule can do that, and puts them back at every boot.
+
+### A file in a wrapper: `preGraft` and `postGraft`
+
+Some apps wrap a configuration that is otherwise plain JSON, YAML, TOML or plist in something config-graft can't parse: a version header, a banner, a second document. Any file entry can take two shell hooks, in nixpkgs' style, that unwrap and rewrap it, and the merge then works on the document inside. Each works through files in a private directory beside the target, named by environment variables:
+
+- `$original`: a copy of the target's bytes as read.
+- `$decoded`: the document to merge. `preGraft` writes it from `$original`; without `preGraft` it is a copy of `$original`.
+- `$out`: the bytes to write. `postGraft` writes it from `$decoded` and `$original`; without `postGraft` it is `$decoded`.
+- `$target`: the file itself, to read only.
+
+Either hook may be set alone. Each is a string of shell commands, built into a script that is shellchecked at build time and runs under `set -euo pipefail`; name a tool by its store path, as `${pkgs.jq}/bin/jq`; coreutils is on its `PATH`. DESIRED and BASE stay plain documents in the entry's format; only the target goes through the hooks. A binary plist's hooks see its raw bytes.
+
+A merge through them:
+
+1. copies the target to `$original`, once;
+2. runs `preGraft`, unless the target is missing or holds only whitespace, which is a first apply;
+3. merges DESIRED into `$decoded`, as for any entry;
+4. stops there when the merge changed nothing, so `postGraft` does not run and the file is left alone;
+5. otherwise runs `postGraft` and puts `$out` in place of the target with a rename, giving it the target's mode (and, as root, its owner), or the umask's mode for a new file.
+
+On a first apply `$original` is empty (or holds the target's whitespace), and `postGraft` still runs, so it decides what a new file looks like.
+
+The merge fails, and the file is left as it is, when either hook exits non-zero or leaves its file empty for input that holds something, when the merge refuses the decoded document (one that is not the entry's format, say), when the target changed between the read and the rename, which keeps the app's write, or, as root, when the target's owner can't be kept. A message from the merge itself names the decoded copy in the private directory, a path ending in `.bannered.json.config-graft.XXXXXX/document/bannered.json`, not the target. Nothing compares the hooks' output with anything else, so a pair that loses something loses it from the file: the hooks should split and rejoin the file's own bytes, not re-serialize it.
+
+The hooks run as the merge does, with its environment and working directory: as the activating user (root for a NixOS or nix-darwin entry), or as the service's user in a start path (`mode = "startPath"`, see [Entries tied to a service](#entries-tied-to-a-service-nixos)). For an entry with `systemdService`, a change to either hook restarts the service, as a change to `settings` does. In activation on NixOS and nix-darwin, the hooks run as root, and their private directory sits inside the target's directory, where nothing checks who else can write. A user who can write that directory, such as an app's own user in its state directory, can swap the private directory for a symlink and redirect root's writes wherever it points. Give an entry in an app-owned directory its service's start path where it has one (NixOS: `systemdService` and `mode = "startPath"`, as the NixOS examples below do), which runs as the owner, and otherwise manage it from that user's home-manager. `whileRunning`, `createIfMissing`, `followSymlinks`, `settings = null` and `unprunedSettings` work as for any entry. A home-manager dry run prints the merge's command and runs neither hook. A `cfprefsdDomain` entry can't take the hooks, since a domain has no file.
+
+Three pairs follow, each tested through the real binary in the module tests.
+
+**Firefox's search engines (home-manager).** Firefox keeps its search engines in `search.json.mozlz4`: JSON compressed with lz4 behind Mozilla's own header, which `mozlz4a` reads and writes. Firefox rewrites the file whenever its search settings change, and it sets aside a file it can't read, or one holding no engines, and starts over from its defaults. Its default engine is guarded: `metaData.defaultEngineId` counts for an engine the user added only with `defaultEngineIdHash`, a SHA-256 of the profile directory's name, the engine's id and a disclaimer naming the app, and Firefox drops a default whose hash doesn't match (it skips the check for its built-in engines). home-manager's own `programs.firefox.profiles.<name>.search` computes that hash and writes the whole file, replacing what Firefox saved. An entry here merges instead, so leave the default to Firefox and manage what needs no hash, such as which built-in engines are hidden. Engines are records keyed by `id`, so `mergeKeys` merges into Firefox's own:
+
+```nix
+home.managedJson.".mozilla/firefox/default/search.json.mozlz4" = {
+  settings.engines = [
+    {
+      id = "bing";
+      _metaData.hidden = true;
+    }
+  ];
+  mergeKeys = [ "engines=id" ];
+  whileRunning.skip = [ "firefox" ];
+  preGraft = ''${pkgs.mozlz4a}/bin/mozlz4a -d "$original" "$decoded"'';
+  postGraft = ''${pkgs.mozlz4a}/bin/mozlz4a "$decoded" "$out"'';
+};
+```
+
+Replace `default` with the profile's directory, such as `xxxxxxxx.default-release` for a profile Firefox created, and `.mozilla/firefox` with where its profiles live: `.mozilla/firefox` on older Linux installs, `.config/mozilla/firefox` on newer ones (home-manager's `programs.firefox.profilesPath`), and `Library/Application Support/Firefox/Profiles` on macOS. `whileRunning.skip` leaves the file alone while Firefox runs, since Firefox writes it from memory. Don't also set that profile's `search` options in home-manager's Firefox module, which would replace the file. Each `id` must name an engine Firefox ships for the user's region: Firefox drops a record it doesn't know at its next save, and the next activation adds it back. On a profile Firefox has not started yet, the first activation creates the profile directory and a file holding only these records; Firefox hides the built-in engine, and logs an error for the bare record until it next saves a whole file. Start Firefox once first to avoid that.
+
+**A gzipped file (NixOS).** An app that keeps its JSON gzipped, as `config.json.gz`, needs the plainest pair. `-n` leaves out gzip's name and time stamp, so the same document always compresses to the same bytes:
+
+```nix
+environment.managedJson."/var/lib/example-app/config.json.gz" = {
+  systemdService = "example-app";
+  mode = "startPath";
+  settings.theme = "dark";
+  preGraft = ''${pkgs.gzip}/bin/gzip -dc "$original" > "$decoded"'';
+  postGraft = ''${pkgs.gzip}/bin/gzip -cn "$decoded" > "$out"'';
+};
+```
+
+**A comment banner (NixOS).** An app that writes a line such as `// generated by example-app; do not edit` above its JSON needs `preGraft` to drop the line and `postGraft` to put it back. `postGraft` takes the banner from `$original`, byte for byte, and writes `banner`, a default, when the target has none: a file without a banner line, or a new one where `createIfMissing` is on. A file holding only a banner is refused, since the line stays in `$decoded` and doesn't parse. It is off by default for an entry with `systemdService`, as here, so the app creates the file at its first start and the entry merges into it at the next:
+
+```nix
+environment.managedJson."/var/lib/example-app/bannered.json" = {
+  systemdService = "example-app";
+  mode = "startPath";
+  settings.theme = "dark";
+  preGraft = ''
+    text=$(cat -- "$original")
+    if [[ $text == //* ]]; then text=''${text#*$'\n'}; fi
+    printf '%s' "$text" > "$decoded"
+  '';
+  postGraft = ''
+    banner=$'// generated by example-app; do not edit\n'
+    text=$(cat -- "$original")
+    if [[ $text == //* ]]; then banner=''${text%%$'\n'*}$'\n'; fi
+    { printf '%s' "$banner"; cat -- "$decoded"; } > "$out"
+  '';
+};
+```
 
 ## Entries tied to a service (NixOS)
 
