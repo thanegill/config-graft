@@ -394,6 +394,26 @@ in
               '';
             };
           }
+          // lib.optionalAttrs (format.name == "xml") {
+            lists = mkOption {
+              type = types.listOf types.nonEmptyStr;
+              default = [ ];
+              example = [ "configuration/folder" ];
+              description = ''
+                Elements to treat as a list in every input, each passed as
+                `--list`, so a list holding one item keeps the app's own elements
+                beside it rather than being merged into one of them. A path starts
+                at the root element and joins element names with `/`, a list item
+                adding no segment (`configuration/folder/device`). Every Nix list
+                in {option}`settings` is passed already, so this is for a
+                {option}`source` entry, or for an element {option}`settings` holds
+                once that the app may repeat; the two add up. Evaluation fails on a
+                path that is the root element alone, holds an empty name, or starts
+                at another root than {option}`settings` (or `unprunedSettings`)
+                declares.
+              '';
+            };
+          }
           // lib.optionalAttrs (format.name == "plist") {
             # `defaults`/`cfprefsd` are macOS-only; `mkEntryAssertions` guards a
             # Darwin host when this is set.

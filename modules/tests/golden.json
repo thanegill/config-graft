@@ -25,6 +25,11 @@
             ""
           ],
           [
+            "home.managedXml.\"shape.xml\".lists has `r`, `r//a`: a path names an element below the root element, starting with the",
+            "root element's name (`r`) and joining names with `/`, none of them empty.",
+            ""
+          ],
+          [
             "home.managedJson.\"./shared.json\" and home.managedJson.\"shared.json\" share",
             "the BASE path `.local/state/config-graft/base/managed-json/shared.json`: they name the same path once `.`, `//` and a",
             "leading or trailing `/` are simplified. Rename one of them.",
@@ -238,7 +243,7 @@
             "  _prev=\"$oldGenPath/home-files\"/'.local/state/config-graft/base/managed-xml/\\x2econfig-app-config.xml'",
             "  verboseEcho \"Pruning against previous BASE $_prev\"",
             "fi",
-            "/nix/store/<hash>-config-graft-activate-file/bin/config-graft-activate-file --format xml --target /home/golden/.config/app/config.xml --desired /nix/store/<hash>-managed-xml-.config-app-config.xml --config-graft /nix/store/<hash>-config-graft/bin/config-graft --base \"$_prev\" ${DRY_RUN+--dry-run} -- '--merge-key=configuration/folder=@id' '--list=configuration/folder'",
+            "/nix/store/<hash>-config-graft-activate-file/bin/config-graft-activate-file --format xml --target /home/golden/.config/app/config.xml --desired /nix/store/<hash>-managed-xml-.config-app-config.xml --config-graft /nix/store/<hash>-config-graft/bin/config-graft --base \"$_prev\" ${DRY_RUN+--dry-run} -- '--merge-key=configuration/folder=@id' '--list=configuration/folder' '--list=configuration/device'",
             ""
           ]
         },
@@ -309,6 +314,7 @@
       "home.managedXml: attribute set of (submodule) = { }",
       "home.managedXml.<name>.followSymlinks: boolean = false",
       "home.managedXml.<name>.format: raw value = pkgs.formats.xml { }",
+      "home.managedXml.<name>.lists: list of non-empty string = [ ]",
       "home.managedXml.<name>.mergeKeys: list of non-empty string = [ ]",
       "home.managedXml.<name>.package: package = config.home.managed.package",
       "home.managedXml.<name>.settings: null or XML value = { }",

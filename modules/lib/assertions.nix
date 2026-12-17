@@ -21,8 +21,9 @@ let
     }) (builtins.groupBy (e: e.base) plans);
 
   # Build-time guards for one format's active plans: `cfprefsdDomain` drives
-  # macOS-only tooling, XML settings must have an XML form (`xmlShape`), and
-  # `settings`/`source` are mutually exclusive.
+  # macOS-only tooling, XML settings must have an XML form (`xmlShape`) and an XML
+  # entry's `lists` must be paths `--list` takes, and `settings`/`source` are
+  # mutually exclusive.
   fileAssertions =
     {
       lib,
@@ -137,6 +138,39 @@ let
             "settings"
             "unprunedSettings"
           ]
+      ) plans
+      # config-graft trims each name, refuses an empty one, and ignores the root
+      # alone or a path from another root, but only at activation.
+      ++ map (
+        plan:
+        let
+          rootsOf =
+            value:
+            lib.optionals (builtins.isAttrs value && !(lib.isStringLike value)) (
+              builtins.filter (name: !(lib.hasPrefix "#" name)) (builtins.attrNames value)
+            );
+          roots = lib.unique (rootsOf plan.entry.settings ++ rootsOf (plan.entry.unprunedSettings or { }));
+          unlistable = builtins.filter (
+            path:
+            let
+              names = lib.splitString "/" path;
+            in
+            builtins.length names < 2
+            || lib.any (name: builtins.match "[[:space:]]*" name != null) names
+            || (roots != [ ] && !(lib.elem (lib.trim (builtins.head names)) roots))
+          ) plan.entry.lists;
+        in
+        {
+          assertion = unlistable == [ ];
+          message = ''
+            ${plan.option}."${plan.name}".lists has ${
+              lib.concatMapStringsSep ", " (path: "`${path}`") unlistable
+            }: a path names an element below the root element, starting with the
+            root element's name${
+              lib.optionalString (roots != [ ]) " (${lib.concatMapStringsSep ", " (root: "`${root}`") roots})"
+            } and joining names with `/`, none of them empty.
+          '';
+        }
       ) plans
     )
     ++ map (plan: {

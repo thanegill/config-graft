@@ -261,6 +261,7 @@ let
         folder = [ { "@id" = "music"; } ];
       };
       mergeKeys = [ "configuration/folder=@id" ];
+      lists = [ "configuration/device" ];
     };
     home.managedPlist = {
       "Library/Preferences/com.example.binary.plist" = {
@@ -477,6 +478,10 @@ let
                 "@b".c = 1;
                 "" = [ 2 ];
               };
+              lists = [
+                "r"
+                "r//a"
+              ];
             };
             home.managedPlist = {
               "esc.plist".settings = escSettings;
