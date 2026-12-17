@@ -117,7 +117,7 @@ let
       inherit platformSinks;
       modules = [
         (
-          { config, ... }:
+          moduleArguments@{ config, utils, ... }:
           import ../lib/system.nix (
             {
               inherit config lib;
@@ -125,7 +125,7 @@ let
               defaultPackage = self.packages.${hostPkgs.stdenv.hostPlatform.system}.default;
               activationWiring = script: { config-graft-script = script; };
             }
-            // wrapperArguments config
+            // wrapperArguments moduleArguments
           )
         )
         module
@@ -175,29 +175,12 @@ let
     };
   };
 
-  # A start-path `ExecStartPre` script reaches its drop-in only as a store path,
-  # whose hash golden.json no longer keeps, so each of the module's scripts but
-  # the activation one (which `scriptOf` matches by its real path) interpolates
-  # as its text instead, marked where it starts and ends.
-  inlineScripts = _: prev: {
-    writeShellScript =
-      name: text:
-      let
-        script = prev.writeShellScript name text;
-      in
-      if lib.hasPrefix "config-graft-" name && name != "config-graft-activation" then
-        script // { outPath = "<script ${name}>\n${text}<end ${name}>"; }
-      else
-        script;
-  };
-
   nixosConfig =
     module:
     nixosEval {
       pkgs = linuxPkgs;
       inherit self;
       modules = [
-        { nixpkgs.overlays = [ inlineScripts ]; }
         nixosServices
         module
       ];
@@ -405,11 +388,15 @@ let
     scriptOf "nixos.nix"
       (builtins.head (lib.splitString " " evaluation.config.system.activationScripts.config-graft.text))
       (
-        systemScript (linuxPkgs.extend inlineScripts) nixosSinks
-          (_: {
-            baseInEtc = true;
-            unitScoped = true;
-          })
+        systemScript linuxPkgs nixosSinks
+          (
+            { utils, ... }:
+            {
+              baseInEtc = true;
+              unitScoped = true;
+              inherit utils;
+            }
+          )
           {
             imports = [ nixosServices ];
             inherit environment;
@@ -598,7 +585,7 @@ let
           scriptOf "darwin.nix"
             darwinGoodEvaluation.config.system.activationScripts.postActivation.text.content
             (
-              systemScript darwinPkgs darwinSinks (config: {
+              systemScript darwinPkgs darwinSinks ({ config, ... }: {
                 restartUser = config.system.primaryUser;
               }) darwinGood
             );

@@ -120,9 +120,6 @@ let
   fileReconcile =
     args: configGraftLib.mkEntryReconcileScript (rendererArgs args // { plan = filePlan args; });
 
-  unitReconcile =
-    args: configGraftLib.mkUnitReconcileScript (rendererArgs args // { plan = filePlan args; });
-
   directoryReconcile =
     args:
     configGraftLib.mkDirectoryReconcileScript (
@@ -336,6 +333,13 @@ let
           };
           config._module.args.pkgs = pkgs;
         }
+        # NixOS's own `utils`, which nixos.nix hands the system module.
+        (
+          { config, ... }:
+          {
+            _module.args.utils = import "${pkgs.path}/nixos/lib/utils.nix" { inherit lib config pkgs; };
+          }
+        )
         { options = platformSinks; }
       ]
       ++ modules;
@@ -494,9 +498,9 @@ let
     };
   };
 
-  # What the drop-in the module gives `unit` holds: how many `ExecStartPre`
-  # lines, the `LoadCredential` values and the store paths it triggers on, and
-  # whether systemd reads it after NixOS's `overrides.conf`.
+  # What the drop-in the module gives `unit` holds: its `ExecStartPre` lines, the
+  # `LoadCredential` values and the store paths it triggers on, and whether systemd
+  # reads it after NixOS's `overrides.conf`.
   dropinOf =
     config: unit:
     let
@@ -515,7 +519,7 @@ let
     {
       sortsAfterOverrides = builtins.lessThan "overrides.conf" (baseNameOf dropin.destination);
       preStarts = builtins.length (values "ExecStartPre");
-      preStart = lib.last (values "ExecStartPre");
+      preStartLines = values "ExecStartPre";
       credentials = values "LoadCredential";
       seedFallbacks = values "SetCredential";
       inherit triggerPaths;
@@ -529,7 +533,6 @@ in
     whileRunning
     filePlan
     fileReconcile
-    unitReconcile
     directoryReconcile
     hostPkgs
     scriptOn
