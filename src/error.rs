@@ -3,6 +3,7 @@
 
 use crate::format::plist::CurrentBytes;
 use crate::format::{FormatKind, ParseFailure, MAX_DEPTH, MAX_EXPANDED_BYTES};
+use crate::hook::{Hook, HookFailure};
 use crate::mode::{special_bit_names, SETGID};
 use crate::warning::DiagnosticPath;
 use std::fmt;
@@ -130,6 +131,14 @@ pub enum Error {
         resolved: PathBuf,
         source: std::io::Error,
     },
+    /// The `hook` program for TARGET at `target` failed, or printed nothing for
+    /// input that holds something, so nothing was written.
+    Hook {
+        hook: Hook,
+        program: PathBuf,
+        target: PathBuf,
+        failure: HookFailure,
+    },
 }
 
 impl Error {
@@ -206,6 +215,56 @@ impl Refusal {
             self.why
         )
     }
+}
+
+/// The refusal of a `hook` program that failed for TARGET at `target`: what went
+/// wrong, then the program's own stderr, if it printed any.
+fn write_hook_refusal(
+    f: &mut fmt::Formatter<'_>,
+    hook: Hook,
+    program: &Path,
+    target: &Path,
+    failure: &HookFailure,
+) -> fmt::Result {
+    let flag = hook.flag();
+    let (program, target) = (program.display(), target.display());
+    let stderr = match failure {
+        HookFailure::Io(e) => {
+            return write!(
+                f,
+                "{flag} {program} could not be run for {target}: {e}; nothing was written"
+            )
+        }
+        HookFailure::Failed { status, stderr } => {
+            write!(
+                f,
+                "{flag} {program} failed for {target} ({status}); nothing was written"
+            )?;
+            stderr
+        }
+        HookFailure::PrintedNothing { status, stderr } => {
+            match hook {
+                Hook::Decode => write!(
+                    f,
+                    "{flag} {program} printed nothing for {target}, which holds something \
+                     ({status}); refusing to treat it as empty, which would replace it with \
+                     DESIRED"
+                )?,
+                Hook::Encode => write!(
+                    f,
+                    "{flag} {program} printed nothing for {target}'s reconciled document \
+                     ({status}); refusing to empty the file, so nothing was written"
+                )?,
+            }
+            stderr
+        }
+    };
+    let stderr = String::from_utf8_lossy(stderr);
+    let stderr = stderr.trim_end();
+    if !stderr.is_empty() {
+        write!(f, ". Its stderr:\n{stderr}")?;
+    }
+    Ok(())
 }
 
 /// Why a `kind` file could not be read, as the middle of a refusal. `exists`
@@ -410,6 +469,12 @@ impl fmt::Display for Error {
                 resolved.display(),
                 link.display()
             ),
+            Error::Hook {
+                hook,
+                program,
+                target,
+                failure,
+            } => write_hook_refusal(f, *hook, program, target, failure),
             Error::AppDirWouldBeDeleted(p) => write!(
                 f,
                 "refusing to replace directory {} with a file or symlink: that would \
@@ -428,7 +493,11 @@ impl std::error::Error for Error {
             Error::Write { source, .. }
             | Error::Read { source, .. }
             | Error::WriteThroughSymlink { source, .. } => Some(source),
-            Error::StdoutWrite(e) => Some(e),
+            Error::StdoutWrite(e)
+            | Error::Hook {
+                failure: HookFailure::Io(e),
+                ..
+            } => Some(e),
             Error::PlistSerialize(e) => Some(e),
             _ => None,
         }
