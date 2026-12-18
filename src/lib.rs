@@ -9,6 +9,7 @@ use clap::{Args, CommandFactory, Parser, Subcommand};
 mod backend;
 mod error;
 mod format;
+mod hook;
 mod mode;
 mod number;
 mod reconcile;
@@ -23,6 +24,7 @@ mod write;
 use backend::{Backend, ByteBackend, Directory};
 use format::directory::{AttrPolicy, XattrScope};
 use format::{Format, FormatKind, Indent, Json, Plist, PlistFormat, Toml, Xml, Yaml};
+use hook::Hooks;
 use reconcile::{ManagedPath, MergeKeys};
 use run::Disposition;
 use symlink::SymlinkPolicy;
@@ -175,6 +177,34 @@ pub(crate) struct ByteArgs {
     // No doc comment, for the reason `desired` has none.
     #[arg(long = "merge-key", value_name = "[PATH=]FIELD")]
     merge_key: Vec<String>,
+
+    /// Program that turns TARGET's bytes into the document to reconcile, for a file
+    /// the app wraps in something this format's parser can't read (compression, a
+    /// banner, a version header). It gets the bytes on stdin and prints the document
+    /// on stdout. It is not run for a TARGET that is missing or holds only
+    /// whitespace, which is a first apply. A run is refused, and TARGET left
+    /// untouched, when it exits non-zero or prints nothing. Run directly, not through
+    /// a shell, with no arguments and config-graft's environment and working
+    /// directory, plus CONFIG_GRAFT_HOOK (decode or encode), CONFIG_GRAFT_FORMAT (the
+    /// subcommand), CONFIG_GRAFT_TARGET (TARGET as given), CONFIG_GRAFT_TARGET_RESOLVED
+    /// (the file the write lands on under --follow-symlinks, else TARGET),
+    /// CONFIG_GRAFT_FIRST_APPLY (1 when TARGET is missing or only whitespace, else 0)
+    /// and CONFIG_GRAFT_ORIGINAL (a private copy of TARGET's bytes as read, empty when
+    /// it is missing). It needs --encode, since a write would otherwise replace the
+    /// wrapped file with the bare document; to do that on purpose, pass cat.
+    #[arg(long, value_name = "PROG", requires = "encode")]
+    decode: Option<PathBuf>,
+
+    /// Program that turns the reconciled document back into the bytes to write: it
+    /// gets the document on stdin and prints the bytes on stdout, and finds TARGET's
+    /// bytes as read in the file CONFIG_GRAFT_ORIGINAL names, to put back what
+    /// --decode set aside. It runs only for bytes that are written, or printed by
+    /// --stdout: not under --check alone, and not when there is nothing to write.
+    /// TARGET is still replaced only while it holds what was read. A run is refused,
+    /// and TARGET left untouched, when it exits non-zero or prints nothing for a
+    /// document that holds something. Run as --decode is, with the same variables.
+    #[arg(long, value_name = "PROG")]
+    encode: Option<PathBuf>,
 }
 
 /// The help of `<DESIRED>` and `--merge-key` on the byte subcommand for `format`:
@@ -295,6 +325,7 @@ pub(crate) struct RunArgs<F> {
 pub(crate) struct ByteFlags<F: Format> {
     symlinks: SymlinkPolicy,
     merge_keys: MergeKeys,
+    hooks: Hooks,
     /// As given; [`Format::session`] settles them per pass.
     format_flags: F::Flags,
 }
@@ -363,6 +394,10 @@ impl<F: Format> RunArgs<ByteFlags<F>> {
                 SymlinkPolicy::Refuse
             },
             merge_keys,
+            hooks: Hooks {
+                decode: byte.decode,
+                encode: byte.encode,
+            },
             format_flags,
         };
         RunArgs::from_common(byte.target, byte.desired, byte.common, byte.stdout, flags)
@@ -490,6 +525,7 @@ mod tests {
             .collect();
         assert_eq!(byte_subcommands, ["json", "yaml", "toml", "plist", "xml"]);
         for (name, format) in byte_subcommands.into_iter().zip(formats) {
+            assert_eq!(format.subcommand(), name);
             let sub = cmd.find_subcommand(name).unwrap();
             let help = |id: &str| {
                 let arg = sub.get_arguments().find(|arg| arg.get_id() == id).unwrap();

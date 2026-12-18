@@ -57,6 +57,7 @@ pub enum FormatKind {
 /// A format's identity, as [`FormatKind::info`] records it.
 struct FormatInfo {
     name: &'static str,
+    subcommand: &'static str,
     mapping_name: &'static str,
     root_mapping: &'static str,
     path_sep: &'static str,
@@ -103,6 +104,7 @@ impl FormatKind {
         match self {
             FormatKind::Json => FormatInfo {
                 name: "JSON",
+                subcommand: "json",
                 mapping_name: "an object",
                 root_mapping: "a JSON object",
                 path_sep: ".",
@@ -112,6 +114,7 @@ impl FormatKind {
             },
             FormatKind::Plist => FormatInfo {
                 name: "plist",
+                subcommand: "plist",
                 mapping_name: "a dictionary",
                 root_mapping: "a plist dictionary",
                 path_sep: ":",
@@ -121,6 +124,7 @@ impl FormatKind {
             },
             FormatKind::Yaml => FormatInfo {
                 name: "YAML",
+                subcommand: "yaml",
                 mapping_name: "a mapping",
                 root_mapping: "a YAML mapping",
                 path_sep: ".",
@@ -130,6 +134,7 @@ impl FormatKind {
             },
             FormatKind::Toml => FormatInfo {
                 name: "TOML",
+                subcommand: "toml",
                 mapping_name: "a table",
                 root_mapping: "a TOML table",
                 path_sep: ".",
@@ -139,6 +144,7 @@ impl FormatKind {
             },
             FormatKind::Xml => FormatInfo {
                 name: "XML",
+                subcommand: "xml",
                 mapping_name: "an element",
                 root_mapping: "an XML element",
                 path_sep: "/",
@@ -154,6 +160,12 @@ impl FormatKind {
     /// The format's name, for diagnostics.
     pub const fn name(self) -> &'static str {
         self.info().name
+    }
+
+    /// The format's subcommand, which `--decode` and `--encode` are told as
+    /// `CONFIG_GRAFT_FORMAT`.
+    pub const fn subcommand(self) -> &'static str {
+        self.info().subcommand
     }
 
     /// What this format calls its root mapping, for diagnostics.
