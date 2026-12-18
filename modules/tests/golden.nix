@@ -255,6 +255,14 @@ let
       "/home/golden/.config/app/absolute.json".settings.a = 1;
     };
     home.managedYaml.".config/app/config.yaml".settings.plugins = [ "git" ];
+    home.managedXml.".config/app/config.xml" = {
+      settings.configuration = {
+        gui."@enabled" = true;
+        folder = [ { "@id" = "music"; } ];
+      };
+      mergeKeys = [ "configuration/folder=@id" ];
+      lists = [ "configuration/device" ];
+    };
     home.managedPlist = {
       "Library/Preferences/com.example.binary.plist" = {
         settings = escSettings;
@@ -330,6 +338,12 @@ let
       mode = "startPath";
       binary = true;
       settings.a = 1;
+    };
+    environment.managedXml."/etc/app/start.xml" = {
+      systemdService = "app";
+      mode = "startPath";
+      settings.r.a = [ 1 ];
+      unprunedSettings.r.b = [ { "@id" = "x"; } ];
     };
     environment.managedDirectory."/etc/app/plugins" = {
       source = pluginsTree linuxPkgs;
@@ -436,8 +450,12 @@ let
       linux = homeFacts homeLinuxEvaluation;
 
       # Its `source` takes a path literal or a store path, not NixOS's any
-      # absolute path.
-      entryOptions = entryOptionLines homeDarwinEvaluation.options.home [ "managedJson" ];
+      # absolute path. An XML entry's options are a JSON entry's plus the XML-only
+      # ones.
+      entryOptions = entryOptionLines homeDarwinEvaluation.options.home [
+        "managedJson"
+        "managedXml"
+      ];
 
       bad = {
         darwin = homeBadFacts (
@@ -454,6 +472,22 @@ let
               };
             };
             home.managedYaml."shared.json".settings.a = 1;
+            home.managedXml."shape.xml" = {
+              settings."!DOCTYPE" = "r [ ]";
+              settings.r = {
+                a = [ [ 1 ] ];
+                "@b".c = 1;
+                "" = [ 2 ];
+                d = {
+                  "#text" = "t";
+                  e = 1;
+                };
+              };
+              lists = [
+                "r"
+                "r//a"
+              ];
+            };
             home.managedPlist = {
               "esc.plist".settings = escSettings;
               "first" = {

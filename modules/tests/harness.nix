@@ -24,6 +24,7 @@ let
       binary = false;
       followSymlinks = false;
       mergeKeys = [ ];
+      lists = [ ];
     }
     // overrides
     // {

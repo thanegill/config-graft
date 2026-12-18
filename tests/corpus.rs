@@ -1,22 +1,28 @@
 //! Corpus-driven invariants for the byte-format codecs. The conformance suites
-//! and SchemaStore's real-world configs are inputs here, not parser tests: the
-//! parsers' own crates already run the suites. What is checked is what
-//! config-graft adds around them.
+//! and real-world configs (SchemaStore's, and the XML apps' own) are inputs
+//! here, not parser tests: the parsers' own crates already run the suites. What
+//! is checked is what config-graft adds around them.
 //!
 //! 1. No input crashes the process. Every run ends in a result or a refusal, and
 //!    a file the parser accepts is refused only by a documented limit (the depth
-//!    cap, a non-mapping root, a YAML construct config-graft does not reconcile,
-//!    a YAML integer past 64 bits, YAML aliases past the expansion budget). No
-//!    suite nests deep enough to reach the pre-parse depth scans, or shares
+//!    cap, a non-mapping root, a YAML or XML construct config-graft does not
+//!    reconcile, a YAML integer past 64 bits, YAML aliases past the expansion
+//!    budget). No suite nests deep enough to reach the depth caps, or shares
 //!    enough to reach the expansion budget, so each test adds well-formed
 //!    documents on both sides of them.
 //! 2. A file that does not parse is never treated as empty: as TARGET, with a
 //!    one-key DESIRED that such a reading would write over it, the run exits 1
 //!    with the file untouched; as DESIRED it writes nothing. The exception is a
-//!    TARGET of only whitespace, which SPEC 7 treats as absent: a first apply.
+//!    file of only whitespace: as TARGET, SPEC 7 treats it as absent, a first
+//!    apply, and as DESIRED, where the empty document is blank, it manages
+//!    nothing.
 //! 3. A run that changes nothing writes nothing. A mapping reconciled with an
 //!    empty DESIRED, and with itself as DESIRED (no BASE either time), is left
 //!    byte-identical, or the run refuses or warns, which is counted.
+//! 4. For a format that edits in place and can say what one more key looks
+//!    like in a given file (XML), a file it reads, reconciled with itself plus
+//!    that key as DESIRED, is written, and the same run again then changes
+//!    nothing; or the edit is refused, which is counted.
 //!
 //! The tests are `#[ignore]`d so plain `cargo test` stays hermetic and fast; the
 //! `corpus` flake check (`tests/corpus.nix`) runs them with `--ignored` and each
@@ -43,32 +49,90 @@ const MAX_DEPTH: usize = 512;
 
 /// A format's subcommand and two DESIRED documents: `empty`, the no-op, and
 /// `probe`, one key, given to a malformed TARGET so that reading it as empty
-/// would write the key over it.
+/// would write the key over it. `with_probe`, for invariant 4, is a file with
+/// one key added, when the format can say where.
 struct Codec {
     name: &'static str,
     empty: &'static [u8],
     probe: &'static [u8],
+    with_probe: Option<WithProbe>,
 }
+
+/// A file with one key added, or `None` where there is nowhere to add it.
+type WithProbe = fn(&[u8]) -> Option<Vec<u8>>;
 
 const JSON: Codec = Codec {
     name: "json",
     empty: b"{}",
     probe: br#"{"config-graft-probe": 1}"#,
+    with_probe: None,
 };
 const YAML: Codec = Codec {
     name: "yaml",
     empty: b"{}\n",
     probe: b"config-graft-probe: 1\n",
+    with_probe: None,
 };
 const TOML: Codec = Codec {
     name: "toml",
     empty: b"",
     probe: b"config-graft-probe = 1\n",
+    with_probe: None,
 };
+const XML: Codec = Codec {
+    name: "xml",
+    empty: b"",
+    probe: b"<config-graft-probe>1</config-graft-probe>",
+    with_probe: Some(xml_with_probe),
+};
+
+/// `bytes`, an XML document, with a `<config-graft-probe>` element last in its
+/// root element, or `None` if roxmltree cannot read it (an XML 1.1 document,
+/// say), which the run reports for itself.
+fn xml_with_probe(bytes: &[u8]) -> Option<Vec<u8>> {
+    const PROBE: &str = "<config-graft-probe>1</config-graft-probe>";
+    let text = std::str::from_utf8(bytes).ok()?;
+    let (bom, text) = match text.strip_prefix('\u{feff}') {
+        Some(rest) => ("\u{feff}", rest),
+        None => ("", text),
+    };
+    let options = roxmltree::ParsingOptions {
+        allow_dtd: true,
+        ..roxmltree::ParsingOptions::default()
+    };
+    let document = roxmltree::Document::parse_with_options(text, options).ok()?;
+    let range = document.root_element().range();
+    let element = &text[range.clone()];
+    let with_probe = match element.strip_suffix("/>") {
+        Some(start_tag) => {
+            let name_end = element[1..]
+                .find(|c: char| c.is_whitespace() || c == '/')
+                .map_or(element.len(), |end| end + 1);
+            format!(
+                "{}>{PROBE}</{}>",
+                start_tag.trim_end(),
+                &element[1..name_end]
+            )
+        }
+        None => {
+            let end_tag = element.rfind("</")?;
+            format!("{}{PROBE}{}", &element[..end_tag], &element[end_tag..])
+        }
+    };
+    Some(
+        format!(
+            "{bom}{}{with_probe}{}",
+            &text[..range.start],
+            &text[range.end..]
+        )
+        .into_bytes(),
+    )
+}
 const PLIST: Codec = Codec {
     name: "plist",
     empty: br#"<plist version="1.0"><dict/></plist>"#,
     probe: br#"<plist version="1.0"><dict><key>config-graft-probe</key><integer>1</integer></dict></plist>"#,
+    with_probe: None,
 };
 
 /// Why a run exited 1, read from its message.
@@ -81,6 +145,9 @@ enum Refusal {
     /// Its shared values would be copied past the expansion budget.
     TooLarge,
     NotMapping,
+    /// An XML TARGET whose root element is not DESIRED's: one the parser read,
+    /// held against the probe's root.
+    RootMismatch,
     Unsupported(String),
     IntegerOutOfRange,
     UnsafeEdit,
@@ -89,10 +156,14 @@ enum Refusal {
 
 impl Refusal {
     fn classify(stderr: &str) -> Refusal {
-        if stderr.contains("levels config-graft reads") {
+        if stderr.contains("levels config-graft reads")
+            || stderr.contains("elements config-graft reads")
+        {
             Refusal::TooDeep
         } else if stderr.contains("once each value it shares is copied") {
             Refusal::TooLarge
+        } else if stderr.contains(" has the root element <") {
+            Refusal::RootMismatch
         } else if stderr.contains("but its root is not") || stderr.contains("DESIRED must be") {
             Refusal::NotMapping
         } else if let Some((_, what)) = stderr.split_once("config-graft cannot reconcile ") {
@@ -155,13 +226,35 @@ impl Outcome {
 /// Run `format` over TARGET `target` (absent when `None`) toward `desired`, with
 /// no BASE, in a scratch directory of its own.
 fn reconcile(format: &str, target: Option<&[u8]>, desired: &[u8]) -> Outcome {
+    reconcile_keeping(format, target, desired).0
+}
+
+/// [`reconcile`], and what TARGET holds afterwards.
+fn reconcile_keeping(
+    format: &str,
+    target: Option<&[u8]>,
+    desired: &[u8],
+) -> (Outcome, Option<Vec<u8>>) {
     let fx = Fixture::new(format);
     let (target_path, desired_path) = (fx.target(), fx.desired());
+    let outcome = run_in(format, &target_path, &desired_path, target, desired);
+    (outcome, fs::read(&target_path).ok())
+}
+
+/// [`reconcile`] in `fx`'s scratch directory.
+fn run_in(
+    format: &str,
+    target_path: &Path,
+    desired_path: &Path,
+    target: Option<&[u8]>,
+    desired: &[u8],
+) -> Outcome {
+    let dir = target_path.parent().unwrap();
     if let Some(bytes) = target {
-        fs::write(&target_path, bytes).unwrap();
+        fs::write(target_path, bytes).unwrap();
     }
-    fs::write(&desired_path, desired).unwrap();
-    let before = written_state(&target_path);
+    fs::write(desired_path, desired).unwrap();
+    let before = written_state(target_path);
 
     let mut stderr_file = tempfile::tempfile().unwrap();
     let mut child = Command::new(BIN)
@@ -200,7 +293,7 @@ fn reconcile(format: &str, target: Option<&[u8]>, desired: &[u8]) -> Outcome {
     if crashed {
         return Outcome::Broken(format!("crashed ({status}): {}", tail(&stderr)));
     }
-    let strays: Vec<_> = fs::read_dir(fx.dir())
+    let strays: Vec<_> = fs::read_dir(dir)
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .filter(|path| *path != target_path && *path != desired_path)
@@ -208,7 +301,7 @@ fn reconcile(format: &str, target: Option<&[u8]>, desired: &[u8]) -> Outcome {
     if !strays.is_empty() {
         return Outcome::Broken(format!("left {strays:?} behind"));
     }
-    let untouched = written_state(&target_path) == before;
+    let untouched = written_state(target_path) == before;
     match (status.code(), untouched) {
         (Some(0), true) => Outcome::Unchanged,
         (Some(0), false) => Outcome::Wrote {
@@ -246,8 +339,10 @@ enum Expect {
     Valid,
     /// Malformed: invariant 2.
     Invalid,
-    /// The suite leaves it to the parser (JSONTestSuite's `i_`): recorded, and
-    /// held to invariants 1 and 3 if it is read.
+    /// The suite leaves it to the parser (JSONTestSuite's `i_`), or it reaches
+    /// what config-graft refuses by design (the W3C tests that are not
+    /// `not-wf`, through DTDs and encodings): recorded, and held to invariants
+    /// 1 and 3 if it is read.
     Either,
 }
 
@@ -293,11 +388,11 @@ fn check(codec: &Codec, case: &Case) -> Checked {
 
     // SPEC 7: a TARGET of nothing but whitespace (space, tab, LF and CR only) is
     // absent, so a first apply.
-    let read = if case
+    let blank = case
         .bytes
         .iter()
-        .all(|byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r'))
-    {
+        .all(|byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r'));
+    let read = if blank {
         if !matches!(as_target, Outcome::Unchanged | Outcome::Wrote { .. }) {
             violations.push(format!("blank TARGET is a first apply, got {as_target:?}"));
         }
@@ -334,12 +429,34 @@ fn check(codec: &Codec, case: &Case) -> Checked {
         }
     }
 
+    if let Some(desired) = codec
+        .with_probe
+        .filter(|_| read)
+        .and_then(|f| f(&case.bytes))
+    {
+        let (edited, written) = reconcile_keeping(format, Some(&case.bytes), &desired);
+        runs.push(("edit", edited.clone()));
+        match edited {
+            Outcome::Wrote { .. } => {
+                let again = reconcile(format, written.as_deref(), &desired);
+                if again != Outcome::Unchanged {
+                    violations.push(format!("with a key added, a second run: {again:?}"));
+                }
+            }
+            Outcome::Refused(_) => {}
+            other => violations.push(format!("with a key added: {other:?}")),
+        }
+    }
+
     if case.expect != Expect::Valid {
         let as_desired = reconcile(format, None, &case.bytes);
         runs.push(("desired", as_desired.clone()));
         match (&as_desired, case.expect) {
             (Outcome::Refused(_), _) => {}
             (Outcome::Wrote { .. }, Expect::Either) => {}
+            // Where the empty document is blank (TOML, XML), so is a blank file,
+            // and it manages nothing.
+            (Outcome::Unchanged, _) if blank && codec.empty.is_empty() => {}
             (other, _) => violations.push(format!("as DESIRED: {other:?}")),
         }
     }
@@ -859,6 +976,471 @@ fn plist_corpus() {
     assert_eq!(
         files(&outcomes, "built", "target", "refused: TooLarge"),
         ["shared-6x10.binary", "shared-40x2.binary"]
+    );
+}
+
+/// The W3C XML Conformance Test Suite's tests, from the catalogs `xmlconf.xml`
+/// names, grouped by the TYPE each gives: `not-wf` must be refused, and the rest
+/// are recorded, since `valid`, `invalid` and `error` tests reach DTD features
+/// and encodings config-graft refuses by design. Two kinds of `not-wf` test are
+/// recorded too, in groups of their own: one that uses an external entity or
+/// DTD, whose error may be there, where config-graft never looks, and one only
+/// XML 1.0's editions before the fifth call malformed (its EDITION leaves out
+/// 5), which the fifth edition's wider name characters make well-formed. A test
+/// a catalog comments out is not run.
+fn xml_conformance_cases() -> Vec<Case> {
+    let suite = corpus_root("CORPUS_XML_CONFORMANCE");
+    let catalog = without_comments(&fs::read_to_string(suite.join("xmlconf.xml")).unwrap());
+    let mut cases = Vec::new();
+    for entity in catalog.split("<!ENTITY").skip(1) {
+        let sub_catalog = quoted_after(entity, "SYSTEM").unwrap();
+        assert!(sub_catalog.ends_with(".xml"), "{sub_catalog}");
+        let sub_catalog = suite.join(sub_catalog);
+        let dir = sub_catalog.parent().unwrap();
+        let text = without_comments(&fs::read_to_string(&sub_catalog).unwrap());
+        let tests = text
+            .split("<TEST")
+            .skip(1)
+            .filter(|rest| rest.starts_with(char::is_whitespace));
+        for test in tests {
+            let tag = &test[..test.find('>').unwrap()];
+            let kind = quoted_after(tag, "TYPE=").unwrap();
+            let uri = quoted_after(tag, "URI=").unwrap();
+            let before_fifth_edition = quoted_after(tag, "EDITION=")
+                .is_some_and(|editions| !editions.split_whitespace().any(|e| e == "5"));
+            let external = quoted_after(tag, "ENTITIES=").is_some_and(|e| e != "none")
+                || NOT_WF_IN_AN_EXTERNAL_DTD.contains(&uri);
+            let (group, expect) = match kind {
+                "not-wf" if before_fifth_edition => {
+                    ("W3C not-wf before 5th edition", Expect::Either)
+                }
+                "not-wf" if external => ("W3C not-wf, external", Expect::Either),
+                "not-wf" => ("W3C not-wf", Expect::Invalid),
+                "valid" => ("W3C valid", Expect::Either),
+                "invalid" => ("W3C invalid", Expect::Either),
+                "error" => ("W3C error", Expect::Either),
+                other => panic!("unexpected W3C test TYPE {other}"),
+            };
+            cases.push(Case::from_file(group, &suite, &dir.join(uri), expect));
+        }
+    }
+    cases
+}
+
+/// `not-wf` tests whose catalog entry says they use no entities, but whose
+/// error is in the external DTD their DOCTYPE names.
+const NOT_WF_IN_AN_EXTERNAL_DTD: &[&str] = &["not-wf/P77/ibm77n14.xml"];
+
+fn without_comments(text: &str) -> String {
+    let mut kept = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("<!--") {
+        kept.push_str(&rest[..start]);
+        let end = rest[start..].find("-->").expect("an unclosed comment");
+        rest = &rest[start + end + "-->".len()..];
+    }
+    kept + rest
+}
+
+/// The quoted value that follows `marker` in `text`, in either quote.
+fn quoted_after<'t>(text: &'t str, marker: &str) -> Option<&'t str> {
+    let after = text[text.find(marker)? + marker.len()..].trim_start();
+    let quote = after.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    after[1..].split(quote).next()
+}
+
+/// Real config `var`'s pinned checkout holds under `dir`, ending in one of
+/// `extensions`: all well-formed, and what config-graft is for.
+fn real_xml_cases(group: &'static str, var: &str, dir: &str, extensions: &[&str]) -> Vec<Case> {
+    let root = corpus_root(var);
+    files_under(&root.join(dir))
+        .into_iter()
+        .filter(|path| has_extension(path, extensions))
+        .map(|path| Case::from_file(group, &root, &path, Expect::Valid))
+        .collect()
+}
+
+#[test]
+#[ignore = "needs the corpora; run by the `corpus` flake check"]
+fn xml_corpus() {
+    let mut cases = xml_conformance_cases();
+    cases.extend(real_xml_cases(
+        "syncthing",
+        "CORPUS_XML_SYNCTHING",
+        "lib/config/testdata",
+        &["xml"],
+    ));
+    cases.extend(real_xml_cases(
+        "tomcat",
+        "CORPUS_XML_TOMCAT",
+        "conf",
+        &["xml", "xsd"],
+    ));
+    cases.extend(real_xml_cases(
+        "maven",
+        "CORPUS_XML_MAVEN",
+        "apache-maven/src/assembly/maven/conf",
+        &["xml"],
+    ));
+    cases.extend(real_xml_cases(
+        "fontconfig",
+        "CORPUS_XML_FONTCONFIG",
+        "conf.d",
+        &["conf"],
+    ));
+    // An element counts as two of `MAX_DEPTH`'s levels: it may sit in a list.
+    for elements in [MAX_DEPTH / 2, MAX_DEPTH / 2 + 1, 100_000] {
+        let text = format!("{}{}", "<a>".repeat(elements), "</a>".repeat(elements));
+        cases.push(built(
+            &format!("deep-{elements}"),
+            text.into_bytes(),
+            Expect::Valid,
+        ));
+    }
+    // The parser's check for a repeated attribute is quadratic in their number.
+    for attributes in [1024, 1025, 100_000] {
+        let text: String = (0..attributes).map(|i| format!(" a{i}='{i}'")).collect();
+        cases.push(built(
+            &format!("attributes-{attributes}"),
+            format!("<r{text}/>").into_bytes(),
+            Expect::Valid,
+        ));
+    }
+    let entities: String = (1..10)
+        .map(|level| {
+            format!(
+                "<!ENTITY a{level} \"{}\">",
+                format!("&a{};", level - 1).repeat(10)
+            )
+        })
+        .collect();
+    cases.push(built(
+        "billion-laughs",
+        format!("<!DOCTYPE r [<!ENTITY a0 \"lol\">{entities}]><r>&a9;</r>").into_bytes(),
+        Expect::Valid,
+    ));
+    let outcomes = exercise(
+        &XML,
+        &cases,
+        &[
+            ("W3C error", 33),
+            ("W3C invalid", 242),
+            ("W3C not-wf", 1093),
+            ("W3C not-wf before 5th edition", 312),
+            ("W3C not-wf, external", 93),
+            ("W3C valid", 812),
+            ("built", 7),
+            ("fontconfig", 44),
+            ("maven", 2),
+            ("syncthing", 19),
+            ("tomcat", 7),
+        ],
+        &[
+            ("W3C error", "desired", "refused: Syntax", 9),
+            (
+                "W3C error",
+                "desired",
+                "refused: unsupported a document declared in an encoding other than UTF-8",
+                2,
+            ),
+            (
+                "W3C error",
+                "desired",
+                "refused: unsupported an internal DTD subset",
+                20,
+            ),
+            ("W3C error", "desired", "wrote", 2),
+            ("W3C error", "edit", "wrote", 2),
+            ("W3C error", "self", "unchanged", 2),
+            ("W3C error", "target", "refused: Syntax", 9),
+            (
+                "W3C error",
+                "target",
+                "refused: unsupported a document declared in an encoding other than UTF-8",
+                2,
+            ),
+            (
+                "W3C error",
+                "target",
+                "refused: unsupported an internal DTD subset",
+                20,
+            ),
+            ("W3C error", "target", "unchanged", 2),
+            ("W3C invalid", "desired", "refused: Syntax", 7),
+            (
+                "W3C invalid",
+                "desired",
+                "refused: unsupported a document declared in an encoding other than UTF-8",
+                4,
+            ),
+            (
+                "W3C invalid",
+                "desired",
+                "refused: unsupported an internal DTD subset",
+                128,
+            ),
+            ("W3C invalid", "desired", "wrote", 103),
+            (
+                "W3C invalid",
+                "edit",
+                "refused: unsupported text beside child elements (mixed content)",
+                4,
+            ),
+            ("W3C invalid", "edit", "wrote", 91),
+            ("W3C invalid", "edit", "wrote, warned", 8),
+            ("W3C invalid", "self", "unchanged", 95),
+            ("W3C invalid", "self", "wrote, warned", 8),
+            ("W3C invalid", "target", "refused: Syntax", 7),
+            (
+                "W3C invalid",
+                "target",
+                "refused: unsupported a document declared in an encoding other than UTF-8",
+                4,
+            ),
+            (
+                "W3C invalid",
+                "target",
+                "refused: unsupported an internal DTD subset",
+                128,
+            ),
+            ("W3C invalid", "target", "unchanged", 103),
+            ("W3C not-wf", "desired", "refused: Syntax", 379),
+            (
+                "W3C not-wf",
+                "desired",
+                "refused: unsupported a document declared in an encoding other than UTF-8",
+                6,
+            ),
+            (
+                "W3C not-wf",
+                "desired",
+                "refused: unsupported a namespace prefix the document does not declare",
+                3,
+            ),
+            (
+                "W3C not-wf",
+                "desired",
+                "refused: unsupported an internal DTD subset",
+                703,
+            ),
+            ("W3C not-wf", "desired", "unchanged", 2),
+            ("W3C not-wf", "target", "refused: Syntax", 379),
+            (
+                "W3C not-wf",
+                "target",
+                "refused: unsupported a document declared in an encoding other than UTF-8",
+                6,
+            ),
+            (
+                "W3C not-wf",
+                "target",
+                "refused: unsupported a namespace prefix the document does not declare",
+                3,
+            ),
+            (
+                "W3C not-wf",
+                "target",
+                "refused: unsupported an internal DTD subset",
+                703,
+            ),
+            ("W3C not-wf", "target", "wrote", 2),
+            (
+                "W3C not-wf before 5th edition",
+                "desired",
+                "refused: unsupported a document declared in an encoding other than UTF-8",
+                1,
+            ),
+            (
+                "W3C not-wf before 5th edition",
+                "desired",
+                "refused: unsupported an internal DTD subset",
+                309,
+            ),
+            ("W3C not-wf before 5th edition", "desired", "wrote", 2),
+            ("W3C not-wf before 5th edition", "edit", "wrote", 2),
+            ("W3C not-wf before 5th edition", "self", "unchanged", 2),
+            (
+                "W3C not-wf before 5th edition",
+                "target",
+                "refused: unsupported a document declared in an encoding other than UTF-8",
+                1,
+            ),
+            (
+                "W3C not-wf before 5th edition",
+                "target",
+                "refused: unsupported an internal DTD subset",
+                309,
+            ),
+            ("W3C not-wf before 5th edition", "target", "unchanged", 2),
+            ("W3C not-wf, external", "desired", "refused: Syntax", 7),
+            (
+                "W3C not-wf, external",
+                "desired",
+                "refused: unsupported an internal DTD subset",
+                52,
+            ),
+            (
+                "W3C not-wf, external",
+                "desired",
+                "refused: unsupported text beside child elements (mixed content)",
+                8,
+            ),
+            ("W3C not-wf, external", "desired", "wrote", 26),
+            (
+                "W3C not-wf, external",
+                "edit",
+                "refused: unsupported text beside child elements (mixed content)",
+                2,
+            ),
+            ("W3C not-wf, external", "edit", "wrote", 24),
+            ("W3C not-wf, external", "self", "unchanged", 26),
+            ("W3C not-wf, external", "target", "refused: Syntax", 7),
+            (
+                "W3C not-wf, external",
+                "target",
+                "refused: unsupported an internal DTD subset",
+                52,
+            ),
+            (
+                "W3C not-wf, external",
+                "target",
+                "refused: unsupported text beside child elements (mixed content)",
+                8,
+            ),
+            ("W3C not-wf, external", "target", "unchanged", 26),
+            ("W3C valid", "desired", "refused: Syntax", 23),
+            (
+                "W3C valid",
+                "desired",
+                "refused: unsupported a document declared in an encoding other than UTF-8",
+                9,
+            ),
+            (
+                "W3C valid",
+                "desired",
+                "refused: unsupported an internal DTD subset",
+                721,
+            ),
+            (
+                "W3C valid",
+                "desired",
+                "refused: unsupported text beside child elements (mixed content)",
+                6,
+            ),
+            ("W3C valid", "desired", "wrote", 53),
+            (
+                "W3C valid",
+                "edit",
+                "refused: unsupported text beside child elements (mixed content)",
+                6,
+            ),
+            ("W3C valid", "edit", "wrote", 46),
+            ("W3C valid", "edit", "wrote, warned", 1),
+            ("W3C valid", "self", "unchanged", 52),
+            ("W3C valid", "self", "wrote, warned", 1),
+            ("W3C valid", "target", "refused: Syntax", 23),
+            (
+                "W3C valid",
+                "target",
+                "refused: unsupported a document declared in an encoding other than UTF-8",
+                9,
+            ),
+            (
+                "W3C valid",
+                "target",
+                "refused: unsupported an internal DTD subset",
+                721,
+            ),
+            (
+                "W3C valid",
+                "target",
+                "refused: unsupported text beside child elements (mixed content)",
+                6,
+            ),
+            ("W3C valid", "target", "unchanged", 53),
+            ("built", "edit", "wrote", 2),
+            ("built", "self", "unchanged", 2),
+            ("built", "target", "refused: TooDeep", 2),
+            (
+                "built",
+                "target",
+                "refused: unsupported an element with more than 1024 attributes",
+                2,
+            ),
+            (
+                "built",
+                "target",
+                "refused: unsupported an internal DTD subset",
+                1,
+            ),
+            ("built", "target", "unchanged", 2),
+            ("fontconfig", "edit", "wrote", 43),
+            ("fontconfig", "self", "unchanged", 43),
+            (
+                "fontconfig",
+                "target",
+                "refused: unsupported a namespace prefix the document does not declare",
+                1,
+            ),
+            ("fontconfig", "target", "unchanged", 43),
+            ("maven", "edit", "wrote", 2),
+            ("maven", "self", "unchanged", 2),
+            ("maven", "target", "unchanged", 2),
+            ("syncthing", "edit", "wrote", 17),
+            ("syncthing", "edit", "wrote, warned", 2),
+            ("syncthing", "self", "unchanged", 17),
+            ("syncthing", "self", "wrote, warned", 2),
+            ("syncthing", "target", "unchanged", 19),
+            ("tomcat", "edit", "wrote", 7),
+            ("tomcat", "self", "unchanged", 7),
+            ("tomcat", "target", "unchanged", 7),
+        ],
+    );
+    assert_eq!(
+        files(&outcomes, "built", "target", "refused: TooDeep"),
+        ["deep-257", "deep-100000"]
+    );
+    assert_eq!(
+        files(
+            &outcomes,
+            "built",
+            "target",
+            "refused: unsupported an internal DTD subset"
+        ),
+        ["billion-laughs"]
+    );
+    assert_eq!(
+        files(
+            &outcomes,
+            "built",
+            "target",
+            "refused: unsupported an element with more than 1024 attributes"
+        ),
+        ["attributes-1025", "attributes-100000"]
+    );
+    assert_eq!(
+        files(
+            &outcomes,
+            "fontconfig",
+            "target",
+            "refused: unsupported a namespace prefix the document does not declare"
+        ),
+        ["conf.d/48-guessfamily.conf"]
+    );
+    assert_eq!(
+        files(&outcomes, "syncthing", "self", "wrote, warned"),
+        [
+            "lib/config/testdata/dupdevices.xml",
+            "lib/config/testdata/dupfolders.xml"
+        ]
+    );
+    // The parser reads a reference to a surrogate as U+FFFD; the codec refuses it.
+    assert!(
+        files(&outcomes, "W3C not-wf", "target", "refused: Syntax").contains(&"oasis/p66fail6.xml")
+    );
+    assert_eq!(
+        files(&outcomes, "W3C not-wf", "target", "wrote"),
+        ["xmltest/not-wf/sa/050.xml", "oasis/p39fail3.xml"]
     );
 }
 

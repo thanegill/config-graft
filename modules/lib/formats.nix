@@ -67,4 +67,21 @@
       ];
     };
   };
+  xml = {
+    generator = "xml";
+    fileExtension = "xml";
+    emptyDocument = "";
+    optionName = "managedXml";
+    pathSeparator = "/";
+    settingsExample = {
+      configuration = {
+        gui."@enabled" = true;
+        options.minHomeDiskFree = {
+          "@unit" = "%";
+          "#text" = 1;
+        };
+        options.listenAddress = [ "default" ];
+      };
+    };
+  };
 }

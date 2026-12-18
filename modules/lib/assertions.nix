@@ -2,6 +2,8 @@
 # (`mkEntryAssertions`), and the shared target and domain guard each platform feeds
 # its own way.
 let
+  inherit (import ./xml.nix) xmlShape isListablePath doctypeKey;
+
   # Build-time guard against two entries sharing a BASE path, which happens when
   # their names are one path once simplified (`a` and `./a`, `a//b` and `a/b`).
   # home-manager would keep one link and reconcile the other entry against its BASE,
@@ -19,7 +21,9 @@ let
     }) (builtins.groupBy (e: e.base) plans);
 
   # Build-time guards for one format's active plans: `cfprefsdDomain` drives
-  # macOS-only tooling, and `settings`/`source` are mutually exclusive.
+  # macOS-only tooling, XML settings must be generated as config-graft reads them
+  # (`xmlShape`) and an XML entry's `lists` must be paths `--list` takes, and
+  # `settings`/`source` are mutually exclusive.
   fileAssertions =
     {
       lib,
@@ -95,6 +99,83 @@ let
             ]
       ) plans
     )
+    # `pkgs.formats.xml` writes these rather than failing, as a Python repr or as
+    # mixed content config-graft refuses at activation.
+    ++ lib.optionals (format.name == "xml") (
+      lib.concatMap (
+        plan:
+        map
+          (
+            field:
+            let
+              describe =
+                finding:
+                "${field}.${lib.showAttrPath finding.path}: ${
+                  {
+                    list = "a list whose path holds an empty name or a `/`, which `--list` cannot name";
+                    nested = "a list directly inside a list";
+                    markup = "a list or an attribute set as an attribute's value or as `#text`";
+                    undeclare = "a namespace prefix that is null or empty, which XML 1.0 cannot undeclare";
+                    mixed = "text beside child elements (mixed content), which config-graft refuses";
+                    doctype = "a document type that is not a string, or holds an internal subset (`[`), which config-graft refuses";
+                  }
+                  .${finding.kind}
+                }";
+              unwritable = lib.unique (
+                map describe (
+                  builtins.filter (finding: finding.kind != "list" || !(isListablePath lib finding.path)) (
+                    xmlShape lib (plan.entry.${field} or { })
+                  )
+                )
+              );
+            in
+            {
+              assertion = unwritable == [ ];
+              message = ''
+                ${plan.option}."${plan.name}" has `${field}` that config-graft cannot take as generated:
+                ${lib.concatMapStringsSep "\n" (problem: "  - ${problem}") unwritable}
+              '';
+            }
+          )
+          [
+            "settings"
+            "unprunedSettings"
+          ]
+      ) plans
+      # config-graft trims each name, refuses an empty one, and ignores the root
+      # alone or a path from another root, but only at activation.
+      ++ map (
+        plan:
+        let
+          rootsOf =
+            value:
+            lib.optionals (builtins.isAttrs value && !(lib.isStringLike value)) (
+              builtins.filter (name: !(lib.hasPrefix "#" name) && name != doctypeKey) (builtins.attrNames value)
+            );
+          roots = lib.unique (rootsOf plan.entry.settings ++ rootsOf (plan.entry.unprunedSettings or { }));
+          unlistable = builtins.filter (
+            path:
+            let
+              names = lib.splitString "/" path;
+            in
+            builtins.length names < 2
+            || lib.any (name: builtins.match "[[:space:]]*" name != null) names
+            || (roots != [ ] && !(lib.elem (lib.trim (builtins.head names)) roots))
+          ) plan.entry.lists;
+        in
+        {
+          assertion = unlistable == [ ];
+          message = ''
+            ${plan.option}."${plan.name}".lists has ${
+              lib.concatMapStringsSep ", " (path: "`${path}`") unlistable
+            }: a path names an element below the root element, starting with the
+            root element's name${
+              lib.optionalString (roots != [ ]) " (${lib.concatMapStringsSep ", " (root: "`${root}`") roots})"
+            } and joining names with `/`, none of them empty.
+          '';
+        }
+      ) plans
+    )
     ++ map (plan: {
       assertion = !(plan.entry.settings != { } && plan.entry.source != null);
       message = ''
@@ -139,7 +220,7 @@ let
 in
 {
   # The build-time guards both platforms run over their plans, in one order: per
-  # format, the plist checks then `settings`/`source` (`fileAssertions`); per
+  # format, the plist and XML checks then `settings`/`source` (`fileAssertions`); per
   # format, then for the directories, `whileRunning.restart`; then two plans sharing
   # a BASE path. `fileGroups` is a list of `{ format, plans }` holding the active
   # file plans, `directoryPlans` every directory plan, and `basePlans` the plans

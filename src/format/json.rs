@@ -197,8 +197,8 @@ impl Format for Json {
         Ok(Json::decode(&value))
     }
 
-    fn session(_current: &[u8], indent: Indent) -> Indent {
-        indent
+    fn session(_current: &[u8], indent: &Indent) -> Indent {
+        *indent
     }
 
     fn serialize(
