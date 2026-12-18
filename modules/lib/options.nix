@@ -4,6 +4,8 @@
 # (`format.generator`; `format.name` is the format name, e.g. "json"); the entry's
 # `format` option defaults to that generator.
 let
+  inherit (import ./entry.nix) optionArgs;
+
   # The type of `source`: a path literal, which interpolation copies into the store,
   # or a string already inside the store (a derivation, or a file within one). An
   # absolute string outside the store names a live file: the system BASE would
@@ -259,6 +261,40 @@ in
                 }
               '';
             };
+
+            args = mkOption {
+              type = types.listOf types.str;
+              default = [ ];
+              example =
+                if format.name == "json" then
+                  [
+                    "--indent"
+                    "4"
+                  ]
+                else
+                  [ "--merge-key=name" ];
+              description = ''
+                Flags passed to every config-graft run of this entry, one argument
+                per element, as {command}`config-graft ${format.name} --help` lists
+                them.
+
+                The entry's other options add theirs here as ordinary definitions:
+                {option}`mergeKeys` one `--merge-key=` per spec and
+                {option}`followSymlinks` `--follow-symlinks`${
+                  lib.optionalString (format.name == "plist") ", and {option}`binary` `--plist-format binary`"
+                }. A definition of your own is added to theirs, and `lib.mkForce`
+                replaces them all. The module passes `--base`, `--check`, `--diff`,
+                `--no-prune` and `--stdout` itself where it needs them, so an entry
+                holding one fails the build.
+              ''
+              + lib.optionalString (format.name == "plist") ''
+
+                A `cfprefsdDomain` entry takes only {option}`mergeKeys`' flags, and
+                fails the build holding `--plist-format` or `--follow-symlinks`,
+                since its merge writes a scratch file the module exports and
+                imports as binary.
+              '';
+            };
           }
           // lib.optionalAttrs unitScoped {
             systemdService = mkOption {
@@ -418,7 +454,13 @@ in
             };
           };
 
-          config.target = lib.mkDefault name;
+          config = {
+            target = lib.mkDefault name;
+            args = optionArgs {
+              inherit lib format;
+              entry = config;
+            };
+          };
         }
       )
     );

@@ -1,6 +1,7 @@
 # How an entry's options reach config-graft: the flags (`followSymlinks`,
-# `mergeKeys`, a directory's `manageRoot`, `noOwner` and `xattrs`), and the YAML
-# entry's default `format`, whose DESIRED the binary must read as written.
+# `mergeKeys` and `args`, a directory's `manageRoot`, `noOwner` and `xattrs`),
+# and the YAML entry's default `format`, whose DESIRED the binary must read as
+# written.
 { t }:
 let
   inherit (t)
@@ -54,6 +55,36 @@ let
       echo "mergeKeys ok" > $out
     '';
 
+  # `args` through the live reconcile script and the real binary: an entry's own
+  # `--indent 4` lays out what it writes.
+  argsRun =
+    let
+      reconcile = fileReconcile {
+        inherit lib pkgs;
+        format = {
+          name = "json";
+        };
+        entry = entry {
+          inherit package;
+          format = pkgs.formats.json { };
+          args = [
+            "--indent"
+            "4"
+          ];
+        };
+        desired = pkgs.writeText "desired.json" ''{"a":1}'';
+        target = "target.json";
+      };
+    in
+    pkgs.runCommand "config-graft-module-args" { } ''
+      run() { "$@"; }
+      _prev=""
+      ${reconcile}
+      printf '{\n    "a": 1\n}\n' | cmp -s - target.json \
+        || { echo "--indent 4 did not reach config-graft:"; cat target.json; exit 1; }
+      echo "args ok" > $out
+    '';
+
   # A YAML entry at its default `format`: strings that are numbers in YAML 1.2,
   # which config-graft reads, must reach the target as strings, as values and as
   # keys. The first apply writes them, the next run finds nothing to change, and
@@ -100,6 +131,7 @@ let
 in
 {
   inherit
+    argsRun
     mergeKeyRun
     yamlDefaultDesired
     yamlDefaultRun
@@ -171,6 +203,47 @@ in
       name = "a home-manager managedJson entry maps `mergeKeys` to the flag";
       expected = true;
       actual = lib.hasInfix " '--merge-key=name'" hmActivation.managedJson.data;
+    }
+    {
+      name = "an entry's own `args` follow its options' flags, and `mkForce` replaces them all";
+      expected = {
+        added = [
+          "--follow-symlinks"
+          "--merge-key=id"
+          "--plist-format"
+          "xml"
+        ];
+        forced = [ "--no-prune" ];
+      };
+      actual = {
+        added =
+          (resolvedEntry "home" {
+            settings.a = 1;
+            followSymlinks = true;
+            mergeKeys = [ "id" ];
+            args = [
+              "--plist-format"
+              "xml"
+            ];
+          }).args;
+        forced =
+          (resolvedEntry "home" {
+            settings.a = 1;
+            followSymlinks = true;
+            args = lib.mkForce [ "--no-prune" ];
+          }).args;
+      };
+    }
+    {
+      name = "a `cfprefsdDomain` entry's options put only its merge keys in `args`";
+      expected = [ "--merge-key=id" ];
+      actual =
+        (resolvedEntry "home" {
+          cfprefsdDomain = "com.example";
+          settings.a = 1;
+          followSymlinks = true;
+          mergeKeys = [ "id" ];
+        }).args;
     }
     {
       name = "`followSymlinks` defaults to false";

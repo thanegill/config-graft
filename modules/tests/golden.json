@@ -9,12 +9,23 @@
             ""
           ],
           [
+            "home.managedJson.\"module-flags.json\".args holds `--base`, `--check`, which",
+            "the module passes itself where it needs it. Remove it from `args`.",
+            ""
+          ],
+          [
             "home.managedPlist.\"esc.plist\" has `settings` holding a",
             "character an XML plist cannot carry (a C0 control other than tab,",
             "newline or carriage return -- e.g. the ESC 0x1B separators in",
             "`NSUserKeyEquivalents` -- or U+FFFE or U+FFFF), but `binary` is false,",
             "so its DESIRED would be generated as XML and the reconcile would",
             "refuse the write. Set `binary = true` on this entry.",
+            ""
+          ],
+          [
+            "home.managedPlist.\"file-flags\".args holds `--plist-format`, `--follow-symlinks`, but the",
+            "entry sets `cfprefsdDomain`, whose merge writes a scratch file the",
+            "module exports and imports as a binary plist. Remove it from `args`.",
             ""
           ],
           [
@@ -143,6 +154,20 @@
             "/nix/store/<hash>-config-graft-activate-file/bin/config-graft-activate-file --format json --target /home/golden/.config/app/config.json --desired /nix/store/<hash>-managed-json-.config-app-config.json --config-graft /nix/store/<hash>-config-graft/bin/config-graft --base \"$_prev\" ${DRY_RUN+--dry-run} -- --follow-symlinks '--merge-key=plugins=name'",
             "",
             "_prev=\"\"",
+            "if [[ -v oldGenPath && -e \"$oldGenPath/home-files\"/'.local/state/config-graft/base/managed-json/\\x2econfig-app-forced.json' ]]; then",
+            "  _prev=\"$oldGenPath/home-files\"/'.local/state/config-graft/base/managed-json/\\x2econfig-app-forced.json'",
+            "  verboseEcho \"Pruning against previous BASE $_prev\"",
+            "fi",
+            "/nix/store/<hash>-config-graft-activate-file/bin/config-graft-activate-file --format json --target /home/golden/.config/app/forced.json --desired /nix/store/<hash>-managed-json-.config-app-forced.json --config-graft /nix/store/<hash>-config-graft/bin/config-graft --base \"$_prev\" ${DRY_RUN+--dry-run} -- --indent tab",
+            "",
+            "_prev=\"\"",
+            "if [[ -v oldGenPath && -e \"$oldGenPath/home-files\"/'.local/state/config-graft/base/managed-json/\\x2econfig-app-indent.json' ]]; then",
+            "  _prev=\"$oldGenPath/home-files\"/'.local/state/config-graft/base/managed-json/\\x2econfig-app-indent.json'",
+            "  verboseEcho \"Pruning against previous BASE $_prev\"",
+            "fi",
+            "/nix/store/<hash>-config-graft-activate-file/bin/config-graft-activate-file --format json --target /home/golden/.config/app/indent.json --desired /nix/store/<hash>-managed-json-.config-app-indent.json --config-graft /nix/store/<hash>-config-graft/bin/config-graft --base \"$_prev\" ${DRY_RUN+--dry-run} -- '--merge-key=plugins=name' --indent 4",
+            "",
+            "_prev=\"\"",
             "if [[ -v oldGenPath && -e \"$oldGenPath/home-files\"/'.local/state/config-graft/base/managed-json/\\x2econfig-app-literal.json' ]]; then",
             "  _prev=\"$oldGenPath/home-files\"/'.local/state/config-graft/base/managed-json/\\x2econfig-app-literal.json'",
             "  verboseEcho \"Pruning against previous BASE $_prev\"",
@@ -236,10 +261,50 @@
           ]
         }
       },
+      "args": {
+        "managedJson": {
+          ".config/app/config.json": [
+            "--follow-symlinks",
+            "--merge-key=plugins=name"
+          ],
+          ".config/app/forced.json": [
+            "--indent",
+            "tab"
+          ],
+          ".config/app/indent.json": [
+            "--merge-key=plugins=name",
+            "--indent",
+            "4"
+          ],
+          ".config/app/inert.json": [
+            "--follow-symlinks"
+          ],
+          ".config/app/literal.json": [],
+          ".config/app/package.json": [],
+          ".config/app/removed.json": [],
+          "/home/golden/.config/app/absolute.json": []
+        },
+        "managedPlist": {
+          "Library/Preferences/com.example.binary.plist": [
+            "--plist-format",
+            "binary"
+          ],
+          "Library/Preferences/com.example.format.plist": [],
+          "com.example.domain": [
+            "--merge-key=items=name"
+          ]
+        },
+        "managedToml": {},
+        "managedYaml": {
+          ".config/app/config.yaml": []
+        }
+      },
       "baseTree": {
         "managed-directory/\\x2econfig-app-old\\x2dplugins": "/nix/store/<hash>-empty-directory",
         "managed-directory/\\x2econfig-app-root": "/nix/store/<hash>-a.json/plugins",
         "managed-json/\\x2econfig-app-config.json": "/nix/store/<hash>-managed-json-.config-app-config.json",
+        "managed-json/\\x2econfig-app-forced.json": "/nix/store/<hash>-managed-json-.config-app-forced.json",
+        "managed-json/\\x2econfig-app-indent.json": "/nix/store/<hash>-managed-json-.config-app-indent.json",
         "managed-json/\\x2econfig-app-literal.json": "/nix/store/<hash>-golden-source.json",
         "managed-json/\\x2econfig-app-package.json": "/nix/store/<hash>-managed-json-.config-app-package.json",
         "managed-json/\\x2econfig-app-removed.json": "/nix/store/<hash>-managed-json-.config-app-removed.json",
@@ -260,6 +325,12 @@
     },
     "empty": {
       "activation": {},
+      "args": {
+        "managedJson": {},
+        "managedPlist": {},
+        "managedToml": {},
+        "managedYaml": {}
+      },
       "baseTree": {},
       "failedAssertions": [],
       "files": {
@@ -272,6 +343,7 @@
     },
     "entryOptions": [
       "home.managedJson: attribute set of (submodule) = { }",
+      "home.managedJson.<name>.args: list of string = [ ]",
       "home.managedJson.<name>.followSymlinks: boolean = false",
       "home.managedJson.<name>.format: raw value = pkgs.formats.json { }",
       "home.managedJson.<name>.mergeKeys: list of non-empty string = [ ]",
@@ -308,6 +380,14 @@
             ""
           ]
         }
+      },
+      "args": {
+        "managedJson": {
+          ".config/app/config.json": []
+        },
+        "managedPlist": {},
+        "managedToml": {},
+        "managedYaml": {}
       },
       "baseTree": {
         "managed-json/\\x2econfig-app-config.json": "/nix/store/<hash>-managed-json-.config-app-config.json"
@@ -354,6 +434,12 @@
     },
     "empty": {
       "activationScripts": {},
+      "args": {
+        "managedJson": {},
+        "managedPlist": {},
+        "managedToml": {},
+        "managedYaml": {}
+      },
       "etc": {},
       "failedAssertions": [],
       "systemBuilderCommands": "",
@@ -437,6 +523,19 @@
             "priority": 1500
           }
         }
+      },
+      "args": {
+        "managedJson": {},
+        "managedPlist": {
+          "/Library/Preferences/com.example.file.plist": [],
+          "by-path": [],
+          "com.example.app": [
+            "--merge-key=items=name"
+          ],
+          "removed": []
+        },
+        "managedToml": {},
+        "managedYaml": {}
       },
       "etc": {},
       "failedAssertions": [],
@@ -658,6 +757,12 @@
         "",
         ""
       ],
+      "args": {
+        "managedJson": {},
+        "managedPlist": {},
+        "managedToml": {},
+        "managedYaml": {}
+      },
       "definitions": {
         "environment.etc": [
           {
@@ -715,6 +820,7 @@
       "environment.managedDirectory.<name>.whileRunning.skip: list of non-empty string = [ ]",
       "environment.managedDirectory.<name>.xattrs: one of \"all\", \"safe\", \"none\" = \"all\"",
       "environment.managedPlist: attribute set of (submodule) = { }",
+      "environment.managedPlist.<name>.args: list of string = [ ]",
       "environment.managedPlist.<name>.basePath: string = \"${dirOf target}/.${baseNameOf target}.config-graft-base\"",
       "environment.managedPlist.<name>.binary: boolean = config.cfprefsdDomain != null",
       "environment.managedPlist.<name>.cfprefsdDomain: null or string = null",
@@ -813,6 +919,29 @@
         "",
         ""
       ],
+      "args": {
+        "managedJson": {
+          "/etc/app/config.json": [
+            "--follow-symlinks"
+          ],
+          "/etc/app/start-removed.json": [],
+          "/etc/app/start-unpruned.json": [],
+          "/etc/app/start.json": [
+            "--follow-symlinks",
+            "--merge-key=plugins=name"
+          ],
+          "/etc/app/unit.json": [],
+          "/var/lib/worker/config.json": []
+        },
+        "managedPlist": {
+          "/etc/app/start.plist": [
+            "--plist-format",
+            "binary"
+          ]
+        },
+        "managedToml": {},
+        "managedYaml": {}
+      },
       "definitions": {
         "environment.etc": [
           {

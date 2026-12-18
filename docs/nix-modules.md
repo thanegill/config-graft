@@ -107,6 +107,7 @@ Each JSON, plist, YAML or TOML entry takes:
 - `format`: a `pkgs.formats`-style generator used to build `settings`, for a validating or specially configured type. It defaults to `pkgs.formats.<format>`, except for YAML, which defaults to `pkgs.formats.yaml_1_2`: config-graft reads YAML 1.2, and nixpkgs' `yaml` writes 1.1, which leaves a string such as `"1e3"` or `"0o17"` unquoted, so it would reach the target as a number.
 - `followSymlinks`: when the target is a symlink, write the file it resolves to (`--follow-symlinks`), for a target linked to a file kept elsewhere, such as a dotfiles checkout. Without it, an activation that would change a symlinked target fails rather than replacing the link; one with nothing to change still succeeds. A link into `/nix/store` can't be written through even with it set. It is ignored for a `cfprefsdDomain` entry.
 - `mergeKeys`: a list of `--merge-key` specs, so the records of an array of objects are matched by a field and merged in place, rather than an edited record being kept beside DESIRED's copy ([Keyed lists](arrays.md#keyed-lists---merge-key)). `"name"` keys every array of objects that has one; `"servers=name"` only the array at that path, written with the format's separator (`:` for plist). A `cfprefsdDomain` entry passes them too.
+- `args`: the config-graft flags every merge of the entry passes, one argument per element, as `config-graft <format> --help` lists them ([Flags: `args`](#flags-args)).
 
 ```nix
 home.managedJson.".config/app/config.json".settings = {
@@ -118,6 +119,26 @@ home.managedJson.".config/app/config.json".settings = {
 A target the first activation creates (a `cfprefsdDomain` entry creates none) is a new file owned by the user the activation runs as: root under NixOS and nix-darwin, so a service running as another user can't write it. The new file and any missing parent directories get the activation's umask applied: under NixOS and nix-darwin, which set umask 0022, the file is mode 0644 and the directories 0755. The same holds for home-manager as a NixOS or nix-darwin module, which activates under umask 0022 too; standalone home-manager applies the umask of the shell that runs `home-manager switch`.
 
 There is no owner or mode option. On NixOS and nix-darwin, which activate as root, a rewrite keeps the owner and mode the file already has, so set them once with `chown` and `chmod` after the first activation. On NixOS a `systemd.tmpfiles` `z` rule can do that, and puts them back at every boot.
+
+### Flags: `args`
+
+Every file entry passes its config-graft flags from one list, `args`, to each merge it runs: the main one, and on NixOS the `unprunedSettings` one, in activation and in a start path alike. The entry's other options put their flags there as ordinary definitions of that list:
+
+- `mergeKeys`: one `--merge-key=<spec>` per spec;
+- `followSymlinks`: `--follow-symlinks`;
+- `binary` (plist): `--plist-format binary`.
+
+A list of your own is added to theirs, after them, so `args` takes any flag those options don't, such as JSON's `--indent`:
+
+```nix
+home.managedJson.".config/app/config.json" = {
+  settings.theme = "dark";
+  mergeKeys = [ "plugins=name" ];
+  args = [ "--indent" "4" ];
+};
+```
+
+That entry passes `--merge-key=plugins=name --indent 4`. `lib.mkForce [ ... ]` replaces the whole list, the options' flags included. The module passes `--base`, `--check`, `--diff`, `--no-prune` and `--stdout` itself where it needs them, so an entry whose `args` holds one fails the build. A `cfprefsdDomain` entry takes only `mergeKeys`' flags from its options, and fails the build holding `--plist-format` or `--follow-symlinks`, since its merge writes a scratch file the module exports and imports as a binary plist.
 
 ## Entries tied to a service (NixOS)
 

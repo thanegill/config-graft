@@ -57,7 +57,8 @@ let
   # The plan of a hand-built `entry` (`planFileEntry`), with what a platform module
   # adds: `target` (the entry's own by default), `domain` (its `cfprefsdDomain`
   # as given) and whatever else `args` fixes (`desired`, `unpruned`, `credential`,
-  # `leftoverBase`, `seed`).
+  # `leftoverBase`, `seed`). The entry's own `args`, unless it sets them, are what
+  # the submodule would define from its other options.
   filePlan =
     args:
     configGraftLib.planFileEntry {
@@ -65,8 +66,11 @@ let
         lib
         pkgs
         format
-        entry
         ;
+      entry = {
+        args = configGraftLib.optionArgs { inherit (args) lib format entry; };
+      }
+      // args.entry;
       option = args.option or "test";
       name = args.name or "test";
     }

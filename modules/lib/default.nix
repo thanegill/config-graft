@@ -28,6 +28,7 @@
     baseName
     directoryDesired
     mkDesired
+    optionArgs
     planFileEntry
     planDirectoryEntry
     systemDomain

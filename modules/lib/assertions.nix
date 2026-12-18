@@ -18,8 +18,52 @@ let
       '';
     }) (builtins.groupBy (e: e.base) plans);
 
+  # The flags in `args` (a plan's `flags`) out of `refused`, each held alone or
+  # joined to its value by `=`.
+  heldFlags =
+    lib: refused: args:
+    builtins.filter (flag: lib.any (arg: arg == flag || lib.hasPrefix "${flag}=" arg) args) refused;
+
+  # Build-time guards on what an entry's `args` hold: the flags the module passes
+  # itself where it needs them, and on a `cfprefsdDomain` entry those that
+  # describe a file the domain's merge does not write.
+  argsAssertions =
+    { lib, plans }:
+    lib.concatMap (
+      plan:
+      let
+        quoted = lib.concatMapStringsSep ", " (flag: "`${flag}`");
+        moduleHeld = heldFlags lib [
+          "--base"
+          "--check"
+          "--diff"
+          "--no-prune"
+          "--stdout"
+        ] plan.flags;
+        domainHeld = heldFlags lib [ "--plist-format" "--follow-symlinks" ] plan.flags;
+      in
+      [
+        {
+          assertion = moduleHeld == [ ];
+          message = ''
+            ${plan.option}."${plan.name}".args holds ${quoted moduleHeld}, which
+            the module passes itself where it needs it. Remove it from `args`.
+          '';
+        }
+        {
+          assertion = plan.kind != "domain" || domainHeld == [ ];
+          message = ''
+            ${plan.option}."${plan.name}".args holds ${quoted domainHeld}, but the
+            entry sets `cfprefsdDomain`, whose merge writes a scratch file the
+            module exports and imports as a binary plist. Remove it from `args`.
+          '';
+        }
+      ]
+    ) plans;
+
   # Build-time guards for one format's active plans: `cfprefsdDomain` drives
-  # macOS-only tooling, and `settings`/`source` are mutually exclusive.
+  # macOS-only tooling, `settings`/`source` are mutually exclusive, and `args`
+  # holds no flag the module controls.
   fileAssertions =
     {
       lib,
@@ -101,7 +145,8 @@ let
         ${plan.option}."${plan.name}" sets both `settings` and
         `source`; they are mutually exclusive; use one.
       '';
-    }) plans;
+    }) plans
+    ++ argsAssertions { inherit lib plans; };
 
   # Build-time guards for `whileRunning.restart` on any plan: it drives osascript
   # and open, which exist only on macOS, and a system entry acts as `restartUser`
@@ -139,7 +184,8 @@ let
 in
 {
   # The build-time guards both platforms run over their plans, in one order: per
-  # format, the plist checks then `settings`/`source` (`fileAssertions`); per
+  # format, the plist checks, `settings`/`source`, then `args`
+  # (`fileAssertions`); per
   # format, then for the directories, `whileRunning.restart`; then two plans sharing
   # a BASE path. `fileGroups` is a list of `{ format, plans }` holding the active
   # file plans, `directoryPlans` every directory plan, and `basePlans` the plans

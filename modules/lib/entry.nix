@@ -4,6 +4,8 @@
 # under, plus the path a system module hands `defaults` for a domain
 # (`systemDomain`). Flags are kept as argv, one list element per argument, so a
 # renderer quotes them for whatever runs them: a shell, or a systemd `Exec` line.
+# A byte-format entry's flags are its `args` option, which its other options
+# feed (`optionArgs`).
 let
   # The attribute *policy* flags of a directory entry, separate from `--manage-root`:
   # the policy says which attributes are reconciled at all, `--manage-root` says
@@ -17,24 +19,26 @@ let
       entry.xattrs
     ];
 
-  # The write flags of a byte-format file entry: how the result is encoded, and
-  # whether a symlinked target is written through. A `cfprefsdDomain` entry takes
-  # neither, since it writes a scratch file of its own.
-  fileWriteFlags =
+  # The flags a byte-format entry's own options define in its `args`: how the
+  # result is encoded (`binary`) and whether a symlinked target is written through
+  # (`followSymlinks`), which a `cfprefsdDomain` entry takes neither of, since it
+  # writes a scratch file of its own; then one `--merge-key` per `mergeKeys` spec,
+  # where `=` keeps a spec that starts with `-` from reading as a flag of its own.
+  optionArgs =
     {
       lib,
       format,
       entry,
     }:
-    lib.optionals (format.name == "plist" && entry.binary) [
+    let
+      isDomain = format.name == "plist" && entry.cfprefsdDomain != null;
+    in
+    lib.optionals (!isDomain && format.name == "plist" && entry.binary) [
       "--plist-format"
       "binary"
     ]
-    ++ lib.optional entry.followSymlinks "--follow-symlinks";
-
-  # A byte-format entry's `mergeKeys`, one flag per spec, for every graft it runs.
-  # `=` keeps a spec that starts with `-` from reading as a flag of its own.
-  mergeKeyFlags = { entry }: map (spec: "--merge-key=${spec}") entry.mergeKeys;
+    ++ lib.optional (!isDomain && entry.followSymlinks) "--follow-symlinks"
+    ++ map (spec: "--merge-key=${spec}") entry.mergeKeys;
 
   # Whether a byte-format entry does anything: one with `settings = {}` and no
   # `source` is inert. `settings = null` is active: it removes what was applied.
@@ -108,6 +112,7 @@ in
     baseName
     directoryDesired
     mkDesired
+    optionArgs
     ;
 
   # One byte-format entry's facts, worked out once and read by every renderer: what
@@ -165,12 +170,10 @@ in
               settings = unprunedSettings;
             };
           };
-      # Every graft of a file takes these, the main one and the unpruned one, in
-      # activation and in the start path alike.
-      flags = fileWriteFlags { inherit lib format entry; } ++ mergeKeyFlags { inherit entry; };
-      # A domain's graft writes a scratch file of its own, so it takes only the
-      # merge keys.
-      domainFlags = mergeKeyFlags { inherit entry; };
+      # The entry's `args`: every graft of a file takes them, the main one and the
+      # unpruned one, in activation and in the start path alike, and so does a
+      # domain's.
+      flags = entry.args;
       createIfMissing = entry.createIfMissing or true;
       unit = entry.systemdService or null;
       # NixOS: where a `systemdService` entry is merged, and where its start path
