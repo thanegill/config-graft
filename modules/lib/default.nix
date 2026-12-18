@@ -9,6 +9,7 @@
 # - `entry.nix`     each entry's plan, DESIRED store path and BASE name
 # - `scripts.nix`   the activation renderers and their `whileRunning` guards
 # - `units.nix`     a NixOS `systemdService` entry's start-path argv and key check
+# - `reconciler.nix`  `mkReconciler`, a file entry's `reconciler` derivation
 # - `assertions.nix`  the build-time guards over plans
 #
 # Beside them, not exported:
@@ -34,6 +35,7 @@
     ;
   inherit (import ./scripts.nix) mkEntryReconcileScript mkDirectoryReconcileScript;
   inherit (import ./units.nix) mkStartPathArgs overlappingKeys;
+  inherit (import ./reconciler.nix) mkReconciler;
   inherit (import ./assertions.nix) mkEntryAssertions mkSharedTargetAssertions;
 
   # `formats.nix` is keyed by format name; re-export as a list of descriptors that

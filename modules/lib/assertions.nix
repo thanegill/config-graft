@@ -19,7 +19,8 @@ let
     }) (builtins.groupBy (e: e.base) plans);
 
   # Build-time guards for one format's active plans: `cfprefsdDomain` drives
-  # macOS-only tooling, and `settings`/`source` are mutually exclusive.
+  # macOS-only tooling and takes no `reconciler`, and `settings`/`source` are
+  # mutually exclusive.
   fileAssertions =
     {
       lib,
@@ -59,6 +60,14 @@ let
           inherit (plan) entry;
         in
         [
+          {
+            assertion = entry.cfprefsdDomain == null || entry.reconciler == null;
+            message = ''
+              ${plan.option}."${plan.name}" sets `cfprefsdDomain` and `reconciler`,
+              but a domain has no file to decode and encode. Unset `reconciler`, or
+              unset `cfprefsdDomain` to edit the plist file in place.
+            '';
+          }
           {
             assertion = entry.cfprefsdDomain == null || pkgs.stdenv.hostPlatform.isDarwin;
             message = ''

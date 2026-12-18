@@ -186,9 +186,9 @@ in
       '';
 
       # The graft is `config-graft-activate-file`'s: a missing or empty target,
-      # `createIfMissing`, `unprunedSettings`, and on NixOS the BASE a start-path
-      # merge left (or a seed) and the unit that, while it runs, leaves an
-      # activation-mode entry alone.
+      # `createIfMissing`, `unprunedSettings`, the `reconciler` both grafts run
+      # through, and on NixOS the BASE a start-path merge left (or a seed) and the
+      # unit that, while it runs, leaves an activation-mode entry alone.
       fileScript =
         assert lib.assertMsg (
           plan.unit == null || systemctl != null
@@ -222,6 +222,10 @@ in
                 plan.unit
                 "--systemctl"
                 systemctl
+              ]
+              ++ lib.optionals (plan.reconciler != null) [
+                "--reconciler"
+                plan.reconciler
               ]
             )
           } --base "$_prev"${dryRunFlag}${graftFlags plan.flags}

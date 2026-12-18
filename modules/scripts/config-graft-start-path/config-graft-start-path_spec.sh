@@ -66,6 +66,21 @@ STUB
       The contents of file .base should equal '{"theme": "dark"}'
     End
 
+    It 'runs both grafts through the reconciler'
+      stub_tool stub-reconciler <<'STUB'
+:
+STUB
+      echo app >app.json
+      When call merge --unpruned-settings /unpruned.json --reconciler "$(command -v stub-reconciler)" \
+        -- --merge-key=name
+      The status should be success
+      The output should include 'Reconciling'
+      Assert called "stub-reconciler json app.json $desired  --merge-key=name"
+      Assert called 'stub-reconciler json app.json /unpruned.json --no-prune --merge-key=name'
+      Assert not_called 'stub-config-graft json'
+      The contents of file .base should equal '{"theme": "dark"}'
+    End
+
     It 'creates a missing target as a first apply, private'
       When call merge
       The status should be success

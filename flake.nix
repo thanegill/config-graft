@@ -78,6 +78,15 @@
         default = import ./modules/darwin.nix { inherit self; };
       };
 
+      # A finished `reconciler` for a file entry, built with this flake's own
+      # config-graft: `config-graft.lib.mkReconciler pkgs { decodePhase = ...; }`.
+      lib.mkReconciler =
+        pkgs:
+        (import ./modules/lib/reconciler.nix).mkReconciler {
+          inherit pkgs;
+          configGraft = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+        };
+
       # All the tools needed to build, test, lint, and format the crate.
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
@@ -115,6 +124,7 @@
             inherit pkgs;
             inherit (pkgs) lib;
             package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+            mkReconciler = self.lib.mkReconciler pkgs;
           };
           inherit golden;
           # Shellcheck over the shell golden's configurations generate.

@@ -15,12 +15,15 @@
 # which has nothing to remove, or `createIfMissing = false`, whose app creates it
 # for the next start to merge); otherwise it is a first apply. Files are created
 # private (umask 077): BASE always, and the target when the merge creates it.
+#
+# --reconciler, an entry's `reconciler` program, runs both grafts in place of
+# --config-graft; it takes config-graft's own arguments.
 
 usage() {
   cat >&2 <<'USAGE'
 usage: config-graft-start-path --format <format> --target <file> --base-path <file>
          --credential <id> --config-graft <path> [--unpruned-settings <file>]
-         [--no-create] [-- <graft flag>...]
+         [--reconciler <path>] [--no-create] [-- <graft flag>...]
 USAGE
   exit 2
 }
@@ -33,6 +36,7 @@ basePath=""
 credential=""
 configGraft=""
 unprunedSettings=""
+reconciler=""
 noCreate=""
 while (($# > 0)); do
   case $1 in
@@ -54,6 +58,7 @@ while (($# > 0)); do
     --credential) credential=$2 ;;
     --config-graft) configGraft=$2 ;;
     --unpruned-settings) unprunedSettings=$2 ;;
+    --reconciler) reconciler=$2 ;;
     *) usage ;;
   esac
   shift 2
@@ -82,9 +87,11 @@ elif [[ -s $seed && "$(head -c 5 -- "$seed")" != none ]]; then
   info "$target has no BASE yet; using what activation applied last"
 fi
 
-"$configGraft" "$format" "$target" "$desired" "$base" "$@"
+graft=$configGraft
+if [[ -n $reconciler ]]; then graft=$reconciler; fi
+"$graft" "$format" "$target" "$desired" "$base" "$@"
 if [[ -n $unprunedSettings ]]; then
-  "$configGraft" "$format" "$target" "$unprunedSettings" --no-prune "$@"
+  "$graft" "$format" "$target" "$unprunedSettings" --no-prune "$@"
 fi
 
 tmp=$(mktemp "$basePath.XXXXXX")

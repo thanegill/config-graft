@@ -253,6 +253,12 @@ let
       ".config/app/removed.json".settings = null;
       ".config/app/inert.json".followSymlinks = true;
       "/home/golden/.config/app/absolute.json".settings.a = 1;
+      ".config/app/wrapped.json" = {
+        settings.a = 1;
+        reconciler = old: {
+          encodePhase = ''{ head -n 1 "$original"; cat "$decoded"; } > "$result"'';
+        };
+      };
     };
     home.managedYaml.".config/app/config.yaml".settings.plugins = [ "git" ];
     home.managedPlist = {
@@ -324,6 +330,20 @@ let
         mode = "startPath";
         unprunedSettings.b = 2;
       };
+      "/etc/app/start-wrapped.json" = {
+        systemdService = "app";
+        mode = "startPath";
+        settings.a = 1;
+        reconciler = old: {
+          decodePhase = ''tail -n +2 "$original" > "$decoded"'';
+          encodePhase = ''{ head -n 1 "$original"; cat "$decoded"; } > "$result"'';
+        };
+      };
+    };
+    environment.managedToml."/etc/app/wrapped.toml" = {
+      systemdService = "app";
+      settings.a = 1;
+      reconciler = old: { decodePhase = ''tail -n +2 "$original" > "$decoded"''; };
     };
     environment.managedPlist."/etc/app/start.plist" = {
       systemdService = "app";
@@ -463,6 +483,11 @@ let
               "second" = {
                 cfprefsdDomain = "com.example.shared";
                 settings.b = 1;
+              };
+              "reconciled-domain" = {
+                cfprefsdDomain = "com.example.reconciled";
+                settings.a = 1;
+                reconciler = old: { };
               };
             };
           }

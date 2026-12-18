@@ -259,6 +259,57 @@ in
                 }
               '';
             };
+
+            reconciler = mkOption {
+              type = types.nullOr (types.either types.package (types.functionTo types.attrs));
+              default = null;
+              example = literalExpression ''
+                old: {
+                  runtimeInputs = [ pkgs.gzip ];
+                  decodePhase = '''gzip -dc "$original" > "$decoded"''';
+                  encodePhase = '''gzip -cn "$decoded" > "$result"''';
+                }
+              '';
+              description = ''
+                How to read and write a target config-graft cannot parse as it
+                stands, for an app that wraps its ${format.name} in something else
+                (compression, a banner, a version header). `null` merges into the
+                target directly.
+
+                Otherwise each merge copies the target into a private directory
+                beside it and runs shell phases there, each shellchecked at build
+                time and run under `set -euo pipefail`: `decodePhase` writes
+                `$decoded` from `$original`, the target's bytes as read (by default
+                a copy); `graftPhase` merges into `$decoded` (by default
+                `config-graft "$@"`); and, only when that changed `$decoded`,
+                `encodePhase` writes `$result`, the bytes to write, from `$decoded`
+                and `$original` (by default a copy). `$result` then replaces the
+                target atomically, with its mode (and, as root, its owner), unless
+                the target changed meanwhile. `preDecode`, `postDecode`,
+                `preGraft`, `postGraft`, `preEncode` and `postEncode` run around
+                them. `$target` names the file, to read only. A missing or blank
+                target skips the decode phases. A failing phase, or an empty
+                `$decoded` or `$result` for input that holds something, fails the
+                merge and leaves the target as it is.
+
+                A function `old: { ... }` is applied with `overrideAttrs` to the
+                default reconciler, a `pkgs.runCommand` whose attributes are those
+                phases, so `old.decodePhase` is the default. Its `runtimeInputs`
+                are on the phases' `PATH`, with this entry's
+                {option}`package` and coreutils. A finished derivation, such as
+                `config-graft.lib.mkReconciler pkgs { ... }` builds, is used as it
+                is, with the config-graft it was built with.
+
+                In activation on NixOS and nix-darwin the phases run as root, in a
+                private directory inside the target's directory, where a user who
+                can write that directory can redirect root's writes through a
+                symlink; an entry in an app-owned directory belongs in its unit's
+                start path where it has one (NixOS), and otherwise in the owning
+                user's home-manager.${
+                  lib.optionalString (format.name == "plist") " Not for a `cfprefsdDomain` entry, which has no file."
+                }
+              '';
+            };
           }
           // lib.optionalAttrs unitScoped {
             systemdService = mkOption {

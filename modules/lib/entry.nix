@@ -5,6 +5,8 @@
 # (`systemDomain`). Flags are kept as argv, one list element per argument, so a
 # renderer quotes them for whatever runs them: a shell, or a systemd `Exec` line.
 let
+  inherit (import ./reconciler.nix) mkReconciler;
+
   # The attribute *policy* flags of a directory entry, separate from `--manage-root`:
   # the policy says which attributes are reconciled at all, `--manage-root` says
   # whether the target's own attributes are among them. A reconcile wants both; a
@@ -128,6 +130,17 @@ in
     }:
     let
       unprunedSettings = entry.unprunedSettings or { };
+      # A finished derivation as given, or the default one, built with the entry's
+      # package, overridden by the entry's function.
+      reconciler =
+        if lib.isFunction entry.reconciler then
+          (mkReconciler {
+            inherit pkgs;
+            configGraft = entry.package;
+          } { name = lib.strings.sanitizeDerivationName "config-graft-reconciler-${name}"; }).overrideAttrs
+            entry.reconciler
+        else
+          entry.reconciler;
     in
     {
       inherit
@@ -179,6 +192,8 @@ in
       basePath = entry.basePath or null;
       inherit (entry.whileRunning) skip restart quitTimeout;
       exe = lib.getExe entry.package;
+      # The program both grafts run in place of config-graft, or null.
+      reconciler = if entry.reconciler == null then null else "${reconciler}/bin/reconcile";
     };
 
   # A directory entry's facts, as `planFileEntry` gives a byte-format entry's; the

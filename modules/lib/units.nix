@@ -5,7 +5,8 @@
   # with `mode = "startPath"`), one per entry, for `utils.escapeSystemdExecArgs`:
   # `config-graft-start-path`, which reads DESIRED from the unit's credential
   # `plan.credential` and BASE from `basePath`, or from the seed credential beside
-  # DESIRED. The flags are the same for both of its grafts.
+  # DESIRED. The flags, and the `reconciler` they run through, are the same for
+  # both of its grafts.
   mkStartPathArgs =
     {
       lib,
@@ -33,6 +34,10 @@
     ++ lib.optionals (plan.unpruned != null) [
       "--unpruned-settings"
       "${plan.unpruned}"
+    ]
+    ++ lib.optionals (plan.reconciler != null) [
+      "--reconciler"
+      plan.reconciler
     ]
     ++ lib.optional (plan.removing || !plan.createIfMissing) "--no-create"
     ++ lib.optionals (plan.flags != [ ]) ([ "--" ] ++ plan.flags);

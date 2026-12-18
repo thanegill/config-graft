@@ -26,6 +26,9 @@
 # state is read from systemctl's output, never its status: in the systemd
 # initrd's chroot systemctl ignores the request, prints nothing and exits 0.
 #
+# --reconciler, an entry's `reconciler` program, runs both grafts in place of
+# --config-graft; it takes config-graft's own arguments.
+#
 # --dry-run (home-manager's DRY_RUN) prints each config-graft and rm command
 # instead of running it, as home-manager's `run` does.
 
@@ -34,8 +37,8 @@ usage() {
 usage: config-graft-activate-file --format <format> --target <file> --desired <file>
          --config-graft <path> [--base <file>] [--unpruned-settings <file>]
          [--base-path <file> --seed <file>] [--no-create]
-         [--skip-while-active <unit> --systemctl <path>] [--dry-run]
-         [-- <graft flag>...]
+         [--skip-while-active <unit> --systemctl <path>] [--reconciler <path>]
+         [--dry-run] [-- <graft flag>...]
 USAGE
   exit 2
 }
@@ -53,6 +56,7 @@ seed=""
 noCreate=""
 skipWhileActive=""
 systemctl=""
+reconciler=""
 dryRun=""
 while (($# > 0)); do
   case $1 in
@@ -83,6 +87,7 @@ while (($# > 0)); do
     --seed) seed=$2 ;;
     --skip-while-active) skipWhileActive=$2 ;;
     --systemctl) systemctl=$2 ;;
+    --reconciler) reconciler=$2 ;;
     *) usage ;;
   esac
   shift 2
@@ -122,9 +127,11 @@ if [[ -n $noCreate && ! -s $target ]]; then
   exit 0
 fi
 
-run "$configGraft" "$format" "$target" "$desired" "$base" "$@"
+graft=$configGraft
+if [[ -n $reconciler ]]; then graft=$reconciler; fi
+run "$graft" "$format" "$target" "$desired" "$base" "$@"
 if [[ -n $unprunedSettings ]]; then
-  run "$configGraft" "$format" "$target" "$unprunedSettings" --no-prune "$@"
+  run "$graft" "$format" "$target" "$unprunedSettings" --no-prune "$@"
 fi
 if [[ -n $basePath && $base == "$basePath" ]]; then
   run rm -f -- "$base"

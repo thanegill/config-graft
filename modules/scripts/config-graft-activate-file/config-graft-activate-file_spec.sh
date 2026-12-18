@@ -87,6 +87,19 @@ STUB
       Assert called 'stub-config-graft yaml app.yaml /desired.yaml'
     End
 
+    It 'runs both grafts through the reconciler'
+      stub_tool stub-reconciler <<'STUB'
+:
+STUB
+      When call reconcile --unpruned-settings /unpruned.json --reconciler "$(command -v stub-reconciler)" \
+        -- --merge-key=name
+      The status should be success
+      The output should include 'Reconciling'
+      Assert called 'stub-reconciler json app.json /desired.json  --merge-key=name'
+      Assert called 'stub-reconciler json app.json /unpruned.json --no-prune --merge-key=name'
+      Assert not_called 'stub-config-graft json'
+    End
+
     It 'prints each command on a dry run instead of running it'
       echo app > .base
       When call reconcile --dry-run --unpruned-settings /unpruned.json --base-path .base --seed /seed -- --merge-key=name

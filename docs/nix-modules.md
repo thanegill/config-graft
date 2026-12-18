@@ -9,6 +9,7 @@ For a complete, working `flake.nix` per platform, start with [`examples/`](../ex
 - `homeManagerModules.default`: `home.managed{Json,Plist,Yaml,Toml}` and `home.managedDirectory`. Targets are relative to `$HOME`: an absolute target under it is taken relative to it, as in `home.file`, and one outside it fails evaluation. The entries run after `linkGeneration`, so an entry moved from `home.file` finds its old store link already removed.
 - `nixosModules.default` and `darwinModules.default`: `environment.managed*` with absolute targets, reconciled during system activation, after `/etc` is set up. On NixOS a file entry can be tied to a service, and merged only while it is stopped ([below](#entries-tied-to-a-service-nixos)).
 - `overlays.default` (optional): adds the `config-graft` CLI to `pkgs`. The modules don't need it, since they run the flake's own build by store path.
+- `lib.mkReconciler pkgs { ... }`: a finished `reconciler` for a file entry, built with the flake's own config-graft ([A file in a wrapper](#a-file-in-a-wrapper-reconciler)).
 
 ## Every entry
 
@@ -107,6 +108,7 @@ Each JSON, plist, YAML or TOML entry takes:
 - `format`: a `pkgs.formats`-style generator used to build `settings`, for a validating or specially configured type. It defaults to `pkgs.formats.<format>`, except for YAML, which defaults to `pkgs.formats.yaml_1_2`: config-graft reads YAML 1.2, and nixpkgs' `yaml` writes 1.1, which leaves a string such as `"1e3"` or `"0o17"` unquoted, so it would reach the target as a number.
 - `followSymlinks`: when the target is a symlink, write the file it resolves to (`--follow-symlinks`), for a target linked to a file kept elsewhere, such as a dotfiles checkout. Without it, an activation that would change a symlinked target fails rather than replacing the link; one with nothing to change still succeeds. A link into `/nix/store` can't be written through even with it set. It is ignored for a `cfprefsdDomain` entry.
 - `mergeKeys`: a list of `--merge-key` specs, so the records of an array of objects are matched by a field and merged in place, rather than an edited record being kept beside DESIRED's copy ([Keyed lists](arrays.md#keyed-lists---merge-key)). `"name"` keys every array of objects that has one; `"servers=name"` only the array at that path, written with the format's separator (`:` for plist). A `cfprefsdDomain` entry passes them too.
+- `reconciler`: decodes a target config-graft can't parse as it stands before the merge, and encodes it again after ([A file in a wrapper](#a-file-in-a-wrapper-reconciler)).
 
 ```nix
 home.managedJson.".config/app/config.json".settings = {
@@ -118,6 +120,123 @@ home.managedJson.".config/app/config.json".settings = {
 A target the first activation creates (a `cfprefsdDomain` entry creates none) is a new file owned by the user the activation runs as: root under NixOS and nix-darwin, so a service running as another user can't write it. The new file and any missing parent directories get the activation's umask applied: under NixOS and nix-darwin, which set umask 0022, the file is mode 0644 and the directories 0755. The same holds for home-manager as a NixOS or nix-darwin module, which activates under umask 0022 too; standalone home-manager applies the umask of the shell that runs `home-manager switch`.
 
 There is no owner or mode option. On NixOS and nix-darwin, which activate as root, a rewrite keeps the owner and mode the file already has, so set them once with `chown` and `chmod` after the first activation. On NixOS a `systemd.tmpfiles` `z` rule can do that, and puts them back at every boot.
+
+### A file in a wrapper: `reconciler`
+
+Some apps wrap a configuration that is otherwise plain JSON, YAML, TOML or plist in something config-graft can't parse: compression, a banner, a version header. Any file entry can take a `reconciler`, which decodes the file before the merge and encodes it again after, so the merge works on the document inside. DESIRED and BASE stay plain documents in the entry's format; only the target goes through it.
+
+A reconciler is a derivation, built like a nixpkgs package from shell phases. Each merge copies the target into a private directory beside it and runs them there, in this order:
+
+1. `preDecode`, `decodePhase` and `postDecode` write `$decoded` from `$original`, the target's bytes as read. They are skipped on a first apply, when the target is missing or holds only whitespace, so `$decoded` starts empty.
+2. `preGraft`, `graftPhase` and `postGraft` merge DESIRED into `$decoded`.
+3. Only when that changed `$decoded`: `preEncode`, `encodePhase` and `postEncode` write `$result`, the bytes to write, from `$decoded` and `$original`. On a first apply `$original` is empty (or holds the target's whitespace), so `encodePhase` decides what a new file looks like.
+4. `$result` replaces the target with a rename, with the target's mode (and, as root, its owner), or the umask's mode for a new file.
+
+The defaults are `cp -- "$original" "$decoded"`, `config-graft "$@"` and `cp -- "$decoded" "$result"`, and the hooks around them are empty. `$target` names the file itself, to read only. Each phase runs in the private directory under `set -euo pipefail`, with config-graft's own arguments as its positional parameters, the target replaced by `$decoded`, which is how `graftPhase` calls the merge. Each is shellchecked when the reconciler is built. Its `PATH` holds the reconciler's `runtimeInputs`, the entry's config-graft and coreutils.
+
+An entry's `reconciler` takes one of three values:
+
+- `null`, the default: the entry merges into the target directly.
+- A function `old: { ... }`, applied with `overrideAttrs` to the module's default reconciler, which runs the entry's `package`. `old.decodePhase` and the rest are the defaults, so a phase can extend one rather than replace it.
+- A finished derivation, used as it is. `config-graft.lib.mkReconciler pkgs { ... }` builds one from the same attributes, with the flake's own config-graft, so one reconciler can serve several entries.
+
+The merge fails, and the file is left as it is, when a phase exits non-zero, when the decode phases leave `$decoded` empty for a target that holds something, when the encode phases leave `$result` empty for a document that holds something, when the merge refuses the decoded document (one that is not the entry's format, say), when the target changed between the read and the rename, which keeps the app's write, or, as root, when the target's owner can't be kept. A message from the merge itself names the decoded copy in the private directory, a path ending in `.bannered.json.config-graft.XXXXXX/document/bannered.json`, not the target. Nothing compares the result with anything else, so phases that lose something lose it from the file: they should split and rejoin the file's own bytes, not re-serialize it.
+
+The phases run as the merge does, with its environment: as the activating user (root for a NixOS or nix-darwin entry), or as the service's user in a start path (`mode = "startPath"`, see [Entries tied to a service](#entries-tied-to-a-service-nixos)). For an entry with `systemdService`, a change to its reconciler restarts the service, as a change to `settings` does. In activation on NixOS and nix-darwin, the phases run as root, and their private directory sits inside the target's directory, where nothing checks who else can write. A user who can write that directory, such as an app's own user in its state directory, can swap the private directory for a symlink and redirect root's writes wherever it points. Give an entry in an app-owned directory its service's start path where it has one (NixOS: `systemdService` and `mode = "startPath"`, as the NixOS examples below do), which runs as the owner, and otherwise manage it from that user's home-manager. `whileRunning`, `createIfMissing`, `followSymlinks`, `settings = null` and `unprunedSettings` work as for any entry. A home-manager dry run prints the merge's command and runs no phase. A `cfprefsdDomain` entry can't take a reconciler, since a domain has no file.
+
+Four examples follow, each tested through the real binary in the module tests.
+
+**Firefox's search engines (home-manager).** Firefox keeps its search engines in `search.json.mozlz4`: JSON compressed with lz4 behind Mozilla's own header, which `mozlz4a` reads and writes. Firefox rewrites the file whenever its search settings change, and it sets aside a file it can't read, or one holding no engines, and starts over from its defaults. Its default engine is guarded: `metaData.defaultEngineId` counts for an engine the user added only with `defaultEngineIdHash`, a SHA-256 of the profile directory's name, the engine's id and a disclaimer naming the app, and Firefox drops a default whose hash doesn't match (it skips the check for its built-in engines). home-manager's own `programs.firefox.profiles.<name>.search` computes that hash and writes the whole file, replacing what Firefox saved. An entry here merges instead, so leave the default to Firefox and manage what needs no hash, such as which built-in engines are hidden. Engines are records keyed by `id`, so `mergeKeys` merges into Firefox's own:
+
+```nix
+home.managedJson.".mozilla/firefox/default/search.json.mozlz4" = {
+  settings.engines = [
+    {
+      id = "bing";
+      _metaData.hidden = true;
+    }
+  ];
+  mergeKeys = [ "engines=id" ];
+  whileRunning.skip = [ "firefox" ];
+  reconciler = old: {
+    runtimeInputs = [ pkgs.mozlz4a ];
+    decodePhase = ''mozlz4a -d "$original" "$decoded"'';
+    encodePhase = ''mozlz4a "$decoded" "$result"'';
+  };
+};
+```
+
+Replace `default` with the profile's directory, such as `xxxxxxxx.default-release` for a profile Firefox created, and `.mozilla/firefox` with where its profiles live: `.mozilla/firefox` on older Linux installs, `.config/mozilla/firefox` on newer ones (home-manager's `programs.firefox.profilesPath`), and `Library/Application Support/Firefox/Profiles` on macOS. `whileRunning.skip` leaves the file alone while Firefox runs, since Firefox writes it from memory. Don't also set that profile's `search` options in home-manager's Firefox module, which would replace the file. Each `id` must name an engine Firefox ships for the user's region: Firefox drops a record it doesn't know at its next save, and the next activation adds it back. On a profile Firefox has not started yet, the first activation creates the profile directory and a file holding only these records; Firefox hides the built-in engine, and logs an error for the bare record until it next saves a whole file. Start Firefox once first to avoid that.
+
+**A gzipped file (NixOS).** An app that keeps its JSON gzipped, as `config.json.gz`, needs the plainest pair. `-n` leaves out gzip's name and time stamp, so the same document always compresses to the same bytes:
+
+```nix
+environment.managedJson."/var/lib/example-app/config.json.gz" = {
+  systemdService = "example-app";
+  mode = "startPath";
+  settings.theme = "dark";
+  reconciler = old: {
+    runtimeInputs = [ pkgs.gzip ];
+    decodePhase = ''gzip -dc "$original" > "$decoded"'';
+    encodePhase = ''gzip -cn "$decoded" > "$result"'';
+  };
+};
+```
+
+**A comment banner (NixOS).** An app that writes a line such as `// generated by example-app; do not edit` above its JSON needs `decodePhase` to drop the line and `encodePhase` to put it back. `encodePhase` takes the banner from `$original`, byte for byte, and writes `banner`, a default, when the target has none: a file without a banner line, or a new one where `createIfMissing` is on. A file holding only a banner is refused, since the line stays in `$decoded` and doesn't parse. `createIfMissing` is off by default for an entry with `systemdService`, as here, so the app creates the file at its first start and the entry merges into it at the next:
+
+```nix
+environment.managedJson."/var/lib/example-app/bannered.json" = {
+  systemdService = "example-app";
+  mode = "startPath";
+  settings.theme = "dark";
+  reconciler = old: {
+    decodePhase = ''
+      text=$(cat -- "$original")
+      if [[ $text == //* ]]; then text=''${text#*$'\n'}; fi
+      printf '%s' "$text" > "$decoded"
+    '';
+    encodePhase = ''
+      banner=$'// generated by example-app; do not edit\n'
+      text=$(cat -- "$original")
+      if [[ $text == //* ]]; then banner=''${text%%$'\n'*}$'\n'; fi
+      { printf '%s' "$banner"; cat -- "$decoded"; } > "$result"
+    '';
+  };
+};
+```
+
+Deluge's `core.conf` ([#227](https://github.com/thanegill/config-graft/issues/227)) is this case with a JSON object in place of the comment line: a version header object, `{"file": 1, "format": 1}`, then the settings object. Its `decodePhase` drops the header and its `encodePhase` puts the original's back before the settings, or Deluge's default for a file without one.
+
+**A gzipped TOML file with a datetime (NixOS).** TOML has a datetime type, but Nix has none, so `pkgs.formats.toml` writes a datetime given in `settings` as a quoted string, and an app that reads the value as a datetime gets a string. Fix DESIRED where it is built: generate the file, edit it in a `pkgs.runCommand`, and hand the result to `source`. config-graft's TOML codec keeps a datetime a datetime, so it reaches the target as one. This app also gzips the file, and a reconciler from `config-graft.lib.mkReconciler` decodes and encodes it, one that any other gzipped entry can share:
+
+```nix
+let
+  gzip = config-graft.lib.mkReconciler pkgs {
+    runtimeInputs = [ pkgs.gzip ];
+    decodePhase = ''gzip -dc "$original" > "$decoded"'';
+    encodePhase = ''gzip -cn "$decoded" > "$result"'';
+  };
+in
+{
+  environment.managedToml."/var/lib/example-app/backup.toml.gz" = {
+    source =
+      pkgs.runCommand "backup.toml"
+        {
+          generated = (pkgs.formats.toml { }).generate "backup.toml" {
+            window.start = "2026-01-01T02:00:00Z";
+            job.start = "manual";
+          };
+        }
+        ''
+          sed '/^\[window\]$/,/^\[/ s/^start = "\(.*\)"$/start = \1/' "$generated" > $out
+        '';
+    reconciler = gzip;
+  };
+}
+```
+
+The `sed` relies on the generator's own output, `start = "..."` on a line of its own under `[window]`, and is kept to that table: unquoting a value that is not a datetime gives invalid TOML, which config-graft refuses at activation, not at build time. A change to the edit changes DESIRED's store path, so for an entry with `systemdService` it restarts the service, as a change to `settings` does.
 
 ## Entries tied to a service (NixOS)
 
