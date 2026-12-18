@@ -2,8 +2,8 @@
 
 Each subdirectory is a self-contained flake that wires config-graft into one platform. The options they use are described in [`docs/nix-modules.md`](../docs/nix-modules.md).
 
-- [`home-manager/flake.nix`](home-manager/flake.nix): standalone home-manager, with targets relative to `$HOME`. It shows inline `settings`, a checked-in `source` file, and a `managedDirectory` tree. A second, aarch64-darwin configuration (`alice-darwin`) reconciles macOS preference domains with `cfprefsdDomain`.
-- [`nixos/flake.nix`](nixos/flake.nix): a NixOS host, with absolute targets reconciled during system activation. One entry overrides `format` with a validating `pkgs.formats` generator, one uses `environment.managedDirectory`, and one is tied to the systemd service that owns its file (`systemdService` with `mode = "startPath"`).
+- [`home-manager/flake.nix`](home-manager/flake.nix): standalone home-manager, with targets relative to `$HOME`. It shows inline `settings`, a checked-in `source` file, a `managedDirectory` tree, and Firefox's lz4-compressed search engines through a `reconciler`. A second, aarch64-darwin configuration (`alice-darwin`) reconciles macOS preference domains with `cfprefsdDomain`.
+- [`nixos/flake.nix`](nixos/flake.nix): a NixOS host, with absolute targets reconciled during system activation. One entry overrides `format` with a validating `pkgs.formats` generator, one uses `environment.managedDirectory`, and one is tied to the systemd service that owns its file (`systemdService` with `mode = "startPath"`). Two more, merged in the same service's start path, reconcile a gzipped JSON file and JSON under a comment banner through a `reconciler`.
 - [`nix-darwin/flake.nix`](nix-darwin/flake.nix): a nix-darwin host, applied in the `postActivation` phase.
 
 Each example only imports its platform's module. The modules run config-graft from this flake's own build by store path, so there is no overlay to apply and nothing to put on `PATH`.
