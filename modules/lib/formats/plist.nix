@@ -9,6 +9,7 @@
   byteAttributes,
   followSymlinksArgs,
   xmlAssertions,
+  noDecodeEncodeAssertions,
   ...
 }:
 let
@@ -165,7 +166,8 @@ let
             '';
           }
         ]
-        ++ xmlAssertions ctx;
+        ++ xmlAssertions ctx
+        ++ noDecodeEncodeAssertions "`cfprefsdDomain`" ctx;
     };
   };
 in

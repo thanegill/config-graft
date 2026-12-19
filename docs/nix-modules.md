@@ -52,9 +52,9 @@ A failed graft or `defaults import` fails the activation (above), which under ho
 
 Each entry is reconciled by a derivation of its own, its reconciler, built with your nixpkgs. Activation runs its `bin/reconcile`, handing it the entry's BASE, and a `"startPath"` entry's service runs it as an `ExecStartPre=`. The reconciler holds the entry's settings as derivation attributes, under the options' own names but for `configGraftArgs`, and its steps as shell phases, and the entry's `reconciler` option can change any of them.
 
-The reconciler is its own part of config-graft, which the modules only build and run: [reconciler.md](reconciler.md) covers how it is built, its attributes and phases, the safety rules an override can break, and writing your own.
+The reconciler is its own part of config-graft, which the modules only build and run: [reconciler.md](reconciler.md) covers how it is built, its attributes and phases, the safety rules an override can break, a file in a wrapper (`decodePhase` and `encodePhase`), and writing your own.
 
-`reconciler = old: { ... }` is applied with `overrideAttrs` to the reconciler the module builds, so `old` holds its attributes and phases. Only `overrideAttrs` is applied: to change a builder's argument that is not an attribute (NixOS's `seedRoot`, say), pass a finished derivation built with `.overrideReconcilerAttrs` ([reconciler.md](reconciler.md#how-it-is-built)). A finished derivation instead replaces it and is run as it is. An entry takes one `reconciler`: a second definition fails the build, naming both files.
+`reconciler = old: { ... }` is applied with `overrideAttrs` to the reconciler the module builds, so `old` holds its attributes and phases. Only `overrideAttrs` is applied: to change a builder's argument that is not an attribute (NixOS's `seedRoot`, say), pass a finished derivation built with `.overrideReconcilerAttrs` ([reconciler.md](reconciler.md#how-it-is-built)). A finished derivation instead replaces it and is run as it is; `config-graft.lib.mkReconciler pkgs { ... }` builds one with the flake's config-graft and what every file entry's has (its check, graft, and decode and encode programs), so it must set the entry's own (`format`, `target`, `desired`, ...), and `.override` swaps its config-graft or guard. An entry takes one `reconciler`: a second definition fails the build, naming both files.
 
 ```nix
 home.managedJson.".config/app/config.json" = {
@@ -152,7 +152,7 @@ home.managedJson.".config/app/config.json" = {
 };
 ```
 
-That entry passes `--merge-key=plugins=name --indent 4`; its reconciler holds the list as `configGraftArgs`. `lib.mkForce [ ... ]` replaces the whole list, the options' flags included. The module passes `--base`, `--check`, `--diff`, `--no-prune` and `--stdout` itself where it needs them,, so an entry whose `args` holds one fails the build. A `cfprefsdDomain` entry gets no flag from `binary` or `followSymlinks`, since its merge writes a scratch file the module exports and imports as a binary plist and passes `--plist-format binary` itself; `--plist-format` or `--follow-symlinks` in its `args` fails the build.
+That entry passes `--merge-key=plugins=name --indent 4`; its reconciler holds the list as `configGraftArgs`. `lib.mkForce [ ... ]` replaces the whole list, the options' flags included. The module passes `--base`, `--check`, `--diff`, `--no-prune` and `--stdout` itself where it needs them, and the reconciler `--decode` and `--encode` for its `decodePhase` and `encodePhase`, so an entry whose `args` holds one fails the build. A `cfprefsdDomain` entry gets no flag from `binary` or `followSymlinks`, since its merge writes a scratch file the module exports and imports as a binary plist and passes `--plist-format binary` itself; `--plist-format` or `--follow-symlinks` in its `args` fails the build.
 
 ## Entries tied to a service (NixOS)
 

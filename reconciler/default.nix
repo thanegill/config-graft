@@ -40,8 +40,9 @@
 #   builders add its own tools (`pgrep`, `systemctl`, `defaults`), and an
 #   override what it needs.
 # - Output. Each program is a `writeShellApplication` built from the reconciler's
-#   final attributes, so `overrideAttrs` reaches it; the reconciler links them
-#   into `bin/`, with its DESIRED as `share/desired`.
+#   final attributes, so `overrideAttrs` reaches it; the reconciler links them,
+#   and a builder's `extraApps` (`mkFileReconciler`'s `decode` and `encode`), into
+#   `bin/`, with its DESIRED as `share/desired`.
 {
   lib,
   stdenvNoCC,
@@ -192,9 +193,10 @@ lib.extendMkDerivation {
     finalAttrs: args:
     let
       # The reconciler's programs, each a `writeShellApplication`: `reconcile`
-      # always, `activate` when `activatePhases` is set. Both start with the
-      # attributes, through `runtimeEnv`, whose values are data shellcheck would
-      # read as code, so these checks are off, phases included:
+      # always, `activate` when `activatePhases` is set, then the builders'
+      # `extraApps`. `reconcile` and `activate` start with the attributes,
+      # through `runtimeEnv`, whose values are data shellcheck would read as
+      # code, so these checks are off for those two programs, phases included:
       # - SC2054: `toShellVar` writes a list element holding a comma bare, which
       #   reads as a comma-separated array (`--merge-key` `name,id`);
       # - SC2100: it writes a value holding a `-` bare, which reads as
@@ -269,7 +271,8 @@ lib.extendMkDerivation {
             + "readonly ${lib.concatStringsSep " " finalAttrs.readonlyAttributes}\n"
             + lib.concatMapStrings (runPhaseText finalAttrs) finalAttrs.activatePhases
           );
-        };
+        }
+        // finalAttrs.passthru.extraApps;
       runs =
         phase:
         builtins.elem phase (
@@ -336,6 +339,7 @@ lib.extendMkDerivation {
       passthru = {
         inherit tools apps;
         inherit hooksOf phaseText phaseAttrsOf;
+        extraApps = { };
         exportedAttributes = builtins.attrNames (runtimeEnvOf finalAttrs);
         # DESIRED as the reconciler holds it, which the generation's BASE links.
         desiredCopy = "${finalAttrs.finalPackage}/share/desired";

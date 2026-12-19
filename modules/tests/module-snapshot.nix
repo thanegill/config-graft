@@ -305,6 +305,19 @@ let
           '';
         };
       };
+      ".mozilla/firefox/default/search.json.mozlz4" = {
+        settings.engines = [ { id = "bing"; } ];
+        mergeKeys = [ "engines=id" ];
+        reconciler = old: {
+          runtimeInputs = old.runtimeInputs ++ [ darwinPkgs.mozlz4a ];
+          decodePhase = ''
+            mozlz4a -d "$original" "$decoded"
+          '';
+          encodePhase = ''
+            mozlz4a "$decoded" "$result"
+          '';
+        };
+      };
       # Replaces every phase that carries a safety rule on a Darwin file entry,
       # which warns for each.
       ".config/app/unsafe.json" = {
@@ -427,6 +440,20 @@ let
         mode = "startPath";
         settings.a = 1;
         reconciler = _: { cleanupPhase = ""; };
+      };
+      "/etc/app/packed.json.gz" = {
+        systemdService = "app";
+        mode = "startPath";
+        settings.a = 1;
+        reconciler = old: {
+          runtimeInputs = old.runtimeInputs ++ [ linuxPkgs.gzip ];
+          decodePhase = ''
+            gzip -dc "$original" >"$decoded"
+          '';
+          encodePhase = ''
+            gzip -cn "$decoded" >"$result"
+          '';
+        };
       };
     };
     environment.managedPlist."/etc/app/start.plist" = {

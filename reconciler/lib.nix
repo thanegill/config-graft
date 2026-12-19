@@ -12,7 +12,8 @@
 # A level's parameters are its builder's arguments. Each result is
 # `makeOverridableReconciler`'s: `.override` swaps the base's inputs (the
 # entry's config-graft), `.overrideReconcilerAttrs` the builder's arguments, and
-# `.overrideAttrs` its attributes.
+# `.overrideAttrs` its attributes. `mkReconciler` is a file reconciler with
+# `attrs` given to `overrideAttrs`.
 {
   lib,
   pkgs,
@@ -77,7 +78,14 @@ let
     pkgs.callPackage ./. { inherit config-graft-while-running; }
   );
 
-  file = import ./formats/file.nix { inherit extendReconciler mkBaseReconciler; };
+  file = import ./formats/file.nix {
+    inherit
+      lib
+      pkgs
+      extendReconciler
+      mkBaseReconciler
+      ;
+  };
   cfprefsd = import ./formats/cfprefsd.nix { inherit extendReconciler mkBaseReconciler; };
   directory = import ./formats/directory.nix { inherit extendReconciler mkBaseReconciler; };
   darwin = import ./platforms/darwin.nix { inherit lib pkgs extendReconciler; };
@@ -101,4 +109,7 @@ in
   inherit (homeManager) withHomeManager;
   inherit (nixos) withNixosDryActivate;
   inherit (systemd) mkSystemdReconciler mkStartPathReconciler;
+
+  # A finished reconciler: a file reconciler with `attrs`.
+  mkReconciler = attrs: (file.mkFileReconciler { }).overrideAttrs attrs;
 }

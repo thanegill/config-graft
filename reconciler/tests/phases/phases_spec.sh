@@ -5,8 +5,10 @@ Describe 'reconciler phases'
   #   d=$PWD/reconciler/tests/phases
   #   c=".#checks.$(nix config show system).reconciler-phases"
   #   RECONCILER_PROBES=$(nix build --no-link --print-out-paths "$c.probes") \
+  #   RECONCILER_PROGRAMS=$(nix build --no-link --print-out-paths "$c.programs") \
   #     shellspec --shell bash "$d/phases_spec.sh"
   root="${RECONCILER_PROBES:?set by checks.<system>.reconciler-phases}"
+  programs="${RECONCILER_PROGRAMS:?set by checks.<system>.reconciler-phases}"
 
   # Writes a stub for the tool named `$1` into the example's own `bin`, which
   # only that example's PATH holds, since a phase calls each tool by its real
@@ -89,6 +91,7 @@ STUB
     configGraftArgs=()
     whileRunningSkip=()
     whileRunningRestart=()
+    decodeEncodeFlags=()
   }
   BeforeEach 'setup'
 
@@ -103,7 +106,7 @@ STUB
     shift
     declare -p format target desired unprunedDesired createIfMissing removing unit basePath \
       seed credentialId quitTimeout asUser pgrepNameLimit configGraftArgs \
-      whileRunningSkip whileRunningRestart >"$work/attrs.sh"
+      whileRunningSkip whileRunningRestart decodeEncodeFlags >"$work/attrs.sh"
     # Only when set, so it never clears the one a `--dry-run` argument set.
     [[ -z $dryRun ]] || declare -p dryRun >>"$work/attrs.sh"
     RECONCILER_ATTRS=$work/attrs.sh "$root/$probe" "$@"
@@ -500,14 +503,15 @@ STUB
   End
 
   Describe "a unit entry's grafts and cleanupPhase"
-    It 'grafts the unpruned keys second, with no BASE'
+    It 'grafts the unpruned keys second, with no BASE, both through the programs'
       unprunedDesired=/unpruned.json
       configGraftArgs=(--merge-key=name)
+      decodeEncodeFlags=(--decode /bin/decode --encode /bin/encode)
       When run reconcile unitFile /base.json
       The status should be success
       The output should include 'Reconciling'
-      Assert called_exactly 'config-graft json app.json /desired.json /base.json --merge-key=name'
-      Assert called_exactly 'config-graft json app.json /unpruned.json --no-prune --merge-key=name'
+      Assert called_exactly 'config-graft json app.json /desired.json /base.json --merge-key=name --decode /bin/decode --encode /bin/encode'
+      Assert called_exactly 'config-graft json app.json /unpruned.json --no-prune --merge-key=name --decode /bin/decode --encode /bin/encode'
       The contents of file app.json should equal "$(printf '/desired.json\n/unpruned.json')"
     End
 
@@ -809,6 +813,59 @@ STUB
       The status should be success
       The output should include 'Nothing to remove from tree: it is not a directory'
       Assert not_called 'config-graft '
+    End
+  End
+
+  Describe 'bin/decode and bin/encode'
+    # A program run outside `bin/reconcile`, which exports `desired`.
+    outside_reconcile() { unset desired; }
+    BeforeEach 'outside_reconcile'
+
+    tell() {
+      CONFIG_GRAFT_HOOK=$1 CONFIG_GRAFT_FORMAT=json CONFIG_GRAFT_TARGET=app.json \
+        CONFIG_GRAFT_TARGET_RESOLVED=/real/app.json CONFIG_GRAFT_FIRST_APPLY=$2 \
+        CONFIG_GRAFT_ORIGINAL=$work/original "$programs/bin/$1"
+    }
+
+    It 'decodes the original into $decoded and prints it, its own output on stderr'
+      printf 'wrapped:{"a": 1}' >original
+      When run tell decode 0
+      The status should be success
+      The output should equal '{"a": 1}'
+      The stderr should equal "decode format=json target=$work/app.json resolved=/real/app.json first=0 desired="
+    End
+
+    It 'prints nothing when the phases write no $decoded'
+      : >original
+      When run tell decode 1
+      The status should be success
+      The output should equal ''
+      The stderr should include 'first=1'
+    End
+
+    It 'sees the variables bin/reconcile exports'
+      printf 'wrapped:{}' >original
+      export desired=/desired.json
+      When run tell decode 0
+      The status should be success
+      The output should equal '{}'
+      The stderr should include 'desired=/desired.json'
+    End
+
+    It 'encodes stdin from $decoded into $result in a private directory it removes'
+      Data '{"a": 1}'
+      When run tell encode 0
+      The status should be success
+      The output should equal 'wrapped:{"a": 1}'
+      The stderr should start with 'encode in '
+      Assert test ! -e "$(printf '%s' "$(tell encode 0 2>&1 >/dev/null <<<x)" | cut -d' ' -f3)"
+    End
+
+    It 'fails when a phase fails'
+      Data 'fail'
+      When run tell encode 0
+      The status should equal 3
+      The stderr should start with 'encode in '
     End
   End
 End

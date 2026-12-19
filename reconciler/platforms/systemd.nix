@@ -123,7 +123,7 @@ rec {
       graftUnprunedPhase =
         args.graftUnprunedPhase or ''
           if [[ -n $unprunedDesired ]]; then
-            run config-graft "$format" "$target" "$unprunedDesired" --no-prune "''${configGraftArgs[@]}"
+            run config-graft "$format" "$target" "$unprunedDesired" --no-prune "''${configGraftArgs[@]}" "''${decodeEncodeFlags[@]}"
           fi
         '';
       cleanupPhase =

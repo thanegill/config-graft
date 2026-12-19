@@ -1,21 +1,34 @@
 # An entry's `reconciler` option: how the module applies it (a function over
-# the module's reconciler, a start-path entry's included, one definition only),
-# the warning for a phase it replaces, and the variables table in
-# docs/reconciler.md; then `reconcilerOptionRun`, which runs an override's
-# `configGraftArgs` and an `args` element holding a comma through the generated
-# snippet and the real binary. The reconciler's own examples run without the
-# modules (reconciler/tests/).
+# the module's reconciler, a start-path entry's included, a finished derivation
+# in its place, one definition only), the warning for a phase it replaces, the
+# variables table in docs/reconciler.md, and `args` refusing what the reconciler
+# passes; then `reconcilerOptionRun`, which runs an override's
+# `configGraftArgs`, an `args` element holding a comma and a finished
+# reconciler through the generated snippet and the real binary. The
+# reconciler's own examples run without the modules (reconciler/tests/).
 { t }:
 let
   inherit (t)
     entry
+    failedAssertions
     fileReconcile
     hmConfig
     lib
+    mkReconciler
     package
     pkgs
     unitConfig
     ;
+
+  gzipReconciler = (import ../../reconciler/tests/decode-encode.nix { inherit pkgs; }).gzip;
+
+  # A finished reconciler, which replaces the module's and runs as it is.
+  finishedReconciler = mkReconciler {
+    name = "config-graft-reconciler-finished";
+    format = "json";
+    target = "finished.json";
+    desired = pkgs.writeText "finished.json" ''{"finished": true}'';
+  };
 
   # The activation snippet of a `format` entry on `target` with `overrides`.
   reconcilerScript =
@@ -69,6 +82,12 @@ let
         [ "$(jq -cS . keyed.json)" = '{"servers":[{"app":true,"id":"x","name":"a","port":2}]}' ] \
           || fail "an args element holding a comma did not reach config-graft as one: $(cat keyed.json)"
 
+        ${reconcilerScript "json" "unused.json" {
+          settings.a = 1;
+          reconciler = finishedReconciler;
+        }}
+        [ ! -e unused.json ] || fail "the module's reconciler ran beside a finished one"
+        [ "$(jq -c . finished.json)" = '{"finished":true}' ] || fail "the finished reconciler did not run"
         echo "reconciler option ok" > $out
       '';
 
@@ -94,6 +113,8 @@ let
 in
 {
   inherit
+    gzipReconciler
+    finishedReconciler
     reconcilerOptionRun
     hmReconciler
     ;
@@ -104,17 +125,22 @@ in
       expected = {
         target = "/home/probe/app.json";
         format = "json";
-        postGraft = "info done\n";
-        preGraft = "";
+        decodePhase = "gzip -dc \"$original\" >\"$decoded\"\n";
+        postDecode = "";
       };
       actual = {
-        inherit (hmReconciler { reconciler = _: { postGraft = "info done\n"; }; })
+        inherit (hmReconciler { reconciler = gzipReconciler; })
           target
           format
-          postGraft
-          preGraft
+          decodePhase
+          postDecode
           ;
       };
+    }
+    {
+      name = "a finished reconciler replaces the module's";
+      expected = finishedReconciler.drvPath;
+      actual = (hmReconciler { reconciler = finishedReconciler; }).drvPath;
     }
     {
       # One override for both: it applies on top of the start-path reconciler.
@@ -225,6 +251,18 @@ in
             ]
           )
         );
+    }
+    {
+      name = "`--decode` in `args` is refused, since a reconciler passes it";
+      expected = true;
+      actual = lib.any (lib.hasInfix "holds `--decode`, which") (
+        failedAssertions (hmConfig {
+          managedJson."app.json" = {
+            settings.a = 1;
+            args = [ "--decode=/bin/cat" ];
+          };
+        })
+      );
     }
   ];
 }

@@ -11,6 +11,7 @@ let
     fileReconcile
     fileReconciler
     formatsByName
+    gzipReconciler
     hmConfig
     lib
     nixosConfig
@@ -89,10 +90,11 @@ let
   # A start-path entry whose name needs quoting in an `Exec` line.
   quotedName = ''my "servers" \ $HOME 100%.json'';
 
-  # The drop-ins a unit gets from three start-path entries: one active, one
-  # emptied (inactive) while its BASE is still on disk, and one with `mergeKeys`
-  # and `unprunedSettings` under `quotedName`. Targets are relative, so they land
-  # in the build directory.
+  # The drop-ins a unit gets from four start-path entries: one active, one emptied
+  # (inactive) while its BASE is still on disk, one with `mergeKeys` and
+  # `unprunedSettings` under `quotedName`, and a gzipped one, whose reconciler's
+  # programs run in the start path too. Targets are relative, so they land in the
+  # build directory.
   unitStartConfig = nixosConfig (_: {
     systemd.services.app.serviceConfig.ExecStart = "/bin/app";
     environment.managedJson = {
@@ -102,6 +104,9 @@ let
         mode = "startPath";
       };
       ${quotedName} = mergeKeyUnitEntry;
+      "packed.json.gz" = startPathEntry // {
+        reconciler = gzipReconciler;
+      };
     };
   });
 
@@ -139,6 +144,7 @@ let
     echo '{"theme": "dark"}' > .off.json.config-graft-base
     echo '{"my servers": [{"-id": "a", "port": 1, "app": true}]}' > "$name"
     echo '{"my servers": [{"-id": "a", "port": 1}]}' > ".$name.config-graft-base"
+    echo '{"app": 1}' | gzip -n > packed.json.gz
     for line in ${lib.escapeShellArgs unitStartSystemdUnitDropIns.preStartLines}; do
       execStartPre "$line" >> out 2>&1 || fail "an ExecStartPre line failed: $line"
     done
@@ -149,17 +155,19 @@ let
       || fail "the record was not merged by its key in both grafts: $(cat "$name")"
     [ "$(json ".$name.config-graft-base")" = '{"my servers":[{"-id":"a","port":2}]}' ] \
       || fail "BASE is not DESIRED: $(cat ".$name.config-graft-base")"
+    [ "$(gzip -dc packed.json.gz | jq -cS .)" = '{"app":1,"theme":"dark"}' ] \
+      || fail "the gzipped entry was not merged through its programs"
 
     # A second start finds nothing to change: each target keeps its bytes and
     # inode, and the run prints nothing but each entry's check.
-    for file in on.json "$name"; do
+    for file in on.json "$name" packed.json.gz; do
       cp -- "$file" "$file.first"
       stat -c %i:%Y -- "$file" > "$file.stat"
     done
     for line in ${lib.escapeShellArgs unitStartSystemdUnitDropIns.preStartLines}; do
       execStartPre "$line" >> second 2>&1 || fail "an ExecStartPre line failed on a second start: $line"
     done
-    for file in on.json "$name"; do
+    for file in on.json "$name" packed.json.gz; do
       cmp -s -- "$file" "$file.first" && [ "$(stat -c %i:%Y -- "$file")" = "$(cat -- "$file.stat")" ] \
         || fail "a second start rewrote $file"
     done

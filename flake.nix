@@ -82,7 +82,7 @@
       # `pkgs`: its builders (`mkBaseReconciler`, `mkFileReconciler`,
       # `mkCfprefsdReconciler`, `mkDirectoryReconciler`, `mkSystemdReconciler`,
       # `mkStartPathReconciler`, and `withLinux`, `withDarwin`, `withHomeManager`
-      # and `withNixosDryActivate` over another).
+      # and `withNixosDryActivate` over another), and `mkReconciler`.
       lib.reconciler =
         pkgs:
         import ./reconciler/lib.nix {
@@ -95,6 +95,15 @@
             })
             config-graft-while-running
             ;
+        };
+
+      # A finished reconciler: `config-graft.lib.mkReconciler pkgs { ... }` is
+      # the reconciler's `mkReconciler` (a file reconciler, then `attrs` with
+      # `overrideAttrs`) with this flake's config-graft.
+      lib.mkReconciler =
+        pkgs: attrs:
+        ((self.lib.reconciler pkgs).mkReconciler attrs).override {
+          config-graft = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
         };
 
       # All the tools needed to build, test, lint, and format the crate.
@@ -134,6 +143,7 @@
             inherit pkgs;
             inherit (pkgs) lib;
             package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+            mkReconciler = self.lib.mkReconciler pkgs;
           };
           module-snapshot = moduleSnapshot;
           # Shellcheck over the shell the module snapshot's configurations generate.

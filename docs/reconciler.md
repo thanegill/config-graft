@@ -2,7 +2,7 @@
 
 config-graft comes in three parts. The binary reconciles one file or tree when it is run. The reconciler, in [`reconciler/`](../reconciler), is a program built for one target that runs the binary at the right moment: it checks the target, chooses BASE, grafts, and cleans up, as shell phases of a derivation. The Nix modules ([nix-modules.md](nix-modules.md)) are the declarative interface: they map each entry's options to a reconciler's attributes, and keep BASE, wire activation, and add the systemd drop-ins and seeds.
 
-The reconciler reads no module option: its attributes are its interface. The flake exports it without the modules, as `config-graft.lib.reconciler pkgs`, its builders (below).
+The reconciler reads no module option: its attributes are its interface. The flake exports it without the modules, as `config-graft.lib.reconciler pkgs` (its builders, below, and `mkReconciler`) and as `config-graft.lib.mkReconciler pkgs { ... }`.
 
 ## How it is built
 
@@ -44,7 +44,7 @@ in
 
 Each attribute, phase and tool is set by the latest builder that has what it needs.
 
-Its programs, `bin/reconcile` and, when its phase is set, `bin/activate`, are each a `writeShellApplication` built from its attributes, so an override reaches them. A phase calls its tools by name (`config-graft`, `config-graft-while-running`, `defaults`, `systemctl`, `pgrep`, ...). config-graft (the entry's `package`) and the packaged guard are the reconciler's callPackage inputs, which `.override` swaps. The platform's own tools are on `runtimeInputs`, put there by its extensions: `pgrep` (procps, or a wrapper of `/usr/bin/pgrep` on Darwin), `systemctl` (NixOS), `defaults` (a wrapper of `/usr/bin/defaults` on Darwin) and, for a `"startPath"` entry, `config-graft-start-path-seed`. An override can change them, and adds its own there, such as `gzip`.
+Its programs, `bin/reconcile` and, when their phases are set, `bin/decode`, `bin/encode` and `bin/activate`, are each a `writeShellApplication` built from its attributes, so an override reaches them. A phase calls its tools by name (`config-graft`, `config-graft-while-running`, `defaults`, `systemctl`, `pgrep`, ...). config-graft (the entry's `package`) and the packaged guard are the reconciler's callPackage inputs, which `.override` swaps. The platform's own tools are on `runtimeInputs`, put there by its extensions: `pgrep` (procps, or a wrapper of `/usr/bin/pgrep` on Darwin), `systemctl` (NixOS), `defaults` (a wrapper of `/usr/bin/defaults` on Darwin) and, for a `"startPath"` entry, `config-graft-start-path-seed`. An override can change them, and adds its own there, such as `gzip`.
 
 ## Attributes
 
@@ -57,6 +57,7 @@ Its attributes:
 - `configGraftArgs`: the flags every graft passes: the entry's `args` ([Flags: `args`](nix-modules.md#flags-args)). It is the one attribute not named after its option, since a derivation's `args` are its builder's.
 - `runtimeInputs`: packages whose `bin` is put on `PATH` for every phase, after the inputs: the platform's `pgrep`, `systemctl`, `defaults` and seed script, and whatever an override adds.
 - `createIfMissing` (a file or domain entry): whether a missing or empty target is created; off with `settings = null`, or on NixOS `createIfMissing = false`. A directory entry has `removing` instead (`source = null`).
+- `decodeEncodeFlags` (a file entry): the `--decode` and `--encode` its grafts pass ([below](#a-file-in-a-wrapper-decodephase-and-encodephase)).
 - `phases`, with its slots `prePhases`, `preGraftPhases` and `postGraftPhases`, `exitHooks`, `failureHooks` and `activatePhases`: the phases `bin/reconcile`, its exit trap and `bin/activate` run, below.
 - `readonlyAttributes` and `safetyPhases`: the attributes no phase may change, and the phases whose replacement warns, below.
 - `whileRunning`: the option itself, `{ skip, restart, quitTimeout }` (`restart` and `quitTimeout` only matter on Darwin). The phases see `skip` as `$whileRunningSkip`; on Darwin also `restart` as `$whileRunningRestart` and `$quitTimeout`, with nix-darwin's `asUser`, who a restart acts as. On Linux, `pgrepNameLimit` cuts a process name to the 15 bytes its pgrep matches.
@@ -112,6 +113,7 @@ Every phase runs in one bash under errexit, nounset and pipefail. These are the 
 | `tempFiles` | the run | no | an array of files removed when the run ends |
 | `CONFIG_GRAFT_DEBUG` | your environment | no | set to anything but empty, each program prints `config-graft: running <phase>` before each phase |
 | `createIfMissing` | `fileFormat`, `cfprefsdExportImport` | no | `1` when a missing or empty target (or a domain that does not exist) is created, empty when it is left alone |
+| `decodeEncodeFlags` | `fileFormat` | no | an array of `--decode` and `--encode`, each with its program, for the phases that are set |
 | `cfprefsdDomain` | `cfprefsdExportImport` | no | the entry's `cfprefsdDomain` |
 | `scratch` | `cfprefsdExportImport` | no | the export `checkTargetPhase` wrote, which the graft writes and `cleanupPhase` imports |
 | `removing` | `directoryTree` | no | `1` when `source = null` removes what was applied |
@@ -126,6 +128,11 @@ Every phase runs in one bash under errexit, nounset and pipefail. These are the 
 | `seed` | `systemdActivation` (NixOS) | no | the seed an entry entering `"startPath"` takes as BASE |
 | `unprunedDesired` | `systemdActivation` (NixOS) | no | `unprunedSettings`' DESIRED, or empty |
 | `startPath` | `systemdActivation`, `systemdStartPath` (NixOS) | no | `1` for a `"startPath"` entry |
+| `original` | decode and encode | no | a file holding the target's bytes as read, empty on a first apply |
+| `decoded` | decode and encode | no | the document: decode writes it, encode reads it |
+| `result` | encode | no | the bytes to write |
+| `targetResolved` | decode and encode | no | the file the write lands on, under `followSymlinks` |
+| `firstApply` | decode and encode | no | `1` when there is no target yet, otherwise `0` |
 
 ## What an override can break
 
@@ -138,8 +145,127 @@ An override may change anything, including what the module's own rules rest on. 
 
 Any change to what an entry's `bin/reconcile` runs, its phases, attributes, tools or DESIRED, changes that program's store path, so the next switch restarts a NixOS service the entry is tied to.
 
+## A file in a wrapper: `decodePhase` and `encodePhase`
+
+Some apps wrap a document that is otherwise plain JSON, YAML, TOML or plist in something config-graft can't parse: compression, a comment banner, a version header. Set `decodePhase` and `encodePhase` in the entry's `reconciler`, and the reconciler builds them into two programs, `bin/decode` and `bin/encode`, which its grafts pass to config-graft as `--decode` and `--encode` ([formats.md](formats.md#a-file-in-a-wrapper---decode-and---encode)). The unwrap, the merge and the rewrap all happen inside config-graft's own pass, so an app that saves the file meanwhile is read and decoded again rather than overwritten.
+
+```nix
+home.managedJson.".mozilla/firefox/default/search.json.mozlz4" = {
+  settings.engines = [ { id = "bing"; _metaData.hidden = true; } ];
+  mergeKeys = [ "engines=id" ];
+  reconciler = old: {
+    runtimeInputs = old.runtimeInputs ++ [ pkgs.mozlz4a ];
+    decodePhase = ''
+      mozlz4a -d "$original" "$decoded"
+    '';
+    encodePhase = ''
+      mozlz4a "$decoded" "$result"
+    '';
+  };
+};
+```
+
+- Decode runs on every merge of a target that holds something, and reads `$original`, the target's bytes as read (also on its stdin). It writes the document to merge to `$decoded`.
+- Encode runs only for a merge that changes the file. Its stdin, the merged document, is in `$decoded`, and it writes the bytes to write to `$result`. `$original` is there too, so it can put back what decode set aside; on a first apply it is empty, and `$firstApply` is `1` (otherwise `0`).
+- Both also see `$target`, `$targetResolved` (the file the write lands on, under `followSymlinks`), `$format`, and the reconciler's `$desired`, `$base`, `$unprunedDesired` and `$dryRun`. Each runs in a private temporary directory of its own, removed afterwards, with `runtimeInputs` and coreutils on `PATH`, under errexit, nounset and pipefail.
+- A phase's stdout goes to stderr, so a stray `echo` shows in the log instead of in the file. A program that fails, or leaves its output file missing or empty, fails the merge and leaves the target as it is.
+- Each has `pre*` and `post*` hooks (`preDecode`, `postEncode`, ...). A hook set without its phase fails the build, and a program whose phase is unset is not built, so a reconciler may decode only or encode only.
+- They run as the merge does: as the activating user, or in a `"startPath"` service as its user. A `cfprefsdDomain` or directory entry's graft passes neither, so setting them there fails the build.
+- Only the target goes through them: DESIRED and BASE are plain documents. To change what DESIRED holds at build time, build it yourself and pass it as `source`.
+
+A gzipped JSON file (NixOS):
+
+```nix
+environment.managedJson."/var/lib/app/config.json.gz" = {
+  settings.theme = "dark";
+  reconciler = old: {
+    runtimeInputs = old.runtimeInputs ++ [ pkgs.gzip ];
+    decodePhase = ''
+      gzip -dc "$original" >"$decoded"
+    '';
+    encodePhase = ''
+      gzip -cn "$decoded" >"$result"
+    '';
+  };
+};
+```
+
+JSON under a `//` banner the app writes, kept as it is, or defaulted on a first apply:
+
+```nix
+environment.managedJson."/var/lib/app/app.json" = {
+  settings.theme = "dark";
+  reconciler = old: {
+    decodePhase = ''
+      if [[ $(head -c 2 -- "$original") == // ]]; then
+        tail -n +2 -- "$original" >"$decoded"
+      else
+        cp -- "$original" "$decoded"
+      fi
+    '';
+    encodePhase = ''
+      banner='// generated by example-app; do not edit'
+      if [[ $firstApply == 0 && $(head -c 2 -- "$original") == // ]]; then
+        banner=$(head -n 1 -- "$original")
+      fi
+      { printf '%s\n' "$banner"; cat -- "$decoded"; } >"$result"
+    '';
+  };
+};
+```
+
+Deluge's `core.conf` is the banner case with a JSON version header (`{"file": 1, "format": 1}`) in place of the comment line: decode drops the header object, and encode puts the original's back.
+
+A gzipped TOML file whose DESIRED needs an unquoted datetime, which `pkgs.formats.toml` can't write: build DESIRED with `pkgs.runCommand` and pass it as `source`, and let a shared gzip reconciler wrap the file.
+
+```nix
+let
+  gzip = old: {
+    runtimeInputs = old.runtimeInputs ++ [ pkgs.gzip ];
+    decodePhase = ''
+      gzip -dc "$original" >"$decoded"
+    '';
+    encodePhase = ''
+      gzip -cn "$decoded" >"$result"
+    '';
+  };
+in
+{
+  environment.managedToml."/var/lib/backup/backup.toml.gz" = {
+    source = pkgs.runCommand "backup.toml" {
+      generated = (pkgs.formats.toml { }).generate "backup.toml" {
+        window.start = "2026-01-01T02:00:00Z";
+      };
+    } ''
+      sed '/^\[window\]$/,/^\[/ s/^start = "\(.*\)"$/start = \1/' "$generated" > $out
+    '';
+    reconciler = gzip;
+  };
+}
+```
+
+An override can add a flag without the `args` option, too:
+
+```nix
+home.managedJson.".config/app/config.json" = {
+  settings.theme = "dark";
+  reconciler = old: { configGraftArgs = old.configGraftArgs ++ [ "--indent" "4" ]; };
+};
+```
+
+
 ## Writing your own
 
-`config-graft.lib.reconciler pkgs` gives the builders the modules use. Call one (`withLinux mkFileReconciler { ... }`, say) with the attributes above (`format`, `target`, `desired`, `configGraftArgs`, ...), `.override` it with your config-graft, and run its `bin/reconcile`, handing it BASE as its first argument.
+`config-graft.lib.reconciler pkgs` gives the builders the modules use. Call one (`withLinux mkFileReconciler { ... }`, say) with the attributes above (`format`, `target`, `desired`, `configGraftArgs`, ...), `.override` it with your config-graft, and run its `bin/reconcile`, handing it BASE as its first argument. `config-graft.lib.mkReconciler pkgs { ... }` is a file reconciler with the flake's config-graft, then your attributes, given to `overrideAttrs`:
+
+```nix
+config-graft.lib.mkReconciler pkgs {
+  name = "app-settings";
+  format = "json";
+  target = "/var/lib/app/settings.json";
+  desired = pkgs.writeText "settings.json" ''{"theme": "dark"}'';
+  configGraftArgs = [ "--indent" "2" ];
+}
+```
 
 An entry's `reconciler` option takes such a derivation in place of the one its module builds.

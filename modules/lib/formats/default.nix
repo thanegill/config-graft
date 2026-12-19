@@ -115,6 +115,23 @@ let
         "unprunedSettings"
       ];
 
+  # A format record whose graft passes no `--decode` or `--encode`, with no file
+  # to decode or encode, refuses a `decodePhase` or `encodePhase` in the entry's
+  # `reconciler`.
+  noDecodeEncodeAssertions =
+    what:
+    { id, reconciler, ... }:
+    [
+      {
+        assertion = reconciler.decodePhase or "" == "" && reconciler.encodePhase or "" == "";
+        message = ''
+          ${id} sets `decodePhase` or `encodePhase`
+          in its `reconciler`, but a ${what} entry's graft passes no programs:
+          it has no file to decode or encode. Unset them.
+        '';
+      }
+    ];
+
   shared = {
     inherit
       lib
@@ -126,6 +143,7 @@ let
       fileOptionsModule
       followSymlinksArgs
       xmlAssertions
+      noDecodeEncodeAssertions
       ;
   };
 in

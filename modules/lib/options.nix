@@ -143,7 +143,10 @@ let
       `basePhase`, `graftPhase`, `graftUnprunedPhase` and `cleanupPhase`, with
       `releasePhase` when the run ends (its `exitHooks` and `failureHooks`),
       each between its `pre*` and `post*` hooks; the builders of its format or
-      kind, and of the platform, set them, each over the one below.
+      kind, and of the platform, set them, each over the one below. A file entry's `decodePhase` and `encodePhase`, when set, are
+      built into the programs its grafts pass as `--decode` and `--encode`, for a
+      file the app wraps in something config-graft can't parse (compression, a
+      banner, a version header).
 
       `null` uses the module's. A function `old: { ... }` is applied to it with
       `overrideAttrs`, so it may change any attribute or phase, or add to a hook;
@@ -174,8 +177,8 @@ let
       {option}`manageRoot`, {option}`noOwner` and {option}`xattrs` theirs. A
       definition of your own is added to theirs, and `lib.mkForce` replaces
       them all. The module passes `--base`, `--check`, `--diff`, `--no-prune`
-      and `--stdout` itself where it needs them, so an entry holding one fails
-      the build.
+      and `--stdout` itself where it needs them, and {option}`reconciler`
+      `--decode` and `--encode`, so an entry holding one fails the build.
     '';
   };
 
@@ -192,9 +195,9 @@ let
 
   # The guards on these options, which an entry's reconciler carries after its
   # format record's (a directory entry has no `settings`):
-  # `settings`/`source` are exclusive; `args` holds no flag the module passes
-  # itself; `whileRunning.restart` drives osascript and open, which only Darwin
-  # has.
+  # `settings`/`source` are exclusive; `args` holds no flag the module or the
+  # reconciler passes itself; `whileRunning.restart` drives osascript and open,
+  # which only Darwin has.
   entryAssertions =
     { id, entry, ... }:
     let
@@ -207,6 +210,10 @@ let
         "--no-prune"
         "--stdout"
       ];
+      decodeEncodeHeld = held [
+        "--decode"
+        "--encode"
+      ];
     in
     lib.optional (entry ? settings) {
       assertion = !(entry.settings != { } && entry.source != null);
@@ -216,6 +223,14 @@ let
       '';
     }
     ++ [
+      {
+        assertion = decodeEncodeHeld == [ ];
+        message = ''
+          ${id}.args holds ${quoted decodeEncodeHeld}, which
+          the entry's reconciler passes for its `decodePhase` and
+          `encodePhase`. Set those in `reconciler` instead.
+        '';
+      }
       {
         assertion = moduleHeld == [ ];
         message = ''
