@@ -15,7 +15,6 @@ let
     nixosConfig
     package
     pkgs
-    plistEntryType
     systemConfig
     whileRunning
     ;
@@ -54,7 +53,7 @@ let
           && [ "$(jq -c . 'toplevel/config-graft/managed-json/etc-a\x2db.json')" = '{"a":2}' ] \
           || { echo "a/b.json and a-b.json do not have their own BASE"; ls -R toplevel; exit 1; }
         grep -qF "_prev=\"\$_prevRoot\"/'config-graft/managed-json/Library-Application\x20Support-x.json'" \
-          ${spacedSystem.system.activationScripts.config-graft} \
+          ${spacedSystem.environment.managed.activationScript} \
           || { echo "the activation reads BASE from another path"; exit 1; }
         [ "$(jq -c . ${
           (homeBaseLinks spacedHome)."managed-json/Library-Application\\x20Support-x.json"
@@ -117,33 +116,68 @@ let
       '';
 
   # The documented default of an entry's `package` option, as the manual renders it.
-  packageDefaultText = type: (type.getSubOptions [ ]).package.defaultText.text;
-
-  # Whether an entry of `type` takes `source` as its value, or its type refuses it.
-  sourceAccepted =
-    type: source:
-    (builtins.tryEval
-      (lib.evalModules {
-        modules = [
-          { options.entries = lib.mkOption { inherit type; }; }
-          { entries.probe.source = source; }
-        ];
-      }).config.entries.probe.source
-    ).success;
-
-  directoryEntryType =
-    parent:
-    configGraftLib.directoryEntryType {
-      inherit lib pkgs parent;
-      defaultPackage = pkgs.hello;
-      targetOption = lib.mkOption { type = lib.types.str; };
-      sourceDescription = "test";
-      noOwnerDefault = false;
+  # A plist (`"plist"`) or directory (`"directory"`) entry's option modules under
+  # `parent`, evaluated with `definitions`, and the option they declare.
+  optionNameOf = kind: if kind == "plist" then "managedPlist" else "managedDirectory";
+  evalEntries =
+    parent: kind: definitions:
+    lib.evalModules {
+      modules = [
+        { _module.args.pkgs = pkgs; }
+        {
+          options.${parent}.${optionNameOf kind} = lib.mkOption {
+            type = lib.types.attrsOf (lib.types.submodule { });
+            default = { };
+          };
+        }
+      ]
+      ++ (
+        if kind == "plist" then
+          [
+            (configGraftLib.entryOptions {
+              inherit parent;
+              defaultPackage = pkgs.hello;
+              format = configGraftLib.formats.plist;
+              targetOption = lib.mkOption { type = lib.types.str; };
+            })
+            (configGraftLib.formats.plist.optionsModule {
+              inherit parent;
+              cfprefsdDescription = "test";
+            })
+          ]
+        else
+          [
+            (configGraftLib.directoryOptions {
+              inherit parent;
+              defaultPackage = pkgs.hello;
+              targetOption = lib.mkOption { type = lib.types.str; };
+              sourceDescription = "test";
+            })
+            (configGraftLib.directoryFormat.optionsModule {
+              inherit parent;
+              noOwnerDefault = false;
+            })
+          ]
+      )
+      ++ [ definitions ];
     };
+
+  packageDefaultText =
+    parent: kind:
+    ((evalEntries parent kind { }).options.${parent}.${optionNameOf kind}.type.getSubOptions [ ])
+    .package.defaultText.text;
+
+  # Whether an entry takes `source` as its value, or its type refuses it.
+  sourceAccepted =
+    parent: kind: source:
+    (builtins.tryEval
+      (evalEntries parent kind { ${parent}.${optionNameOf kind}.probe.source = source; })
+      .config.${parent}.${optionNameOf kind}.probe.source
+    ).success;
 in
 {
   inherit
-    directoryEntryType
+    evalEntries
     sourceAccepted
     packageDefaultText
     spacedSystem
@@ -251,7 +285,9 @@ in
           failed = failedAssertions home;
         in
         {
-          target = lib.hasInfix "--target /home/probe/.config/abs.json " home.home.activation.managedJson.data;
+          target =
+            home.home.managed.reconcilers.managedJson."/home/probe/.config/abs.json".target
+            == "/home/probe/.config/abs.json";
           overlap = map (message: builtins.head (lib.splitString " and a config-graft" message)) (
             builtins.filter (lib.hasInfix "both manage") failed
           );
@@ -427,8 +463,8 @@ in
           ];
         in
         {
-          file = map (sourceAccepted (plistEntryType "home")) candidates;
-          directory = map (sourceAccepted (directoryEntryType "environment")) candidates;
+          file = map (sourceAccepted "home" "plist") candidates;
+          directory = map (sourceAccepted "environment" "directory") candidates;
         };
     }
     {
@@ -444,22 +480,22 @@ in
     {
       name = "a home entry documents its package default as the module's";
       expected = "config.home.managed.package";
-      actual = packageDefaultText (plistEntryType "home");
+      actual = packageDefaultText "home" "plist";
     }
     {
       name = "a system entry documents its package default as the module's";
       expected = "config.environment.managed.package";
-      actual = packageDefaultText (plistEntryType "environment");
+      actual = packageDefaultText "environment" "plist";
     }
     {
       name = "a home managedDirectory entry documents its package default as the module's";
       expected = "config.home.managed.package";
-      actual = packageDefaultText (directoryEntryType "home");
+      actual = packageDefaultText "home" "directory";
     }
     {
       name = "a system managedDirectory entry documents its package default as the module's";
       expected = "config.environment.managed.package";
-      actual = packageDefaultText (directoryEntryType "environment");
+      actual = packageDefaultText "environment" "directory";
     }
     {
       # `environment.etc` sits outside the module's config condition, which reads

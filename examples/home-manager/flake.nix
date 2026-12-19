@@ -65,12 +65,43 @@
           {
             home.managedDirectory.".config/app/plugins".source = ./plugins;
           }
+
+          # config-graft (5): a `reconciler` for a file config-graft can't parse
+          # as it stands. Firefox lz4-compresses its search engines; `decodePhase`
+          # unwraps the file before the merge and `encodePhase` wraps the result
+          # again. This hides a built-in engine and leaves the rest, the default
+          # included (which Firefox guards with a hash), to Firefox. See
+          # docs/nix-modules.md, "A file in a wrapper".
+          (
+            { pkgs, ... }:
+            {
+              home.managedJson.".mozilla/firefox/default/search.json.mozlz4" = {
+                settings.engines = [
+                  {
+                    id = "bing";
+                    _metaData.hidden = true;
+                  }
+                ];
+                mergeKeys = [ "engines=id" ];
+                whileRunning.skip = [ "firefox" ];
+                reconciler = old: {
+                  runtimeInputs = old.runtimeInputs ++ [ pkgs.mozlz4a ];
+                  decodePhase = ''
+                    mozlz4a -d "$original" "$decoded"
+                  '';
+                  encodePhase = ''
+                    mozlz4a "$decoded" "$result"
+                  '';
+                };
+              };
+            }
+          )
         ];
       };
 
       # Activate with: home-manager switch --flake .#alice-darwin
       #
-      # macOS-only: `cfprefsdDomain` reconciles a per-user preference domain through
+      # Darwin-only: `cfprefsdDomain` reconciles a per-user preference domain through
       # cfprefsd (defaults export -> config-graft -> defaults import) instead of
       # editing the plist file in place, so a running app's cached prefs adopt the
       # merged result. It asserts a Darwin host, so it lives in its own aarch64-darwin
@@ -101,12 +132,12 @@
             };
           }
 
-          # Some macOS values contain bytes illegal in XML 1.0 and so cannot live in
+          # Some Darwin values contain bytes illegal in XML 1.0 and so cannot live in
           # an XML DESIRED at all. Per-app menu shortcuts (`NSUserKeyEquivalents`)
           # key on menu paths joined by an ESC (0x1B) byte, so they need the binary
           # DESIRED that `binary` selects, generated via libplist at build time. A
           # `cfprefsdDomain` entry gets that by default (its whole `defaults`
-          # round-trip is binary). A plain file target does not, so it needs
+          # export and import is binary). A plain file target does not, so it needs
           # `binary = true` spelled out -- a build-time assertion says so rather
           # than letting the ESC bytes reach an XML DESIRED.
           # Reconciling through cfprefsd also *merges* the dict instead of clobbering

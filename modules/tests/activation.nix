@@ -15,17 +15,22 @@ let
     stubDefaults
     stubPgrep
     systemConfig
+    systemSinkEval
+    darwinSinks
     ;
 
-  hmActivation =
-    (hmConfig {
-      managedJson.probe = {
-        settings.a = 1;
-        followSymlinks = true;
-        mergeKeys = [ "name" ];
-      };
-      managedDirectory.tree.source = pkgs.emptyDirectory;
-    }).home.activation;
+  hmProbe = hmConfig {
+    managedJson.probe = {
+      settings.a = 1;
+      followSymlinks = true;
+      mergeKeys = [ "name" ];
+    };
+    managedDirectory.tree.source = pkgs.emptyDirectory;
+  };
+
+  hmActivation = hmProbe.home.activation;
+
+  hmReconcilers = hmProbe.home.managed.reconcilers;
 
   # An entry moved from `home.file` to `managedJson`: until home-manager's
   # `linkGeneration` removes it, the target is still the old generation's link into
@@ -75,7 +80,8 @@ let
   # `home-files`, a link per `home.file`, so the tree is the module's own build.
   # It applied `{a, b}` and this one declares `{a}`, so only a BASE read from it
   # prunes `b`; `user`, the app's own key, always stays. The name holds a space,
-  # which the BASE path carries escaped.
+  # which the BASE path carries escaped. The home directory is relative, so the
+  # target lands in the build directory.
   homeBaseRun =
     let
       previous = hmConfig {
@@ -87,10 +93,15 @@ let
       };
       treeOf = config: config.home.file.".local/state/config-graft/base".source;
       activation =
-        (hmConfig { managedJson."my app.json".settings.a = 1; }).home.activation.managedJson.data;
+        (hmConfig (_: {
+          home = {
+            homeDirectory = "home";
+            managedJson."my app.json".settings.a = 1;
+          };
+        })).home.activation.managedJson.data;
     in
     pkgs.runCommand "config-graft-module-home-base" { nativeBuildInputs = [ pkgs.jq ]; } ''
-      sed "s|/home/probe|$PWD/home|g" ${pkgs.writeText "home-base-activation" activation} > activation
+      cp ${pkgs.writeText "home-base-activation" activation} activation
       [ -d ${treeOf previous}/managed-directory/plugins ] \
         || { echo "the BASE tree has no directory entry"; ls -R ${treeOf previous}; exit 1; }
       tree=old-generation/home-files/.local/state/config-graft/base
@@ -120,12 +131,13 @@ let
 
   # Which BASE a NixOS activation reads, with every root it can come from faked in
   # the build directory: /etc/static (as the capture snippet records it before
-  # `etc`), /run/current-system and the system profile. Generation `last` was the
+  # `etc`), /run/current-system and the system profile. The target is relative,
+  # so it lands there too. Generation `last` was the
   # last activated and wrote `plugins = [a b]`; generation `next`, the one being
   # activated, declares `[a c]`. Only BASE = last turns [a b] into [a c]: BASE =
   # next keeps b and reads the missing c as the user's deletion ([a b]), and no
   # BASE keeps b and adds c ([a b c]).
-  bootGeneration = plugins: nixosConfig { managedJson."/etc/app.json".settings.plugins = plugins; };
+  bootGeneration = plugins: nixosConfig { managedJson."app.json".settings.plugins = plugins; };
 
   bootLast = bootGeneration [
     "a"
@@ -158,8 +170,7 @@ let
       mkdir pre-upgrade-etc
       mkdir -p no-entry-etc/config-graft
       sed -e "s|/run/current-system|$PWD/current-system|g" \
-        -e "s|/nix/var/nix/profiles/system|$PWD/profile|g" \
-        -e "s|/etc/app.json|$PWD/app.json|g" ${script} > reconcile
+        -e "s|/nix/var/nix/profiles/system|$PWD/profile|g" ${script} > reconcile
       chmod +x reconcile
       {
         printf '%s\n' ${lib.escapeShellArg scripts.config-graft-etc-static.text} \
@@ -203,12 +214,12 @@ let
       systemd.sysusers.enable = lib.mkIf overlay true;
     }).system.activationScripts.script;
 
-  systemActivation = managed: (systemConfig managed).system.activationScripts.config-graft;
+  systemActivation = managed: (systemConfig managed).environment.managed.activationScript;
 
   # A failing entry fails the system activation without stopping the entries after
   # it: NixOS reports the snippet and fails the switch, nix-darwin aborts at the
-  # end. The script is the module's own, copied with `pgrep` pointed at the stub,
-  # and reaches the stub `defaults` through `CONFIG_GRAFT_DEFAULTS`. `bad.json`
+  # end. The script is the module's own, its domain entry's reconciler pointed at
+  # the stub `pgrep` and `defaults` through its `reconciler` option. `bad.json`
   # sorts first and holds no JSON, so config-graft refuses it; a failed cfprefsd
   # graft counts as a failure, while a skip and an empty pgrep probe do not.
   systemScenario = systemActivation {
@@ -220,6 +231,13 @@ let
       cfprefsdDomain = "com.example.app";
       settings.a = 1;
       whileRunning.skip = [ "MeetingBar" ];
+      reconciler = old: {
+        runtimeInputs = [
+          stubPgrep
+          stubDefaults
+        ]
+        ++ old.runtimeInputs;
+      };
     };
   };
 
@@ -229,14 +247,12 @@ let
         nativeBuildInputs = [ pkgs.libplist ];
       }
       ''
-        export STUB_DIR=$PWD STUB_LOG=$PWD/log STUB_FIRST=1 CONFIG_GRAFT_DEFAULTS=${stubDefaults}
+        export STUB_DIR=$PWD STUB_LOG=$PWD/log STUB_FIRST=1
         printf '<plist version="1.0"><dict/></plist>' > empty.xml
         plistutil -f bin -i empty.xml -o empty.plist
         printf '<plist version="1.0"><dict><key>appOwned</key><string>x</string></dict></plist>' > existing.xml
         plistutil -f bin -i existing.xml -o existing.plist
-        sed -e 's|[^ ]*/bin/pgrep |${stubPgrep} |g' ${systemScenario} > activate
-        chmod +x activate
-        grep -q -- '--pgrep ${stubPgrep} ' activate || { echo "pgrep was not stubbed"; exit 1; }
+        cp ${systemScenario} activate
 
         fail() { echo "$1"; cat out; exit 1; }
         expect() {
@@ -276,7 +292,9 @@ in
 {
   inherit
     systemActivation
+    hmProbe
     hmActivation
+    hmReconcilers
     homeFileMigrationRun
     homeBaseRun
     bootGeneration
@@ -331,7 +349,7 @@ in
               inherit (parts) count;
               recordedBefore = lib.hasInfix recorded parts.before;
               recordedAfter = lib.hasInfix recorded parts.after;
-              reconciledAfter = lib.hasInfix "\"$systemConfig\" \"$_configGraftEtcStatic\"" parts.after;
+              reconciledAfter = lib.hasInfix "\"$systemConfig\" \"\${_configGraftEtcStatic-}\"" parts.after;
             };
         in
         {
@@ -356,7 +374,16 @@ in
         darwin =
           (systemConfig { managedJson."/srv/app.json".settings.a = 1; }).environment.etc ? config-graft;
         nixosActivates = (nixosConfig { }).system.activationScripts ? config-graft;
-        darwinActivates = (systemConfig { }).system.activationScripts ? config-graft;
+        darwinActivates =
+          (systemSinkEval {
+            inherit pkgs;
+            platformSinks = darwinSinks;
+            modules = [
+              (import ../darwin.nix {
+                self.packages.${pkgs.stdenv.hostPlatform.system}.default = package;
+              })
+            ];
+          }).config.system.activationScripts ? postActivation;
       };
     }
   ];

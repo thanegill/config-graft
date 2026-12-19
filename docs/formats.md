@@ -19,6 +19,30 @@ If the app writes TARGET while a run is working, the run notices. Just before th
 
 On a retry, a later pass that finds TARGET missing or empty, after an earlier pass saw it hold something, is an app caught between truncating and refilling its file, so that pass writes nothing and counts as another change; in practice the run then refuses rather than waits. A first read that itself catches such a save empty is still a first apply, and can write DESIRED alone.
 
+## A file in a wrapper: --decode and --encode
+
+Some apps wrap a document that is otherwise plain JSON, plist, YAML or TOML in something the format's parser can't read: compression, a comment banner, a version header. `--decode` and `--encode` name two programs that unwrap and rewrap it, so the reconcile works on the document inside. Both are optional and independent, and each is run directly, not through a shell, with no arguments, with config-graft's environment and working directory, and with no timeout.
+
+- `--decode PROG` gets TARGET's bytes on stdin and prints the document on stdout. It runs once per pass, right after TARGET is read, and not at all when TARGET is missing or holds only whitespace, which is a first apply. Everything else in the run works on what it printed: parsing, the reconcile, `--diff`, the change check, and YAML's and TOML's in-place edit, which edits the decoded text.
+- `--encode PROG` gets the reconciled document on stdin and prints the bytes to write. It runs only for bytes that are written, or printed by `--stdout`: never under `--check` alone, and never for a run with nothing to change, so a run that changes nothing calls decode alone.
+
+Both programs find the run in their environment:
+
+- `CONFIG_GRAFT_HOOK` is `decode` or `encode`, and `CONFIG_GRAFT_FORMAT` the subcommand, such as `json`.
+- `CONFIG_GRAFT_TARGET` is TARGET as given, and `CONFIG_GRAFT_TARGET_RESOLVED` the file the write lands on: the same path, or under `--follow-symlinks` the file a symlinked TARGET points to.
+- `CONFIG_GRAFT_FIRST_APPLY` is `1` when TARGET is missing or holds only whitespace, which the run reconciles as a first apply, and `0` otherwise.
+- `CONFIG_GRAFT_ORIGINAL` names a private copy of TARGET's bytes as read, so encode can put back what decode set aside. On a first apply it is empty, or holds TARGET's whitespace.
+
+DESIRED and BASE are plain documents; only TARGET goes through the programs. The write itself is unchanged: just before the rename, config-graft compares the file with the bytes it read, before decoding, and if the app wrote it meanwhile, the next pass reads and decodes it again.
+
+A program that exits non-zero, or that prints nothing (or only whitespace) for input that holds something, refuses the run (exit 1) and leaves the file untouched. The message names the program and its exit status, and quotes what it printed on stderr; a program that succeeds has its stderr passed on. Encode may print nothing only for an empty document. Nothing checks that decode and encode undo each other, so a pair that loses something loses it from the file: they should split and rejoin the file's own bytes, not re-serialize them.
+
+A gzipped JSON file, with two scripts holding `gzip -dc` and `gzip -cn`:
+
+```
+config-graft json --decode ./gunzip.sh --encode ./gzip.sh config.json.gz desired.json base.json
+```
+
 ## JSON
 
 - Numbers keep their spelling: `1e1`, `1E2`, `2.50` and `1e400` reach disk exactly as the file wrote them. A high-precision decimal, an integer larger than `u64`, or an exponent past `f64`'s range round-trips unchanged instead of being shortened, turned into `1.2345e29`, or making the file unreadable.

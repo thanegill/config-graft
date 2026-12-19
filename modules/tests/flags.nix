@@ -1,22 +1,22 @@
 # How an entry's options reach config-graft: the flags (`followSymlinks`,
-# `mergeKeys`, a directory's `manageRoot`, `noOwner` and `xattrs`), and the YAML
-# entry's default `format`, whose DESIRED the binary must read as written.
+# `mergeKeys` and `args`, a directory's `manageRoot`, `noOwner` and `xattrs`),
+# and the YAML entry's default `format`, whose DESIRED the binary must read as
+# written.
 { t }:
 let
   inherit (t)
-    directoryReconcile
+    evalEntries
     fileReconcile
     entry
-    hmActivation
+    hmReconcilers
     hmConfig
     homeBaseLinks
     lib
     package
     pkgs
+    reconcilerOf
     resolvedEntry
-    script
     systemConfig
-    whileRunning
     ;
 
   # `mergeKeys` through the live reconcile script and the real binary: a record
@@ -54,6 +54,36 @@ let
       echo "mergeKeys ok" > $out
     '';
 
+  # `args` through the live reconcile script and the real binary: an entry's own
+  # `--indent 4` lays out what it writes.
+  argsRun =
+    let
+      reconcile = fileReconcile {
+        inherit lib pkgs;
+        format = {
+          name = "json";
+        };
+        entry = entry {
+          inherit package;
+          format = pkgs.formats.json { };
+          args = [
+            "--indent"
+            "4"
+          ];
+        };
+        desired = pkgs.writeText "desired.json" ''{"a":1}'';
+        target = "target.json";
+      };
+    in
+    pkgs.runCommand "config-graft-module-args" { } ''
+      run() { "$@"; }
+      _prev=""
+      ${reconcile}
+      printf '{\n    "a": 1\n}\n' | cmp -s - target.json \
+        || { echo "--indent 4 did not reach config-graft:"; cat target.json; exit 1; }
+      echo "args ok" > $out
+    '';
+
   # A YAML entry at its default `format`: strings that are numbers in YAML 1.2,
   # which config-graft reads, must reach the target as strings, as values and as
   # keys. The first apply writes them, the next run finds nothing to change, and
@@ -82,24 +112,19 @@ let
     echo "YAML 1.2 default ok" > $out
   '';
 
+  # A directory entry's flags, as its options define them in `args`.
   directoryFlags =
     overrides:
-    directoryReconcile {
-      inherit lib pkgs;
-      entry = {
-        package = pkgs.hello;
-        source = "/source";
-        manageRoot = false;
-        noOwner = false;
-        xattrs = "all";
-        whileRunning = whileRunning { };
+    (evalEntries "environment" "directory" {
+      environment.managedDirectory.probe = {
+        source = pkgs.emptyDirectory;
       }
       // overrides;
-      target = "/target";
-    };
+    }).config.environment.managedDirectory.probe.args;
 in
 {
   inherit
+    argsRun
     mergeKeyRun
     yamlDefaultDesired
     yamlDefaultRun
@@ -109,56 +134,47 @@ in
   cases = [
     {
       name = "managedDirectory maps manageRoot/noOwner/xattrs to flags";
-      expected = true;
-      actual =
-        let
-          script = directoryFlags {
-            manageRoot = true;
-            noOwner = true;
-            xattrs = "safe";
-          };
-        in
-        lib.hasInfix "--manage-root" script
-        && lib.hasInfix "--no-owner" script
-        && lib.hasInfix "--xattrs safe" script;
+      expected = [
+        "--manage-root"
+        "--no-owner"
+        "--xattrs"
+        "safe"
+      ];
+      actual = directoryFlags {
+        manageRoot = true;
+        noOwner = true;
+        xattrs = "safe";
+      };
     }
     {
       name = "managedDirectory omits every flag when all are off";
-      expected = false;
-      actual =
-        let
-          script = directoryFlags { };
-        in
-        lib.hasInfix "--manage-root" script
-        || lib.hasInfix "--no-owner" script
-        || lib.hasInfix "--xattrs" script;
+      expected = [ ];
+      actual = directoryFlags { };
     }
     {
       name = "file path passes `--follow-symlinks` when `followSymlinks` is set";
-      expected = true;
-      actual = lib.hasInfix " --follow-symlinks" (script {
-        followSymlinks = true;
-      });
+      expected = [ "--follow-symlinks" ];
+      actual = (reconcilerOf { followSymlinks = true; }).configGraftArgs;
     }
     {
-      name = "file path omits `--follow-symlinks` by default";
-      expected = false;
-      actual = lib.hasInfix "--follow-symlinks" (script { });
-    }
-    {
-      name = "file path passes each `mergeKeys` spec as its own `--merge-key=`";
-      expected = true;
-      actual = lib.hasInfix " '--merge-key=-id' '--merge-key=my servers=name'" (script {
-        mergeKeys = [
-          "-id"
-          "my servers=name"
+      name = "file path passes each `mergeKeys` spec as its own `--merge-key=`, and no flag by default";
+      expected = {
+        keyed = [
+          "--merge-key=-id"
+          "--merge-key=my servers=name"
         ];
-      });
-    }
-    {
-      name = "no `--merge-key` by default";
-      expected = false;
-      actual = lib.hasInfix "--merge-key" (script { });
+        default = [ ];
+      };
+      actual = {
+        keyed =
+          (reconcilerOf {
+            mergeKeys = [
+              "-id"
+              "my servers=name"
+            ];
+          }).configGraftArgs;
+        default = (reconcilerOf { }).configGraftArgs;
+      };
     }
     {
       name = "`mergeKeys` defaults to empty";
@@ -166,23 +182,62 @@ in
       actual = (resolvedEntry "home" { settings.a = 1; }).mergeKeys;
     }
     {
-      # Through the real module and a non-plist entry, so the option cannot move
+      # Through the real module and a non-plist entry, so neither option can move
       # into the plist-only block unnoticed.
-      name = "a home-manager managedJson entry maps `mergeKeys` to the flag";
-      expected = true;
-      actual = lib.hasInfix " '--merge-key=name'" hmActivation.managedJson.data;
+      name = "a home-manager managedJson entry maps `followSymlinks` and `mergeKeys` to their flags";
+      expected = [
+        "--follow-symlinks"
+        "--merge-key=name"
+      ];
+      actual = hmReconcilers.managedJson.probe.configGraftArgs;
+    }
+    {
+      name = "an entry's own `args` follow its options' flags, and `mkForce` replaces them all";
+      expected = {
+        added = [
+          "--follow-symlinks"
+          "--merge-key=id"
+          "--plist-format"
+          "xml"
+        ];
+        forced = [ "--no-prune" ];
+      };
+      actual = {
+        added =
+          (resolvedEntry "home" {
+            settings.a = 1;
+            followSymlinks = true;
+            mergeKeys = [ "id" ];
+            args = [
+              "--plist-format"
+              "xml"
+            ];
+          }).args;
+        forced =
+          (resolvedEntry "home" {
+            settings.a = 1;
+            followSymlinks = true;
+            args = lib.mkForce [ "--no-prune" ];
+          }).args;
+      };
+    }
+    {
+      # Its graft writes a binary scratch file and passes `--plist-format binary`
+      # itself (cfprefsd.nix).
+      name = "a `cfprefsdDomain` entry's `binary` and `followSymlinks` put no flag in `args`, its `mergeKeys` do";
+      expected = [ "--merge-key=id" ];
+      actual =
+        (resolvedEntry "home" {
+          cfprefsdDomain = "com.example";
+          settings.a = 1;
+          followSymlinks = true;
+          mergeKeys = [ "id" ];
+        }).args;
     }
     {
       name = "`followSymlinks` defaults to false";
       expected = false;
       actual = (resolvedEntry "home" { settings.a = 1; }).followSymlinks;
-    }
-    {
-      # Through the real module and a non-plist entry, so the option cannot move
-      # into the plist-only block unnoticed.
-      name = "a home-manager managedJson entry maps `followSymlinks` to the flag";
-      expected = true;
-      actual = lib.hasInfix " --follow-symlinks" hmActivation.managedJson.data;
     }
     {
       # A non-root activation can't chown files to root, a store tree's owner.

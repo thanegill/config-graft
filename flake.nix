@@ -78,6 +78,34 @@
         default = import ./modules/darwin.nix { inherit self; };
       };
 
+      # The reconciler without the modules (`reconciler/lib.nix`), for a
+      # `pkgs`: its builders (`mkBaseReconciler`, `mkFileReconciler`,
+      # `mkCfprefsdReconciler`, `mkDirectoryReconciler`, `mkSystemdReconciler`,
+      # `mkStartPathReconciler`, and `withLinux`, `withDarwin`, `withHomeManager`
+      # and `withNixosDryActivate` over another), and `mkReconciler`.
+      lib.reconciler =
+        pkgs:
+        import ./reconciler/lib.nix {
+          inherit (pkgs) lib;
+          inherit pkgs;
+          inherit
+            (import ./reconciler/scripts {
+              inherit pkgs;
+              runSpecs = false;
+            })
+            config-graft-while-running
+            ;
+        };
+
+      # A finished reconciler: `config-graft.lib.mkReconciler pkgs { ... }` is
+      # the reconciler's `mkReconciler` (a file reconciler, then `attrs` with
+      # `overrideAttrs`) with this flake's config-graft.
+      lib.mkReconciler =
+        pkgs: attrs:
+        ((self.lib.reconciler pkgs).mkReconciler attrs).override {
+          config-graft = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+        };
+
       # All the tools needed to build, test, lint, and format the crate.
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
@@ -103,7 +131,7 @@
       checks = forAllSystems (
         pkgs:
         let
-          golden = import ./modules/tests/golden.nix {
+          moduleSnapshot = import ./modules/tests/module-snapshot.nix {
             inherit pkgs;
             inherit (pkgs) lib;
             linuxPkgs = nixpkgs.legacyPackages.x86_64-linux;
@@ -115,24 +143,35 @@
             inherit pkgs;
             inherit (pkgs) lib;
             package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+            mkReconciler = self.lib.mkReconciler pkgs;
           };
-          inherit golden;
-          # Shellcheck over the shell golden's configurations generate.
-          inline-shell = golden.inlineShell;
+          module-snapshot = moduleSnapshot;
+          # Shellcheck over the shell the module snapshot's configurations generate.
+          inline-shell = moduleSnapshot.inlineShell;
           corpus = import ./tests/corpus.nix {
             inherit pkgs;
             package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
           };
-          shfmt = import ./modules/scripts/shfmt.nix { inherit pkgs; };
-          shellspec-all = import ./modules/scripts/shellspec-all.nix { inherit pkgs; };
+          shfmt = import ./reconciler/scripts/shfmt.nix { inherit pkgs; };
+          shellspec-all = import ./reconciler/scripts/shellspec-all.nix { inherit pkgs; };
           # Each packaged script with its suite, which a module's build never runs.
-          inherit (import ./modules/scripts { inherit pkgs; })
+          inherit (import ./reconciler/scripts { inherit pkgs; })
             config-graft-while-running
-            config-graft-activate-cfprefsd
-            config-graft-activate-file
-            config-graft-start-path
             config-graft-start-path-seed
             ;
+          # The reconciler alone, without the modules: its examples and
+          # evaluations, its phases under shellspec, and its snapshot.
+          reconciler = import ./reconciler/tests {
+            inherit pkgs;
+            inherit (pkgs) lib;
+            package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+          };
+          reconciler-phases = import ./reconciler/tests/phases { inherit pkgs; };
+          reconciler-snapshot = import ./reconciler/tests/reconciler-snapshot.nix {
+            inherit pkgs;
+            inherit (pkgs) lib;
+            linuxPkgs = nixpkgs.legacyPackages.x86_64-linux;
+          };
         }
         # A NixOS VM test, so Linux only; it needs KVM to build.
         // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
