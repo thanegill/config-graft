@@ -51,6 +51,23 @@
               settings.LogLevel = "info";
             };
           }
+
+          # config-graft (3): the Dock's system-wide domain, through cfprefsd, with
+          # the Dock quit before the reconcile and relaunched after it
+          # (`whileRunning.restart`), so it neither keeps its old settings nor
+          # writes them back over the import. A system entry quits and relaunches
+          # an app as `system.primaryUser`.
+          {
+            system.primaryUser = "alice";
+            environment.managedPlist."/Library/Preferences/com.apple.dock.plist" = {
+              cfprefsdDomain = "com.apple.dock";
+              settings = {
+                autohide = true;
+                tilesize = 48;
+              };
+              whileRunning.restart = [ "com.apple.dock" ];
+            };
+          }
         ];
       };
     };
