@@ -1,0 +1,648 @@
+{
+  "base": {
+    "attributes": {},
+    "phases": {
+      "guardPhase": [
+        "if ((${#whileRunningSkip[@]} > 0)); then",
+        "  skipStatus=0",
+        "  config-graft-while-running skip --entry \"$target\" --pgrep \"$(command -v pgrep)\" \\",
+        "    -- \"${whileRunningSkip[@]}\" || skipStatus=$?",
+        "  case $skipStatus in",
+        "    0) ;;",
+        "    1) exit 0 ;;",
+        "    *) exit \"$skipStatus\" ;;",
+        "  esac",
+        "fi",
+        ""
+      ]
+    },
+    "runs": {
+      "activate": [],
+      "exitHooks": [],
+      "failureHooks": [],
+      "reconcile": [
+        "guard",
+        "checkTarget",
+        "graft"
+      ]
+    },
+    "tools": [
+      "coreutils",
+      "config-graft-while-running"
+    ]
+  },
+  "darwin": {
+    "attributes": {
+      "asUser": "alice",
+      "createIfMissing": true,
+      "exitHooks": [
+        "release"
+      ],
+      "failureHooks": [
+        "release"
+      ],
+      "quitTimeout": 10,
+      "readonlyAttributes": [
+        "target",
+        "format",
+        "desired",
+        "configGraftArgs",
+        "whileRunningSkip",
+        "whileRunningRestart"
+      ],
+      "runtimeInputs": [
+        "/nix/store/<hash>-pgrep",
+        "/nix/store/<hash>-defaults"
+      ],
+      "safetyPhases": {
+        "graftPhase": "fails when the graft fails, so that `cleanupPhase` runs only after a graft that succeeded",
+        "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs, and quits the `whileRunning.restart` apps first, skipping the entry when one does not exit",
+        "releasePhase": "relaunches the apps `guardPhase` quit, after a failure too"
+      },
+      "whileRunning": {
+        "quitTimeout": 10,
+        "restart": [],
+        "skip": []
+      },
+      "whileRunningRestart": []
+    },
+    "phases": {
+      "checkTargetPhase": [
+        "info \"Reconciling managed $format file $target\"",
+        "if [[ -z $createIfMissing && ! -s $target ]]; then",
+        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
+        "  exit 0",
+        "fi",
+        ""
+      ],
+      "graftPhase": [
+        "run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\"",
+        ""
+      ],
+      "guardPhase": [
+        "if ((${#whileRunningSkip[@]} > 0)); then",
+        "  skipStatus=0",
+        "  config-graft-while-running skip --entry \"$target\" --pgrep \"$(command -v pgrep)\" \\",
+        "    -- \"${whileRunningSkip[@]}\" || skipStatus=$?",
+        "  case $skipStatus in",
+        "    0) ;;",
+        "    1) exit 0 ;;",
+        "    *) exit \"$skipStatus\" ;;",
+        "  esac",
+        "fi",
+        "if ((${#whileRunningRestart[@]} > 0)); then",
+        "  quitList=$(mktemp)",
+        "  tempFiles+=(\"$quitList\")",
+        "  quitStatus=0",
+        "  config-graft-while-running quit --entry \"$target\" ${asUser:+--as-user \"$asUser\"} \\",
+        "    --quit-timeout \"$quitTimeout\" --quit-list \"$quitList\" ${dryRun:+--dry-run} \\",
+        "    -- \"${whileRunningRestart[@]}\" || quitStatus=$?",
+        "  case $quitStatus in",
+        "    0) ;;",
+        "    1) exit 0 ;;",
+        "    *) exit \"$quitStatus\" ;;",
+        "  esac",
+        "fi",
+        ""
+      ],
+      "releasePhase": [
+        "if [[ -n ${quitList:-} ]]; then",
+        "  config-graft-while-running relaunch --entry \"$target\" ${asUser:+--as-user \"$asUser\"} --quit-list \"$quitList\"",
+        "fi",
+        ""
+      ]
+    },
+    "runs": {
+      "activate": [],
+      "exitHooks": [
+        "release"
+      ],
+      "failureHooks": [
+        "release"
+      ],
+      "reconcile": [
+        "guard",
+        "checkTarget",
+        "graft"
+      ]
+    },
+    "tools": [
+      "coreutils",
+      "config-graft-while-running"
+    ]
+  },
+  "directory": {
+    "attributes": {
+      "format": "directory",
+      "removing": false,
+      "safetyPhases": {
+        "graftPhase": "fails when the graft fails, so that `cleanupPhase` runs only after a graft that succeeded",
+        "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs"
+      }
+    },
+    "phases": {
+      "checkTargetPhase": [
+        "if [[ -z $removing ]]; then",
+        "  info \"Reconciling managed directory tree $target\"",
+        "else",
+        "  info \"Removing what was last applied to managed directory tree $target\"",
+        "  if [[ ! -d $target ]]; then",
+        "    info \"Nothing to remove from $target: it is not a directory\"",
+        "    exit 0",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "graftPhase": [
+        "run config-graft directory \"${configGraftArgs[@]}\" \"$target\" \"$desired\" \"$base\"",
+        ""
+      ],
+      "guardPhase": [
+        "if ((${#whileRunningSkip[@]} > 0)); then",
+        "  skipStatus=0",
+        "  config-graft-while-running skip --entry \"$target\" --pgrep \"$(command -v pgrep)\" \\",
+        "    -- \"${whileRunningSkip[@]}\" || skipStatus=$?",
+        "  case $skipStatus in",
+        "    0) ;;",
+        "    1) exit 0 ;;",
+        "    *) exit \"$skipStatus\" ;;",
+        "  esac",
+        "fi",
+        ""
+      ]
+    },
+    "runs": {
+      "activate": [],
+      "exitHooks": [],
+      "failureHooks": [],
+      "reconcile": [
+        "guard",
+        "checkTarget",
+        "graft"
+      ]
+    },
+    "tools": [
+      "coreutils",
+      "config-graft-while-running"
+    ]
+  },
+  "domain": {
+    "attributes": {
+      "createIfMissing": true,
+      "format": "plist",
+      "isDomain": true,
+      "phases": [
+        "guard",
+        "checkTarget",
+        "graft",
+        "cleanup"
+      ],
+      "postGraftPhases": [
+        "cleanup"
+      ],
+      "safetyPhases": {
+        "checkTargetPhase": "skips the domain when `defaults export` fails or writes nothing, which the import would otherwise write over the whole domain (#59)",
+        "graftPhase": "fails when the graft fails, so that `cleanupPhase` runs only after a graft that succeeded",
+        "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs"
+      }
+    },
+    "phases": {
+      "checkTargetPhase": [
+        "info \"Reconciling managed plist domain $target\"",
+        "if [[ -z $createIfMissing ]] && ! defaults read \"$target\" >/dev/null 2>&1; then",
+        "  info \"Leaving plist domain $target alone: it does not exist\"",
+        "  exit 0",
+        "fi",
+        "scratch=$(mktemp)",
+        "tempFiles+=(\"$scratch\")",
+        "if ! defaults export \"$target\" \"$scratch\"; then",
+        "  warn \"Skipping plist domain $target: defaults export failed, so it was left untouched\"",
+        "  exit 0",
+        "fi",
+        "if [[ ! -s $scratch ]]; then",
+        "  warn \"Skipping plist domain $target: defaults export wrote nothing, so it was left untouched\"",
+        "  exit 0",
+        "fi",
+        ""
+      ],
+      "cleanupPhase": [
+        "run defaults import \"$target\" \"$scratch\"",
+        ""
+      ],
+      "graftPhase": [
+        "if ! run config-graft plist \"$scratch\" \"$desired\" \"$base\" --plist-format binary \"${configGraftArgs[@]}\"; then",
+        "  warn \"Skipping plist domain $target: config-graft failed, so it was left untouched\"",
+        "  exit 1",
+        "fi",
+        ""
+      ],
+      "guardPhase": [
+        "if ((${#whileRunningSkip[@]} > 0)); then",
+        "  skipStatus=0",
+        "  config-graft-while-running skip --entry \"$target\" --pgrep \"$(command -v pgrep)\" \\",
+        "    -- \"${whileRunningSkip[@]}\" || skipStatus=$?",
+        "  case $skipStatus in",
+        "    0) ;;",
+        "    1) exit 0 ;;",
+        "    *) exit \"$skipStatus\" ;;",
+        "  esac",
+        "fi",
+        ""
+      ]
+    },
+    "runs": {
+      "activate": [],
+      "exitHooks": [],
+      "failureHooks": [],
+      "reconcile": [
+        "guard",
+        "checkTarget",
+        "graft",
+        "cleanup"
+      ]
+    },
+    "tools": [
+      "coreutils",
+      "config-graft-while-running"
+    ]
+  },
+  "file": {
+    "attributes": {
+      "createIfMissing": true,
+      "safetyPhases": {
+        "graftPhase": "fails when the graft fails, so that `cleanupPhase` runs only after a graft that succeeded",
+        "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs"
+      }
+    },
+    "phases": {
+      "checkTargetPhase": [
+        "info \"Reconciling managed $format file $target\"",
+        "if [[ -z $createIfMissing && ! -s $target ]]; then",
+        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
+        "  exit 0",
+        "fi",
+        ""
+      ],
+      "graftPhase": [
+        "run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\"",
+        ""
+      ],
+      "guardPhase": [
+        "if ((${#whileRunningSkip[@]} > 0)); then",
+        "  skipStatus=0",
+        "  config-graft-while-running skip --entry \"$target\" --pgrep \"$(command -v pgrep)\" \\",
+        "    -- \"${whileRunningSkip[@]}\" || skipStatus=$?",
+        "  case $skipStatus in",
+        "    0) ;;",
+        "    1) exit 0 ;;",
+        "    *) exit \"$skipStatus\" ;;",
+        "  esac",
+        "fi",
+        ""
+      ]
+    },
+    "runs": {
+      "activate": [],
+      "exitHooks": [],
+      "failureHooks": [],
+      "reconcile": [
+        "guard",
+        "checkTarget",
+        "graft"
+      ]
+    },
+    "tools": [
+      "coreutils",
+      "config-graft-while-running"
+    ]
+  },
+  "homeManager": {
+    "attributes": {
+      "createIfMissing": true,
+      "pgrepNameLimit": "15",
+      "phases": [
+        "setup",
+        "guard",
+        "checkTarget",
+        "graft"
+      ],
+      "prePhases": [
+        "setup"
+      ],
+      "runtimeInputs": [
+        "/nix/store/<hash>-procps-4.0.6"
+      ],
+      "safetyPhases": {
+        "graftPhase": "fails when the graft fails, so that `cleanupPhase` runs only after a graft that succeeded",
+        "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs"
+      }
+    },
+    "phases": {
+      "checkTargetPhase": [
+        "info \"Reconciling managed $format file $target\"",
+        "if [[ -z $createIfMissing && ! -s $target ]]; then",
+        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
+        "  exit 0",
+        "fi",
+        ""
+      ],
+      "graftPhase": [
+        "run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\"",
+        ""
+      ],
+      "guardPhase": [
+        "if ((${#whileRunningSkip[@]} > 0)); then",
+        "  skipStatus=0",
+        "  config-graft-while-running skip --entry \"$target\" --pgrep \"$(command -v pgrep)\" \\",
+        "    ${pgrepNameLimit:+--name-limit \"$pgrepNameLimit\"} -- \"${whileRunningSkip[@]}\" || skipStatus=$?",
+        "  case $skipStatus in",
+        "    0) ;;",
+        "    1) exit 0 ;;",
+        "    *) exit \"$skipStatus\" ;;",
+        "  esac",
+        "fi",
+        ""
+      ],
+      "setupPhase": [
+        "if [[ ${2-} == --dry-run ]]; then",
+        "  dryRun=1",
+        "fi",
+        ""
+      ]
+    },
+    "runs": {
+      "activate": [],
+      "exitHooks": [],
+      "failureHooks": [],
+      "reconcile": [
+        "setup",
+        "guard",
+        "checkTarget",
+        "graft"
+      ]
+    },
+    "tools": [
+      "coreutils",
+      "config-graft-while-running"
+    ]
+  },
+  "nixosActivation": {
+    "attributes": {
+      "basePath": "/srv/.app.json.config-graft-base",
+      "createIfMissing": false,
+      "credentialId": "config-graft-json-app",
+      "pgrepNameLimit": "15",
+      "phases": [
+        "dryActivate",
+        "guard",
+        "checkTarget",
+        "base",
+        "graft",
+        "graftUnpruned",
+        "cleanup"
+      ],
+      "postGraftPhases": [
+        "graftUnpruned",
+        "cleanup"
+      ],
+      "preGraftPhases": [
+        "base"
+      ],
+      "prePhases": [
+        "dryActivate"
+      ],
+      "runtimeInputs": [
+        "/nix/store/<hash>-procps-4.0.6",
+        "/systemd"
+      ],
+      "safetyPhases": {
+        "cleanupPhase": "deletes a leftover `basePath` only once both grafts have succeeded",
+        "graftPhase": "fails when the graft fails, so that `cleanupPhase` runs only after a graft that succeeded",
+        "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs"
+      },
+      "seed": "/run/config-graft/seeds/config-graft-json-app",
+      "startPath": false,
+      "unit": "app"
+    },
+    "phases": {
+      "basePhase": [
+        "if [[ -n $basePath ]]; then",
+        "  if [[ -f $basePath && ! -L $basePath ]]; then",
+        "    base=$basePath",
+        "  elif [[ -z $base && -e $seed ]]; then",
+        "    base=$seed",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "checkTargetPhase": [
+        "if [[ -n $unit ]]; then",
+        "  unitState=$(systemctl is-active \"$unit.service\" 2>/dev/null) || true",
+        "  case $unitState in",
+        "    active | activating | deactivating | reloading | refreshing)",
+        "      info \"Leaving $target alone: $unit is running and its settings did not change\"",
+        "      exit 0",
+        "      ;;",
+        "  esac",
+        "fi",
+        "info \"Reconciling managed $format file $target\"",
+        "if [[ -z $createIfMissing && ! -s $target ]]; then",
+        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
+        "  exit 0",
+        "fi",
+        ""
+      ],
+      "cleanupPhase": [
+        "if [[ -n $basePath && $base == \"$basePath\" ]]; then",
+        "  run rm -f -- \"$base\"",
+        "  if [[ -z $dryRun ]]; then",
+        "    info \"Removed $base, the BASE left from its start path\"",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "dryActivatePhase": [
+        "if [[ ${2-} == --dry-run ]]; then",
+        "  dryRun=1",
+        "  dryRunReport() { info \"would run $*\"; }",
+        "fi",
+        ""
+      ],
+      "graftPhase": [
+        "run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\"",
+        ""
+      ],
+      "graftUnprunedPhase": [
+        "if [[ -n $unprunedDesired ]]; then",
+        "  run config-graft \"$format\" \"$target\" \"$unprunedDesired\" --no-prune \"${configGraftArgs[@]}\"",
+        "fi",
+        ""
+      ],
+      "guardPhase": [
+        "if ((${#whileRunningSkip[@]} > 0)); then",
+        "  skipStatus=0",
+        "  config-graft-while-running skip --entry \"$target\" --pgrep \"$(command -v pgrep)\" \\",
+        "    ${pgrepNameLimit:+--name-limit \"$pgrepNameLimit\"} -- \"${whileRunningSkip[@]}\" || skipStatus=$?",
+        "  case $skipStatus in",
+        "    0) ;;",
+        "    1) exit 0 ;;",
+        "    *) exit \"$skipStatus\" ;;",
+        "  esac",
+        "fi",
+        ""
+      ]
+    },
+    "runs": {
+      "activate": [],
+      "exitHooks": [],
+      "failureHooks": [],
+      "reconcile": [
+        "dryActivate",
+        "guard",
+        "checkTarget",
+        "base",
+        "graft",
+        "graftUnpruned",
+        "cleanup"
+      ]
+    },
+    "tools": [
+      "coreutils",
+      "config-graft-while-running"
+    ]
+  },
+  "nixosStartPath": {
+    "attributes": {
+      "activatePhases": [
+        "dryActivate",
+        "seed"
+      ],
+      "basePath": "/srv/.app.json.config-graft-base",
+      "createIfMissing": false,
+      "credentialId": "config-graft-json-app",
+      "pgrepNameLimit": "15",
+      "phases": [
+        "setup",
+        "checkTarget",
+        "base",
+        "graft",
+        "graftUnpruned",
+        "cleanup"
+      ],
+      "postGraftPhases": [
+        "graftUnpruned",
+        "cleanup"
+      ],
+      "preGraftPhases": [
+        "base"
+      ],
+      "prePhases": [
+        "dryActivate",
+        "setup"
+      ],
+      "runtimeInputs": [
+        "/nix/store/<hash>-procps-4.0.6",
+        "/systemd",
+        "/seed"
+      ],
+      "safetyPhases": {
+        "cleanupPhase": "replaces `basePath` with DESIRED only once both grafts have succeeded, so a failed start retries against the old BASE",
+        "graftPhase": "fails when the graft fails, so that `cleanupPhase` runs only after a graft that succeeded"
+      },
+      "seed": "/run/config-graft/seeds/config-graft-json-app",
+      "startPath": true,
+      "unit": "app"
+    },
+    "phases": {
+      "basePhase": [
+        "if [[ -e $basePath ]]; then",
+        "  base=$basePath",
+        "elif [[ -s $seed && \"$(head -c 5 -- \"$seed\")\" != none ]]; then",
+        "  base=$seed",
+        "  info \"$target has no BASE yet; using what activation applied last\"",
+        "fi",
+        ""
+      ],
+      "checkTargetPhase": [
+        "info \"Reconciling $target\"",
+        "if [[ -z $createIfMissing && ! -s $target ]]; then",
+        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
+        "  exit 0",
+        "fi",
+        ""
+      ],
+      "cleanupPhase": [
+        "baseCopy=$(mktemp \"$basePath.XXXXXX\")",
+        "if ! { cat -- \"$desired\" >\"$baseCopy\" && mv -fT -- \"$baseCopy\" \"$basePath\"; }; then",
+        "  rm -f -- \"$baseCopy\"",
+        "  exit 1",
+        "fi",
+        ""
+      ],
+      "dryActivatePhase": [
+        "if [[ ${2-} == --dry-run ]]; then",
+        "  dryRun=1",
+        "  dryRunReport() { info \"would run $*\"; }",
+        "fi",
+        ""
+      ],
+      "graftPhase": [
+        "run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\"",
+        ""
+      ],
+      "graftUnprunedPhase": [
+        "if [[ -n $unprunedDesired ]]; then",
+        "  run config-graft \"$format\" \"$target\" \"$unprunedDesired\" --no-prune \"${configGraftArgs[@]}\"",
+        "fi",
+        ""
+      ],
+      "guardPhase": [
+        "if ((${#whileRunningSkip[@]} > 0)); then",
+        "  skipStatus=0",
+        "  config-graft-while-running skip --entry \"$target\" --pgrep \"$(command -v pgrep)\" \\",
+        "    ${pgrepNameLimit:+--name-limit \"$pgrepNameLimit\"} -- \"${whileRunningSkip[@]}\" || skipStatus=$?",
+        "  case $skipStatus in",
+        "    0) ;;",
+        "    1) exit 0 ;;",
+        "    *) exit \"$skipStatus\" ;;",
+        "  esac",
+        "fi",
+        ""
+      ],
+      "seedPhase": [
+        "run config-graft-start-path-seed refresh --seed \"$seed\" --base-path \"$basePath\" --target \"$target\" --base \"$base\"",
+        ""
+      ],
+      "setupPhase": [
+        "if [[ -z ${CREDENTIALS_DIRECTORY:-} ]]; then",
+        "  echo \"config-graft: CREDENTIALS_DIRECTORY is not set; this runs as its unit's ExecStartPre\" >&2",
+        "  exit 2",
+        "fi",
+        "umask 077",
+        "desired=$CREDENTIALS_DIRECTORY/$credentialId",
+        "seed=$CREDENTIALS_DIRECTORY/$credentialId-seed",
+        ""
+      ]
+    },
+    "runs": {
+      "activate": [
+        "dryActivate",
+        "seed"
+      ],
+      "exitHooks": [],
+      "failureHooks": [],
+      "reconcile": [
+        "setup",
+        "checkTarget",
+        "base",
+        "graft",
+        "graftUnpruned",
+        "cleanup"
+      ]
+    },
+    "tools": [
+      "coreutils",
+      "config-graft-while-running"
+    ]
+  }
+}

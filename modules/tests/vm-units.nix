@@ -317,13 +317,13 @@
     app_user = machine.succeed("stat -L -c %U /var/lib/app").strip()
     assert app_user != "root", app_user
 
-    with subtest("systemd loads the module's drop-in, after a package unit's overrides"):
+    with subtest("systemd loads the entries' drop-ins, after a package unit's overrides"):
         for unit in ("app", "hass", "pkgapp"):
             paths = machine.succeed(f"systemctl show -P DropInPaths {unit}.service").split()
             # systemd reports the resolved unit directory, a store path.
-            assert any(path.endswith(f"/{unit}.service.d/zz-config-graft.conf") for path in paths), paths
+            assert any(f"/{unit}.service.d/zz-config-graft-" in path for path in paths), paths
         paths = machine.succeed("systemctl show -P DropInPaths pkgapp.service").split()
-        assert paths[-1].endswith("/zz-config-graft.conf"), paths
+        assert "/zz-config-graft-" in paths[-1], paths
         assert any(path.endswith("/overrides.conf") for path in paths), paths
 
     with subtest("start path: a missing target is skipped, and the app creates it"):
@@ -403,8 +403,10 @@
         assert f"Leaving {http} alone: hass is running" in out, out
         assert {unit: invocation(unit) for unit in ("app", "hass", "pkgapp")} == before
         script = machine.succeed("grep -o '/nix/store/[^ ]*-config-graft-activation' /run/current-system/activate").strip()
-        machine.succeed(f"grep -E 'config-graft-activate-file --format [a-z]+ --target {http} ' {script}")
-        machine.fail(f"grep -E 'config-graft-activate-file --format [a-z]+ --target /var/lib/app/' {script}")
+        reconcilers = machine.succeed(f"grep -o '/nix/store/[^ ]*/bin/reconcile' {script}").split()
+        targets = machine.succeed("grep -h '^target=' " + " ".join(reconcilers)).replace("'", "")
+        assert f"target={http}\n" in targets, targets
+        assert "target=/var/lib/app/" not in targets, targets
 
     with subtest("a settings change restarts both apps and prunes what was dropped"):
         before = {unit: invocation(unit) for unit in ("app", "hass")}

@@ -4,11 +4,12 @@
 let
   inherit (t)
     configGraftLib
-    dropinOf
+    systemdUnitDropInsOf
     entry
     escSettings
     failedAssertions
     fileReconcile
+    fileReconciler
     formatsByName
     hmConfig
     lib
@@ -17,7 +18,6 @@ let
     pkgs
     realNixosConfig
     systemConfig
-    systemModuleConfig
     ;
 
   # A NixOS configuration holding the service `app` and the given entries.
@@ -52,8 +52,8 @@ let
   unprunedBinaryRun =
     let
       unpruned =
-        lib.findFirst (lib.hasSuffix "-unpruned") (throw "no unpruned DESIRED")
-          (dropinOf (unprunedPlistConfig { binary = true; }) "app").triggerPaths;
+        (unprunedPlistConfig { binary = true; })
+        .environment.managed.reconcilers.managedPlist."/etc/app.plist".unprunedDesired;
     in
     pkgs.runCommand "config-graft-module-unpruned-binary" { nativeBuildInputs = [ pkgs.libplist ]; } ''
       [ "$(head -c 7 ${unpruned})" = "bplist0" ] \
@@ -89,10 +89,10 @@ let
   # A start-path entry whose name needs quoting in an `Exec` line.
   quotedName = ''my "servers" \ $HOME 100%.json'';
 
-  # The drop-in the module gives a unit with three start-path entries: one active,
-  # one emptied (inactive) while its BASE is still on disk, and one with
-  # `mergeKeys` and `unprunedSettings` under `quotedName`. Targets are relative, so
-  # they land in the build directory.
+  # The drop-ins a unit gets from three start-path entries: one active, one
+  # emptied (inactive) while its BASE is still on disk, and one with `mergeKeys`
+  # and `unprunedSettings` under `quotedName`. Targets are relative, so they land
+  # in the build directory.
   unitStartConfig = nixosConfig (_: {
     systemd.services.app.serviceConfig.ExecStart = "/bin/app";
     environment.managedJson = {
@@ -105,7 +105,7 @@ let
     };
   });
 
-  unitStartDropin = dropinOf unitStartConfig "app";
+  unitStartSystemdUnitDropIns = systemdUnitDropInsOf unitStartConfig "app";
 
   # Runs the drop-in's `ExecStartPre=` lines with the real binary, with a
   # credentials directory built from its `LoadCredential=` lines. Each line is
@@ -113,15 +113,16 @@ let
   # string per argument, `%` and `$` doubled), and must be exactly what escaping
   # those arguments again gives, one word each, so a lone `%` (a specifier to
   # systemd) or `$`, or two strings run together, fails here rather than in the
-  # unit. The script's own cases are its spec's (config-graft-start-path_spec.sh);
-  # this shows the drop-in hands it what it needs, and that an inactive entry gets
-  # no line.
+  # unit. Each line runs a start-path reconciler, whose phases' cases are their
+  # spec's (reconciler/tests/phases/); this shows the drop-in hands it what it
+  # needs, an entry name that needs quoting included, that an inactive entry gets
+  # no line, and that a second start changes nothing.
   unitRun = pkgs.runCommand "config-graft-module-unit" { nativeBuildInputs = [ pkgs.jq ]; } ''
     fail() { echo "$1"; cat out; exit 1; }
     json() { jq -cS . "$1"; }
     mkdir creds
     export CREDENTIALS_DIRECTORY=$PWD/creds
-    for spec in ${lib.escapeShellArgs unitStartDropin.credentials}; do
+    for spec in ${lib.escapeShellArgs unitStartSystemdUnitDropIns.credentials}; do
       ln -s "''${spec#*:}" "creds/''${spec%%:*}"
     done
     execStartPre() {
@@ -138,7 +139,7 @@ let
     echo '{"theme": "dark"}' > .off.json.config-graft-base
     echo '{"my servers": [{"-id": "a", "port": 1, "app": true}]}' > "$name"
     echo '{"my servers": [{"-id": "a", "port": 1}]}' > ".$name.config-graft-base"
-    for line in ${lib.escapeShellArgs unitStartDropin.preStartLines}; do
+    for line in ${lib.escapeShellArgs unitStartSystemdUnitDropIns.preStartLines}; do
       execStartPre "$line" >> out 2>&1 || fail "an ExecStartPre line failed: $line"
     done
 
@@ -148,40 +149,59 @@ let
       || fail "the record was not merged by its key in both grafts: $(cat "$name")"
     [ "$(json ".$name.config-graft-base")" = '{"my servers":[{"-id":"a","port":2}]}' ] \
       || fail "BASE is not DESIRED: $(cat ".$name.config-graft-base")"
+
+    # A second start finds nothing to change: each target keeps its bytes and
+    # inode, and the run prints nothing but each entry's check.
+    for file in on.json "$name"; do
+      cp -- "$file" "$file.first"
+      stat -c %i:%Y -- "$file" > "$file.stat"
+    done
+    for line in ${lib.escapeShellArgs unitStartSystemdUnitDropIns.preStartLines}; do
+      execStartPre "$line" >> second 2>&1 || fail "an ExecStartPre line failed on a second start: $line"
+    done
+    for file in on.json "$name"; do
+      cmp -s -- "$file" "$file.first" && [ "$(stat -c %i:%Y -- "$file")" = "$(cat -- "$file.stat")" ] \
+        || fail "a second start rewrote $file"
+    done
+    if grep -v '^config-graft: Reconciling ' second; then
+      fail "a second start reported more than its checks"
+    fi
     echo "unit ExecStartPre ok" > $out
   '';
 
   # The system activation script with one activation-mode `systemdService` entry,
-  # its systemctl a stub that prints `$FAKE_STATE` and exits `$FAKE_STATUS`.
-  guardScript =
-    (systemModuleConfig
-      (
-        { config, utils, ... }:
-        import ../lib/system.nix {
-          inherit
-            config
-            lib
-            pkgs
-            utils
-            ;
-          defaultPackage = package;
-          unitScoped = true;
-          activationWiring = script: { config-graft = script; };
-        }
-      )
-      (_: {
-        systemd.package = pkgs.writeShellScriptBin "systemctl" ''
-          [ -z "$FAKE_STATE" ] || echo "$FAKE_STATE"
-          exit "$FAKE_STATUS"
-        '';
-        environment.managedJson."app.json" = unitEntry;
-      })
-    ).system.activationScripts.config-graft;
+  # its systemctl a stub that prints `$FAKE_STATE` and exits `$FAKE_STATUS`, and
+  # its seed (read only once it has left the start path) in the build directory.
+  # NixOS's `config-graft` activation snippet as a script of its own, given the
+  # generation as `$1` and the /etc/static record as `$2`: the reconcile, then the
+  # seed clean, a failure in either recorded as NixOS's activation records it.
+  snippetScript =
+    name: config:
+    pkgs.writeShellScript name ''
+      systemConfig=''${1-}
+      _configGraftEtcStatic=''${2-}
+      _status=0
+      trap '_status=1' ERR
+      ${config.system.activationScripts.config-graft.text}
+      exit "$_status"
+    '';
 
-  # The system script hands an activation-mode entry's unit and its systemctl to
-  # config-graft-activate-file, which leaves the entry alone while the unit runs
-  # and merges it when the unit is stopped; every state systemctl can report,
-  # the initrd chroot's silence among them, is its spec's.
+  guardScript = snippetScript "guard" (
+    nixosConfig (_: {
+      systemd.package = pkgs.writeShellScriptBin "systemctl" ''
+        [ -z "$FAKE_STATE" ] || echo "$FAKE_STATE"
+        exit "$FAKE_STATUS"
+      '';
+      environment.managedJson."app.json" = unitEntry // {
+        reconciler = _: { seed = "seeds/${appSeed}"; };
+      };
+    })
+  );
+
+  # The system script hands an activation-mode entry's reconciler its unit and
+  # systemctl, which leaves the entry alone while the unit runs and merges it when
+  # the unit is stopped; every state systemctl can report, the initrd chroot's
+  # silence among them, is the file phases' spec's.
   guardRun = pkgs.runCommand "config-graft-module-unit-guard" { nativeBuildInputs = [ pkgs.jq ]; } ''
     fail() { echo "$1"; cat out; exit 1; }
     expect() {
@@ -243,43 +263,30 @@ let
 
         mkdir -p last/config-graft/managed-json
         echo '{"theme": "dark", "gone": 1}' > last-base.json
-        ln -s $PWD/last-base.json last/config-graft/${appBaseRel}
+        ln -s $PWD/last-base.json last/config-graft/${appBaseLinkPath}
         echo '{"theme": "dark", "gone": 1, "app": 1}' > app.json
         activate "" 3 last || fail "the merge with BASE in the generation failed"
         [ "$(jq -cS . app.json)" = '{"app":1,"theme":"dark"}' ] || fail "the generation's BASE was not used: $(cat app.json)"
-        [ -L last/config-graft/${appBaseRel} ] || fail "the generation's BASE was deleted"
+        [ -L last/config-graft/${appBaseLinkPath} ] || fail "the generation's BASE was deleted"
         echo "leftover basePath ok" > $out
       '';
 
-  # The system activation script with one start-path entry, `app.json`, whose
-  # seed goes to the build directory instead of /run.
-  seedScript =
-    (systemModuleConfig
-      (
-        { config, utils, ... }:
-        import ../lib/system.nix {
-          inherit
-            config
-            lib
-            pkgs
-            utils
-            ;
-          defaultPackage = package;
-          unitScoped = true;
-          activationWiring = script: { config-graft = script; };
-        }
-      )
-      (_: {
-        environment.managedJson."app.json" = startPathEntry;
-      })
-    ).system.activationScripts.config-graft;
+  # The system activation script with one start-path entry, `app.json`, and
+  # that entry's reconciler, whose `bin/activate` refreshes its seed.
+  seedConfig = nixosConfig (_: {
+    environment.managedJson."app.json" = startPathEntry;
+  });
+  seedScript = snippetScript "seed" seedConfig;
+  seedReconciler = seedConfig.environment.managed.reconcilers.managedJson."app.json";
 
-  appBaseRel = "managed-json/${
-    configGraftLib.baseName {
-      inherit lib;
+  appBaseLinkPath = "managed-json/${
+    (fileReconciler {
+      inherit lib pkgs;
+      format = formatsByName.json;
+      entry = entry { target = "app.json"; };
       option = "environment.managedJson";
       name = "app.json";
-    }
+    }).baseKey
   }";
 
   # `app.json`'s credential, which names its seed.
@@ -294,11 +301,18 @@ let
   # (config-graft-start-path-seed_spec.sh).
   seedRun = pkgs.runCommand "config-graft-module-seed" { } ''
     fail() { echo "$1"; cat out; exit 1; }
-    sed "s|/run/config-graft/seeds|$PWD/seeds|g" ${seedScript} > activate
+    # Its seeds go to the build directory instead of /run.
+    sed "s|/run/config-graft/seeds|$PWD/seeds|g" ${seedReconciler}/bin/activate > activate-entry
+    chmod +x activate-entry
+    sed "s|${seedReconciler}/bin/activate|$PWD/activate-entry|g" \
+      ${seedConfig.environment.managed.activationScript} > reconcile
+    chmod +x reconcile
+    sed -e "s|/run/config-graft/seeds|$PWD/seeds|g" \
+      -e "s|${seedConfig.environment.managed.activationScript}|$PWD/reconcile|g" ${seedScript} > activate
     seed=seeds/${appSeed}
     mkdir -p last/config-graft/managed-json
     echo '{"theme": "light"}' > last-base.json
-    ln -s $PWD/last-base.json last/config-graft/${appBaseRel}
+    ln -s $PWD/last-base.json last/config-graft/${appBaseLinkPath}
 
     echo '{"stale": 1}' > gone
     bash ./activate "" $PWD/last > out 2>&1 || fail "the activation failed"
@@ -317,25 +331,63 @@ let
     echo "start-path seed ok" > $out
   '';
 
-  # An activation entry's script with `createIfMissing` off or on, as a NixOS
-  # `systemdService` entry has it by default and every other entry has it.
+  # `nixos-rebuild dry-activate`, through the `config-graft` snippet: an
+  # activation entry with a leftover `basePath` and a start-path entry whose
+  # seed the previous generation's BASE would refresh. Nothing in the directory
+  # changes, the leftover and the generation's BASE included, and the snippet
+  # says what it would run: the graft's command, the leftover's removal, the
+  # seed refresh and the seed clean. What each phase prints is the phases'
+  # spec's.
+  dryActivateConfig = nixosConfig (_: {
+    systemd.package = pkgs.writeShellScriptBin "systemctl" "exit 3";
+    environment.managedJson."app.json" = unitEntry // {
+      reconciler = _: { seed = "seeds/${appSeed}"; };
+    };
+    environment.managedJson."next.json" = startPathEntry // {
+      reconciler = _: { seed = "seeds/next-seed"; };
+    };
+  });
+  dryActivateRun =
+    let
+      nextBaseLinkPath =
+        dryActivateConfig.environment.managed.reconcilers.managedJson."next.json".baseLinkPath;
+    in
+    pkgs.runCommand "config-graft-module-dry-activate" { } ''
+      fail() { echo "$1"; cat out; exit 1; }
+      tree() { find . -path ./out -prune -o -printf '%p %y %s %T@ %l\n' | sort; }
+      mkdir -p seeds last/config-graft/managed-json
+      echo '{"theme": "dark", "gone": 1}' > .app.json.config-graft-base
+      echo '{"theme": "dark", "gone": 1, "app": 1}' > app.json
+      echo '{"theme": "light"}' > last-base.json
+      ln -s $PWD/last-base.json last/config-graft/${nextBaseLinkPath}
+      : > out
+      before=$(tree)
+      NIXOS_ACTION=dry-activate bash ${snippetScript "dry-activate" dryActivateConfig} "" $PWD/last \
+        > out 2>&1 || fail "dry-activate failed"
+      [ "$(tree)" = "$before" ] || fail "dry-activate changed the directory: $(diff <(echo "$before") <(tree))"
+      grep -q '^config-graft: would run config-graft json app.json /nix/store/.* ./.app.json.config-graft-base$' out \
+        || fail "the graft was not reported"
+      grep -qxF 'config-graft: would run rm -f -- ./.app.json.config-graft-base' out \
+        || fail "the leftover's removal was not reported"
+      grep -q '^config-graft: would run config-graft-start-path-seed refresh --seed seeds/next-seed ' out \
+        || fail "the seed refresh was not reported"
+      grep -q '^config-graft: would run /nix/store/.*/config-graft-start-path-seed clean --root /run/config-graft/seeds ' out \
+        || fail "the seed clean was not reported"
+      echo "dry-activate ok" > $out
+    '';
+
+  # An activation entry's `bin/reconcile` with `createIfMissing` off or on, as a
+  # NixOS `systemdService` entry has it by default and every other entry has it.
   createScript =
     createIfMissing:
-    pkgs.writeShellScript "create-${lib.boolToString createIfMissing}" ''
-      set -euo pipefail
-      run() { "$@"; }
-      _prev=""
-      ${fileReconcile {
-        inherit lib pkgs;
-        format = formatsByName.json;
-        desired = pkgs.writeText "desired.json" ''{"theme": "dark"}'';
-        entry = entry {
-          inherit package createIfMissing;
+    "${
+      (nixosConfig (_: {
+        environment.managedJson."app.json" = {
+          inherit createIfMissing;
           settings.theme = "dark";
         };
-        target = "app.json";
-      }}
-    '';
+      })).environment.managed.reconcilers.managedJson."app.json"
+    }/bin/reconcile";
 
   createRuns =
     pkgs.runCommand "config-graft-module-create-if-missing" { nativeBuildInputs = [ pkgs.jq ]; }
@@ -367,15 +419,17 @@ in
     mergeKeyUnitEntry
     quotedName
     unitStartConfig
-    unitStartDropin
+    unitStartSystemdUnitDropIns
     unitRun
     guardScript
     guardRun
     leftoverRun
     seedScript
-    appBaseRel
+    appBaseLinkPath
     appSeed
     seedRun
+    dryActivateConfig
+    dryActivateRun
     createScript
     createRuns
     ;
@@ -393,7 +447,9 @@ in
             builtins.substring 0 16 (builtins.hashString "sha256" "/srv/b.json")
           }:/run/secrets/b.json"
         ];
-        triggers = 1;
+        # Each entry's reconciler, which holds a's DESIRED; b's runtime DESIRED
+        # is not watched.
+        triggers = 2;
         serviceUntouched = [ "ExecStart" ];
         sortsAfterOverrides = true;
         seedCredentials = 2;
@@ -409,17 +465,19 @@ in
               source = "/run/secrets/b.json";
             };
           };
-          dropin = dropinOf config "app";
+          systemdUnitDropIns = systemdUnitDropInsOf config "app";
         in
         {
           seeds = config.system.activationScripts ? config-graft;
           basePaths = config.system.systemBuilderCommands;
-          inherit (dropin) preStarts triggers sortsAfterOverrides;
+          inherit (systemdUnitDropIns) preStarts triggers sortsAfterOverrides;
           seedCredentials = builtins.length (
-            builtins.filter (lib.hasInfix "-seed:/run/config-graft/seeds/config-graft-json-") dropin.credentials
+            builtins.filter (lib.hasInfix "-seed:/run/config-graft/seeds/config-graft-json-") systemdUnitDropIns.credentials
           );
-          seedFallbacks = builtins.length (builtins.filter (lib.hasSuffix "-seed:none") dropin.seedFallbacks);
-          credentials = builtins.filter (lib.hasInfix "/run/secrets") dropin.credentials;
+          seedFallbacks = builtins.length (
+            builtins.filter (lib.hasSuffix "-seed:none") systemdUnitDropIns.seedFallbacks
+          );
+          credentials = builtins.filter (lib.hasInfix "/run/secrets") systemdUnitDropIns.credentials;
           serviceUntouched = builtins.attrNames config.systemd.services.app.serviceConfig;
         };
     }
@@ -434,52 +492,35 @@ in
       actual =
         let
           config = unitConfig { "/srv/a.json" = unitEntry; };
-          dropin = dropinOf config "app";
+          systemdUnitDropIns = systemdUnitDropInsOf config "app";
         in
         {
           baseInGeneration = lib.hasInfix "srv-a.json" config.system.systemBuilderCommands;
-          inherit (dropin) preStarts triggers;
-          credentials = builtins.length dropin.credentials;
+          inherit (systemdUnitDropIns) preStarts triggers;
+          credentials = builtins.length systemdUnitDropIns.credentials;
         };
     }
     {
       # Each mode runs two grafts with `unprunedSettings`; both must get the flag.
-      # config-graft-activate-file and config-graft-start-path each hand the flags
-      # they are given to both of their grafts (their specs pin that).
+      # Both graft phases pass `configGraftArgs` (their spec pins that).
       name = "a unit entry passes `mergeKeys` to both grafts, in either mode";
       expected = {
-        activation = 1;
-        startPath = 1;
+        activation = [ "--merge-key=my servers=-id" ];
+        startPath = [ "--merge-key=my servers=-id" ];
       };
       actual =
         let
-          flags = text: pattern: builtins.length (lib.splitString pattern text) - 1;
-          activation =
-            (systemModuleConfig
-              (
-                { config, utils, ... }:
-                import ../lib/system.nix {
-                  inherit
-                    config
-                    lib
-                    pkgs
-                    utils
-                    ;
-                  defaultPackage = package;
-                  unitScoped = true;
-                  activationWiring = script: { config-graft = script; };
-                }
-              )
-              {
-                managedJson."/srv/a.json" = mergeKeyUnitEntry // {
-                  mode = "activation";
-                };
-              }
-            ).system.activationScripts.config-graft;
+          reconcilerIn =
+            mode:
+            (unitConfig {
+              "/srv/a.json" = mergeKeyUnitEntry // {
+                inherit mode;
+              };
+            }).environment.managed.reconcilers.managedJson."/srv/a.json";
         in
         {
-          activation = flags activation.text "'--merge-key=my servers=-id'";
-          startPath = flags (lib.concatStrings unitStartDropin.preStartLines) ''"--merge-key=my servers=-id"'';
+          activation = (reconcilerIn "activation").configGraftArgs;
+          startPath = (reconcilerIn "startPath").configGraftArgs;
         };
     }
     {
@@ -535,11 +576,11 @@ in
         startPath = {
           preStarts = 1;
           credentials = 2;
-          triggers = 2;
+          triggers = 1;
         };
         activation = {
           baseInGeneration = true;
-          triggers = 2;
+          triggers = 1;
         };
         withoutUnit = true;
       };
@@ -549,7 +590,7 @@ in
             systemdService = "app";
             unprunedSettings.providers.p1.domain = "demo";
           };
-          startPath = dropinOf (unitConfig {
+          startPath = systemdUnitDropInsOf (unitConfig {
             "/srv/a.json" = unpruned // {
               mode = "startPath";
             };
@@ -563,7 +604,7 @@ in
           };
           activation = {
             baseInGeneration = lib.hasInfix "srv-a.json" activation.system.systemBuilderCommands;
-            inherit (dropinOf activation "app") triggers;
+            inherit (systemdUnitDropInsOf activation "app") triggers;
           };
           withoutUnit = builtins.any (lib.hasInfix "unprunedSettings is set without") (
             failedAssertions (unitConfig {
@@ -776,7 +817,7 @@ in
         evaluates = true;
         unitPreStarts = 1;
         preStartInUnit = true;
-        mergeInDropin = true;
+        mergeInSystemdUnitDropIn = true;
       };
       actual =
         let
@@ -830,7 +871,7 @@ in
           evaluates = builtins.isString config.system.build.toplevel.drvPath;
           unitPreStarts = builtins.length unitPreStarts;
           preStartInUnit = lib.hasInfix "ma-pre-start" (builtins.head unitPreStarts);
-          mergeInDropin = builtins.any (lib.hasInfix "/bin/config-graft-start-path") (dropinOf config "ma")
+          mergeInSystemdUnitDropIn = builtins.any (lib.hasInfix "-reconcile") (systemdUnitDropInsOf config "ma")
           .preStartLines;
         };
     }
@@ -950,30 +991,33 @@ in
         };
     }
     {
+      # nixos.nix's `overlappingKeys`, through the assertion that reads it.
       name = "overlappingKeys descends into shared attribute sets only";
-      expected = [
-        "a.b"
-        "c"
-      ];
-      actual =
-        configGraftLib.overlappingKeys lib
-          {
-            a = {
-              b = 1;
-              x = 1;
+      expected = true;
+      actual = builtins.any (lib.hasInfix "sets a.b, c in both") (
+        failedAssertions (unitConfig {
+          "/srv/a.json" = {
+            systemdService = "app";
+            settings = {
+              a = {
+                b = 1;
+                x = 1;
+              };
+              c = [ 1 ];
+              d = 1;
             };
-            c = [ 1 ];
-            d = 1;
-          }
-          {
-            a = {
-              b = 2;
-              y = 1;
-            };
-            c = {
-              z = 1;
+            unprunedSettings = {
+              a = {
+                b = 2;
+                y = 1;
+              };
+              c = {
+                z = 1;
+              };
             };
           };
+        })
+      );
     }
   ];
 }

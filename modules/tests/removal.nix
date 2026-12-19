@@ -4,16 +4,15 @@
 let
   inherit (t)
     configGraftLib
-    directoryReconcile
+    directoryReconciler
     entry
-    fileReconcile
+    fileReconciler
     formatsByName
     hmConfig
     homeBaseLinks
     lib
     package
     pkgs
-    stubDefaults
     systemConfig
     whileRunning
     ;
@@ -34,42 +33,28 @@ let
         // overrides
       );
       format = formatsByName.${formatName};
-      desired = configGraftLib.mkDesired {
+      reconciler = fileReconciler {
         inherit lib pkgs format;
-        name = "removal-${name}";
         entry = removingEntry;
+        target = "${name}.${format.fileExtension}";
       };
     in
     {
-      inherit desired;
+      # The empty DESIRED this generation records, which the next one's BASE
+      # links to.
+      desired = reconciler.desiredCopy;
       script = pkgs.writeShellScript "removal-${name}" ''
         if [[ $STRICT == 1 ]]; then set -euo pipefail; fi
         run() { "$@"; }
         _prev=''${PREV-}
-        ${fileReconcile {
-          inherit
-            lib
-            pkgs
-            format
-            desired
-            ;
-          entry = removingEntry;
-          target = "${name}.${format.fileExtension}";
-        }}
+        ${configGraftLib.activationLine { inherit reconciler; }}
         echo "reached the next entry"
       '';
     };
 
-  directoryRemoval = {
-    desired = configGraftLib.directoryDesired {
-      inherit pkgs;
-      entry.source = null;
-    };
-    script = pkgs.writeShellScript "removal-tree" ''
-      if [[ $STRICT == 1 ]]; then set -euo pipefail; fi
-      run() { "$@"; }
-      _prev=''${PREV-}
-      ${directoryReconcile {
+  directoryRemoval =
+    let
+      reconciler = directoryReconciler {
         inherit lib pkgs;
         entry = {
           inherit package;
@@ -80,10 +65,18 @@ let
           whileRunning = whileRunning { };
         };
         target = "tree";
-      }}
-      echo "reached the next entry"
-    '';
-  };
+      };
+    in
+    {
+      desired = reconciler.desiredCopy;
+      script = pkgs.writeShellScript "removal-tree" ''
+        if [[ $STRICT == 1 ]]; then set -euo pipefail; fi
+        run() { "$@"; }
+        _prev=''${PREV-}
+        ${configGraftLib.activationLine { inherit reconciler; }}
+        echo "reached the next entry"
+      '';
+    };
 
   removals = {
     json = removal "removed" "json" { };
@@ -108,7 +101,7 @@ let
         ];
       }
       ''
-        export STUB_DIR=$PWD STUB_LOG=$PWD/log CONFIG_GRAFT_DEFAULTS=${stubDefaults}
+        export STUB_DIR=$PWD STUB_LOG=$PWD/log
         plist() { printf '<plist version="1.0"><dict>%s</dict></plist>' "$2" > "$1.xml"; plistutil -f bin -i "$1.xml" -o "$1"; }
         plist empty.plist ""
         plist existing.plist '<key>managed</key><integer>1</integer><key>appOwned</key><string>x</string>'
@@ -182,7 +175,7 @@ let
           [ -L followed.json ] && [ "$(json dotfiles/followed.json)" = '{"app":5}' ] \
             || fail "followSymlinks did not prune through the link"
 
-          # A domain that does not exist is config-graft-activate-cfprefsd's spec's.
+          # A domain that does not exist is the domain phases' spec's.
           export STUB_EXPORT=existing
           rm -f "$STUB_DIR/imported.plist" "$STUB_LOG"
           apply ${removals.domain.script} prev/removed.plist 0
@@ -246,19 +239,22 @@ in
             managedDirectory."/srv/tree".source = null;
             managedJson."/etc/gone.json".settings = null;
           };
-          emptyJson = configGraftLib.mkDesired {
-            inherit lib pkgs;
-            format = formatsByName.json;
-            name = "/etc/gone.json";
-            entry = entry { settings = null; };
-          };
+          homeReconcilers = home.home.managed.reconcilers;
+          systemReconcilers = system.environment.managed.reconcilers;
+          linked =
+            drv: dir:
+            lib.hasInfix (builtins.unsafeDiscardStringContext "${drv.baseLink.path} \"$out\"/config-graft/${dir}/") system.system.systemBuilderCommands;
         in
         {
-          json = (homeBaseLinks home)."managed-json/gone.json".text;
-          tree = (homeBaseLinks home)."managed-directory/tree".name;
+          json = homeReconcilers.managedJson."gone.json".desired.text;
+          tree = homeReconcilers.managedDirectory.tree.desired.name;
           active = home.home.activation ? managedJson;
-          system = lib.hasInfix (builtins.unsafeDiscardStringContext "${pkgs.emptyDirectory} \"$out\"/config-graft/managed-directory/") system.system.systemBuilderCommands;
-          systemJson = lib.hasInfix (builtins.unsafeDiscardStringContext "${emptyJson} \"$out\"/config-graft/managed-json/") system.system.systemBuilderCommands;
+          system =
+            systemReconcilers.managedDirectory."/srv/tree".desired == pkgs.emptyDirectory
+            && linked systemReconcilers.managedDirectory."/srv/tree" "managed-directory";
+          systemJson =
+            systemReconcilers.managedJson."/etc/gone.json".desired.text == "{}"
+            && linked systemReconcilers.managedJson."/etc/gone.json" "managed-json";
         };
     }
     {

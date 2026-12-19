@@ -5,19 +5,18 @@
 { t }:
 let
   inherit (t)
-    directoryReconcile
+    evalEntries
     fileReconcile
     entry
-    hmActivation
+    hmReconcilers
     hmConfig
     homeBaseLinks
     lib
     package
     pkgs
+    reconcilerOf
     resolvedEntry
-    script
     systemConfig
-    whileRunning
     ;
 
   # `mergeKeys` through the live reconcile script and the real binary: a record
@@ -113,21 +112,15 @@ let
     echo "YAML 1.2 default ok" > $out
   '';
 
+  # A directory entry's flags, as its options define them in `args`.
   directoryFlags =
     overrides:
-    directoryReconcile {
-      inherit lib pkgs;
-      entry = {
-        package = pkgs.hello;
-        source = "/source";
-        manageRoot = false;
-        noOwner = false;
-        xattrs = "all";
-        whileRunning = whileRunning { };
+    (evalEntries "environment" "directory" {
+      environment.managedDirectory.probe = {
+        source = pkgs.emptyDirectory;
       }
       // overrides;
-      target = "/target";
-    };
+    }).config.environment.managedDirectory.probe.args;
 in
 {
   inherit
@@ -141,56 +134,47 @@ in
   cases = [
     {
       name = "managedDirectory maps manageRoot/noOwner/xattrs to flags";
-      expected = true;
-      actual =
-        let
-          script = directoryFlags {
-            manageRoot = true;
-            noOwner = true;
-            xattrs = "safe";
-          };
-        in
-        lib.hasInfix "--manage-root" script
-        && lib.hasInfix "--no-owner" script
-        && lib.hasInfix "--xattrs safe" script;
+      expected = [
+        "--manage-root"
+        "--no-owner"
+        "--xattrs"
+        "safe"
+      ];
+      actual = directoryFlags {
+        manageRoot = true;
+        noOwner = true;
+        xattrs = "safe";
+      };
     }
     {
       name = "managedDirectory omits every flag when all are off";
-      expected = false;
-      actual =
-        let
-          script = directoryFlags { };
-        in
-        lib.hasInfix "--manage-root" script
-        || lib.hasInfix "--no-owner" script
-        || lib.hasInfix "--xattrs" script;
+      expected = [ ];
+      actual = directoryFlags { };
     }
     {
       name = "file path passes `--follow-symlinks` when `followSymlinks` is set";
-      expected = true;
-      actual = lib.hasInfix " --follow-symlinks" (script {
-        followSymlinks = true;
-      });
+      expected = [ "--follow-symlinks" ];
+      actual = (reconcilerOf { followSymlinks = true; }).configGraftArgs;
     }
     {
-      name = "file path omits `--follow-symlinks` by default";
-      expected = false;
-      actual = lib.hasInfix "--follow-symlinks" (script { });
-    }
-    {
-      name = "file path passes each `mergeKeys` spec as its own `--merge-key=`";
-      expected = true;
-      actual = lib.hasInfix " '--merge-key=-id' '--merge-key=my servers=name'" (script {
-        mergeKeys = [
-          "-id"
-          "my servers=name"
+      name = "file path passes each `mergeKeys` spec as its own `--merge-key=`, and no flag by default";
+      expected = {
+        keyed = [
+          "--merge-key=-id"
+          "--merge-key=my servers=name"
         ];
-      });
-    }
-    {
-      name = "no `--merge-key` by default";
-      expected = false;
-      actual = lib.hasInfix "--merge-key" (script { });
+        default = [ ];
+      };
+      actual = {
+        keyed =
+          (reconcilerOf {
+            mergeKeys = [
+              "-id"
+              "my servers=name"
+            ];
+          }).configGraftArgs;
+        default = (reconcilerOf { }).configGraftArgs;
+      };
     }
     {
       name = "`mergeKeys` defaults to empty";
@@ -198,11 +182,14 @@ in
       actual = (resolvedEntry "home" { settings.a = 1; }).mergeKeys;
     }
     {
-      # Through the real module and a non-plist entry, so the option cannot move
+      # Through the real module and a non-plist entry, so neither option can move
       # into the plist-only block unnoticed.
-      name = "a home-manager managedJson entry maps `mergeKeys` to the flag";
-      expected = true;
-      actual = lib.hasInfix " '--merge-key=name'" hmActivation.managedJson.data;
+      name = "a home-manager managedJson entry maps `followSymlinks` and `mergeKeys` to their flags";
+      expected = [
+        "--follow-symlinks"
+        "--merge-key=name"
+      ];
+      actual = hmReconcilers.managedJson.probe.configGraftArgs;
     }
     {
       name = "an entry's own `args` follow its options' flags, and `mkForce` replaces them all";
@@ -235,7 +222,9 @@ in
       };
     }
     {
-      name = "a `cfprefsdDomain` entry's options put only its merge keys in `args`";
+      # Its graft writes a binary scratch file and passes `--plist-format binary`
+      # itself (cfprefsd.nix).
+      name = "a `cfprefsdDomain` entry's `binary` and `followSymlinks` put no flag in `args`, its `mergeKeys` do";
       expected = [ "--merge-key=id" ];
       actual =
         (resolvedEntry "home" {
@@ -249,13 +238,6 @@ in
       name = "`followSymlinks` defaults to false";
       expected = false;
       actual = (resolvedEntry "home" { settings.a = 1; }).followSymlinks;
-    }
-    {
-      # Through the real module and a non-plist entry, so the option cannot move
-      # into the plist-only block unnoticed.
-      name = "a home-manager managedJson entry maps `followSymlinks` to the flag";
-      expected = true;
-      actual = lib.hasInfix " --follow-symlinks" hmActivation.managedJson.data;
     }
     {
       # A non-root activation can't chown files to root, a store tree's owner.

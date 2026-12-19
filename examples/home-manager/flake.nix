@@ -70,7 +70,7 @@
 
       # Activate with: home-manager switch --flake .#alice-darwin
       #
-      # macOS-only: `cfprefsdDomain` reconciles a per-user preference domain through
+      # Darwin-only: `cfprefsdDomain` reconciles a per-user preference domain through
       # cfprefsd (defaults export -> config-graft -> defaults import) instead of
       # editing the plist file in place, so a running app's cached prefs adopt the
       # merged result. It asserts a Darwin host, so it lives in its own aarch64-darwin
@@ -101,12 +101,12 @@
             };
           }
 
-          # Some macOS values contain bytes illegal in XML 1.0 and so cannot live in
+          # Some Darwin values contain bytes illegal in XML 1.0 and so cannot live in
           # an XML DESIRED at all. Per-app menu shortcuts (`NSUserKeyEquivalents`)
           # key on menu paths joined by an ESC (0x1B) byte, so they need the binary
           # DESIRED that `binary` selects, generated via libplist at build time. A
           # `cfprefsdDomain` entry gets that by default (its whole `defaults`
-          # round-trip is binary). A plain file target does not, so it needs
+          # export and import is binary). A plain file target does not, so it needs
           # `binary = true` spelled out -- a build-time assertion says so rather
           # than letting the ESC bytes reach an XML DESIRED.
           # Reconciling through cfprefsd also *merges* the dict instead of clobbering

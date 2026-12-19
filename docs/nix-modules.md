@@ -19,22 +19,23 @@ For a complete, working `flake.nix` per platform, start with [`examples/`](../ex
 - `package` is the config-graft build for this entry. The default for every entry is `home.managed.package` (or `environment.managed.package`), which defaults to this flake's own build.
 - `source` is a path literal (`./app.json`, which is copied into the store) or a path inside the Nix store, such as a derivation or a file in one. A string naming a path outside the store fails evaluation: on NixOS and nix-darwin the BASE kept in the generation would link the live file, so nothing dropped from it would ever be pruned, and under home-manager it would be a copy taken at evaluation while activation read the live file. A store symlink pointing out of the store, such as home-manager's `mkOutOfStoreSymlink` makes, has the same problem and is not caught. A NixOS entry with `systemdService` set and `mode = "startPath"` is the exception: its BASE is kept in a file beside the target, so it may name a runtime path.
 - `whileRunning` handles an app that rewrites its own configuration while it runs, whose write between config-graft's read and its write would otherwise be lost. See below.
+- `reconciler` changes the derivation that reconciles the entry ([below](#what-activation-runs-the-reconciler), and [reconciler.md](reconciler.md)).
 
 ### `whileRunning`
 
 `whileRunning.skip` is a list of process names. While any of them is running, activation skips the entry with a warning and leaves it untouched until the next activation.
 
-- Names are matched exactly, as `pgrep -x` matches them, against every user's processes: on macOS the basename of `argv[0]` in full (normally the executable's file name), on Linux the kernel's 15-byte command name, so a longer name is cut to match.
+- Names are matched exactly, as `pgrep -x` matches them, against every user's processes: on Darwin the basename of `argv[0]` in full (normally the executable's file name), on Linux the kernel's 15-byte command name, so a longer name is cut to match.
 - A `pgrep` that fails also skips the entry.
 - The check narrows the race rather than closing it: an app that starts after the check, or writes while the reconcile runs, can still lose a write.
 
-On macOS, `whileRunning.restart` takes bundle ids and quits the app instead of skipping:
+On Darwin, `whileRunning.restart` takes bundle ids and quits the app instead of skipping:
 
-- Each listed app that is running is asked to quit with an Apple Event and given `whileRunning.quitTimeout` seconds (default 10) to exit. The entry is reconciled, and the apps that were running are relaunched in the background, even when the reconcile fails.
+- Each listed app that is running is asked to quit through AppleScript (`osascript`) and given `whileRunning.quitTimeout` seconds (default 10) to exit. The entry is reconciled, and the apps that were running are relaunched in the background, even when the reconcile fails.
 - An app is never force-killed. If one doesn't exit in time, the quit fails, or the running check fails, the entry is skipped with a warning, and the apps it asked to quit that have exited are relaunched. One still running (behind a save dialog, say) is left alone, and isn't relaunched if it quits later. An app that isn't installed counts as not running.
 - `skip` is checked first and skips without quitting anything. A home-manager dry run only reports what it would quit.
-- The first quit asks for the Automation permission: macOS prompts, naming the app that runs the activation (your terminal, say) and the app being quit. Until it is allowed under System Settings > Privacy & Security > Automation, the entry is skipped.
-- A nix-darwin entry quits and relaunches the app as `system.primaryUser`, which must be set. Setting `restart` on a non-macOS host fails the build.
+- The first quit asks for the Automation permission: Darwin prompts, naming the app that runs the activation (your terminal, say) and the app being quit. Until it is allowed under System Settings > Privacy & Security > Automation, the entry is skipped.
+- A nix-darwin entry quits and relaunches the app as `system.primaryUser`, which must be set. Setting `restart` on a non-Darwin host fails the build.
 
 ### When an entry fails, or is skipped
 
@@ -47,19 +48,31 @@ A skipped entry still advances BASE. When the activation warns about an entry an
 
 A failed graft or `defaults import` fails the activation (above), which under home-manager and nix-darwin ends it before BASE moves, so the next activation retries against the old one. On nix-darwin that holds only until a reboot: `darwin-rebuild` has already pointed the system profile at the failed generation, and boot re-links `/run/current-system` to it. It cuts both ways: entries that did succeed in a failed run are next reconciled against the older BASE too. NixOS never ends early: it records a failed snippet and carries on, so there every skip and failure advances BASE. This is deliberate: BASE comes from the previous generation, not from mutable state.
 
-### What activation runs
+### What activation runs: the reconciler
 
-Most entries are a short snippet in the activation script that calls helper scripts packaged with the modules and built with your nixpkgs; a `"startPath"` entry's merge runs when its service starts instead:
+Each entry is reconciled by a derivation of its own, its reconciler, built with your nixpkgs. Activation runs its `bin/reconcile`, handing it the entry's BASE, and a `"startPath"` entry's service runs it as an `ExecStartPre=`. The reconciler holds the entry's settings as derivation attributes, under the options' own names but for `configGraftArgs`, and its steps as shell phases, and the entry's `reconciler` option can change any of them.
 
-- `config-graft-activate-file`: a file entry's graft, then its `unprunedSettings`.
-- `config-graft-activate-cfprefsd`: a `cfprefsdDomain` entry's `defaults export`, graft and `defaults import`.
-- `config-graft-while-running`: `whileRunning`'s skip, quit and relaunch.
-- `config-graft-start-path` (NixOS): a `"startPath"` entry's merge. Each such entry is an `ExecStartPre=` line of its own in the service's drop-in, so `systemctl cat` lists one per entry.
-- `config-graft-start-path-seed` (NixOS): the copy of BASE an entry moving into `"startPath"` starts from.
+The reconciler is its own part of config-graft, which the modules only build and run: [reconciler.md](reconciler.md) covers how it is built, its attributes and phases, the safety rules an override can break, and writing your own.
 
-A directory entry calls config-graft directly. The helpers' own messages start with `config-graft:`, under home-manager too, and warnings go to stderr; a home-manager dry run prints the commands it would run instead.
+`reconciler = old: { ... }` is applied with `overrideAttrs` to the reconciler the module builds, so `old` holds its attributes and phases. Only `overrideAttrs` is applied: to change a builder's argument that is not an attribute (NixOS's `seedRoot`, say), pass a finished derivation built with `.overrideReconcilerAttrs` ([reconciler.md](reconciler.md#how-it-is-built)). A finished derivation instead replaces it and is run as it is. An entry takes one `reconciler`: a second definition fails the build, naming both files.
 
-The helpers read `CONFIG_GRAFT_DEFAULTS`, `CONFIG_GRAFT_OSASCRIPT`, `CONFIG_GRAFT_OPEN`, `CONFIG_GRAFT_LAUNCHCTL`, `CONFIG_GRAFT_SUDO`, `CONFIG_GRAFT_ID` and `CONFIG_GRAFT_SLEEP` to locate the tools they run. home-manager's activation runs in your environment, so leave these unset: one set in your shell replaces that tool for the whole activation.
+```nix
+home.managedJson.".config/app/config.json" = {
+  settings.theme = "dark";
+  reconciler = old: {
+    configGraftArgs = old.configGraftArgs ++ [ "--indent" "4" ];
+    postGraft = ''
+      info "Reconciled $target"
+    '';
+  };
+};
+```
+
+The guard reads `CONFIG_GRAFT_OSASCRIPT`, `CONFIG_GRAFT_OPEN`, `CONFIG_GRAFT_LAUNCHCTL`, `CONFIG_GRAFT_SUDO`, `CONFIG_GRAFT_ID` and `CONFIG_GRAFT_SLEEP` to locate the tools it runs. home-manager's activation runs in your environment, so leave these unset: one set in your shell replaces that tool for the whole activation. Every message starts with `config-graft:`, under home-manager too, and warnings go to stderr.
+
+### `nixos-rebuild dry-activate` (NixOS)
+
+`nixos-rebuild dry-activate` runs config-graft's activation too, and it changes nothing: each entry is checked as a switch would check it, and every write, link or delete is reported instead, as `config-graft: would run ...` (the graft, the unpruned graft, a leftover `basePath`'s removal, a start-path entry's seed refresh and the seed clean). BASE comes from the running generation, `/run/current-system`. nix-darwin has no dry activation, and a `"startPath"` entry's merge runs only when its service starts.
 
 ### BASE across reboots (NixOS)
 
@@ -91,7 +104,7 @@ Removing an entry forgets it: what it applied stays where it is. To take it out,
 ```
 
 - A `null` entry is reconciled against an empty document, with BASE kept in the previous generation, so every key or file still holding what the entry last applied is pruned, and whatever the app or user wrote stays.
-- It goes through the normal reconcile, so `whileRunning`, `followSymlinks` and the cfprefsd round trip apply as usual; `manageRoot` is ignored.
+- It goes through the normal reconcile, so `whileRunning`, `followSymlinks` and the cfprefsd export and import apply as usual; `manageRoot` is ignored.
 - A target or domain that doesn't exist is left alone rather than created, and a YAML file left with no keys becomes `{}`.
 - The generation keeps the empty document as the entry's BASE, so the next one has nothing left to remove, and the entry can then be deleted.
 - On the first generation that declares an entry there is no BASE, so `settings = null` there removes nothing.
@@ -122,11 +135,12 @@ There is no owner or mode option. On NixOS and nix-darwin, which activate as roo
 
 ### Flags: `args`
 
-Every file entry passes its config-graft flags from one list, `args`, to each merge it runs: the main one, and on NixOS the `unprunedSettings` one, in activation and in a start path alike. The entry's other options put their flags there as ordinary definitions of that list:
+Every entry passes its config-graft flags from one list, `args`, to each merge it runs: the main one, and on NixOS the `unprunedSettings` one, in activation and in a start path alike. The entry's other options put their flags there as ordinary definitions of that list:
 
 - `mergeKeys`: one `--merge-key=<spec>` per spec;
-- `followSymlinks`: `--follow-symlinks`;
-- `binary` (plist): `--plist-format binary`.
+- `followSymlinks`: `--follow-symlinks` (not for a `cfprefsdDomain` entry);
+- `binary` (plist, not for a `cfprefsdDomain` entry): `--plist-format binary`;
+- `manageRoot`, `noOwner` and `xattrs` (`managedDirectory`): `--manage-root`, `--no-owner` and `--xattrs <value>`.
 
 A list of your own is added to theirs, after them, so `args` takes any flag those options don't, such as JSON's `--indent`:
 
@@ -138,7 +152,7 @@ home.managedJson.".config/app/config.json" = {
 };
 ```
 
-That entry passes `--merge-key=plugins=name --indent 4`. `lib.mkForce [ ... ]` replaces the whole list, the options' flags included. The module passes `--base`, `--check`, `--diff`, `--no-prune` and `--stdout` itself where it needs them, so an entry whose `args` holds one fails the build. A `cfprefsdDomain` entry takes only `mergeKeys`' flags from its options, and fails the build holding `--plist-format` or `--follow-symlinks`, since its merge writes a scratch file the module exports and imports as a binary plist.
+That entry passes `--merge-key=plugins=name --indent 4`; its reconciler holds the list as `configGraftArgs`. `lib.mkForce [ ... ]` replaces the whole list, the options' flags included. The module passes `--base`, `--check`, `--diff`, `--no-prune` and `--stdout` itself where it needs them,, so an entry whose `args` holds one fails the build. A `cfprefsdDomain` entry gets no flag from `binary` or `followSymlinks`, since its merge writes a scratch file the module exports and imports as a binary plist and passes `--plist-format binary` itself; `--plist-format` or `--follow-symlinks` in its `args` fails the build.
 
 ## Entries tied to a service (NixOS)
 
@@ -166,7 +180,7 @@ environment.managedJson."/var/lib/music-assistant/settings.json" = {
 
 `mode` is set per entry; it is never worked out from the service.
 
-Everything the module adds to the service, its restart trigger and a `"startPath"` entry's `ExecStartPre` and `LoadCredential`, goes in a systemd drop-in, `/etc/systemd/system/<name>.service.d/zz-config-graft.conf`, and nothing into `systemd.services`. switch-to-configuration compares a service together with its drop-ins, so a changed drop-in stops or restarts the service as `restartTriggers` would, under the service's own `stopIfChanged`, `restartIfChanged` and `reloadIfChanged`.
+Everything the module adds to the service, its restart trigger and a `"startPath"` entry's `ExecStartPre` and `LoadCredential`, goes in a systemd drop-in of the entry's own, `<name>.service.d/zz-config-graft-<format>-<entry>.conf`, which its reconciler holds, and nothing into `systemd.services`. switch-to-configuration compares a service together with its drop-ins, so a changed drop-in stops or restarts the service as `restartTriggers` would, under the service's own `stopIfChanged`, `restartIfChanged` and `reloadIfChanged`.
 
 ### `mode = "activation"` (the default)
 
@@ -186,7 +200,7 @@ Everything the module adds to the service, its restart trigger and a `"startPath
 - The merge runs only when the service starts. A switch that changes DESIRED restarts it, but one that only reloads it (`reloadIfChanged`) or leaves it running (`restartIfChanged = false`, `RefuseManualStop`, `X-OnlyManualStart`) applies the change at its next real restart.
 - A `DynamicUser` service may get another UID at its next start; systemd hands its `StateDirectory` over to it, so the default `basePath` stays readable. A `basePath` outside that directory, or a service whose static `User=` changes, leaves BASE unreadable to the new user: config-graft warns and merges without pruning for that start, and the BASE it then writes replaces the old one.
 - The service's sandbox must let its user write the directories holding the target and `basePath`. A service with `confinement.enable` fails the build: its chroot holds only what the service's own options name, not the drop-in's `ExecStartPre`.
-- Each `ExecStartPre` names the config-graft package and its helper script, so upgrading config-graft, or a nixpkgs change that rebuilds the helper, changes every such service, and the next switch restarts it.
+- Each `ExecStartPre` runs the entry's reconciler, which names the config-graft package, so upgrading config-graft, or a nixpkgs change that rebuilds the reconciler, changes every such service, and the next switch restarts it.
 
 ### In both modes
 
@@ -215,12 +229,26 @@ plist entries take two more options.
 
 Set it to a preference domain (`com.example.app`) to reconcile through `cfprefsd` with `defaults` instead of editing the file, so the change isn't lost to cfprefsd's in-memory cache. `target` is ignored in this mode.
 
-- macOS only, asserted at build time.
+- Darwin only, asserted at build time.
 - Per-user domains under home-manager; system-wide domains under nix-darwin. nix-darwin activates as root, so there a domain id is addressed by path as the any-user domain, `/Library/Preferences/<id>` (`NSGlobalDomain` as `/Library/Preferences/.GlobalPreferences`); anything holding a `/` must be an absolute path and is used as given (a build-time assertion says so). A user's own value for a key still overrides it for that user.
 - The scratch file always goes through as a binary plist, because `defaults export` hands over binary and `defaults import` reads it back, so nothing a domain holds is squeezed through XML.
 - The import replaces the whole domain, so when `defaults export` fails or writes nothing, the entry is skipped with a warning and the domain left untouched; the rest of the activation carries on. A domain that doesn't exist yet exports as an empty dictionary and is created.
 - A graft that fails is never imported, and the failure fails the activation ([see above](#when-an-entry-fails-or-is-skipped)).
 - A running app keeps its own copy of its preferences, so quit it before switching and relaunch it afterwards: `whileRunning.restart` does that for you, or `whileRunning.skip` leaves the domain alone while the app runs. Since the import replaces the whole domain, a write the app makes during the run is lost even under keys the entry doesn't manage.
+
+The Dock under nix-darwin, quit and relaunched as `system.primaryUser` around the reconcile of its system-wide domain (`/Library/Preferences/com.apple.dock`), as in [`examples/nix-darwin`](../examples/nix-darwin/flake.nix):
+
+```nix
+system.primaryUser = "alice";
+environment.managedPlist."/Library/Preferences/com.apple.dock.plist" = {
+  cfprefsdDomain = "com.apple.dock";
+  settings = {
+    autohide = true;
+    tilesize = 48;
+  };
+  whileRunning.restart = [ "com.apple.dock" ];
+};
+```
 
 ### `binary`
 
