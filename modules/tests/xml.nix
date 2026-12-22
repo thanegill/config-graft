@@ -10,6 +10,7 @@ let
     filePlan
     fileReconcile
     formatsByName
+    hmConfig
     lib
     package
     pkgs
@@ -195,6 +196,44 @@ let
         || { echo "a second activation rewrote the target:"; diff first.xml target.xml; exit 1; }
       echo "managedXml ok" > $out
     '';
+
+  # A `source` XML entry has no Nix lists to derive `--list` from, so `lists`
+  # names them: the one `device` each side holds stays two elements, which
+  # without `--list` would be merged into one.
+  xmlSourceRun =
+    let
+      sourceEntry = entry {
+        inherit package;
+        source = pkgs.writeText "desired.xml" ''<configuration><device id="nix"/></configuration>'';
+        lists = [ "configuration/device" ];
+      };
+      reconcile = fileReconcile {
+        inherit lib pkgs;
+        format = formatsByName.xml;
+        entry = sourceEntry;
+        desired = sourceEntry.source;
+        target = "target.xml";
+      };
+    in
+    pkgs.runCommand "config-graft-module-xml-source" { } ''
+      run() { "$@"; }
+      printf '%s' '<configuration><device name="app"/></configuration>' > target.xml
+      _prev=""
+      {
+        ${reconcile}
+      } 2> stderr.log || { cat stderr.log; exit 1; }
+      grep -qF '<device name="app"/>' target.xml && grep -qF '<device id="nix"/>' target.xml \
+        || { echo "the two devices were merged:"; cat target.xml; exit 1; }
+      if grep -qi warning stderr.log; then
+        echo "the binary warned:"; cat stderr.log; exit 1
+      fi
+      cp target.xml first.xml
+      _prev=${sourceEntry.source}
+      ${reconcile}
+      cmp -s first.xml target.xml \
+        || { echo "a second activation rewrote the target:"; diff first.xml target.xml; exit 1; }
+      echo "managedXml lists ok" > $out
+    '';
 in
 {
   inherit
@@ -205,6 +244,7 @@ in
     xmlSettings
     xmlCommentRun
     xmlRun
+    xmlSourceRun
     ;
 
   cases = [
@@ -375,6 +415,173 @@ in
         "@a" = true;
       };
       actual = xmlGenerated "json" { "@a" = true; };
+    }
+    {
+      name = "a `source` XML entry passes its `lists` as `--list`";
+      expected = [
+        "configuration/folder"
+        "configuration/folder/device"
+      ];
+      actual = xmlLists {
+        source = "/nix/store/app.xml";
+        lists = [
+          "configuration/folder"
+          "configuration/folder/device"
+        ];
+      };
+    }
+    {
+      name = "an XML entry's `lists` add to the lists in its settings, each passed once";
+      expected = [
+        "r/a"
+        "r/b"
+        "r/c"
+      ];
+      actual = xmlLists {
+        settings.r.a = [ 1 ];
+        unprunedSettings.r.b = [ 2 ];
+        lists = [
+          "r/c"
+          "r/b"
+          "r/a"
+        ];
+      };
+    }
+    {
+      name = "an XML entry with `settings = null` passes its `lists`";
+      expected = [ "r/a" ];
+      actual = xmlLists {
+        settings = null;
+        lists = [ "r/a" ];
+      };
+    }
+    {
+      # Only `settings` and `unprunedSettings` say what the root is.
+      name = "an XML `lists` path from another root than its settings' fails evaluation";
+      expected = {
+        settings = [ "`x/a`" ];
+        unpruned = [ "`x/a`" ];
+        source = [ ];
+      };
+      actual =
+        let
+          named =
+            probe:
+            builtins.filter
+              (
+                path:
+                lib.hasInfix path (
+                  lib.concatStrings (xmlFailures {
+                    inherit probe;
+                  })
+                )
+              )
+              [
+                "`r/a`"
+                "` r /a`"
+                "`x/a`"
+              ];
+        in
+        {
+          settings = named {
+            settings.r.b = 1;
+            lists = [
+              "r/a"
+              " r /a"
+              "x/a"
+            ];
+          };
+          unpruned = named {
+            unprunedSettings.r.b = 1;
+            lists = [
+              "r/a"
+              "x/a"
+            ];
+          };
+          source = named {
+            source = "/nix/store/app.xml";
+            lists = [ "x/a" ];
+          };
+        };
+    }
+    {
+      name = "an XML `lists` path that is the root alone or holds an empty name fails evaluation";
+      expected = {
+        failures = 1;
+        named = [
+          true
+          true
+          true
+          true
+          true
+        ];
+        valid = false;
+      };
+      actual =
+        let
+          verticalTab = builtins.fromJSON ''"\u000b"'';
+          failures = xmlFailures {
+            probe = {
+              source = "/nix/store/app.xml";
+              lists = [
+                "r"
+                "r//a"
+                "r/"
+                " /a"
+                "r/${verticalTab}"
+                "r/b"
+              ];
+            };
+          };
+          message = lib.concatStrings failures;
+        in
+        {
+          failures = builtins.length failures;
+          named = map (path: lib.hasInfix "`${path}`" message) [
+            "r"
+            "r//a"
+            "r/"
+            " /a"
+            "r/${verticalTab}"
+          ];
+          valid = lib.hasInfix "`r/b`" message;
+        };
+    }
+    {
+      # Through the real module, so the option cannot move out of the XML-only
+      # block unnoticed, or into every format's.
+      name = "`lists` reaches home-manager activation on an XML entry, and is no JSON option";
+      expected = {
+        xml = true;
+        json = false;
+        jsonWithout = true;
+      };
+      actual = {
+        xml =
+          lib.hasInfix " '--list=r/a'"
+            (hmConfig {
+              managedXml."app.xml" = {
+                source = pkgs.writeText "app.xml" "<r/>";
+                lists = [ "r/a" ];
+              };
+            }).home.activation.managedXml.data;
+        json =
+          (builtins.tryEval
+            (hmConfig {
+              managedJson."app.json" = {
+                settings.a = 1;
+                lists = [ "a" ];
+              };
+            }).home.activation.managedJson.data
+          ).success;
+        # The same entry without `lists` evaluates, so `json` fails for `lists`.
+        jsonWithout =
+          (builtins.tryEval
+            (hmConfig {
+              managedJson."app.json".settings.a = 1;
+            }).home.activation.managedJson.data
+          ).success;
+      };
     }
     {
       name = "XML settings with no XML form fail evaluation, naming each path";

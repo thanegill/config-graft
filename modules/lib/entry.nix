@@ -38,9 +38,9 @@ let
   # `=` keeps a spec that starts with `-` from reading as a flag of its own.
   mergeKeyFlags = { entry }: map (spec: "--merge-key=${spec}") entry.mergeKeys;
 
-  # An XML entry's `--list` paths, from both its `settings` and its
-  # `unprunedSettings`: the two grafts take one flags list, and a one-item list
-  # either declares must stay a list in both.
+  # An XML entry's `--list` paths: its `lists`, and those of its `settings` and
+  # `unprunedSettings`, since the two grafts take one flags list and a one-item
+  # list either declares must stay a list in both.
   listFlags =
     {
       lib,
@@ -49,7 +49,9 @@ let
     }:
     lib.optionals (format.name == "xml") (
       map (path: "--list=${path}") (
-        lib.unique (xmlListPaths lib entry.settings ++ xmlListPaths lib (entry.unprunedSettings or { }))
+        lib.unique (
+          xmlListPaths lib entry.settings ++ xmlListPaths lib (entry.unprunedSettings or { }) ++ entry.lists
+        )
       )
     );
 
