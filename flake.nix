@@ -111,6 +111,11 @@
           };
         in
         {
+          # lib/'s unit tests and the examples in its doc comments.
+          lib-tests = import ./lib/tests {
+            inherit pkgs;
+            inherit (pkgs) lib;
+          };
           modules = import ./modules/tests {
             inherit pkgs;
             inherit (pkgs) lib;

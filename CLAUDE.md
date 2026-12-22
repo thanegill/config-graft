@@ -10,7 +10,8 @@ nix develop --command cargo clippy --workspace --all-targets -- -D warnings   # 
 nix develop --command cargo fmt --all -- --check
 nix develop --command cargo mutants --in-diff <(git diff origin/master)   # mutation-test only the code the diff touches
 nix build                            # hermetic; runs the test suite in checkPhase
-nix flake check                      # the module layer (modules/tests/, the module snapshot included), which cargo covers none of, the packaged scripts' suites (each alone, and all in one process: shellspec-all), shfmt and the inline-shell lint, and the corpus check
+nix flake check                      # lib/'s tests (lib-tests), the module layer (modules/tests/, the module snapshot included), which cargo covers none of, the packaged scripts' suites (each alone, and all in one process: shellspec-all), shfmt and the inline-shell lint, and the corpus check
+nix build .#checks.<system>.lib-tests   # lib/'s cases and the examples in its doc comments; --no-build runs only the cases
 nix build .#checks.<system>.corpus   # tests/corpus.rs over pinned conformance suites + real-world configs; #[ignore]d in plain cargo test
 nix develop --command cargo xtask man <dir>   # render the man pages (section 1 and 7) into <dir>
 ```
@@ -91,3 +92,10 @@ The root is always a table, so `NotMapping` can never fire for TOML; TOML's `map
 - Not a `Format` (a tree has no byte stream); it plugs into the shared run via `impl Backend for Directory`.
 - `FsLeaf::File` equality is `(len, digest, attrs)` and ignores the source path -- that is what keeps re-apply a no-op.
 - `parse` is the single place the reserved empty-string key is interpreted; the write path and `entry_paths` work on `FsTree`, which cannot express attrs-as-an-entry.
+
+## The Nix side
+
+- **The modules** (`modules/`, rules in `modules/CLAUDE.md`): the declarative interface.
+- **The shared generic layer** (`lib/`): helpers about strings or lists, not about the modules, laid out by category as nixpkgs' `lib` is, one flat file each (`strings.nix`, `lists.nix`), `{ lib }: { <category> = { ... }; }`, which `lib/default.nix` merges and the modules import by path. A helper lands here only when no nixpkgs function fits, and its doc comment says which near miss it is not. The comments are RFC 145 (`/** */`) in nixpkgs' style, as nixos-config's `lib/` has them (the user's decision): prose naming the arguments, a `# Type` block, and `# Examples` blocks titled `` ## `lib.<category>.<name>` usage example ``. **The examples are tests**: `lib/tests/` (adapted from nixos-config's) evaluates every `expr` / `=> expected` pair in `checks.<system>.lib-tests`, and throws on one it cannot parse. Edge cases go in `lib/tests/<category>.nix`, `lib.runTests` cases whose expected values are written out, not computed by the function under test.
+
+**Prefer Nix builtins and nixpkgs library functions over hand-written helpers**, in module and test code alike (the user's rule). Before writing a helper, check `builtins`, `lib` (`lib.strings`, `lib.lists`, `lib.attrsets`, `lib.toShellVars`, `lib.escapeShellArg(s)`, `lib.makeBinPath` and the like) and the nixpkgs builders (`writeShellApplication`, `writeText`, `runCommand`, `symlinkJoin`, `passAsFile`). A local helper exists only when nothing there does the job, and its comment says why the nixpkgs one doesn't fit.

@@ -33,29 +33,7 @@ let
     }:
     lib.optionals (format.name == "plist") (
       let
-        # Whether any string in `value` -- keys included -- holds a character an XML
-        # plist cannot carry. Tested on the JSON rendering, where exactly those
-        # characters survive as an escape: `builtins.toJSON` writes the C0 controls
-        # as `\uXXXX`, `\b` or `\f`, and the three XML keeps (tab, newline, carriage
-        # return) as `\t`/`\n`/`\r`. `\r` is off the list because the writer emits a
-        # CR as the character reference `&#13;`. Escaped backslashes are dropped
-        # first, so a value holding the literal text `\u001b` is not mistaken for a
-        # control byte. Nix has no character-class regex, hence the substring test.
-        hasXmlIllegalChar =
-          value:
-          let
-            escapes = builtins.replaceStrings [ "\\\\" ] [ "" ] (builtins.toJSON value);
-          in
-          lib.any (needle: lib.hasInfix needle escapes) [
-            "\\u00"
-            "\\b"
-            "\\f"
-            # The two non-characters the writer also refuses. `builtins.toJSON`
-            # emits these raw rather than as an escape, so they are matched as
-            # themselves.
-            (builtins.fromJSON ''"\uFFFE"'')
-            (builtins.fromJSON ''"\uFFFF"'')
-          ];
+        inherit ((import ../../lib { inherit lib; }).strings) hasXmlIllegalChar;
       in
       lib.concatMap (
         plan:
