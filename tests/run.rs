@@ -294,6 +294,54 @@ fn warnings_are_printed_in_check_and_stdout_runs_too() {
 }
 
 #[test]
+fn a_refused_run_prints_no_warnings() {
+    // A warning says what the run does; one whose write is refused does nothing.
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
+    let real = fx.dir().join("real.json");
+    fs::write(&real, r#"{"l":["a"]}"#).unwrap();
+    std::os::unix::fs::symlink(&real, &target).unwrap();
+    fs::write(&desired, r#"{"l":["b","b"]}"#).unwrap();
+
+    for mode in [&["--check"][..], &[]] {
+        let out = run(&[
+            &["json"][..],
+            mode,
+            &[target.to_str().unwrap(), desired.to_str().unwrap()],
+        ]
+        .concat());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{mode:?}: {stderr}");
+        assert!(stderr.contains("symlink"), "{mode:?}: {stderr}");
+        assert!(!stderr.contains("warning"), "{mode:?}: {stderr}");
+    }
+    assert_eq!(fs::read_to_string(&real).unwrap(), r#"{"l":["a"]}"#);
+}
+
+#[test]
+fn a_refused_run_still_reports_a_base_it_cannot_use() {
+    // BASE is reported as it is read, before the write is prepared (SPEC
+    // section 5, Diagnostics).
+    let fx = Fixture::new("json");
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
+    let real = fx.dir().join("real.json");
+    fs::write(&real, r#"{"a":1}"#).unwrap();
+    std::os::unix::fs::symlink(&real, &target).unwrap();
+    fs::write(&desired, r#"{"a":2}"#).unwrap();
+    fs::write(&base, "{").unwrap();
+    let out = run(&[
+        "json",
+        target.to_str().unwrap(),
+        desired.to_str().unwrap(),
+        base.to_str().unwrap(),
+    ]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("BASE cannot be used"), "{stderr}");
+    assert!(stderr.contains("symlink"), "{stderr}");
+}
+
+#[test]
 fn warnings_reach_stderr_before_the_diff_and_the_output() {
     use std::io::Read;
     let fx = Fixture::new("json");
