@@ -69,7 +69,7 @@
         "failedAssertions": [
           [
             "home.managedPlist.\"com.example.app\".cfprefsdDomain is set,",
-            "but cfprefsd and defaults exist only on macOS (this configuration",
+            "but cfprefsd and defaults exist only on Darwin (this configuration",
             "targets x86_64-linux). Unset it to edit the",
             "plist file in place instead.",
             ""
@@ -77,14 +77,14 @@
           [
             "home.managedPlist.\"com.example.app\".whileRunning.restart is set, but",
             "quitting and relaunching an app uses osascript and open, which",
-            "exist only on macOS (this configuration targets",
+            "exist only on Darwin (this configuration targets",
             "x86_64-linux). Use whileRunning.skip instead.",
             ""
           ],
           [
             "home.managedDirectory.\".config/app/plugins\".whileRunning.restart is set, but",
             "quitting and relaunching an app uses osascript and open, which",
-            "exist only on macOS (this configuration targets",
+            "exist only on Darwin (this configuration targets",
             "x86_64-linux). Use whileRunning.skip instead.",
             ""
           ]
@@ -502,9 +502,16 @@
       "failedAssertions": [
         [
           "environment.managedPlist.\"/etc/app/domain.plist\".cfprefsdDomain is set,",
-          "but cfprefsd and defaults exist only on macOS (this configuration",
+          "but cfprefsd and defaults exist only on Darwin (this configuration",
           "targets x86_64-linux). Unset it to edit the",
           "plist file in place instead.",
+          ""
+        ],
+        [
+          "environment.managedPlist.\"/etc/app/domain.plist\".whileRunning.restart is set, but",
+          "quitting and relaunching an app uses osascript and open, which",
+          "exist only on Darwin (this configuration targets",
+          "x86_64-linux). Use whileRunning.skip instead.",
           ""
         ],
         [
@@ -514,13 +521,6 @@
           "`NSUserKeyEquivalents` -- or U+FFFE or U+FFFF), but `binary` is false,",
           "so its DESIRED would be generated as XML and the reconcile would",
           "refuse the write. Set `binary = true` on this entry.",
-          ""
-        ],
-        [
-          "environment.managedPlist.\"/etc/app/domain.plist\".whileRunning.restart is set, but",
-          "quitting and relaunching an app uses osascript and open, which",
-          "exist only on macOS (this configuration targets",
-          "x86_64-linux). Use whileRunning.skip instead.",
           ""
         ],
         [
@@ -553,8 +553,8 @@
           "the Nix store. An entry reconciled in activation keeps BASE in the",
           "generation, where BASE would be a link to the live file, so nothing",
           "dropped from it would ever be pruned. Use a path literal or a store",
-          "path, or set `systemdService` and `mode = \"startPath\"` to merge it",
-          "in that unit's start path.",
+          "path (on NixOS, or set `systemdService` and `mode = \"startPath\"` to",
+          "merge it in that unit's start path).",
           ""
         ],
         [

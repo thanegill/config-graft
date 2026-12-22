@@ -35,7 +35,7 @@ let
       );
       format = formatsByName.${formatName};
       desired = configGraftLib.mkDesired {
-        inherit lib pkgs format;
+        inherit format;
         name = "removal-${name}";
         entry = removingEntry;
       };
@@ -61,10 +61,7 @@ let
     };
 
   directoryRemoval = {
-    desired = configGraftLib.directoryDesired {
-      inherit pkgs;
-      entry.source = null;
-    };
+    desired = pkgs.emptyDirectory;
     script = pkgs.writeShellScript "removal-tree" ''
       if [[ $STRICT == 1 ]]; then set -euo pipefail; fi
       run() { "$@"; }
@@ -254,7 +251,6 @@ in
             managedJson."/etc/gone.json".settings = null;
           };
           emptyJson = configGraftLib.mkDesired {
-            inherit lib pkgs;
             format = formatsByName.json;
             name = "/etc/gone.json";
             entry = entry { settings = null; };

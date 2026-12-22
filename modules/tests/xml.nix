@@ -34,7 +34,6 @@ let
   xmlGenerated =
     formatName: settings:
     configGraftLib.mkDesired {
-      inherit lib pkgs;
       format = formatsByName.${formatName};
       name = "probe";
       entry = entry {
@@ -83,7 +82,6 @@ let
         };
       };
       desired = configGraftLib.mkDesired {
-        inherit lib pkgs;
         format = formatsByName.xml;
         name = "comment.xml";
         entry = commentEntry;
@@ -136,7 +134,6 @@ let
         ];
       };
       desired = configGraftLib.mkDesired {
-        inherit lib pkgs;
         format = formatsByName.xml;
         name = "app.xml";
         entry = xmlEntry;
@@ -249,7 +246,6 @@ let
       desired =
         format: settings:
         configGraftLib.mkDesired {
-          inherit lib pkgs;
           format = formatsByName.xml;
           name = "doctype";
           entry = entry { inherit format settings; };

@@ -22,10 +22,7 @@ let
   desiredDrv =
     overrides:
     (configGraftLib.mkDesired {
-      inherit lib pkgs;
-      format = {
-        name = "plist";
-      };
+      format = configGraftLib.formats.plist;
       name = "com.example.app.plist";
       entry = entry overrides;
     }).drvPath;
@@ -38,7 +35,7 @@ let
   };
 
   # A case pure evaluation cannot answer: what the module's own decisions do to a
-  # *binary* plist on disk. macOS stores Preferences as binary, and an entry at its
+  # *binary* plist on disk. Darwin stores Preferences as binary, and an entry at its
   # defaults must leave the app's own XML-illegal bytes intact (issue #43) -- which
   # holds only while the script omits `--plist-format`, the engine follows the
   # target's encoding, and the two agree about what "follow" means. A flag mapping
@@ -52,7 +49,7 @@ let
         ];
       }
       ''
-        # Raw ESC 0x1B, as macOS writes into `NSUserKeyEquivalents`. Built by printf
+        # Raw ESC 0x1B, as Darwin writes into `NSUserKeyEquivalents`. Built by printf
         # rather than spelled here so nothing along the way has to carry the byte.
         printf '%s' \
           '<?xml version="1.0" encoding="UTF-8"?>' \
@@ -70,10 +67,7 @@ let
           };
           entry = fileEntry;
           desired = configGraftLib.mkDesired {
-            inherit lib pkgs;
-            format = {
-              name = "plist";
-            };
+            format = configGraftLib.formats.plist;
             name = "com.example.app.plist";
             entry = fileEntry;
           };

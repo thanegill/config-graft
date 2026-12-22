@@ -1,9 +1,9 @@
 # home-manager module: declaratively manage config files an application owns and
 # writes to itself, via `home.managed{Json,Plist,Yaml,Toml,Xml}`. Declares the
-# options and wires each format's activation directly (the format descriptors and
-# the shared entry/DESIRED/assertion helpers come from ./lib), so this module reads
-# top to bottom. The flake applies it with `self` so the default package is this
-# flake's own build, so no overlay or `PATH` entry is needed.
+# options and wires each format's activation directly (the format records and the
+# shared entry/assertion helpers come from ./lib), so this module reads top to
+# bottom. The flake applies it with `self` so the default package is this flake's
+# own build, so no overlay or `PATH` entry is needed.
 #
 # BASE rationale: config-graft needs the settings we applied *last* time as BASE.
 # We take them from the previous home-manager generation, not mutable state. Every
@@ -23,8 +23,8 @@
   ...
 }:
 let
-  configGraftLib = import ./lib;
-  inherit (configGraftLib) formats;
+  configGraftLib = import ./lib { inherit lib pkgs; };
+  formats = lib.attrValues configGraftLib.formats;
 
   defaultPackage = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
 
@@ -66,32 +66,8 @@ let
         keys in place; set its {option}`settings` to `null` for a switch first to
         remove them. All activation is handled by this module.
       '';
-      type = configGraftLib.entryType {
-        inherit
-          lib
-          pkgs
-          format
-          ;
-        parent = "home";
-        defaultPackage = config.home.managed.package;
-        targetOption = targetOption {
-          example = homeTargetExample.${format.name};
-          description = "Path of the managed ${format.name} file";
-        };
-        cfprefsdDescription = ''
-          macOS preference domain backing this plist (e.g. `com.example.app` for
-          {file}`~/Library/Preferences/com.example.app.plist`). When set,
-          {option}`settings` are reconciled through `cfprefsd` instead of by
-          editing {option}`target` in place: {command}`defaults export` reads the
-          live domain, {command}`config-graft` deep-merges and prunes, and
-          {command}`defaults import` writes the result back, so the change isn't
-          lost to cfprefsd's in-memory cache. A running app keeps its own copy of
-          the prefs, so quit it before switching and relaunch afterwards: name
-          its bundle id in {option}`whileRunning.restart` to have that done, or
-          its process in {option}`whileRunning.skip` to leave the domain alone
-          while it runs. {option}`target` is ignored in this mode.
-        '';
-      };
+      # Each entry's options come from the modules `imports` adds.
+      type = lib.types.attrsOf (lib.types.submodule { });
     };
 
   # The `directory` subcommand option: reconcile a whole `source` tree into a target
@@ -109,22 +85,7 @@ let
       {option}`source` to `null` for a switch first to remove them. All activation is
       handled by this module.
     '';
-    type = configGraftLib.directoryEntryType {
-      inherit lib pkgs;
-      parent = "home";
-      defaultPackage = config.home.managed.package;
-      targetOption = targetOption {
-        example = ".config/app";
-        description = "Path of the managed directory";
-      };
-      sourceDescription = ''
-        The directory tree reconciled into {option}`target` (a path, or a derivation
-        that builds one). Its files' modes become the desired modes, so build it with
-        the modes you want; a plain store copy is root-owned and read-only, which is
-        why {option}`noOwner` defaults to `true` on this (non-root) activation.
-      '';
-      noOwnerDefault = true;
-    };
+    type = lib.types.attrsOf (lib.types.submodule { });
   };
 
   # Where the previous generation's `home.file` links live during activation, as
@@ -152,21 +113,11 @@ let
     name: entry:
     let
       option = "home.managedDirectory";
-      plan =
-        configGraftLib.planDirectoryEntry {
-          inherit
-            lib
-            pkgs
-            option
-            name
-            entry
-            ;
-        }
-        // rec {
-          target = "${config.home.homeDirectory}/${entry.target}";
-          baseRel = "managed-directory/${configGraftLib.baseName { inherit lib name option; }}";
-          base = "${baseTreeRel}/${baseRel}";
-        };
+      plan = configGraftLib.planDirectoryEntry { inherit option name entry; } // rec {
+        target = "${config.home.homeDirectory}/${entry.target}";
+        baseRel = "managed-directory/${plan.baseKey}";
+        base = "${baseTreeRel}/${baseRel}";
+      };
     in
     plan
     // {
@@ -189,20 +140,21 @@ let
       option = "home.${format.optionName}";
       declared = lib.mapAttrs (
         name: entry:
-        configGraftLib.planFileEntry {
-          inherit
-            lib
-            pkgs
-            format
-            option
-            name
-            entry
-            ;
-        }
+        let
+          plan = configGraftLib.planFileEntry {
+            inherit
+              format
+              option
+              name
+              entry
+              ;
+          };
+        in
+        plan
         // rec {
           target = "${config.home.homeDirectory}/${entry.target}";
           domain = entry.cfprefsdDomain or null;
-          baseRel = "managed-${format.name}/${configGraftLib.baseName { inherit lib name option; }}";
+          baseRel = "managed-${format.name}/${plan.baseKey}";
           base = "${baseTreeRel}/${baseRel}";
         }
       ) config.home.${format.optionName};
@@ -251,6 +203,59 @@ let
   domainPlans = builtins.filter (plan: plan.kind == "domain") activePlans;
 in
 {
+  imports =
+    map (
+      format:
+      configGraftLib.entryOptions {
+        parent = "home";
+        inherit format;
+        defaultPackage = config.home.managed.package;
+        targetOption = targetOption {
+          example = homeTargetExample.${format.name};
+          description = "Path of the managed ${format.name} file";
+        };
+      }
+    ) formats
+    ++ map (
+      format:
+      format.optionsModule {
+        parent = "home";
+        cfprefsdDescription = ''
+          Darwin preference domain backing this plist (e.g. `com.example.app` for
+          {file}`~/Library/Preferences/com.example.app.plist`). When set,
+          {option}`settings` are reconciled through `cfprefsd` instead of by
+          editing {option}`target` in place: {command}`defaults export` reads the
+          live domain, {command}`config-graft` deep-merges and prunes, and
+          {command}`defaults import` writes the result back, so the change isn't
+          lost to cfprefsd's in-memory cache. A running app keeps its own copy of
+          the prefs, so quit it before switching and relaunch afterwards: name
+          its bundle id in {option}`whileRunning.restart` to have that done, or
+          its process in {option}`whileRunning.skip` to leave the domain alone
+          while it runs. {option}`target` is ignored in this mode.
+        '';
+      }
+    ) formats
+    ++ [
+      (configGraftLib.directoryOptions {
+        parent = "home";
+        defaultPackage = config.home.managed.package;
+        targetOption = targetOption {
+          example = ".config/app";
+          description = "Path of the managed directory";
+        };
+        sourceDescription = ''
+          The directory tree reconciled into {option}`target` (a path, or a derivation
+          that builds one). Its files' modes become the desired modes, so build it with
+          the modes you want; a plain store copy is root-owned and read-only, which is
+          why {option}`noOwner` defaults to `true` on this (non-root) activation.
+        '';
+      })
+      (configGraftLib.directoryFormat.optionsModule {
+        parent = "home";
+        noOwnerDefault = true;
+      })
+    ];
+
   options.home =
     builtins.listToAttrs (
       map (format: {
@@ -300,15 +305,8 @@ in
     );
 
     assertions =
-      configGraftLib.mkEntryAssertions {
-        inherit lib pkgs;
-        fileGroups = map (x: {
-          inherit (x) format;
-          plans = lib.attrValues x.plans;
-        }) byFormat;
-        directoryPlans = lib.attrValues directoryPlans;
-        basePlans = activePlans;
-      }
+      lib.concatMap (plan: plan.assertions) activePlans
+      ++ configGraftLib.mkSharedBaseAssertions { entries = activePlans; }
       ++ map (e: {
         assertion = !(lib.hasPrefix "/" e.entry.target);
         message = ''
@@ -318,12 +316,10 @@ in
         '';
       }) targetPlans
       ++ configGraftLib.mkSharedTargetAssertions {
-        inherit lib;
         what = "target";
         entries = map (plan: plan // { target = plan.entry.target; }) targetPlans;
       }
       ++ configGraftLib.mkSharedTargetAssertions {
-        inherit lib;
         what = "cfprefsd domain";
         entries = map (plan: plan // { target = plan.domain; }) domainPlans;
       }

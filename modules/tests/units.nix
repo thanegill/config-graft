@@ -17,7 +17,6 @@ let
     pkgs
     realNixosConfig
     systemConfig
-    systemModuleConfig
     ;
 
   # A NixOS configuration holding the service `app` and the given entries.
@@ -154,29 +153,13 @@ let
   # The system activation script with one activation-mode `systemdService` entry,
   # its systemctl a stub that prints `$FAKE_STATE` and exits `$FAKE_STATUS`.
   guardScript =
-    (systemModuleConfig
-      (
-        { config, utils, ... }:
-        import ../lib/system.nix {
-          inherit
-            config
-            lib
-            pkgs
-            utils
-            ;
-          defaultPackage = package;
-          unitScoped = true;
-          activationWiring = script: { config-graft = script; };
-        }
-      )
-      (_: {
-        systemd.package = pkgs.writeShellScriptBin "systemctl" ''
-          [ -z "$FAKE_STATE" ] || echo "$FAKE_STATE"
-          exit "$FAKE_STATUS"
-        '';
-        environment.managedJson."app.json" = unitEntry;
-      })
-    ).system.activationScripts.config-graft;
+    (nixosConfig (_: {
+      systemd.package = pkgs.writeShellScriptBin "systemctl" ''
+        [ -z "$FAKE_STATE" ] || echo "$FAKE_STATE"
+        exit "$FAKE_STATUS"
+      '';
+      environment.managedJson."app.json" = unitEntry;
+    })).environment.managed.activationScript;
 
   # The system script hands an activation-mode entry's unit and its systemctl to
   # config-graft-activate-file, which leaves the entry alone while the unit runs
@@ -254,29 +237,12 @@ let
   # The system activation script with one start-path entry, `app.json`, whose
   # seed goes to the build directory instead of /run.
   seedScript =
-    (systemModuleConfig
-      (
-        { config, utils, ... }:
-        import ../lib/system.nix {
-          inherit
-            config
-            lib
-            pkgs
-            utils
-            ;
-          defaultPackage = package;
-          unitScoped = true;
-          activationWiring = script: { config-graft = script; };
-        }
-      )
-      (_: {
-        environment.managedJson."app.json" = startPathEntry;
-      })
-    ).system.activationScripts.config-graft;
+    (nixosConfig (_: {
+      environment.managedJson."app.json" = startPathEntry;
+    })).environment.managed.activationScript;
 
   appBaseRel = "managed-json/${
-    configGraftLib.baseName {
-      inherit lib;
+    (import ../lib/base-key.nix { inherit lib; }).baseKey {
       option = "environment.managedJson";
       name = "app.json";
     }
@@ -455,27 +421,11 @@ in
         let
           flags = text: pattern: builtins.length (lib.splitString pattern text) - 1;
           activation =
-            (systemModuleConfig
-              (
-                { config, utils, ... }:
-                import ../lib/system.nix {
-                  inherit
-                    config
-                    lib
-                    pkgs
-                    utils
-                    ;
-                  defaultPackage = package;
-                  unitScoped = true;
-                  activationWiring = script: { config-graft = script; };
-                }
-              )
-              {
-                managedJson."/srv/a.json" = mergeKeyUnitEntry // {
-                  mode = "activation";
-                };
-              }
-            ).system.activationScripts.config-graft;
+            (unitConfig {
+              "/srv/a.json" = mergeKeyUnitEntry // {
+                mode = "activation";
+              };
+            }).environment.managed.activationScript;
         in
         {
           activation = flags activation.text "'--merge-key=my servers=-id'";

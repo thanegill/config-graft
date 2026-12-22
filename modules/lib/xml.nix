@@ -3,13 +3,13 @@
 # text beside them, any other `#` key (`#comment`) is not an element, and a list
 # repeats its element. From it come the entry's `--list` paths (`xmlListPaths`),
 # the `settings` its generator is handed (`xmlAttributeValues`), and the settings
-# config-graft cannot take as generated, which `mkEntryAssertions` refuses
-# (`xmlShape`).
+# config-graft cannot take as generated (`xmlShape`), which its format record
+# (`formats/xml.nix`) refuses.
 let
   # The document type sits beside the root element, as `name`, `name SYSTEM "sys"`
   # or `name PUBLIC "pub" "sys"`. xmltodict would take it for a second root, so
-  # `mkDesired` hands the generator the document without it and writes it into
-  # the generated text itself.
+  # the generator is handed the document without it, and the format record's
+  # `postProcessDesired` writes it into the generated text.
   doctypeKey = "!DOCTYPE";
 
   # One record per finding, `path` being the attribute path from `settings` with

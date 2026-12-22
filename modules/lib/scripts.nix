@@ -85,7 +85,7 @@ let
   # Wraps an entry's reconcile `body` so it runs only while none of the processes in
   # `names` runs (`config-graft-while-running skip`, which warns when one does and
   # exits 1, a skip; any other failure is the guard's own, and fails the entry).
-  # macOS's pgrep matches the untruncated basename of argv[0], while Linux's
+  # Darwin's pgrep matches the untruncated basename of argv[0], while Linux's
   # matches the 15-byte kernel comm, hence the cut there; `commands.pgrep`
   # replaces pgrep for tests. An empty `names` adds no guard.
   guardRunning =

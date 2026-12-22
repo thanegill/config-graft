@@ -43,10 +43,7 @@ let
       };
       entry = domainEntry;
       desired = configGraftLib.mkDesired {
-        inherit lib pkgs;
-        format = {
-          name = "plist";
-        };
+        format = configGraftLib.formats.plist;
         name = "com.example.app.plist";
         entry = domainEntry;
       };

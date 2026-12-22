@@ -21,9 +21,6 @@
 # editing the file, addressed by path as the system-wide domain under
 # /Library/Preferences (`systemDomain`); a build-time assertion requires Darwin.
 let
-  configGraftLib = import ./.;
-  inherit (configGraftLib) formats;
-
   systemTargetExample = {
     json = "/etc/app/config.json";
     yaml = "/etc/app/config.yaml";
@@ -45,6 +42,8 @@ in
   utils ? null,
 }:
 let
+  configGraftLib = import ./. { inherit lib pkgs; };
+  formats = lib.attrValues configGraftLib.formats;
   managedOption =
     format:
     lib.mkOption {
@@ -63,39 +62,8 @@ let
         An entry with {option}`systemdService` set is merged only while that
         systemd unit is stopped, and a change to it restarts the unit.
       '';
-      type = configGraftLib.entryType {
-        inherit
-          lib
-          pkgs
-          format
-          ;
-        parent = "environment";
-        defaultPackage = config.environment.managed.package;
-        inherit unitScoped;
-        targetOption = lib.mkOption {
-          type = lib.types.str;
-          example = systemTargetExample.${format.name};
-          description = "Absolute path of the managed ${format.name} file. Defaults to the attribute name.";
-        };
-        cfprefsdDescription = ''
-          macOS preference domain backing this system plist (e.g. `com.example.app`
-          for {file}`/Library/Preferences/com.example.app.plist`). When set,
-          {option}`settings` are reconciled through `cfprefsd` during system
-          activation instead of by editing {option}`target` in place:
-          {command}`defaults export` reads the live domain, {command}`config-graft`
-          deep-merges and prunes, and {command}`defaults import` writes it back, so
-          the change isn't lost to cfprefsd's in-memory cache. A domain id is
-          reconciled as the system-wide (any-user) domain: `com.example.app` as
-          {file}`/Library/Preferences/com.example.app`, and `NSGlobalDomain` as
-          {file}`/Library/Preferences/.GlobalPreferences`. Anything holding a `/`
-          must be an absolute path, and is used as given. A user's own value for
-          a key still overrides it for that user. Name an app that writes the
-          domain in {option}`whileRunning.restart` to quit and relaunch it around
-          the reconcile (as {option}`system.primaryUser`), or its process in
-          {option}`whileRunning.skip` to leave the domain alone while it runs.
-          {option}`target` is ignored in this mode.
-        '';
-      };
+      # Each entry's options come from the modules `imports` adds.
+      type = lib.types.attrsOf (lib.types.submodule { });
     };
 
   # The `directory` subcommand option: reconcile a whole `source` tree into an
@@ -111,22 +79,7 @@ let
       are reconciled. Removing an entry forgets it and leaves its files in place;
       set its {option}`source` to `null` for an activation first to remove them.
     '';
-    type = configGraftLib.directoryEntryType {
-      inherit lib pkgs;
-      parent = "environment";
-      defaultPackage = config.environment.managed.package;
-      noOwnerDefault = false;
-      targetOption = lib.mkOption {
-        type = lib.types.str;
-        example = "/etc/app";
-        description = "Absolute path of the managed directory. Defaults to the attribute name.";
-      };
-      sourceDescription = ''
-        The directory tree reconciled into {option}`target` (a path, or a derivation
-        that builds one). Its files' modes/owner become the desired attributes; system
-        activation runs as root, so a store-owned (root) tree applies as-is.
-      '';
-    };
+    type = lib.types.attrsOf (lib.types.submodule { });
   };
 
   # Directory entries (all active -- `source` is required), each as its plan, with
@@ -135,21 +88,11 @@ let
     name: entry:
     let
       option = "environment.managedDirectory";
-      plan =
-        configGraftLib.planDirectoryEntry {
-          inherit
-            lib
-            pkgs
-            option
-            name
-            entry
-            ;
-        }
-        // rec {
-          inherit (entry) target;
-          baseRel = "config-graft/managed-directory/${configGraftLib.baseName { inherit lib name option; }}";
-          base = baseRel;
-        };
+      plan = configGraftLib.planDirectoryEntry { inherit option name entry; } // rec {
+        inherit (entry) target;
+        baseRel = "config-graft/managed-directory/${plan.baseKey}";
+        base = baseRel;
+      };
     in
     plan
     // {
@@ -179,8 +122,6 @@ let
         let
           plan = configGraftLib.planFileEntry {
             inherit
-              lib
-              pkgs
               format
               option
               name
@@ -192,9 +133,7 @@ let
         // rec {
           inherit (entry) target;
           domain = if plan.kind == "domain" then configGraftLib.systemDomain entry.cfprefsdDomain else null;
-          baseRel = "config-graft/managed-${format.name}/${
-            configGraftLib.baseName { inherit lib name option; }
-          }";
+          baseRel = "config-graft/managed-${format.name}/${plan.baseKey}";
           base = baseRel;
           # The credential a start-path entry's DESIRED is loaded as (NixOS).
           credential = "config-graft-${format.name}-${
@@ -202,7 +141,7 @@ let
           }";
           # Where activation leaves the BASE kept in the previous generation for
           # an entry that has just entered the start path (NixOS). Named by the
-          # credential, never by `baseName`: systemd did not load a
+          # credential, never by `baseKey`: systemd did not load a
           # `LoadCredential=` path holding an escape's `\xNN` (the VM test's
           # `enter-path.json`), and the seed silently fell back to `none`.
           seed = "${seedRoot}/${credential}";
@@ -493,6 +432,65 @@ let
   );
 in
 {
+  imports =
+    map (
+      format:
+      configGraftLib.entryOptions {
+        parent = "environment";
+        inherit format;
+        defaultPackage = config.environment.managed.package;
+        targetOption = lib.mkOption {
+          type = lib.types.str;
+          example = systemTargetExample.${format.name};
+          description = "Absolute path of the managed ${format.name} file. Defaults to the attribute name.";
+        };
+      }
+    ) formats
+    ++ map (
+      format:
+      format.optionsModule {
+        parent = "environment";
+        cfprefsdDescription = ''
+          Darwin preference domain backing this system plist (e.g. `com.example.app`
+          for {file}`/Library/Preferences/com.example.app.plist`). When set,
+          {option}`settings` are reconciled through `cfprefsd` during system
+          activation instead of by editing {option}`target` in place:
+          {command}`defaults export` reads the live domain, {command}`config-graft`
+          deep-merges and prunes, and {command}`defaults import` writes it back, so
+          the change isn't lost to cfprefsd's in-memory cache. A domain id is
+          reconciled as the system-wide (any-user) domain: `com.example.app` as
+          {file}`/Library/Preferences/com.example.app`, and `NSGlobalDomain` as
+          {file}`/Library/Preferences/.GlobalPreferences`. Anything holding a `/`
+          must be an absolute path, and is used as given. A user's own value for
+          a key still overrides it for that user. Name an app that writes the
+          domain in {option}`whileRunning.restart` to quit and relaunch it around
+          the reconcile (as {option}`system.primaryUser`), or its process in
+          {option}`whileRunning.skip` to leave the domain alone while it runs.
+          {option}`target` is ignored in this mode.
+        '';
+      }
+    ) formats
+    ++ [
+      (configGraftLib.directoryOptions {
+        parent = "environment";
+        defaultPackage = config.environment.managed.package;
+        targetOption = lib.mkOption {
+          type = lib.types.str;
+          example = "/etc/app";
+          description = "Absolute path of the managed directory. Defaults to the attribute name.";
+        };
+        sourceDescription = ''
+          The directory tree reconciled into {option}`target` (a path, or a derivation
+          that builds one). Its files' modes/owner become the desired attributes; system
+          activation runs as root, so a store-owned (root) tree applies as-is.
+        '';
+      })
+      (configGraftLib.directoryFormat.optionsModule {
+        parent = "environment";
+        noOwnerDefault = false;
+      })
+    ];
+
   options.environment =
     builtins.listToAttrs (
       map (format: {
@@ -512,10 +510,21 @@ in
           to this flake's own build; override a single entry with its `package` option.
         '';
       };
+
+      managed.activationScript = lib.mkOption {
+        type = lib.types.package;
+        readOnly = true;
+        internal = true;
+        description = ''
+          The script activation runs, which the wrapper hands its activation as a
+          store path.
+        '';
+      };
     };
 
   config = lib.mkMerge (
     [
+      { environment.managed.activationScript = activationScript; }
       # Outside the condition below, which reads every plan's `active`: an entry
       # whose `source` or `settings` reads `environment.etc` would otherwise recurse
       # into itself while `environment.etc`'s names are worked out.
@@ -536,16 +545,17 @@ in
       })
       (lib.mkIf (activePlans != [ ] || directoryPlans != [ ]) {
         assertions =
-          configGraftLib.mkEntryAssertions {
-            inherit lib pkgs restartUser;
-            fileGroups = map (set: {
-              inherit (set) format;
-              plans = builtins.filter (plan: plan.active) (lib.attrValues set.plans);
-            }) byFormat;
-            inherit directoryPlans;
-            basePlans = activationPlans ++ directoryPlans;
-            needsUser = true;
-          }
+          lib.concatMap (e: e.assertions) (activePlans ++ directoryPlans)
+          # A system entry acts as `system.primaryUser`, which must be set.
+          ++ map (e: {
+            assertion = e.restart == [ ] || !pkgs.stdenv.hostPlatform.isDarwin || restartUser != null;
+            message = ''
+              ${e.option}."${e.name}".whileRunning.restart is set, but
+              system.primaryUser is not: a system entry quits and relaunches the
+              app as that user. Set system.primaryUser.
+            '';
+          }) (activePlans ++ directoryPlans)
+          ++ configGraftLib.mkSharedBaseAssertions { entries = activationPlans ++ directoryPlans; }
           ++ map (e: {
             assertion = lib.hasPrefix "/" e.target;
             message = ''
@@ -562,12 +572,10 @@ in
             '';
           }) domainPlans
           ++ configGraftLib.mkSharedTargetAssertions {
-            inherit lib;
             what = "target";
             entries = targetPlans;
           }
           ++ configGraftLib.mkSharedTargetAssertions {
-            inherit lib;
             what = "cfprefsd domain";
             entries = map (e: e // { target = e.domain; }) domainPlans;
           }
@@ -596,8 +604,8 @@ in
               the Nix store. An entry reconciled in activation keeps BASE in the
               generation, where BASE would be a link to the live file, so nothing
               dropped from it would ever be pruned. Use a path literal or a store
-              path, or set `systemdService` and `mode = "startPath"` to merge it
-              in that unit's start path.
+              path (on NixOS, or set `systemdService` and `mode = "startPath"` to
+              merge it in that unit's start path).
             '';
           }) activationPlans
           ++ lib.concatMap (e: [

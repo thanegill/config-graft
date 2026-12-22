@@ -106,37 +106,15 @@ let
       failedAssertions = failedAssertions config;
     };
 
-  # The reconcile script a system wrapper hands its activation, which the
-  # wrapper interpolates as a store path: `lib/system.nix` called as the wrapper
-  # calls it, with the script returned as is. `scriptOf` checks it is the very
-  # script the wrapper's own evaluation activates.
-  systemScript =
-    hostPkgs: platformSinks: wrapperArguments: module:
-    (systemSinkEval {
-      pkgs = hostPkgs;
-      inherit platformSinks;
-      modules = [
-        (
-          moduleArguments@{ config, utils, ... }:
-          import ../lib/system.nix (
-            {
-              inherit config lib;
-              pkgs = hostPkgs;
-              defaultPackage = self.packages.${hostPkgs.stdenv.hostPlatform.system}.default;
-              activationWiring = script: { config-graft-script = script; };
-            }
-            // wrapperArguments moduleArguments
-          )
-        )
-        module
-      ];
-    }).config.system.activationScripts.config-graft-script;
-
+  # The reconcile script a system wrapper's `evaluation` records, checked to be
+  # the very script the wrapper activates (`activated`, a store path).
   scriptOf =
-    wrapper: activated: script:
+    wrapper: activated: evaluation:
+    let
+      script = evaluation.config.environment.managed.activationScript;
+    in
     assert lib.assertMsg (activated == "${script}") ''
-      module-snapshot.nix records a different reconcile script from the one ${wrapper}
-      activates; make `systemScript`'s call match the wrapper's.
+      ${wrapper} activates a different script from its `environment.managed.activationScript`.
     '';
     script.text;
 
@@ -395,28 +373,12 @@ let
     ];
   };
 
-  # The NixOS reconcile script for `environment`, checked against the one
-  # `evaluation` activates.
+  # The NixOS reconcile script `evaluation` activates.
   nixosScript =
-    evaluation: environment:
-    scriptOf "nixos.nix"
-      (builtins.head (lib.splitString " " evaluation.config.system.activationScripts.config-graft.text))
-      (
-        systemScript linuxPkgs nixosSinks
-          (
-            { utils, ... }:
-            {
-              baseInEtc = true;
-              unitScoped = true;
-              inherit utils;
-            }
-          )
-          {
-            imports = [ nixosServices ];
-            inherit environment;
-            systemd = { inherit (evaluation.config.systemd) package; };
-          }
-      );
+    evaluation:
+    scriptOf "nixos.nix" (builtins.head (
+      lib.splitString " " evaluation.config.system.activationScripts.config-graft.text
+    )) evaluation;
 
   darwinGoodEvaluation = darwinConfig darwinGood;
 
@@ -427,19 +389,12 @@ let
     };
   };
 
-  nixosGoodScript = nixosScript nixosGoodEvaluation nixosGood.environment;
+  nixosGoodScript = nixosScript nixosGoodEvaluation;
 
   darwinGoodScript =
     scriptOf "darwin.nix"
       darwinGoodEvaluation.config.system.activationScripts.postActivation.text.content
-      (
-        systemScript darwinPkgs darwinSinks (
-          { config, ... }:
-          {
-            restartUser = config.system.primaryUser;
-          }
-        ) darwinGood
-      );
+      darwinGoodEvaluation;
 
   facts = {
     home-manager = {
@@ -520,7 +475,7 @@ let
 
     nixos = {
       empty = nixosFacts nixosEmptyEvaluation // {
-        activationScript = nixosScript nixosEmptyEvaluation { };
+        activationScript = nixosScript nixosEmptyEvaluation;
       };
 
       good =
@@ -702,7 +657,7 @@ let
         nativeBuildInputs = [ pkgs.shellcheck ];
         scripts = [
           (shellFile "nixos-reconcile.sh" "" nixosGoodScript)
-          (shellFile "nixos-reconcile-empty.sh" "" (nixosScript nixosEmptyEvaluation { }))
+          (shellFile "nixos-reconcile-empty.sh" "" (nixosScript nixosEmptyEvaluation))
           (shellFile "nixos-wiring.sh" nixosContext nixosWiring)
           (shellFile "darwin-reconcile.sh" "" darwinGoodScript)
           # The toplevel's builder runs these, where stdenv declares `out`.

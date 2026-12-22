@@ -9,7 +9,9 @@ let
     pkgs
     ;
 
-  configGraftLib = import ../lib;
+  # The lib as a module with `pkgs` imports it; `libOf` for a test's own `pkgs`.
+  libOf = pkgs: import ../lib { inherit lib pkgs; };
+  configGraftLib = libOf pkgs;
 
   # An entry as the submodule would produce it, so `mkEntryReconcileScript` and
   # `mkDesired` see the same shape they see in a real module.
@@ -42,7 +44,7 @@ let
     // overrides;
 
   # `pkgs` as a Darwin or a Linux host sees it, for the decisions keyed on the
-  # platform: `mkEntryAssertions`' cfprefsd guard and which `pgrep` the script runs.
+  # platform: the domain record's cfprefsd guard and which `pgrep` the script runs.
   hostPkgs =
     darwin:
     pkgs
@@ -61,13 +63,13 @@ let
   # `leftoverBase`, `seed`).
   filePlan =
     args:
-    configGraftLib.planFileEntry {
-      inherit (args)
-        lib
-        pkgs
-        format
-        entry
-        ;
+    let
+      testLib = libOf args.pkgs;
+    in
+    testLib.planFileEntry {
+      # The format record, with whatever the test gives on top.
+      format = testLib.formats.${args.format.name} // args.format;
+      inherit (args) entry;
       option = args.option or "test";
       name = args.name or "test";
     }
@@ -127,8 +129,8 @@ let
       rendererArgs args
       // {
         plan =
-          configGraftLib.planDirectoryEntry {
-            inherit (args) lib pkgs entry;
+          (libOf args.pkgs).planDirectoryEntry {
+            inherit (args) entry;
             option = "test";
             name = "test";
           }
@@ -153,39 +155,33 @@ let
 
   script = scriptOn true;
 
-  plistEntryType =
-    parent:
-    configGraftLib.entryType {
-      inherit lib pkgs parent;
-      defaultPackage = pkgs.hello;
-      format = {
-        name = "plist";
-        generator = "plist";
-        fileExtension = "plist";
-        settingsExample = { };
-      };
-      targetOption = lib.mkOption { type = lib.types.str; };
-      cfprefsdDescription = "test";
-    };
-
   # An entry's option defaults, `binary`'s computed from `cfprefsdDomain` among
-  # them, observed through an evaluated submodule rather than the plain attrset above.
+  # them, observed through the evaluated option modules rather than the plain
+  # attrset above.
   resolvedEntry =
     parent: overrides:
-    let
-      evaluated = lib.evalModules {
-        modules = [
-          {
-            options.entries = lib.mkOption {
-              type = plistEntryType parent;
-              default = { };
-            };
-          }
-          { entries.probe = overrides; }
-        ];
-      };
-    in
-    evaluated.config.entries.probe;
+    (lib.evalModules {
+      modules = [
+        { _module.args.pkgs = pkgs; }
+        {
+          options.${parent}.managedPlist = lib.mkOption {
+            type = lib.types.attrsOf (lib.types.submodule { });
+            default = { };
+          };
+        }
+        (configGraftLib.entryOptions {
+          inherit parent;
+          defaultPackage = pkgs.hello;
+          format = configGraftLib.formats.plist;
+          targetOption = lib.mkOption { type = lib.types.str; };
+        })
+        (configGraftLib.formats.plist.optionsModule {
+          inherit parent;
+          cfprefsdDescription = "test";
+        })
+        { ${parent}.managedPlist.probe = overrides; }
+      ];
+    }).config.${parent}.managedPlist.probe;
 
   # A failing export still leaves a well-formed empty plist behind, so the exit
   # status is the only thing that can tell it from a missing domain.
@@ -440,53 +436,37 @@ let
       after = lib.last parts;
     };
 
-  formatsByName = builtins.listToAttrs (
-    map (format: lib.nameValuePair format.name format) configGraftLib.formats
-  );
+  formatsByName = configGraftLib.formats;
 
-  # `mkEntryAssertions` for one format's entries, as a list of the messages of
-  # the assertions that *failed* -- empty means the configuration is accepted.
+  # The per-entry guards of one format's hand-built entries, as a list of the
+  # messages of the assertions that *failed* -- empty means they are accepted.
   assertionFailures =
     {
       entries,
       formatName ? "plist",
       darwin ? true,
     }:
+    let
+      format = {
+        name = formatName;
+        optionName = "managed${lib.toUpper (builtins.substring 0 1 formatName)}${
+          builtins.substring 1 (-1) formatName
+        }";
+      };
+    in
     map (a: a.message) (
       builtins.filter (a: !a.assertion) (
-        configGraftLib.mkEntryAssertions (
-          let
-            pkgs = hostPkgs darwin;
-            format = {
-              name = formatName;
-              optionName = "managed${lib.toUpper (builtins.substring 0 1 formatName)}${
-                builtins.substring 1 (-1) formatName
-              }";
-            };
-          in
-          {
-            inherit lib pkgs;
-            fileGroups = [
-              {
-                inherit format;
-                plans = lib.mapAttrsToList (
-                  name: overrides:
-                  filePlan {
-                    inherit
-                      lib
-                      format
-                      name
-                      pkgs
-                      ;
-                    entry = entry overrides;
-                    option = "home.${format.optionName}";
-                  }
-                ) entries;
-              }
-            ];
-            directoryPlans = [ ];
-            basePlans = [ ];
-          }
+        lib.concatLists (
+          lib.mapAttrsToList (
+            name: overrides:
+            (filePlan {
+              inherit lib format name;
+              pkgs = hostPkgs darwin;
+              option = "home.${format.optionName}";
+              entry = entry overrides;
+              target = "/target";
+            }).assertions
+          ) entries
         )
       )
     );
@@ -538,7 +518,6 @@ in
     hostPkgs
     scriptOn
     script
-    plistEntryType
     resolvedEntry
     stubDefaults
     scenario

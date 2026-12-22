@@ -5,7 +5,7 @@
 { t }:
 let
   inherit (t)
-    configGraftLib
+    darwinSinks
     directoryFlags
     directoryReconcile
     domainEntry
@@ -22,6 +22,7 @@ let
     script
     scriptOn
     stubPgrep
+    systemSinkEval
     whileRunning
     ;
 
@@ -42,37 +43,46 @@ let
     };
 
   # The messages of the `whileRunning.restart` assertions that fail for one entry
-  # that sets it.
+  # that sets it: its plan's own, and under `needsUser` those of darwin.nix,
+  # with `system.primaryUser` set to `restartUser`.
   restartFailures =
     {
       darwin ? true,
       needsUser ? false,
       restartUser ? null,
     }:
-    map (a: a.message) (
-      builtins.filter (a: !a.assertion) (
-        configGraftLib.mkEntryAssertions {
-          inherit lib needsUser restartUser;
-          pkgs = hostPkgs darwin;
-          fileGroups = [
+    let
+      hostPackages = hostPkgs darwin;
+      restart = [ "com.example.First" ];
+      systemAssertions =
+        (systemSinkEval {
+          pkgs = hostPackages;
+          platformSinks = darwinSinks;
+          modules = [
+            (import ../darwin.nix {
+              self.packages.${hostPackages.stdenv.hostPlatform.system}.default = package;
+            })
             {
-              format = formatsByName.plist;
-              plans = [
-                (filePlan {
-                  inherit lib;
-                  pkgs = hostPkgs darwin;
-                  format = formatsByName.plist;
-                  entry = entry { whileRunning.restart = [ "com.example.First" ]; };
-                  name = "probe";
-                  option = "environment.managedPlist";
-                })
-              ];
+              environment.managedPlist.probe = {
+                target = "/target.plist";
+                settings.a = 1;
+                whileRunning = { inherit restart; };
+              };
+              system.primaryUser = restartUser;
             }
           ];
-          directoryPlans = [ ];
-          basePlans = [ ];
-        }
-      )
+        }).config.assertions;
+      entryAssertions =
+        (filePlan {
+          inherit lib;
+          pkgs = hostPackages;
+          format = formatsByName.plist;
+          entry = entry { whileRunning = { inherit restart; }; };
+          target = "/target.plist";
+        }).assertions;
+    in
+    map (a: a.message) (
+      builtins.filter (a: !a.assertion) (if needsUser then systemAssertions else entryAssertions)
     );
 
   # `whileRunning.skip` on each kind of entry, against the stub `pgrep`: 0 (a
@@ -387,7 +397,7 @@ in
     {
       # What each pattern holds is the while-running spec's to check; this is which
       # pgrep, and the 15-byte cut on Linux alone.
-      name = "macOS runs /usr/bin/pgrep on whole names and Linux procps' pgrep on 15 bytes";
+      name = "Darwin runs /usr/bin/pgrep on whole names and Linux procps' pgrep on 15 bytes";
       expected = true;
       actual =
         let
