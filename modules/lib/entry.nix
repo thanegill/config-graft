@@ -5,7 +5,11 @@
 # (`systemDomain`). Flags are kept as argv, one list element per argument, so a
 # renderer quotes them for whatever runs them: a shell, or a systemd `Exec` line.
 let
-  inherit (import ./xml.nix) xmlListPaths xmlAttributeValues;
+  inherit (import ./xml.nix)
+    xmlListPaths
+    xmlAttributeValues
+    doctypeKey
+    ;
 
   # The attribute *policy* flags of a directory entry, separate from `--manage-root`:
   # the policy says which attributes are reconciled at all, `--manage-root` says
@@ -111,7 +115,10 @@ let
     let
       storeName = lib.strings.sanitizeDerivationName "managed-${format.name}-${name}";
       generated = entry.format.generate storeName (
-        if format.name == "xml" then xmlAttributeValues lib entry.settings else entry.settings
+        if format.name == "xml" then
+          xmlAttributeValues lib (builtins.removeAttrs entry.settings [ doctypeKey ])
+        else
+          entry.settings
       );
     in
     if entry.source != null then
@@ -121,6 +128,14 @@ let
     else if format.name == "plist" && entry.binary then
       pkgs.runCommand storeName { nativeBuildInputs = [ pkgs.libplist ]; } ''
         ${lib.getExe pkgs.libplist} -f bin -s -i ${generated} -o $out
+      ''
+    else if format.name == "xml" && entry.settings ? ${doctypeKey} then
+      # The document type must come after the XML declaration, if there is one,
+      # and before the root element.
+      pkgs.runCommand storeName { doctype = entry.settings.${doctypeKey}; } ''
+        awk 'NR == 1 && /^<\?xml[ \t?]/ { print; print "<!DOCTYPE " ENVIRON["doctype"] ">"; next }
+          NR == 1 { print "<!DOCTYPE " ENVIRON["doctype"] ">" }
+          { print }' ${generated} > $out
       ''
     else
       generated;

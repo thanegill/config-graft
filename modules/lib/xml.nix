@@ -6,6 +6,12 @@
 # config-graft cannot take as generated, which `mkEntryAssertions` refuses
 # (`xmlShape`).
 let
+  # The document type sits beside the root element, as `name`, `name SYSTEM "sys"`
+  # or `name PUBLIC "pub" "sys"`. xmltodict would take it for a second root, so
+  # `mkDesired` hands the generator the document without it and writes it into
+  # the generated text itself.
+  doctypeKey = "!DOCTYPE";
+
   # One record per finding, `path` being the attribute path from `settings` with
   # list items adding no segment:
   # - `list`: a non-empty list below the root element. An empty one writes no
@@ -19,6 +25,8 @@ let
   # - `mixed`: an element's `#text` beside a child element, which config-graft
   #   refuses unless the text is only XML whitespace, which it reads as layout. An
   #   empty list writes no child.
+  # - `doctype`: a document type (`doctypeKey`) that is not a string, or that holds
+  #   an internal subset (`[`), which config-graft refuses.
   # - `return`: a carriage return in text or an attribute's value, which xmltodict
   #   writes as itself and XML then reads as a line feed (in an attribute, as a
   #   space), so the file never holds what `settings` says.
@@ -110,13 +118,27 @@ let
           )
         );
     in
-    content [ ] settings;
+    lib.optional
+      (
+        !(isLeaf settings)
+        && settings ? ${doctypeKey}
+        && !(builtins.isString settings.${doctypeKey} && !(lib.hasInfix "[" settings.${doctypeKey}))
+      )
+      {
+        kind = "doctype";
+        path = [ doctypeKey ];
+      }
+    ++ content [ ] settings;
 
   # Whether `--list` can name `path`: it splits on `/`, refusing an empty name.
   isListablePath = lib: builtins.all (name: name != "" && !(lib.hasInfix "/" name));
 in
 {
-  inherit xmlShape isListablePath;
+  inherit
+    xmlShape
+    isListablePath
+    doctypeKey
+    ;
 
   # The `--list` paths of an XML entry's `settings`: every Nix list below the root
   # element, joined with `/` from the root element's name, so it is a list in the
