@@ -18,83 +18,39 @@ let
     doctypeKey
     ;
 
-  isNode = value: builtins.isAttrs value && !(lib.isStringLike value);
-
   # `pkgs.formats.xml` writes these rather than failing, as a Python repr or as
   # mixed content config-graft refuses at activation.
   shapeAssertions =
     { id, entry, ... }:
-    map
-      (
-        field:
-        let
-          describe =
-            finding:
-            "${field}.${lib.showAttrPath finding.path}: ${
-              {
-                list = "a list whose path holds an empty name or a `/`, which `--list` cannot name";
-                nested = "a list directly inside a list";
-                markup = "a list or an attribute set as an attribute's value or as `#text`";
-                undeclare = "a namespace prefix that is null or empty, which XML 1.0 cannot undeclare";
-                mixed = "text beside child elements (mixed content), which config-graft refuses";
-                doctype = "a document type that is not a string, or holds an internal subset (`[`), which config-graft refuses";
-                return = "a carriage return, which `pkgs.formats.xml` writes as itself and XML reads as a line feed (in an attribute, a space), so the file would never hold it";
-              }
-              .${finding.kind}
-            }";
-          unwritable = lib.unique (
-            map describe (
-              builtins.filter (finding: finding.kind != "list" || !(isListablePath lib finding.path)) (
-                xmlShape lib (entry.${field} or { })
-              )
-            )
-          );
-        in
-        {
-          assertion = unwritable == [ ];
-          message = ''
-            ${id} has `${field}` that config-graft cannot take as generated:
-            ${lib.concatMapStringsSep "\n" (problem: "  - ${problem}") unwritable}
-          '';
-        }
-      )
-      [
-        "settings"
-        "unprunedSettings"
-      ];
-
-  # Each of the two grafts writes its own side of an element, so text in one
-  # and child elements in the other undo each other at every activation, the
-  # text's graft deleting the app's children each time.
-  togetherAssertions =
-    { id, entry, ... }:
     let
-      tree = field: if builtins.isAttrs (entry.${field} or null) then entry.${field} else { };
-      mixedIn =
-        settings:
-        map (finding: finding.path) (
-          builtins.filter (finding: finding.kind == "mixed") (xmlShape lib settings)
-        );
-      alone = mixedIn (tree "settings") ++ mixedIn (tree "unprunedSettings");
-      together = builtins.filter (path: !(lib.elem path alone)) (
-        mixedIn (
-          lib.recursiveUpdateUntil (
-            _: a: b:
-            !(isNode a && isNode b)
-          ) (tree "settings") (tree "unprunedSettings")
+      describe =
+        finding:
+        "settings.${lib.showAttrPath finding.path}: ${
+          {
+            list = "a list whose path holds an empty name or a `/`, which `--list` cannot name";
+            nested = "a list directly inside a list";
+            markup = "a list or an attribute set as an attribute's value or as `#text`";
+            undeclare = "a namespace prefix that is null or empty, which XML 1.0 cannot undeclare";
+            mixed = "text beside child elements (mixed content), which config-graft refuses";
+            doctype = "a document type that is not a string, or holds an internal subset (`[`), which config-graft refuses";
+            return = "a carriage return, which `pkgs.formats.xml` writes as itself and XML reads as a line feed (in an attribute, a space), so the file would never hold it";
+          }
+          .${finding.kind}
+        }";
+      unwritable = lib.unique (
+        map describe (
+          builtins.filter (finding: finding.kind != "list" || !(isListablePath lib finding.path)) (
+            xmlShape lib entry.settings
+          )
         )
       );
     in
     [
       {
-        assertion = together == [ ];
+        assertion = unwritable == [ ];
         message = ''
-          ${id} sets ${
-            lib.concatMapStringsSep ", " (path: "`${lib.showAttrPath (lib.init path)}`") together
-          } with text in one of `settings` and `unprunedSettings` and child elements in
-          the other. An element holds one or the other, so each graft would replace
-          what the other wrote, deleting the app's child elements every time; set the
-          element in one of them.
+          ${id} has `settings` that config-graft cannot take as generated:
+          ${lib.concatMapStringsSep "\n" (problem: "  - ${problem}") unwritable}
         '';
       }
     ];
@@ -104,12 +60,11 @@ let
   listsAssertions =
     { id, entry, ... }:
     let
-      rootsOf =
-        value:
-        lib.optionals (isNode value) (
-          builtins.filter (name: !(lib.hasPrefix "#" name) && name != doctypeKey) (builtins.attrNames value)
-        );
-      roots = lib.unique (rootsOf entry.settings ++ rootsOf (entry.unprunedSettings or { }));
+      roots = lib.optionals (builtins.isAttrs entry.settings) (
+        builtins.filter (name: !(lib.hasPrefix "#" name) && name != doctypeKey) (
+          builtins.attrNames entry.settings
+        )
+      );
       unlistable = builtins.filter (
         path:
         let
@@ -174,12 +129,9 @@ let
     mergeKeysNote = " The path starts at the root element, and a field is a child element's name or an `@attribute` (`configuration/folder=@id`).";
     builder = reconciler.mkFileReconciler;
     attributes = byteAttributes record;
-    assertions =
-      context: shapeAssertions context ++ togetherAssertions context ++ listsAssertions context;
+    assertions = context: shapeAssertions context ++ listsAssertions context;
 
-    # `lists`, whose flags pass the lists of `settings` and `unprunedSettings` too:
-    # the two grafts take one flags list, and a one-item list either declares must
-    # stay a list in both.
+    # `lists`, whose flags pass the lists of `settings` too.
     optionsModule =
       { parent, ... }:
       entryOptionsModule parent "managedXml" (
@@ -198,20 +150,13 @@ let
               {option}`source` entry, or for an element {option}`settings` holds
               once that the app may repeat; the two add up. Evaluation fails on a
               path that is the root element alone, holds an empty name, or starts
-              at another root than {option}`settings` (or `unprunedSettings`)
-              declares.
+              at another root than {option}`settings` declares.
             '';
           };
 
           config.args =
             followSymlinksArgs config
-            ++ map (path: "--list=${path}") (
-              lib.unique (
-                xmlListPaths lib config.settings
-                ++ xmlListPaths lib (config.unprunedSettings or { })
-                ++ config.lists
-              )
-            );
+            ++ map (path: "--list=${path}") (lib.unique (xmlListPaths lib config.settings ++ config.lists));
         }
       );
 

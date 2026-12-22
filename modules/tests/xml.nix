@@ -7,7 +7,6 @@ let
     assertionFailures
     configGraftLib
     entry
-    filePlan
     fileReconcile
     formatsByName
     hmConfig
@@ -15,16 +14,11 @@ let
     package
     pkgs
     resolvedEntryOf
+    setBase
     ;
 
-  # An XML entry's graft flags, as its options define them, with the one option
-  # only nixos.nix declares that they read.
-  xmlFlags =
-    overrides:
-    (resolvedEntryOf "xml" "home" (_: {
-      options.unprunedSettings = lib.mkOption { default = { }; };
-      config = overrides;
-    })).args;
+  # An XML entry's graft flags, as its options define them.
+  xmlFlags = overrides: (resolvedEntryOf "xml" "home" overrides).args;
 
   # The `--list` paths among them, in order.
   xmlLists =
@@ -100,13 +94,13 @@ let
       run() { "$@"; }
       printf '%s' '<r><x>t</x></r>' > target.xml
       cp target.xml before.xml
-      _prev=""
       {
         ${reconcile}
       } 2> stderr.log || { cat stderr.log; exit 1; }
       cmp -s before.xml target.xml \
         || { echo "the first activation rewrote the text:"; diff before.xml target.xml; exit 1; }
-      _prev=${desired}
+      ${setBase}
+      set_base ${desired} target.xml
       ${reconcile}
       cmp -s before.xml target.xml \
         || { echo "a second activation rewrote the target:"; diff before.xml target.xml; exit 1; }
@@ -162,7 +156,6 @@ let
         </options>
       </configuration>
       EOF
-      _prev=""
       {
         ${reconcile}
       } 2> stderr.log || { cat stderr.log; exit 1; }
@@ -188,7 +181,8 @@ let
       fi
 
       cp target.xml first.xml
-      _prev=${desired}
+      ${setBase}
+      set_base ${desired} target.xml
       ${reconcile}
       cmp -s first.xml target.xml \
         || { echo "a second activation rewrote the target:"; diff first.xml target.xml; exit 1; }
@@ -216,7 +210,6 @@ let
     pkgs.runCommand "config-graft-module-xml-source" { } ''
       run() { "$@"; }
       printf '%s' '<configuration><device name="app"/></configuration>' > target.xml
-      _prev=""
       {
         ${reconcile}
       } 2> stderr.log || { cat stderr.log; exit 1; }
@@ -226,7 +219,8 @@ let
         echo "the binary warned:"; cat stderr.log; exit 1
       fi
       cp target.xml first.xml
-      _prev=${sourceEntry.source}
+      ${setBase}
+      set_base ${sourceEntry.source} target.xml
       ${reconcile}
       cmp -s first.xml target.xml \
         || { echo "a second activation rewrote the target:"; diff first.xml target.xml; exit 1; }
@@ -285,13 +279,13 @@ let
       run() { "$@"; }
       printf '%s\n' '<!DOCTYPE fontconfig SYSTEM "app.dtd">' \
         '<fontconfig><dir>/a</dir><cache>/c</cache></fontconfig>' > target.xml
-      _prev=""
       ${reconcile settings}
       grep -qF '<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">' target.xml \
         && ! grep -qF 'app.dtd' target.xml && grep -qF '<cache>/c</cache>' target.xml \
         || { echo "the document type was not replaced, or the app's element was lost:"; cat target.xml; exit 1; }
       cp target.xml first.xml
-      _prev=${withDoctype}
+      ${setBase}
+      set_base ${withDoctype} target.xml
       ${reconcile settings}
       cmp -s first.xml target.xml \
         || { echo "a second activation rewrote the target:"; diff first.xml target.xml; exit 1; }
@@ -395,22 +389,6 @@ in
       actual = xmlLists { settings.r.a = pkgs.writeText "probe" ""; };
     }
     {
-      # The two grafts take one flags list, so a list either declares is a list
-      # in both.
-      name = "an XML entry passes the lists of `settings` and `unprunedSettings`, each once";
-      expected = [
-        "r/a"
-        "r/b"
-      ];
-      actual = xmlLists {
-        settings.r.a = [ 1 ];
-        unprunedSettings.r = {
-          a = [ 2 ];
-          b = [ 3 ];
-        };
-      };
-    }
-    {
       # Nothing to derive: a `source` is built elsewhere, and `null` is empty.
       name = "an XML entry with `source` or `settings = null`, and a JSON entry, pass no `--list`";
       expected = [ ];
@@ -422,11 +400,7 @@ in
         ++ xmlLists { settings = null; }
         ++
           builtins.filter (lib.hasPrefix "--list")
-            (filePlan {
-              inherit lib pkgs;
-              format = formatsByName.json;
-              entry = entry { settings.a = [ 1 ]; };
-            }).flags;
+            (resolvedEntryOf "json" "home" { settings.a = [ 1 ]; }).args;
     }
     {
       name = "an XML entry passes `mergeKeys` as `--merge-key=`, after its `--list`";
@@ -505,8 +479,10 @@ in
         "r/c"
       ];
       actual = xmlLists {
-        settings.r.a = [ 1 ];
-        unprunedSettings.r.b = [ 2 ];
+        settings.r = {
+          a = [ 1 ];
+          b = [ 2 ];
+        };
         lists = [
           "r/c"
           "r/b"
@@ -523,11 +499,10 @@ in
       };
     }
     {
-      # Only `settings` and `unprunedSettings` say what the root is.
+      # Only `settings` says what the root is.
       name = "an XML `lists` path from another root than its settings' fails evaluation";
       expected = {
         settings = [ "`x/a`" ];
-        unpruned = [ "`x/a`" ];
         source = [ ];
       };
       actual =
@@ -555,13 +530,6 @@ in
             lists = [
               "r/a"
               " r /a"
-              "x/a"
-            ];
-          };
-          unpruned = named {
-            unprunedSettings.r.b = 1;
-            lists = [
-              "r/a"
               "x/a"
             ];
           };
@@ -625,13 +593,13 @@ in
       };
       actual = {
         xml =
-          lib.hasInfix " '--list=r/a'"
+          lib.elem "--list=r/a"
             (hmConfig {
               managedXml."app.xml" = {
                 source = pkgs.writeText "app.xml" "<r/>";
                 lists = [ "r/a" ];
               };
-            }).home.activation.managedXml.data;
+            }).home.managed.reconcilers.managedXml."app.xml".configGraftArgs;
         json =
           (builtins.tryEval
             (hmConfig {
@@ -849,50 +817,6 @@ in
           "r.mixed.\"#text\""
           "r.item"
         ];
-    }
-    {
-      # Neither alone is mixed content, but each graft replaces the other's side.
-      name = "XML text in `settings` beside child elements in `unprunedSettings` fails evaluation";
-      expected = [
-        [ true ]
-        [ true ]
-        [ ]
-      ];
-      actual =
-        map
-          (
-            probe:
-            map (lib.hasInfix "sets `r.x` with text in one of `settings` and `unprunedSettings`") (xmlFailures {
-              inherit probe;
-            })
-          )
-          [
-            {
-              settings.r.x."#text" = "t";
-              unprunedSettings.r.x.c = 1;
-            }
-            {
-              settings.r.x.c = 1;
-              unprunedSettings.r.x = {
-                "@a" = 1;
-                "#text" = "t";
-              };
-            }
-            {
-              settings.r.x."#text" = "t";
-              unprunedSettings.r.x."@a" = 1;
-            }
-          ];
-    }
-    {
-      name = "XML `unprunedSettings` config-graft cannot take fail evaluation under their own name";
-      expected = [ true ];
-      actual = map (lib.hasInfix "has `unprunedSettings` that config-graft cannot take") (xmlFailures {
-        probe = {
-          settings.r.a = 1;
-          unprunedSettings.r.b = [ [ 1 ] ];
-        };
-      });
     }
     {
       name = "XML settings config-graft can take, and `settings = null`, pass the XML assertion";

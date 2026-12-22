@@ -1,5 +1,5 @@
 # An entry's reconciler: one `stdenvNoCC` derivation that reconciles one entry,
-# made by the base builder (`mkBaseReconciler`). This file
+# made by the base builder every module shares (`mkBaseReconciler`). This file
 # is a callPackage-style function of the packages this flake provides that
 # every reconciler runs, so `.override` swaps one of them (the entry's
 # config-graft), and it returns a builder made with `lib.extendMkDerivation`.
@@ -13,7 +13,8 @@
 #   2. a platform's over a format's (`platforms/`): `withLinux`, `withDarwin`;
 #      home-manager's over a platform's (`withHomeManager`); NixOS's
 #      `mkNixosFileReconciler` over Linux's file builder, `mkSystemdReconciler`
-#      over that and `mkStartPathReconciler` over that.
+#      over that and `mkStartPathReconciler` over that;
+#   3. in the modules, one call with the entry's arguments (`entryArgs`).
 #   Each attribute, phase and tool lives in the latest builder that has what it
 #   needs; the base holds only what every entry has.
 # - Attributes. The entry's attributes under its options' own names (`target`,
@@ -21,7 +22,8 @@
 #   `configGraftArgs`, since `mkDerivation` passes `args` to its builder. A
 #   builder may add attributes of its own, and adds to `readonlyAttributes`
 #   (those no phase may change) and `safetyPhases` (those that carry a rule);
-#   docs/reconciler.md lists every variable a phase reads.
+#   docs/reconciler.md lists every variable a phase reads. The modules read them
+#   back, so the derivation is the entry's plan.
 # - Phases. As in stdenv, `phases` names what `bin/reconcile` runs, in order; by
 #   default the slot `prePhases`, `checkPhases` (`guard`, to which Darwin adds
 #   `quit` and a unit entry `checkUnit`), `checkTarget`, `base`, the slot

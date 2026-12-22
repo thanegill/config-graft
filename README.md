@@ -206,7 +206,7 @@ Applying it rewrites the hook as `0755`, adds `settings.toml` as `0600` and does
 
 ## Nix modules
 
-The flake ships modules for home-manager, NixOS and nix-darwin. Each entry reconciles its `settings` (or a `source` file) into a live file on every activation, with BASE kept in the generation:
+The flake ships modules for home-manager, NixOS and nix-darwin. Each entry reconciles its `settings` (or a `source` file) into a live file on every activation, and keeps what it applied as the next BASE:
 
 ```nix
 # with config-graft.homeManagerModules.default in your modules
@@ -225,7 +225,7 @@ On NixOS, an entry with `systemdService` set is merged only while that systemd s
 - [`docs/formats.md`](docs/formats.md): how each format reads and writes, including JSON number spelling, plist encodings and dates, YAML/TOML/XML in-place edits, and how XML maps onto keys.
 - [`docs/arrays.md`](docs/arrays.md): the three-way array merge, and `--merge-key` for lists of records.
 - [`docs/directory.md`](docs/directory.md): reconciling a directory tree, with metadata.
-- [`docs/nix-modules.md`](docs/nix-modules.md): every module option, including `cfprefsdDomain` for macOS preferences.
+- [`docs/nix-modules.md`](docs/nix-modules.md): every module option, including `cfprefsdDomain` for Darwin preferences.
 - `man config-graft` and `man config-graft-<format>`: the command-line reference, installed by the Nix package along with the formats, arrays and directory guides as `man 7 config-graft-formats`, `man 7 config-graft-arrays` and `man 7 config-graft-directory`.
 - [`SPEC.md`](SPEC.md): the specification, and the source of truth for merge semantics.
 - [`CHANGELOG.md`](CHANGELOG.md): what changed in each release.

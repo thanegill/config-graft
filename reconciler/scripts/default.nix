@@ -1,8 +1,9 @@
-# The modules' packaged shell scripts, each a `writeShellspecApplication` in its
-# own directory (`<name>/{package.nix,<name>.sh,<name>_spec.sh}`), and what builds
-# them. The modules call this with their own `pkgs`, by path, and `runSpecs =
-# false`, so a consumer needs no overlay and a switch runs no suite; this flake's
-# `checks` call it with the default, which is where the suites run.
+# The reconciler's packaged shell scripts, each a `writeShellspecApplication` in
+# its own directory (`<name>/{package.nix,<name>.sh,<name>_spec.sh}`), and what
+# builds them. The reconciler and the modules call this with their own `pkgs`,
+# by path, and `runSpecs = false`, so a consumer needs no overlay and a switch
+# runs no suite; this flake's `checks` call it with the default, which is where
+# the suites run.
 {
   pkgs,
   runSpecs ? true,
@@ -20,23 +21,7 @@ in
     inherit writeShellspecApplication runSpecs;
   };
 
-  config-graft-activate-cfprefsd = pkgs.callPackage ./config-graft-activate-cfprefsd/package.nix {
-    inherit writeShellspecApplication runSpecs;
-  };
-
-  config-graft-activate-file = pkgs.callPackage ./config-graft-activate-file/package.nix {
-    inherit writeShellspecApplication runSpecs;
-  };
-
   config-graft-base = pkgs.callPackage ./config-graft-base/package.nix {
-    inherit writeShellspecApplication runSpecs;
-  };
-
-  config-graft-start-path = pkgs.callPackage ./config-graft-start-path/package.nix {
-    inherit writeShellspecApplication runSpecs;
-  };
-
-  config-graft-start-path-seed = pkgs.callPackage ./config-graft-start-path-seed/package.nix {
     inherit writeShellspecApplication runSpecs;
   };
 }

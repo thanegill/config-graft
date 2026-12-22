@@ -1,113 +1,88 @@
-# Each entry's plan: the plain facts every platform module and renderer reads
-# (`planFileEntry`, `planDirectoryEntry`), worked out from its format record
-# (`formats/`). Its flags are the entry's `args`, argv with one list element per
-# argument, so a renderer quotes them for whatever runs them: a shell, or a
-# systemd `Exec` line.
+# An entry's reconciler as the modules build it (`entryReconciler`), and the
+# activation lines that run it (`activationLine`) and forget the undeclared ones
+# (`sweepCommand`): where the modules meet the reconciler (`reconciler/`), whose
+# attributes are its API. `entryArgs` maps the entry's options to its builder's
+# arguments; the reconciler reads no option.
 {
   lib,
   pkgs,
-  mkDesired,
-  entryAssertions,
+  config-graft-base,
 }:
-let
-  inherit (import ./base-key.nix { inherit lib; }) baseKey;
-in
 {
-  # One byte-format entry's facts, worked out once and read by every renderer: what
-  # kind of entry it is, whether it does anything, its DESIRED, the flags each of
-  # its grafts takes, and the options a platform may lack (`createIfMissing`,
-  # `unit`, `mode`, `basePath`), defaulted. A platform module adds where the entry
-  # lives (`target`, `domain`, `baseRel`, `base`, and in the system modules
-  # `credential`, `seed` and `leftoverBase`). Every field is lazy, so reading `unit`
-  # never forces `settings`.
-  planFileEntry =
+  # An entry's reconciler: one call of its builder, the platform's
+  # (`platform.builder`) over its format record's (`builder`: a byte format's,
+  # plist's `domain`, or `directoryFormat`'s), with the entry's `package` as its
+  # config-graft (`.override`), given `entryArgs` and the platform's arguments
+  # (`platform.args`). `option` and `name` say which entry it is, and `target`
+  # the file, domain or tree. The result carries the entry's `assertions`, which
+  # the module collects.
+  entryReconciler =
     {
+      option,
+      name,
+      entry,
       format,
-      option,
-      name,
-      entry,
+      target,
+      platform ? {
+        inherit (format) builder;
+        args = { };
+      },
     }:
     let
-      unprunedSettings = entry.unprunedSettings or { };
-      attributes = format.attributes { inherit name entry; };
-      context = {
-        id = "${option}.\"${name}\"";
-        inherit entry;
-      };
-      isDomain = format.name == "plist" && entry.cfprefsdDomain != null;
+      id = "${option}.\"${name}\"";
+      baseKey = (import ./base-key.nix { inherit lib; }).baseKey { inherit option name; };
+      # Where its BASE link goes under the platform's BASE root.
+      baseLinkPath = "${format.name}/${baseKey}";
+      # The entry's options as the builder's arguments: those every entry has,
+      # then its format record's (`attributes`).
+      entryArgs = {
+        name = lib.strings.sanitizeDerivationName "config-graft-reconciler-${name}";
+        inherit target baseKey;
+        inherit (entry) whileRunning;
+        configGraftArgs = entry.args;
+        inherit baseLinkPath;
+      }
+      // format.attributes { inherit name entry; };
+      reconciler = (platform.builder.override { config-graft = entry.package; }) (
+        entryArgs // platform.args
+      );
     in
-    {
-      inherit
-        format
-        option
-        name
-        entry
-        ;
-      kind = if isDomain then "domain" else "file";
-      # What names its BASE under the platform's BASE root.
-      baseKey = baseKey { inherit option name; };
-      # The guards of its format record, a domain's own when it is one, then its
-      # options'.
+    lib.extendDerivation true {
+      # Its format record's guards, then its options'.
       assertions =
-        (if isDomain then format.domain else format).assertions context ++ entryAssertions context;
-      inherit (attributes) active desired;
-      removing = entry.source == null && entry.settings == null;
-      # Whether DESIRED comes from a build, as `sourceType` requires of an entry
-      # that keeps BASE in the generation.
-      desiredInStore =
-        entry.source == null || builtins.isPath entry.source || lib.types.pathInStore.check entry.source;
-      unpruned =
-        if unprunedSettings == { } then
-          null
-        else
-          mkDesired {
-            inherit format;
-            name = "${name}-unpruned";
-            entry = entry // {
-              source = null;
-              settings = unprunedSettings;
-            };
-          };
-      # Every graft of the entry takes these, the main one and the unpruned one, in
-      # activation and in the start path alike.
-      flags = entry.args;
-      createIfMissing = entry.createIfMissing or true;
-      unit = entry.systemdService or null;
-      # NixOS: where a `systemdService` entry is merged, and where its start path
-      # keeps BASE.
-      mode = entry.mode or "activation";
-      basePath = entry.basePath or null;
-      inherit (entry.whileRunning) skip restart quitTimeout;
-      exe = lib.getExe entry.package;
-    };
+        let
+          context = { inherit id entry; };
+        in
+        format.assertions context ++ (import ./options.nix { inherit lib pkgs; }).entryAssertions context;
+    } reconciler;
 
-  # A directory entry's facts, as `planFileEntry` gives a byte-format entry's; the
-  # platform module adds `target` and `baseRel`.
-  planDirectoryEntry =
+  # The activation snippet of an entry's reconciler: its `bin/reconcile`, given
+  # its BASE link, `baseLink` a word of shell, and `--dry-run` on home-manager's
+  # dry run, its `DRY_RUN` (`honourDryRun`).
+  activationLine =
     {
-      option,
-      name,
-      entry,
+      reconciler,
+      baseLink,
+      honourDryRun ? false,
     }:
-    let
-      removing = entry.source == null;
-    in
+    ''
+      ${reconciler}/bin/reconcile ${baseLink}${lib.optionalString honourDryRun " \${DRY_RUN+--dry-run}"}
+    '';
+
+  # The command that forgets the entries no longer declared: it removes every link
+  # under the BASE root `root`, a word of shell, but those at `baseLinkPaths`, or
+  # on home-manager's dry run names each it would remove. It runs before the
+  # entries: where file names ignore case, the old link of an entry renamed only in
+  # case is the file the entry records at.
+  sweepCommand =
     {
-      inherit
-        option
-        name
-        entry
-        removing
-        ;
-      kind = "directory";
-      baseKey = baseKey { inherit option name; };
-      assertions = entryAssertions {
-        id = "${option}.\"${name}\"";
-        inherit entry;
-      };
-      desired = if removing then pkgs.emptyDirectory else entry.source;
-      flags = entry.args;
-      inherit (entry.whileRunning) skip restart quitTimeout;
-      exe = lib.getExe entry.package;
-    };
+      root,
+      baseLinkPaths,
+      honourDryRun ? false,
+    }:
+    lib.concatStringsSep " " (
+      [ "${lib.getExe config-graft-base} sweep --root ${root}" ]
+      ++ map (path: "--keep ${lib.escapeShellArg path}") baseLinkPaths
+    )
+    + lib.optionalString honourDryRun " \${DRY_RUN+--dry-run}";
 }

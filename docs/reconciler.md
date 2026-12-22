@@ -1,8 +1,8 @@
 # The reconciler
 
-The binary reconciles one file or tree when it is run. The reconciler, in [`reconciler/`](../reconciler), is a program built for one target that runs the binary at the right moment: it checks the target, chooses BASE, grafts, cleans up and records what it applied, as shell phases of a derivation.
+config-graft comes in three parts. The binary reconciles one file or tree when it is run. The reconciler, in [`reconciler/`](../reconciler), is a program built for one target that runs the binary at the right moment: it checks the target, chooses BASE, grafts, cleans up and records what it applied, as shell phases of a derivation. The Nix modules ([nix-modules.md](nix-modules.md)) are the declarative interface: they map each entry's options to a reconciler's attributes, say where its BASE is kept, wire activation, and add the systemd drop-ins.
 
-Its attributes are its interface. The flake exports it as `config-graft.lib.reconciler pkgs` (its builders, below, and `mkReconciler`) and as `config-graft.lib.mkReconciler pkgs { ... }`.
+The reconciler reads no module option: its attributes are its interface. The flake exports it without the modules, as `config-graft.lib.reconciler pkgs` (its builders, below, and `mkReconciler`) and as `config-graft.lib.mkReconciler pkgs { ... }`.
 
 ## How it is built
 
@@ -13,7 +13,7 @@ It is built as nixpkgs builds a Python package: by builders, each made with `lib
 - a platform's over a format's: `withLinux` (the 15-byte process name cut) and `withDarwin` (Apple's `/usr/bin/pgrep` and `/usr/bin/defaults` on PATH, and `whileRunning.restart`, acting as `asUser`) each take a format's builder and return one, and `withHomeManager` (a BASE link registered with Nix) takes a platform's;
 - on NixOS, `mkNixosFileReconciler`, over Linux's file builder (`basePath`), `mkSystemdReconciler` over that, for an entry tied to a service, and `mkStartPathReconciler` over that, for a `"startPath"` entry.
 
-A level's parameters are its builder's arguments (`asUser`, `unit`, `basePath`, ...), and they stay attributes, which the build reads back, so an `overrideAttrs` keeps the drop-in, the programs and the phases in step. Only the arguments no phase reads are not attributes: NixOS's `systemd`, `escapeSystemdExecArgs` and `baseRoot`. A builder's own value for an attribute is a default the arguments replace, but for a list or set it adds to (`runtimeInputs`, the phase slots, `readonlyAttributes`, `safetyPhases`, `passthru`), where the builder below comes first. A list of phases names only phases an attribute defines: one without its `<name>Phase` fails the build.
+A level's parameters are its builder's arguments (`asUser`, `unit`, `basePath`, ...), and they stay attributes, which the build reads back, so an `overrideAttrs` keeps the drop-in, the programs and the phases in step. Only the arguments no phase reads are not attributes: NixOS's `systemd`, `escapeSystemdExecArgs` and `baseRoot`. A builder's own value for an attribute is a default the arguments replace, but for a list or set it adds to (`runtimeInputs`, the phase slots, `readonlyAttributes`, `safetyPhases`, `passthru`), where the builder below comes first. A list of phases names only phases an attribute defines: one without its `<name>Phase` fails the build. The modules build an entry's reconciler with one call of its builder.
 
 A reconciler takes three overrides, as a Python package does:
 
@@ -63,8 +63,8 @@ Its attributes:
 - `target`: the file, the preference domain as `defaults` addresses it, or the directory.
 - `desired`: DESIRED's path, which the phases read as `$desired`. A start-path run reads it from the service's credential `credentialId`.
 - `baseRecord`: what the BASE link points at once DESIRED has applied, [above](#base); computed from `desired`, and null for one outside the store.
-- `active`, `baseKey` and `baseLinkPath`: whether the entry does anything, its BASE key, and the path of its BASE link under the caller's BASE directory (`<format>/<key>`), for the caller to read back; a `cfprefsdDomain` entry's also has `isDomain`.
-- `configGraftArgs`: the flags the graft passes. It is not named `args`, since a derivation's `args` are its builder's.
+- `active`, `baseKey` and `baseLinkPath`: whether the entry does anything, its BASE key, and the path of its BASE link under the module's BASE directory (`<format>/<key>`), which the module reads back; a `cfprefsdDomain` entry's also has `isDomain`.
+- `configGraftArgs`: the flags the graft passes: the entry's `args` ([Flags: `args`](nix-modules.md#flags-args)). It is the one attribute not named after its option, since a derivation's `args` are its builder's.
 - `runtimeInputs`: packages whose `bin` is put on `PATH` for every phase, after the inputs: the platform's `pgrep`, `systemctl` and `defaults`, and whatever an override adds.
 - `createIfMissing` (a file or domain entry): whether a missing or empty target is created; off with `settings = null`, or on NixOS `createIfMissing = false`. A directory entry has `removing` instead (`source = null`).
 - `decodeEncodeFlags` (a file entry): the `--decode` and `--encode` its graft passes ([below](#a-file-in-a-wrapper-decodephase-and-encodephase)).
@@ -127,7 +127,7 @@ Every phase runs in one bash under errexit, nounset and pipefail. These are the 
 | `format` | the base | yes | the config-graft subcommand: `json`, `yaml`, `toml`, `plist`, `xml` or `directory` |
 | `target` | the base | yes | the file, the preference domain as `defaults` addresses it, or the directory |
 | `desired` | the base | yes | DESIRED's path (a start path's, its credential) |
-| `configGraftArgs` | the base | yes | an array of the flags the graft passes |
+| `configGraftArgs` | the base | yes | an array of the flags the graft passes: the entry's `args` |
 | `whileRunningSkip` | the base | yes | an array of `whileRunning.skip` |
 | `baseLink` | the run | yes | the link `bin/reconcile` was given, or empty |
 | `baseRecord` | the base | yes | the store directory the link points at once DESIRED has applied, or empty for a DESIRED outside the store |
@@ -182,7 +182,7 @@ It covers the commands a phase runs through `run`, as the built-in phases do for
 
 A NixOS service with an entry tied to it restarts on a switch that changes its drop-in, which holds one trigger per entry:
 
-- An `"activation"` entry's is a hash of the entry: what DESIRED holds, and each attribute, phase and hook it sets (`target`, `format`, `configGraftArgs`, what an override changes, ...). An update of config-graft, bash or coreutils changes none of them, so it doesn't restart the service, and the entry is next merged when something does, or at a boot. A tool an override adds, or any other store path it names, counts as part of the entry, so an update of that does restart it. So does a config-graft release that changes a default phase an override extends (`old.graftPhase + ...`).
+- An `"activation"` entry's is a hash of the entry: what DESIRED holds, and each attribute, phase and hook it sets (`target`, `format`, `configGraftArgs`, what an override changes, ...). An update of config-graft, bash or coreutils changes none of them, and neither does another `package`, so none restarts the service, and the entry is next merged when something does, or at a boot. A tool an override adds, or any other store path it names, counts as part of the entry, so an update of that does restart it. So does a config-graft release that changes a default phase an override extends (`old.graftPhase + ...`).
 - A `"startPath"` entry's is its `bin/reconcile` program, which the service itself runs, so any change to what that runs, a new config-graft included, restarts the service.
 
 ## A file in a wrapper: `decodePhase` and `encodePhase`
@@ -236,7 +236,7 @@ Deluge's `core.conf` is the banner case with a JSON version header (`{"file": 1,
 
 ## Writing your own
 
-`config-graft.lib.reconciler pkgs` gives the builders. Call one (`withLinux mkFileReconciler { ... }`, say) with the attributes above (`format`, `target`, `desired`, `configGraftArgs`, ...), and run its `bin/reconcile`, handing it BASE's link as its first argument. Each runs this flake's config-graft, whatever an overlay of yours calls `config-graft`; `.override { config-graft = ...; }` swaps it. `config-graft.lib.mkReconciler pkgs { ... }` is the file builder for the platform `pkgs` is for. Like `stdenv.mkDerivation`, it takes a set or a function of the final attributes (`finalAttrs: { ... }`):
+`config-graft.lib.reconciler pkgs` gives the builders the modules use. Call one (`withLinux mkFileReconciler { ... }`, say) with the attributes above (`format`, `target`, `desired`, `configGraftArgs`, ...), and run its `bin/reconcile`, handing it BASE's link as its first argument. Each runs this flake's config-graft, whatever an overlay of yours calls `config-graft`; `.override { config-graft = ...; }` swaps it. `config-graft.lib.mkReconciler pkgs { ... }` is the file builder for the platform `pkgs` is for. Like `stdenv.mkDerivation`, it takes a set or a function of the final attributes (`finalAttrs: { ... }`):
 
 ```nix
 config-graft.lib.mkReconciler pkgs {

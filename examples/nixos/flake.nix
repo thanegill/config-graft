@@ -29,7 +29,7 @@
           }
 
           # config-graft: system files an app owns and rewrites; reconciled during
-          # activation with the previous generation as BASE. The attribute name is
+          # activation, with what each applied last as BASE. The attribute name is
           # the target's absolute path (override with `target`).
 
           # config-graft (1): `format`: the `pkgs.formats` generator that

@@ -34,7 +34,7 @@ not_called() {
 # command name; its body is read from stdin as bash, with the shebang supplied.
 # Every stub logs "<name> <argv>" to $CALLS, so `called`/`not_called` work against
 # any of them. A script reaching the tool through an environment variable
-# (`CONFIG_GRAFT_DEFAULTS=${CONFIG_GRAFT_DEFAULTS:-/usr/bin/defaults}`) is pointed
+# (`OSASCRIPT=${CONFIG_GRAFT_OSASCRIPT:-/usr/bin/osascript}`) is pointed
 # at the stub with `command -v <name>`.
 #
 # Resets PATH from $SPEC_BASE_PATH rather than prepending, so stubs cannot leak

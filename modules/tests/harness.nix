@@ -14,7 +14,7 @@ let
   libOf = pkgs: import ../lib { inherit lib pkgs; };
   configGraftLib = libOf pkgs;
 
-  # An entry as the submodule would produce it, so `mkEntryReconcileScript` and
+  # An entry as the submodule would produce it, so `entryReconciler` and
   # `mkDesired` see the same shape they see in a real module.
   entry =
     overrides:
@@ -45,7 +45,7 @@ let
     // overrides;
 
   # `pkgs` as a Darwin or a Linux host sees it, for the decisions keyed on the
-  # platform: the domain record's cfprefsd guard and which `pgrep` the script runs.
+  # platform: `mkEntryAssertions`' cfprefsd guard and which `pgrep` the script runs.
   hostPkgs =
     darwin:
     pkgs
@@ -71,49 +71,67 @@ let
       ++ lib.optional (entry.followSymlinks or false) "--follow-symlinks"
     )
     ++ lib.optionals (format.name == "xml") (
-      map (path: "--list=${path}") (
-        lib.unique (
-          xmlListPaths lib entry.settings ++ xmlListPaths lib (entry.unprunedSettings or { }) ++ entry.lists
-        )
-      )
+      map (path: "--list=${path}") (lib.unique (xmlListPaths lib entry.settings ++ entry.lists))
     )
     ++ map (spec: "--merge-key=${spec}") (entry.mergeKeys or [ ]);
 
-  # The plan of a hand-built `entry` (`planFileEntry`), with what a platform module
-  # adds: `target` (the entry's own by default), `domain` (its `cfprefsdDomain`
-  # as given) and whatever else `args` fixes (`desired`, `unpruned`, `credential`,
-  # `leftoverBase`, `seed`).
-  filePlan =
+  # A hand-built entry as its submodule would leave it: its `args`, unless it
+  # sets them, what the submodule defines from its other options, and a `source`
+  # of `desired` when a test gives one.
+  filledEntry =
     args:
-    let
-      testLib = libOf args.pkgs;
-    in
-    testLib.planFileEntry {
-      # The format record, with whatever the test gives on top.
-      format = testLib.formats.${args.format.name} // args.format;
-      entry = {
-        args = entryArgs args;
-      }
-      // args.entry;
-      option = args.option or "test";
-      name = args.name or "test";
+    {
+      args = entryArgs args;
     }
-    // {
-      target = args.entry.target;
-      domain = args.entry.cfprefsdDomain or null;
-    }
-    // lib.getAttrs (builtins.filter (name: args ? ${name}) [
-      "target"
-      "desired"
-      "unpruned"
-      "credential"
-      "leftoverBase"
-      "seed"
-    ]) args;
+    // args.entry
+    // lib.optionalAttrs (args ? desired) { source = args.desired; };
 
-  # A renderer's own arguments, picked out of a test's `args`. An argument neither
-  # this nor `filePlan` knows is refused, as the renderer itself would refuse it.
-  rendererArgs =
+  # The test platform's builder over a format's: home-manager's, as
+  # home-manager.nix builds it (Darwin's with `whileRunning.restart` as
+  # `restartUser`, as darwin.nix's, or Linux's; then home-manager's), then the
+  # stub `defaults` (never the real one) and `commands.pgrep` ahead of the tools
+  # on PATH, put there by an `overrideAttrs` on each result, since a builder
+  # over another adds its tools after the one below's. It records no BASE, which
+  # home-manager's would do through the real `nix-store`; the runs of the
+  # modules' own activation check that.
+  testPlatform =
+    args: format:
+    let
+      inherit ((libOf args.pkgs).reconciler) withHomeManager withDarwin withLinux;
+      darwin = args.pkgs.stdenv.hostPlatform.isDarwin;
+      stubbed =
+        builder:
+        builder
+        // {
+          __functor =
+            _: builderArgs:
+            (builder builderArgs).overrideAttrs (
+              _finalAttrs: previousAttrs: {
+                runtimeInputs = [
+                  stubDefaults
+                ]
+                ++ lib.optional (args ? commands.pgrep) args.commands.pgrep
+                ++ previousAttrs.runtimeInputs;
+                recordPhase = "";
+              }
+            );
+          override = newInputs: stubbed (builder.override newInputs);
+        };
+    in
+    {
+      builder = stubbed (
+        withHomeManager (if darwin then withDarwin format.builder else withLinux format.builder)
+      );
+      args = lib.optionalAttrs (darwin && args ? restartUser && args.restartUser != null) {
+        asUser = args.restartUser;
+      };
+    };
+
+  # The reconciler of a hand-built entry (`entry`) in `format` at `target` (the
+  # entry's own by default; a domain's is its `cfprefsdDomain`, by path when
+  # `domainByPath`, as the system modules address it), at `testPlatform`. An
+  # argument the helpers don't know is refused.
+  fileReconciler =
     args:
     let
       unknown = lib.subtractLists [
@@ -122,73 +140,107 @@ let
         "format"
         "entry"
         "name"
+        "option"
         "target"
         "desired"
-        "unpruned"
-        "credential"
-        "leftoverBase"
-        "seed"
+        "domainByPath"
         "commands"
         "restartUser"
         "honourDryRun"
-        "systemctl"
       ] (builtins.attrNames args);
+      entry = filledEntry args;
+      testLib = libOf args.pkgs;
+      # The format record, with whatever the test gives on top.
+      format = testLib.formats.${args.format.name} // args.format;
+      domain = format.name == "plist" && entry.cfprefsdDomain != null;
     in
-    assert lib.assertMsg (unknown == [ ]) "unknown renderer arguments: ${toString unknown}";
-    {
-      inherit (args) lib pkgs;
-    }
-    // lib.getAttrs (builtins.filter (name: args ? ${name}) [
-      "commands"
-      "restartUser"
-      "honourDryRun"
-      "systemctl"
-    ]) args;
+    assert lib.assertMsg (unknown == [ ]) "unknown test arguments: ${toString unknown}";
+    testLib.entryReconciler {
+      inherit entry;
+      option = args.option or "test";
+      name = args.name or "test";
+      format = if domain then format.domain else format;
+      target =
+        if !domain then
+          args.target or entry.target
+        else if args.domainByPath or false then
+          testLib.systemDomain entry.cfprefsdDomain
+        else
+          entry.cfprefsdDomain;
+      platform = testPlatform args (if domain then format.domain else format);
+    };
 
+  # A hand-built entry's activation snippet, which takes BASE from `$_base`, a
+  # BASE link, when a test sets it (`setBase`).
   fileReconcile =
-    args: configGraftLib.mkEntryReconcileScript (rendererArgs args // { plan = filePlan args; });
+    args:
+    configGraftLib.activationLine {
+      reconciler = fileReconciler (removeAttrs args [ "honourDryRun" ]);
+      baseLink = testBaseLink;
+      honourDryRun = args.honourDryRun or false;
+    };
+
+  testBaseLink = ''"''${_base-}"'';
+
+  # Shell that defines `set_base FILE TARGET`, which points `$_base` at a link as a
+  # run that applied FILE to TARGET leaves it.
+  setBase = ''
+    set_base() {
+      mkdir -p applied
+      ln -sfn "$(realpath "$1")" applied/base
+      printf '%s\n' "$2" > applied/target
+      ln -sfn applied base
+      _base=base
+    }
+  '';
+
+  # The reconciler of a hand-built directory entry at `target`, at `testPlatform`.
+  directoryReconciler =
+    args:
+    (libOf args.pkgs).entryReconciler {
+      inherit (args) target;
+      option = "test";
+      name = "test";
+      format = (libOf args.pkgs).directoryFormat;
+      entry =
+        let
+          given = args.entry;
+        in
+        {
+          # As the directory format record's options define it (`formats/`).
+          args =
+            lib.optional ((given.manageRoot or false) && given.source != null) "--manage-root"
+            ++ lib.optional (given.noOwner or false) "--no-owner"
+            ++ lib.optionals ((given.xattrs or "all") != "all") [
+              "--xattrs"
+              given.xattrs
+            ];
+        }
+        // given;
+      platform = testPlatform args (libOf args.pkgs).directoryFormat;
+    };
 
   directoryReconcile =
     args:
-    configGraftLib.mkDirectoryReconcileScript (
-      rendererArgs args
-      // {
-        plan =
-          (libOf args.pkgs).planDirectoryEntry {
-            # As the directory format record's options define it (`formats/`).
-            entry = {
-              args =
-                lib.optional ((args.entry.manageRoot or false) && args.entry.source != null) "--manage-root"
-                ++ lib.optional (args.entry.noOwner or false) "--no-owner"
-                ++ lib.optionals ((args.entry.xattrs or "all") != "all") [
-                  "--xattrs"
-                  args.entry.xattrs
-                ];
-            }
-            // args.entry;
-            option = "test";
-            name = "test";
-          }
-          // {
-            inherit (args) target;
-          };
-      }
-    );
+    configGraftLib.activationLine {
+      reconciler = directoryReconciler args;
+      baseLink = testBaseLink;
+      honourDryRun = args.honourDryRun or false;
+    };
 
-  scriptOn =
+  # The reconciler of a plist entry with `overrides`, on a Darwin or Linux host.
+  reconcilerOn =
     darwin: overrides:
-    fileReconcile {
+    fileReconciler {
       inherit lib;
       pkgs = hostPkgs darwin;
       format = {
         name = "plist";
       };
-      entry = entry overrides;
-      desired = "/desired.plist";
-      target = "/target.plist";
+      entry = entry ({ target = "/target.plist"; } // overrides);
     };
 
-  script = scriptOn true;
+  reconcilerOf = reconcilerOn true;
 
   # An entry's option defaults, `binary`'s computed from `cfprefsdDomain` among
   # them, observed through the evaluated option modules rather than the plain
@@ -224,7 +276,7 @@ let
 
   # A failing export still leaves a well-formed empty plist behind, so the exit
   # status is the only thing that can tell it from a missing domain.
-  stubDefaults = pkgs.writeShellScript "stub-defaults" ''
+  stubDefaults = pkgs.writeShellScriptBin "defaults" ''
     echo "$*" >> "$STUB_LOG"
     case "$1:$STUB_EXPORT" in
       export:fail)
@@ -251,9 +303,7 @@ let
     name: reconcile:
     pkgs.writeShellScript name ''
       if [[ $STRICT == 1 ]]; then set -euo pipefail; fi
-      export CONFIG_GRAFT_DEFAULTS=${stubDefaults}
       run() { "$@"; }
-      _prev=""
       ${reconcile}
       echo "reached the next entry"
     '';
@@ -314,6 +364,7 @@ let
               homeDirectory = lib.mkOption { type = lib.types.str; };
             };
             options.assertions = sink (lib.types.listOf lib.types.raw) [ ];
+            options.warnings = sink (lib.types.listOf lib.types.str) [ ];
             config._module.args.pkgs = pkgs;
           }
         ]
@@ -332,15 +383,43 @@ let
       ];
     }).config;
 
-  # An evaluated home-manager configuration's BASE tree, as DESIRED by path.
-  homeBaseLinks = config: config.home.file.".local/state/config-graft/base".source.entries;
+  # An evaluated home-manager configuration's entries' DESIRED, by the path of
+  # their BASE links.
+  homeBaseLinks =
+    config:
+    lib.listToAttrs (
+      map (drv: lib.nameValuePair drv.baseLinkPath drv.desired) (
+        lib.concatMap lib.attrValues (lib.attrValues config.home.managed.reconcilers)
+      )
+    );
+
+  # The start of a script that runs a home-manager configuration's activation:
+  # its state directory in the build directory, a stub `nix-store` first on PATH
+  # that makes the link and logs the call (never the real one, which would
+  # register a garbage collector root), and home-manager's own `run`.
+  homeActivationContext = ''
+    export XDG_STATE_HOME=$PWD/state PATH=${pkgs.writeShellScriptBin "nix-store" ''
+      echo "$*" >> nix-store.log
+      [[ $1 == --realise && $3 == --add-root ]] || exit 1
+      mkdir -p "$(dirname "$4")"
+      ln -sfn "$2" "$4"
+      echo "$4"
+    ''}/bin:$PATH
+    run() {
+      if [[ -v DRY_RUN ]]; then
+        echo "$@"
+      else
+        "$@"
+      fi
+    }
+  '';
 
   # The messages of the assertions that fail for a configuration.
   failedAssertions = config: map (a: a.message) (builtins.filter (a: !a.assertion) config.assertions);
 
   # A `pgrep` answering `STUB_FIRST` for `MeetingBar` and `STUB_SECOND` for any
   # other name, and logging each call.
-  stubPgrep = pkgs.writeShellScript "stub-pgrep" ''
+  stubPgrep = pkgs.writeShellScriptBin "pgrep" ''
     echo "$*" >> "$STUB_DIR/pgrep.log"
     case "$3" in
       MeetingBar) exit "$STUB_FIRST" ;;
@@ -362,7 +441,6 @@ let
         {
           options = {
             system.activationScripts = sink (lib.types.attrsOf lib.types.raw) { };
-            system.systemBuilderCommands = sink lib.types.lines "";
             assertions = sink (lib.types.listOf lib.types.raw) [ ];
             warnings = sink (lib.types.listOf lib.types.str) [ ];
             environment.etc = sink (linkSink lib.types.str { }) { };
@@ -389,6 +467,13 @@ let
 
   darwinSinks.system.primaryUser = sink (lib.types.nullOr lib.types.str) null;
 
+  # Where a test keeps the BASE links the system modules keep under
+  # /nix/var/nix/gcroots: relative, so in the build directory of whatever runs
+  # the script, never the real one.
+  testBaseRoot = {
+    environment.managed.baseRoot = lib.mkDefault "gcroots";
+  };
+
   # A system module evaluated with `managed` as its `environment` settings, or as a
   # whole module when it is a function, over the NixOS sinks.
   systemModuleConfig =
@@ -398,19 +483,29 @@ let
       platformSinks = nixosSinks;
       modules = [
         module
+        testBaseRoot
         (if builtins.isFunction managed then managed else { environment = managed; })
       ];
     }).config;
 
   # The system module's activation script, from a real evaluation of
   # `lib/system.nix`, so what runs is the wiring around the shared reconcile
-  # bodies: the shims, the BASE probe and the failure handling.
+  # bodies: the BASE links, their sweep and the failure handling.
   systemConfig = systemModuleConfig (
     { config, ... }:
-    import ../lib/system.nix {
-      inherit config lib pkgs;
-      defaultPackage = package;
-      activationWiring = script: { config-graft = script; };
+    {
+      imports = [
+        (import ../lib/system.nix {
+          inherit config lib pkgs;
+          defaultPackage = package;
+          platformBuilder =
+            { format, ... }:
+            {
+              inherit (format) builder;
+              args = { };
+            };
+        }).module
+      ];
     }
   );
 
@@ -498,7 +593,7 @@ let
         lib.concatLists (
           lib.mapAttrsToList (
             name: overrides:
-            (filePlan {
+            (fileReconciler {
               inherit lib format name;
               pkgs = hostPkgs darwin;
               option = "home.${format.optionName}";
@@ -518,32 +613,33 @@ let
     };
   };
 
-  # What the drop-in the module gives `unit` holds: its `ExecStartPre` lines, the
-  # `LoadCredential` values and the store paths it triggers on, and whether systemd
-  # reads it after NixOS's `overrides.conf`.
-  dropinOf =
+  # What the drop-ins the reconcilers give `unit` hold, in systemd's order (by
+  # file name): their `ExecStartPre` lines, the `LoadCredential` values and how
+  # many triggers, and whether systemd reads each after NixOS's
+  # `overrides.conf`.
+  systemdUnitDropInsOf =
     config: unit:
     let
-      dropin = lib.findFirst (
-        package: package.name == "config-graft-${unit}-dropin"
-      ) (throw "no config-graft drop-in for ${unit}") config.systemd.packages;
-      values =
-        key:
-        map (lib.removePrefix "${key}=") (
-          builtins.filter (lib.hasPrefix "${key}=") (lib.splitString "\n" dropin.text)
-        );
-      triggerPaths = builtins.filter (trigger: trigger != "") (
-        lib.concatMap (lib.splitString " ") (values "X-ConfigGraft-Triggers")
+      systemdUnitDropIns = lib.sortOn (systemdUnitDropIn: systemdUnitDropIn.file) (
+        builtins.filter (systemdUnitDropIn: systemdUnitDropIn != null && systemdUnitDropIn.unit == unit) (
+          map (package: package.systemdUnitDropIn or null) config.systemd.packages
+        )
       );
+      lines = lib.concatMap (
+        systemdUnitDropIn: lib.splitString "\n" systemdUnitDropIn.text
+      ) systemdUnitDropIns;
+      values = key: map (lib.removePrefix "${key}=") (builtins.filter (lib.hasPrefix "${key}=") lines);
     in
+    assert lib.assertMsg (systemdUnitDropIns != [ ]) "no config-graft drop-in for ${unit}";
     {
-      sortsAfterOverrides = builtins.lessThan "overrides.conf" (baseNameOf dropin.destination);
+      sortsAfterOverrides = builtins.all (
+        systemdUnitDropIn: builtins.lessThan "overrides.conf" systemdUnitDropIn.file
+      ) systemdUnitDropIns;
+      files = map (systemdUnitDropIn: systemdUnitDropIn.file) systemdUnitDropIns;
       preStarts = builtins.length (values "ExecStartPre");
       preStartLines = values "ExecStartPre";
       credentials = values "LoadCredential";
-      seedFallbacks = values "SetCredential";
-      inherit triggerPaths;
-      triggers = builtins.length triggerPaths;
+      triggers = builtins.length (values "X-ConfigGraft-Triggers");
     };
 in
 {
@@ -551,12 +647,15 @@ in
     configGraftLib
     entry
     whileRunning
-    filePlan
+    filledEntry
+    testPlatform
+    fileReconciler
     fileReconcile
+    directoryReconciler
     directoryReconcile
     hostPkgs
-    scriptOn
-    script
+    reconcilerOn
+    reconcilerOf
     resolvedEntry
     resolvedEntryOf
     stubDefaults
@@ -566,6 +665,10 @@ in
     homeModuleEval
     hmConfig
     homeBaseLinks
+    homeActivationContext
+    testBaseLink
+    setBase
+    testBaseRoot
     failedAssertions
     stubPgrep
     systemSinkEval
@@ -581,6 +684,6 @@ in
     formatsByName
     assertionFailures
     escSettings
-    dropinOf
+    systemdUnitDropInsOf
     ;
 }

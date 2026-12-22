@@ -66,8 +66,7 @@ let
   # How a byte-format entry's options map to its reconciler's attributes, a
   # domain's included: its format and DESIRED; with `settings = null` it
   # removes what was applied, so a missing target is not created; and it is
-  # active with `settings` or a `source` (or NixOS's `unprunedSettings`), inert
-  # with `settings = {}` and neither.
+  # active with `settings` or a `source`, inert with `settings = {}` and neither.
   # `createIfMissing` is NixOS's option (true where an entry has none), off with
   # `settings = null`.
   byteAttributes =
@@ -78,7 +77,7 @@ let
       desired = mkDesired { inherit format name entry; };
       createIfMissing =
         (entry.createIfMissing or true) && !(entry.source == null && entry.settings == null);
-      active = entry.settings != { } || entry.source != null || (entry.unprunedSettings or { }) != { };
+      active = entry.settings != { } || entry.source != null;
     };
 
   # `--follow-symlinks` for a file entry's `followSymlinks`.
@@ -97,29 +96,22 @@ let
     );
 
   # An XML plist DESIRED cannot carry an XML-illegal character, and the reconcile would
-  # refuse that write rather than emit a file only Darwin can read (a `source`
-  # replaces `settings` only, never `unprunedSettings`).
+  # refuse that write rather than emit a file only Darwin can read.
   xmlPlistAssertions =
     { id, entry, ... }:
-    map
-      (field: {
-        assertion =
-          entry.binary
-          || (field == "settings" && entry.source != null)
-          || !(hasXmlIllegalChar (entry.${field} or { }));
+    [
+      {
+        assertion = entry.binary || entry.source != null || !(hasXmlIllegalChar entry.settings);
         message = ''
-          ${id} has `${field}` holding a
+          ${id} has `settings` holding a
           character an XML plist cannot carry (a C0 control other than tab,
           newline or carriage return -- e.g. the ESC 0x1B separators in
           `NSUserKeyEquivalents` -- or U+FFFE or U+FFFF), but `binary` is false,
           so its DESIRED would be generated as XML and the reconcile would
           refuse the write. Set `binary = true` on this entry.
         '';
-      })
-      [
-        "settings"
-        "unprunedSettings"
-      ];
+      }
+    ];
 
   shared = {
     inherit

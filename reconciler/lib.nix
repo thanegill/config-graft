@@ -1,4 +1,4 @@
-# The reconciler as a library, for the flake's `lib`: its
+# The reconciler as a library, for the modules and the flake's `lib`: its
 # builders, each made with `lib.extendMkDerivation` over the one below, as
 # nixpkgs' `buildPythonPackage` is over `stdenv.mkDerivation`:
 # - `mkBaseReconciler` (`default.nix`, through `pkgs.callPackage`, given the
@@ -15,7 +15,7 @@
 # `.overrideAttrs` its attributes. `mkReconciler` is the file builder of the
 # platform `pkgs` is for. `config-graft` is what every reconciler runs unless
 # `.override` swaps it, and is always handed on by name, so that one an overlay
-# adds to `pkgs` is never taken instead.
+# adds to `pkgs` is never taken instead; the modules give each entry's own.
 {
   lib,
   pkgs,

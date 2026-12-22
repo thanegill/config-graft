@@ -159,10 +159,6 @@
           inherit (import ./reconciler/scripts { inherit pkgs; })
             config-graft-while-running
             config-graft-base
-            config-graft-activate-cfprefsd
-            config-graft-activate-file
-            config-graft-start-path
-            config-graft-start-path-seed
             ;
           # The reconciler alone, without the modules: its examples and
           # evaluations, its phases under shellspec, and its snapshot.

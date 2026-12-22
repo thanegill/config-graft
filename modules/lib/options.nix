@@ -13,8 +13,8 @@ let
 
   # The type of `source`: a path literal, which interpolation copies into the store,
   # or a string already inside the store (a derivation, or a file within one). An
-  # absolute string outside the store names a live file: the system BASE would
-  # link it, so BASE would always equal DESIRED and nothing dropped would be pruned.
+  # absolute string outside the store names a live file: BASE would link it, so it
+  # would always equal DESIRED and nothing dropped would be pruned.
   sourceType = lib.types.nullOr (
     lib.types.either lib.types.pathInStore (lib.types.addCheck lib.types.path builtins.isPath)
     // {
@@ -35,21 +35,9 @@ let
       This narrows the window rather than closing it: an app that starts after
       the check, or writes while the reconcile runs, can still race it.
 
-      A skipped entry still advances BASE. When the activation warns and
-      carries on -- a {option}`skip` match (or a failed {command}`pgrep`), a
-      blocked {option}`restart`, or a failed or empty {command}`defaults
-      export` -- the generation still records the entry's settings as the ones
-      last applied. A key removed from the settings in that generation is then
-      never pruned: it stays in the app's configuration until it is removed by
-      hand. A failed graft or {command}`defaults import` fails the activation,
-      which under home-manager and nix-darwin ends it before BASE moves, so the
-      next activation retries against the old one -- on nix-darwin only until
-      a reboot, since {command}`darwin-rebuild` has already pointed the system
-      profile at the failed generation and boot re-links
-      {file}`/run/current-system` to it. NixOS never ends early: it records a
-      failed snippet and carries on, so there every skip and failure advances
-      BASE. This is deliberate: BASE comes from the previous generation rather
-      than from mutable state.
+      An entry that is skipped or fails keeps its BASE, what it last applied, so
+      the next activation that reconciles it still prunes what was dropped from
+      its settings in the meantime.
     '';
     type = lib.types.submodule {
       options.skip = lib.mkOption {
@@ -154,7 +142,7 @@ let
     };
   };
 
-  # The guards on these options, which an entry's plan carries after its
+  # The guards on these options, which an entry's reconciler carries after its
   # format record's (a directory entry has no `settings`):
   # `settings`/`source` are exclusive; `args` holds no flag the module
   # passes itself, nor one that stops config-graft before it reconciles;
@@ -253,7 +241,9 @@ in
               The config-graft package used to reconcile this entry. Defaults to the
               module-level {option}`${parent}.managed.package` (itself defaulting to
               this flake's own build), which the activation script calls by store
-              path, so no overlay or `PATH` entry is needed.
+              path, so no overlay or `PATH` entry is needed. On NixOS, changing
+              it does not restart the service of an entry with
+              `systemdService`, unless `mode` is `"startPath"`.
             '';
           };
 
@@ -266,18 +256,17 @@ in
 
               `null` removes what this entry last applied: the entry stays
               declared and is reconciled against an empty document, so every key
-              still holding the value the previous generation applied is pruned,
-              and the keys the app or user wrote stay. A target or domain that
-              does not exist is left alone rather than created. On the first
-              generation that declares the entry there is nothing to remove from,
-              so nothing is. If the entry is skipped or fails in that generation,
-              the next one has nothing left to remove from: restore the previous
-              value and set `null` again.
+              still holding the value the entry last applied is pruned, and the
+              keys the app or user wrote stay. A target or domain that does not
+              exist is left alone rather than created. An entry that is skipped
+              or fails is tried again at the next activation, so remove it only
+              once one has reconciled it.
 
               Empty (`{}`, the default) with no {option}`source` makes the entry
-              inactive, and so does removing it: the module forgets it, and every
-              key it last applied stays in {option}`target` until removed by hand
-              or by setting `null` first.
+              inactive: every key it last applied stays in {option}`target`,
+              until settings set again prune it. Removing the entry instead
+              forgets it, and those keys stay until removed by hand or by
+              setting `null` first.
             ''
             + format.settingsNote or "";
           };
@@ -295,10 +284,10 @@ in
               applied, drop {option}`source` and set {option}`settings` to `null`.
 
               It must be a path literal (`./file`) or a path inside the Nix store.
-              A string naming a path outside the store is refused, since BASE and
-              DESIRED would then not come from one build. A store symlink pointing
-              out of the store, such as home-manager's `mkOutOfStoreSymlink` makes,
-              has the same problem and is not caught.
+              A string naming a path outside the store is refused, since BASE
+              would then be the live file, which always equals DESIRED. A store
+              symlink pointing out of the store, such as home-manager's
+              `mkOutOfStoreSymlink` makes, has the same problem and is not caught.
             '';
           };
 
@@ -402,20 +391,18 @@ in
             description = sourceDescription + ''
 
               It must be a path literal (`./dir`) or a path inside the Nix store.
-              A string naming a path outside the store is refused, since BASE and
-              DESIRED would then not come from one build. A store symlink pointing
-              out of the store, such as home-manager's `mkOutOfStoreSymlink` makes,
-              has the same problem and is not caught.
+              A string naming a path outside the store is refused, since BASE
+              would then be the live file, which always equals DESIRED. A store
+              symlink pointing out of the store, such as home-manager's
+              `mkOutOfStoreSymlink` makes, has the same problem and is not caught.
 
               `null` removes what this entry last applied: the target is
               reconciled against an empty tree, so every file still matching what
-              the previous generation applied is pruned and the app's own files
-              stay. {option}`manageRoot` is ignored then, so the target keeps its
-              own attributes, and a target that does not exist is not created. On
-              the first generation that declares the entry there is nothing to
-              remove from, so nothing is, and if the entry is skipped or fails in
-              that generation, the next one has nothing left to remove from either:
-              restore the previous {option}`source` and set `null` again. Removing
+              the entry last applied is pruned and the app's own files stay.
+              {option}`manageRoot` is ignored then, so the target keeps its own
+              attributes, and a target that does not exist is not created. An
+              entry that is skipped or fails is tried again at the next
+              activation, so remove it only once one has reconciled it. Removing
               the entry instead makes the module forget it, and its files stay.
             '';
           };

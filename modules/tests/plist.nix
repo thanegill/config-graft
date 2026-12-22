@@ -8,11 +8,12 @@ let
     entry
     escSettings
     fileReconcile
+    fileReconciler
     lib
     package
     pkgs
+    reconcilerOf
     resolvedEntry
-    script
     ;
 
   resolvedBinary = overrides: (resolvedEntry "home" overrides).binary;
@@ -21,11 +22,15 @@ let
   # building either.
   desiredDrv =
     overrides:
-    (configGraftLib.mkDesired {
-      format = configGraftLib.formats.plist;
+    (fileReconciler {
+      inherit lib pkgs;
+      format = {
+        name = "plist";
+      };
       name = "com.example.app.plist";
       entry = entry overrides;
-    }).drvPath;
+      target = "/target.plist";
+    }).desired.drvPath;
 
   # The entry submodule shape a plain `managedPlist` file entry resolves to, with
   # this flake's own build so the script can actually be run.
@@ -59,18 +64,12 @@ let
         plistutil -f bin -i target.xml -o target.plist
 
         run() { "$@"; }
-        _prev=""
         ${fileReconcile {
           inherit lib pkgs;
           format = {
             name = "plist";
           };
           entry = fileEntry;
-          desired = configGraftLib.mkDesired {
-            format = configGraftLib.formats.plist;
-            name = "com.example.app.plist";
-            entry = fileEntry;
-          };
           target = "target.plist";
         }}
 
@@ -159,20 +158,20 @@ in
       });
     }
     {
-      name = "file path honours `binary = true`";
-      expected = true;
-      actual = lib.hasInfix " --plist-format binary" (script {
-        binary = true;
-      });
-    }
-    {
       # Without the flag the run follows the target's own encoding, which is what
       # keeps a binary Preferences file binary (issue #43).
-      name = "file path omits the flag when `binary` is false";
-      expected = false;
-      actual = lib.hasInfix " --plist-format" (script {
-        binary = false;
-      });
+      name = "file path honours `binary = true`, and omits the flag when it is false";
+      expected = {
+        binary = [
+          "--plist-format"
+          "binary"
+        ];
+        xml = [ ];
+      };
+      actual = {
+        binary = (reconcilerOf { binary = true; }).configGraftArgs;
+        xml = (reconcilerOf { binary = false; }).configGraftArgs;
+      };
     }
     {
       name = "a binary DESIRED runs the entry's own `format` generator";

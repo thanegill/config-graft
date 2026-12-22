@@ -1,49 +1,53 @@
-# `whileRunning.skip` and `whileRunning.restart` as the snippets wire them:
-# which arguments each entry hands `config-graft-while-running`, and what runs
-# around the reconcile, against stub `pgrep`, `osascript` and `open`. What the
-# guard itself decides is its spec's (reconciler/scripts/config-graft-while-running/).
+# `whileRunning.skip` and `whileRunning.restart` as the reconcilers wire them:
+# what each entry's reconciler is given, and what runs around the reconcile,
+# against stub `pgrep`, `osascript` and `open`. What the guard itself decides is
+# its spec's (reconciler/scripts/config-graft-while-running/), and what the guard
+# and release phases do with its statuses is theirs (reconciler/tests/phases/).
 { t }:
 let
   inherit (t)
+    configGraftLib
     darwinSinks
-    directoryFlags
+    directoryReconciler
     directoryReconcile
     domainEntry
     domainScript
     entry
-    filePlan
+    filledEntry
+    fileReconciler
     fileReconcile
     formatsByName
     hostPkgs
     lib
     package
     pkgs
+    reconcilerOf
+    reconcilerOn
     scenario
-    script
-    scriptOn
+    stubDefaults
     stubPgrep
     systemSinkEval
+    testBaseLink
     whileRunning
     ;
 
-  # A file entry's script with `whileRunning.restart` set, as `user` would run it
-  # (null for home-manager).
-  restartScript =
+  # A file entry's reconciler with `whileRunning.restart` set, as `user` would run
+  # it (null for home-manager), on Darwin, whose extension holds the restart.
+  restartReconciler =
     user:
-    fileReconcile {
-      inherit lib pkgs;
+    fileReconciler {
+      inherit lib;
+      pkgs = hostPkgs true;
       format = {
         name = "plist";
       };
       entry = entry { whileRunning.restart = [ "com.example.First" ]; };
-      desired = "/desired.plist";
       target = "/target.plist";
       restartUser = user;
-      honourDryRun = user == null;
     };
 
   # The messages of the `whileRunning.restart` assertions that fail for one entry
-  # that sets it: its plan's own, and under `needsUser` those of darwin.nix,
+  # that sets it: its reconciler's own, and under `needsUser` those of darwin.nix,
   # with `system.primaryUser` set to `restartUser`.
   restartFailures =
     {
@@ -73,7 +77,7 @@ let
           ];
         }).config.assertions;
       entryAssertions =
-        (filePlan {
+        (fileReconciler {
           inherit lib;
           pkgs = hostPackages;
           format = formatsByName.plist;
@@ -200,8 +204,10 @@ let
     echo true > "$STUB_DIR/app.''${*: -1}"
   '';
 
+  # On Darwin, whose extension holds the restart, whatever the host.
   restartScenario = scenario "restart-scenario" (fileReconcile {
-    inherit lib pkgs;
+    inherit lib;
+    pkgs = hostPkgs true;
     format = {
       name = "json";
     };
@@ -291,7 +297,7 @@ in
   inherit
     stubOpen
     stubOsascript
-    restartScript
+    restartReconciler
     restartFailures
     watched
     fileScenario
@@ -304,47 +310,71 @@ in
 
   cases = [
     {
-      name = "an entry without whileRunning.skip looks for no process";
-      expected = false;
-      actual =
-        lib.hasInfix "pgrep" (script { })
-        || lib.hasInfix "pgrep" (script {
-          cfprefsdDomain = "com.example.app";
-        })
-        || lib.hasInfix "pgrep" (directoryFlags { });
+      name = "an entry without whileRunning looks for no process and quits nothing";
+      expected = {
+        file = [ ];
+        domain = [ ];
+        directory = [ ];
+      };
+      actual = lib.mapAttrs (_: drv: drv.whileRunning.skip ++ drv.whileRunning.restart) {
+        file = reconcilerOf { };
+        domain = reconcilerOf { cfprefsdDomain = "com.example.app"; };
+        directory = directoryReconciler {
+          inherit lib pkgs;
+          entry = {
+            package = pkgs.hello;
+            source = "/source";
+            manageRoot = false;
+            noOwner = false;
+            xattrs = "all";
+            whileRunning = whileRunning { };
+          };
+          target = "/target";
+        };
+      };
     }
     {
-      name = "an entry without whileRunning.restart quits nothing";
-      expected = false;
-      actual =
-        lib.hasInfix "config-graft-while-running quit" (script { })
-        || lib.hasInfix "config-graft-while-running quit" (script {
-          cfprefsdDomain = "com.example.app";
-        })
-        || lib.hasInfix "config-graft-while-running quit" (directoryFlags { });
-    }
-    {
-      # nix-darwin's own pattern for acting as `system.primaryUser`.
-      name = "a system restart quits and relaunches as system.primaryUser";
-      expected = true;
+      # nix-darwin's own pattern for acting as `system.primaryUser`; home-manager
+      # runs osascript and open as the activating user, and alone hands the guard
+      # `DRY_RUN`.
+      name = "a system restart acts as system.primaryUser, a home-manager one as the user";
+      expected = {
+        system = {
+          restart = [ "com.example.First" ];
+          asUser = "alice";
+          quitTimeout = 10;
+          dryRun = false;
+        };
+        home = {
+          restart = [ "com.example.First" ];
+          asUser = null;
+          quitTimeout = 10;
+          dryRun = true;
+        };
+      };
       actual =
         let
-          systemScript = restartScript "alice";
+          facts =
+            user:
+            let
+              reconciler = restartReconciler user;
+            in
+            {
+              inherit (reconciler.whileRunning) restart quitTimeout;
+              asUser = reconciler.asUser or null;
+              dryRun = lib.hasInfix "DRY_RUN" (
+                configGraftLib.activationLine {
+                  inherit reconciler;
+                  baseLink = testBaseLink;
+                  honourDryRun = user == null;
+                }
+              );
+            };
         in
-        lib.hasInfix "config-graft-while-running quit --entry /target.plist --as-user alice --quit-timeout 10 --quit-list \"$_quitList\" -- com.example.First" systemScript
-        && lib.hasInfix "config-graft-while-running relaunch --entry /target.plist --as-user alice --quit-list" systemScript
-        && !(lib.hasInfix "DRY_RUN" systemScript);
-    }
-    {
-      name = "a home-manager restart runs osascript and open as the activating user";
-      expected = true;
-      actual =
-        let
-          homeScript = restartScript null;
-        in
-        !(lib.hasInfix "--as-user" homeScript)
-        && lib.hasInfix "--quit-list \"$_quitList\" \${DRY_RUN+--dry-run} -- com.example.First" homeScript
-        && lib.hasInfix "config-graft-while-running relaunch --entry /target.plist --quit-list" homeScript;
+        {
+          system = facts "alice";
+          home = facts null;
+        };
     }
     {
       # Once, for the platform: NixOS has no system.primaryUser to point at.
@@ -398,14 +428,39 @@ in
       # What each pattern holds is the while-running spec's to check; this is which
       # pgrep, and the 15-byte cut on Linux alone.
       name = "Darwin runs /usr/bin/pgrep on whole names and Linux procps' pgrep on 15 bytes";
-      expected = true;
+      expected = {
+        darwin = {
+          pgrep = "pgrep";
+          pgrepNameLimit = "";
+          skip = [ "App" ];
+        };
+        linux = {
+          pgrep = "procps";
+          pgrepNameLimit = "15";
+          skip = [ "App" ];
+        };
+      };
       actual =
-        let
-          linuxScript = scriptOn false { whileRunning.skip = [ "App" ]; };
-        in
-        lib.hasInfix "--pgrep /usr/bin/pgrep -- App ||" (scriptOn true { whileRunning.skip = [ "App" ]; })
-        && lib.hasInfix (builtins.unsafeDiscardStringContext "--pgrep ${pkgs.procps}/bin/pgrep --name-limit 15 -- App ||") linuxScript
-        && !(lib.hasInfix "/usr/bin/pgrep" linuxScript);
+        lib.mapAttrs
+          (_: drv: {
+            pgrepNameLimit = drv.pgrepNameLimit or null;
+            inherit (drv.whileRunning) skip;
+            # The package on PATH that provides pgrep: Darwin's is a wrapper of that
+            # name around /usr/bin/pgrep.
+            pgrep = lib.getName (
+              lib.findFirst (
+                input:
+                builtins.elem (lib.getName input) [
+                  "pgrep"
+                  "procps"
+                ]
+              ) null drv.runtimeInputs
+            );
+          })
+          {
+            darwin = reconcilerOn true { whileRunning.skip = [ "App" ]; };
+            linux = reconcilerOn false { whileRunning.skip = [ "App" ]; };
+          };
     }
   ];
 }

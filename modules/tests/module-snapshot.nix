@@ -80,6 +80,71 @@ let
         )
       );
 
+  baseReconcilerFor =
+    hostPkgs:
+    (import ../lib {
+      inherit (hostPkgs) lib;
+      pkgs = hostPkgs;
+    }).reconciler.mkBaseReconciler
+      { };
+  inherit (baseReconcilerFor pkgs) phaseAttrsOf;
+
+  # A reconciler's phases, each set but the base's, keyed by their hash, so the
+  # phase texts shared by many reconcilers are recorded once (`reconcilerPhases`).
+  phasesOf =
+    drv:
+    let
+      base = baseReconciler drv;
+    in
+    lib.filterAttrs (name: value: value != (base.${name} or null)) (
+      builtins.intersectAttrs (lib.genAttrs (phaseAttrsOf drv.drvAttrs) (_: null)) drv
+    );
+
+  phasesKey = phases: builtins.substring 0 12 (builtins.hashString "sha256" (builtins.toJSON phases));
+
+  baseReconciler =
+    drv: baseReconcilerFor (if drv.system == "x86_64-linux" then linuxPkgs else darwinPkgs);
+
+  # The attributes the derivation is given that hold the build, not the entry.
+  buildAttrs = [
+    "buildCommand"
+    "args"
+    "builder"
+    "stdenv"
+    "system"
+  ];
+
+  # Each active entry's reconciler, by option and name, as the module builds it:
+  # its attributes that differ from the base reconciler's, its callPackage inputs
+  # (`tools`), by name, and the key of its phases in `reconcilerPhases`.
+  reconcilersFacts = lib.mapAttrs (
+    _:
+    lib.mapAttrs (
+      _: drv:
+      let
+        base = (baseReconciler drv).drvAttrs;
+      in
+      {
+        attributes = lib.filterAttrs (
+          name: value:
+          !(builtins.elem name (buildAttrs ++ phaseAttrsOf drv.drvAttrs)) && (base.${name} or null) != value
+        ) drv.drvAttrs;
+        tools = map lib.getName drv.tools;
+        phases = phasesKey (phasesOf drv);
+      }
+    )
+  );
+
+  # Every reconciler's phases in `reconcilerSets` (each a `managed.reconcilers`),
+  # by key.
+  reconcilerPhases =
+    reconcilerSets:
+    builtins.listToAttrs (
+      map (drv: lib.nameValuePair (phasesKey (phasesOf drv)) (phasesOf drv)) (
+        lib.concatMap (set: lib.concatMap builtins.attrValues (builtins.attrValues set)) reconcilerSets
+      )
+    );
+
   homeConfig =
     hostPkgs: module:
     homeModuleEval {
@@ -102,7 +167,7 @@ let
     {
       activation = config.home.activation;
       files = config.home.file;
-      baseTree = config.home.file.".local/state/config-graft/base".source.entries;
+      reconcilers = reconcilersFacts config.home.managed.reconcilers;
       failedAssertions = failedAssertions config;
     };
 
@@ -132,9 +197,10 @@ let
   darwinFacts =
     { config, ... }:
     {
-      inherit (config.system) activationScripts systemBuilderCommands;
+      inherit (config.system) activationScripts;
       inherit (config.environment) etc;
       inherit (config) warnings;
+      reconcilers = reconcilersFacts config.environment.managed.reconcilers;
       failedAssertions = failedAssertions config;
     };
 
@@ -178,25 +244,20 @@ let
     {
       definitions = lib.genAttrs [
         "system.activationScripts"
-        "system.systemBuilderCommands"
         "environment.etc"
         "systemd.packages"
         "systemd.services"
       ] (name: moduleDefinitions options (lib.splitString "." name));
-      dropins =
-        map
-          (dropin: {
-            inherit (dropin) name destination text;
-          })
-          (
-            lib.concatLists (
-              moduleDefinitions options [
-                "systemd"
-                "packages"
-              ]
-            )
-          );
+      systemdUnitDropIns = map (reconciler: reconciler.systemdUnitDropIn) (
+        lib.concatLists (
+          moduleDefinitions options [
+            "systemd"
+            "packages"
+          ]
+        )
+      );
       inherit (config) warnings;
+      reconcilers = reconcilersFacts config.environment.managed.reconcilers;
       failedAssertions = failedAssertions config;
     };
 
@@ -300,7 +361,6 @@ let
       "/etc/app/unit.json" = {
         systemdService = "app";
         settings.a = 1;
-        unprunedSettings.b = 2;
       };
       "/var/lib/worker/config.json" = {
         systemdService = "worker";
@@ -321,11 +381,6 @@ let
         mode = "startPath";
         settings = null;
       };
-      "/etc/app/start-unpruned.json" = {
-        systemdService = "app";
-        mode = "startPath";
-        unprunedSettings.b = 2;
-      };
     };
     environment.managedPlist."/etc/app/start.plist" = {
       systemdService = "app";
@@ -337,7 +392,6 @@ let
       systemdService = "app";
       mode = "startPath";
       settings.r.a = [ 1 ];
-      unprunedSettings.r.b = [ { "@id" = "x"; } ];
     };
     environment.managedDirectory."/etc/app/plugins" = {
       source = pluginsTree linuxPkgs;
@@ -376,7 +430,7 @@ let
 
   # nixos.nix itself over the NixOS sinks, as `darwinConfig` evaluates
   # darwin.nix: the real evaluation accepts a definition of any option, and
-  # the snapshot records only five, so a write the wrapper adds elsewhere fails here.
+  # the snapshot records only four, so a write the wrapper adds elsewhere fails here.
   nixosWrapperWrites = systemSinkEval {
     pkgs = linuxPkgs;
     platformSinks = nixosSinks;
@@ -392,9 +446,9 @@ let
   # The NixOS reconcile script `evaluation` activates.
   nixosScript =
     evaluation:
-    scriptOf "nixos.nix" (builtins.head (
-      lib.splitString " " evaluation.config.system.activationScripts.config-graft.text
-    )) evaluation;
+    scriptOf "nixos.nix"
+      (lib.removeSuffix "\n" evaluation.config.system.activationScripts.config-graft.text)
+      evaluation;
 
   darwinGoodEvaluation = darwinConfig darwinGood;
 
@@ -413,6 +467,13 @@ let
       darwinGoodEvaluation;
 
   facts = {
+    reconcilerPhases = reconcilerPhases [
+      homeDarwinEvaluation.config.home.managed.reconcilers
+      homeLinuxEvaluation.config.home.managed.reconcilers
+      nixosGoodEvaluation.config.environment.managed.reconcilers
+      darwinGoodEvaluation.config.environment.managed.reconcilers
+    ];
+
     home-manager = {
       empty = homeFacts (homeConfig darwinPkgs { });
 
@@ -525,7 +586,6 @@ let
           "/etc/app/shared.json".settings.a = 1;
           "/etc/app/./shared.json".settings.a = 1;
           "/etc/app/runtime.json".source = "/run/secrets/app.json";
-          "/etc/app/unpruned.json".unprunedSettings.a = 1;
           "/etc/app/mode.json" = {
             mode = "startPath";
             settings.a = 1;
@@ -538,12 +598,6 @@ let
             systemdService = "app";
             whileRunning.skip = [ "app" ];
             settings.a = 1;
-          };
-          "/etc/app/overlap.json" = {
-            systemdService = "app";
-            mode = "startPath";
-            settings.a = 1;
-            unprunedSettings.a = 2;
           };
           "/var/lib/worker/state.json" = {
             systemdService = "worker";
@@ -579,6 +633,11 @@ let
             mode = "startPath";
             settings.a = 1;
           };
+          "/etc/hidden/config.json" = {
+            systemdService = "hidden";
+            mode = "startPath";
+            settings.a = 1;
+          };
           "/etc/ghost.json" = {
             systemdService = "ghost";
             mode = "startPath";
@@ -597,6 +656,10 @@ let
         systemd.services.app = {
           reloadIfChanged = true;
           unitConfig.RefuseManualStop = true;
+        };
+        systemd.services.hidden.serviceConfig = {
+          ExecStart = "/bin/hidden";
+          TemporaryFileSystem = "/nix/var";
         };
         systemd.services.confined = {
           serviceConfig.ExecStart = "/bin/confined";
@@ -644,23 +707,21 @@ let
 
   # `checks.<system>.inline-shell`: shellcheck over every piece of shell the good
   # configurations generate, as they generate it: each home-manager snippet, the
-  # system reconcile scripts (inline directory entries and BASE root chain
-  # included), NixOS's wiring snippets and the system builder's commands. A
-  # drop-in holds no shell: each `ExecStartPre=` runs a packaged script. Nothing is
-  # built: the text loses its string context first. A snippet runs inside its
-  # platform's activation (or the toplevel's builder), so each file opens with what
-  # that context declares.
+  # system reconcile scripts and NixOS's `config-graft` snippet. A reconciler's
+  # scripts are shellchecked by its own build, and a drop-in holds no shell: each
+  # `ExecStartPre=` runs a program. Nothing is built: the text loses its string
+  # context first. A home-manager snippet runs inside its activation, so its file
+  # opens with what that declares.
   shellFile =
     name: preamble: text:
     pkgs.writeText name (preamble + builtins.unsafeDiscardStringContext text);
 
-  # What home-manager's activation gives the snippets: `run` (which honours
-  # `DRY_RUN`), `verboseEcho`, and `oldGenPath` once a previous generation exists.
+  # What home-manager's activation gives the snippets: `run`, and the `DRY_RUN`
+  # it honours.
   homeContext = ''
     #!/usr/bin/env bash
-    declare DRY_RUN oldGenPath
+    declare -x DRY_RUN
     run() { "$@"; }
-    verboseEcho() { :; }
   '';
 
   # One file per snippet, as each is its own activation step.
@@ -670,19 +731,6 @@ let
       name: entry: shellFile "home-${platform}-${name}.sh" homeContext entry.data
     ) evaluation.config.home.activation;
 
-  # NixOS's activation defines `systemConfig` for every snippet.
-  nixosContext = ''
-    #!/usr/bin/env bash
-    declare systemConfig
-  '';
-
-  nixosWiring =
-    lib.concatMapStrings (name: nixosGoodEvaluation.config.system.activationScripts.${name}.text + "\n")
-      [
-        "config-graft-etc-static"
-        "config-graft"
-      ];
-
   inlineShell =
     pkgs.runCommand "config-graft-inline-shell"
       {
@@ -690,18 +738,10 @@ let
         scripts = [
           (shellFile "nixos-reconcile.sh" "" nixosGoodScript)
           (shellFile "nixos-reconcile-empty.sh" "" (nixosScript nixosEmptyEvaluation))
-          (shellFile "nixos-wiring.sh" nixosContext nixosWiring)
+          (shellFile "nixos-snippet.sh" "#!/usr/bin/env bash\n"
+            nixosGoodEvaluation.config.system.activationScripts.config-graft.text
+          )
           (shellFile "darwin-reconcile.sh" "" darwinGoodScript)
-          # The toplevel's builder runs these, where stdenv declares `out`.
-          (shellFile "system-builder.sh" "#!/usr/bin/env bash\ndeclare out\n" (
-            lib.concatStrings (
-              moduleDefinitions nixosGoodEvaluation.options [
-                "system"
-                "systemBuilderCommands"
-              ]
-            )
-            + darwinGoodEvaluation.config.system.systemBuilderCommands
-          ))
         ]
         ++ homeSnippets "darwin" homeDarwinEvaluation
         ++ homeSnippets "linux" homeLinuxEvaluation;

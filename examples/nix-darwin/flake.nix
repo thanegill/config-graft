@@ -28,7 +28,7 @@
           }
 
           # config-graft: system files an app owns and rewrites; reconciled during
-          # the postActivation phase with the previous generation as BASE. The
+          # the postActivation phase, with what each applied last as BASE. The
           # attribute name is the target's absolute path (override with `target`).
 
           # config-graft (1): edited in place: config-graft rewrites the .plist

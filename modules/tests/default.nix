@@ -1,4 +1,4 @@
-# Nix-side tests for the module layer, exposed as flake `checks` so `nix flake
+# Nix-side tests for the modules, exposed as flake `checks` so `nix flake
 # check` runs them. `cargo test` covers the engine; nothing there exercises the
 # module's own decisions, so a wrong `binary` default or a re-gated
 # `--plist-format binary` would reintroduce issue #33 with the Rust suite fully
@@ -8,17 +8,18 @@
 # as plain expected/actual. `binaryTargetRun`, `homeFileMigrationRun`,
 # `homeBaseRun`, `mergeKeyRun`, `argsRun`, `xmlCommentRun`, `xmlRun`,
 # `xmlSourceRun`, `xmlDoctypeRun`, `domainRuns`, `runningRuns`, `restartRuns`,
-# `failingSystemRun`, `bootBaseRun`, `spacedSourceRun`, `removeRuns`, `unitRun`,
-# `createRuns`, `guardRun`, `leftoverRun` and `seedRun` are the exceptions: they
-# run the generated script (for `unitRun`, the drop-in's `ExecStartPre=` lines),
-# with the real binary, against files the builder makes. `yamlDefaultRun` runs
-# the real binary itself, on the DESIRED the module generates, and
-# `spacedNameRun` only runs the system builder's commands. A `systemdService`
-# entry inside systemd is vm-units.nix's, a VM test. `hmActivation` evaluates
-# the home-manager module itself, with home-manager's own pieces stubbed,
-# `homeBaseRun` runs its activation, `failingSystemRun` the system module
-# itself, `bootBaseRun` the NixOS module, and `realNixosConfig` the NixOS module
-# in a real NixOS evaluation.
+# `failingSystemRun`, `systemBaseRun`, `movedTargetRun`, `caseRenameRun`,
+# `movedBasePathRun`, `spacedSourceRun`, `removeRuns`,
+# `unitRun`, `createRuns`, `guardRun`, `leftoverRun`, `enterRun`,
+# `unrecordedRun`, and `spacedNameRun` are the exceptions: they run the
+# generated script (for `unitRun` and `unrecordedRun`, the drop-in's
+# `ExecStartPre=` lines), with the real binary, against files the builder makes. `yamlDefaultRun` runs the real binary itself, on the
+# DESIRED the module generates. A `systemdService` entry inside systemd is
+# vm-units.nix's, a VM test. `hmActivation` evaluates the home-manager module
+# itself, with home-manager's own pieces stubbed, `homeBaseRun` runs its
+# activation, `failingSystemRun` the system module itself, `systemBaseRun` the
+# NixOS and nix-darwin modules, and `realNixosConfig` the NixOS module in a real
+# NixOS evaluation.
 #
 # harness.nix holds the shared helpers; each other file is one area and returns
 # its bindings and its `cases`. Every file reads the others' bindings from `t`,
@@ -90,7 +91,9 @@ pkgs.runCommand "config-graft-module-tests" { } ''
   cat ${t.xmlDoctypeRun} >> $out
   cat ${t.restartRuns} >> $out
   cat ${t.failingSystemRun} >> $out
-  cat ${t.bootBaseRun} >> $out
+  cat ${t.systemBaseRun} >> $out
+  cat ${t.movedTargetRun} >> $out
+  cat ${t.caseRenameRun} >> $out
   cat ${t.spacedNameRun} >> $out
   cat ${t.spacedSourceRun} >> $out
   cat ${t.yamlDefaultRun} >> $out
@@ -100,6 +103,7 @@ pkgs.runCommand "config-graft-module-tests" { } ''
   cat ${t.guardRun} >> $out
   cat ${t.homeBaseRun} >> $out
   cat ${t.leftoverRun} >> $out
-  cat ${t.seedRun} >> $out
-  cat ${t.unprunedBinaryRun} >> $out
+  cat ${t.enterRun} >> $out
+  cat ${t.unrecordedRun} >> $out
+  cat ${t.movedBasePathRun} >> $out
 ''

@@ -10,7 +10,10 @@ let
     failedAssertions
     fileReconcile
     hmConfig
+    homeActivationContext
     homeBaseLinks
+    homeModuleEval
+    hostPkgs
     lib
     nixosConfig
     package
@@ -22,15 +25,27 @@ let
   # An entry whose name holds characters a store path cannot (a space here): its
   # DESIRED must still build, even from a `format` whose generator calls
   # `builtins.toFile`, which refuses such a name where stdenv would sanitize it,
-  # and both platforms must quote its BASE path as the activation reads it.
+  # and both platforms must quote its BASE path where the activation names it.
+  # `/etc/a/b.json` and `/etc/a-b.json` each have their own.
   spacedSystem = systemConfig {
-    managedJson."/Library/Application Support/x.json".settings.a = 1;
-    managedJson."/etc/a/b.json".settings.a = 1;
-    managedJson."/etc/a-b.json".settings.a = 2;
+    managedJson."/Library/Application Support/x.json" = {
+      target = "x.json";
+      settings.a = 1;
+    };
+    managedJson."/etc/a/b.json" = {
+      target = "a-slash-b.json";
+      settings.a = 1;
+    };
+    managedJson."/etc/a-b.json" = {
+      target = "a-dash-b.json";
+      settings.a = 2;
+    };
   };
 
   spacedHome = hmConfig {
+    homeDirectory = "home";
     managedJson."Library/Application Support/x.json" = {
+      target = "x.json";
       settings.a = 1;
       format = {
         inherit (pkgs.formats.json { }) type;
@@ -42,25 +57,18 @@ let
   spacedNameRun =
     pkgs.runCommand "config-graft-module-spaced-name" { nativeBuildInputs = [ pkgs.jq ]; }
       ''
-        (
-          out=$PWD/toplevel
-          mkdir -p "$out"
-          ${spacedSystem.system.systemBuilderCommands}
-        )
-        link='toplevel/config-graft/managed-json/Library-Application\x20Support-x.json'
-        [ "$(jq -c . "$link")" = '{"a":1}' ] || { echo "the system BASE was not linked at $link"; ls -R toplevel; exit 1; }
-        [ "$(jq -c . toplevel/config-graft/managed-json/etc-a-b.json)" = '{"a":1}' ] \
-          && [ "$(jq -c . 'toplevel/config-graft/managed-json/etc-a\x2db.json')" = '{"a":2}' ] \
-          || { echo "a/b.json and a-b.json do not have their own BASE"; ls -R toplevel; exit 1; }
-        grep -qF "_prev=\"\$_prevRoot\"/'config-graft/managed-json/Library-Application\x20Support-x.json'" \
-          ${spacedSystem.system.activationScripts.config-graft} \
-          || { echo "the activation reads BASE from another path"; exit 1; }
-        [ "$(jq -c . ${
-          (homeBaseLinks spacedHome)."managed-json/Library-Application\\x20Support-x.json"
-        })" = '{"a":1}' ] || { echo "the home-manager DESIRED is wrong"; exit 1; }
-        grep -qF "\"\$oldGenPath/home-files\"/'.local/state/config-graft/base/managed-json/Library-Application\x20Support-x.json'" \
-          ${pkgs.writeText "spaced-home-activation" spacedHome.home.activation.managedJson.data} \
-          || { echo "home-manager reads BASE from another path"; exit 1; }
+        ${spacedSystem.environment.managed.activationScript}
+        base() { jq -c . "$1/base"; }
+        [ "$(base 'gcroots/json/Library-Application\x20Support-x.json')" = '{"a":1}' ] \
+          || { echo "the spaced name has no BASE of its own"; ls -R gcroots; exit 1; }
+        [ "$(base gcroots/json/etc-a-b.json)" = '{"a":1}' ] \
+          && [ "$(base 'gcroots/json/etc-a\x2db.json')" = '{"a":2}' ] \
+          || { echo "a/b.json and a-b.json do not have their own BASE"; ls -R gcroots; exit 1; }
+
+        ${homeActivationContext}
+        source ${pkgs.writeText "spaced-home-activation" spacedHome.home.activation.managedJson.data}
+        [ "$(base 'state/config-graft/base/json/Library-Application\x20Support-x.json')" = '{"a":1}' ] \
+          || { echo "home-manager's spaced name has no BASE of its own"; ls -R state; exit 1; }
         echo "spaced entry name ok" > $out
       '';
 
@@ -71,15 +79,21 @@ let
   spacedSourceTree = "${spacedSource}/my config";
 
   spacedSourceSystem = systemConfig {
-    managedJson."/etc/app.json".source = spacedSourceFile;
-    managedDirectory."/srv/tree".source = spacedSourceTree;
+    managedJson."/etc/app.json" = {
+      target = "system.json";
+      source = spacedSourceFile;
+    };
+    managedDirectory."/srv/tree" = {
+      target = "system-tree";
+      source = spacedSourceTree;
+      noOwner = true;
+    };
   };
 
   spacedSourceRun =
     pkgs.runCommand "config-graft-module-spaced-source" { nativeBuildInputs = [ pkgs.jq ]; }
       ''
         run() { "$@"; }
-        _prev=""
         ${fileReconcile {
           inherit lib pkgs;
           format.name = "json";
@@ -104,14 +118,10 @@ let
           target = "tree";
         }}
         [ "$(jq -c . tree/app.json)" = '{"a":1}' ] || { echo "the directory entry was not reconciled"; exit 1; }
-        (
-          out=$PWD/toplevel
-          mkdir -p "$out"
-          ${spacedSourceSystem.system.systemBuilderCommands}
-        )
-        [ "$(jq -c . toplevel/config-graft/managed-json/etc-app.json)" = '{"a":1}' ] \
-          && [ "$(jq -c . toplevel/config-graft/managed-directory/srv-tree/app.json)" = '{"a":1}' ] \
-          || { echo "the system BASE paths were not linked"; ls -lR toplevel; exit 1; }
+        ${spacedSourceSystem.environment.managed.activationScript}
+        [ "$(jq -c . gcroots/json/etc-app.json/base)" = '{"a":1}' ] \
+          && [ "$(jq -c . gcroots/directory/srv-tree/base/app.json)" = '{"a":1}' ] \
+          || { echo "a source inside a store path was not recorded"; ls -lR gcroots; exit 1; }
         echo "spaced source ok" > $out
       '';
 
@@ -285,7 +295,9 @@ in
           failed = failedAssertions home;
         in
         {
-          target = lib.hasInfix "--target /home/probe/.config/abs.json " home.home.activation.managedJson.data;
+          target =
+            home.home.managed.reconcilers.managedJson."/home/probe/.config/abs.json".target
+            == "/home/probe/.config/abs.json";
           overlap = map (message: builtins.head (lib.splitString " and a config-graft" message)) (
             builtins.filter (lib.hasInfix "both manage") failed
           );
@@ -367,8 +379,8 @@ in
     {
       name = "home-manager gives a/b.json and a-b.json their own BASE";
       expected = [
-        "managed-json/a-b.json"
-        "managed-json/a\\x2db.json"
+        "json/a-b.json"
+        "json/a\\x2db.json"
       ];
       actual = builtins.attrNames (
         homeBaseLinks (hmConfig {
@@ -402,6 +414,41 @@ in
           )
         ))
       ];
+    }
+    {
+      name = "two entries whose names differ only in case are refused on Darwin, whose disks usually ignore it";
+      expected = {
+        darwin = 1;
+        linux = 0;
+      };
+      actual =
+        lib.mapAttrs
+          (
+            _: darwin:
+            builtins.length (
+              builtins.filter (lib.hasInfix "share\nthe BASE path") (
+                failedAssertions
+                  (homeModuleEval {
+                    pkgs = hostPkgs darwin;
+                    self.packages.${(hostPkgs darwin).stdenv.hostPlatform.system}.default = package;
+                    modules = [
+                      {
+                        home.homeDirectory = "/home/probe";
+                        home.managedJson."App.json".settings.a = 1;
+                        home.managedJson."app.json" = {
+                          target = "other.json";
+                          settings.a = 1;
+                        };
+                      }
+                    ];
+                  }).config
+              )
+            )
+          )
+          {
+            darwin = true;
+            linux = false;
+          };
     }
     {
       # `tryEval` cannot read the message, only that evaluation stops.
@@ -496,14 +543,11 @@ in
       actual = packageDefaultText "environment" "directory";
     }
     {
-      # `environment.etc` sits outside the module's config condition, which reads
-      # every plan's `active` and would recurse through an entry reading it.
+      # The modules define nothing in `environment.etc`, which would have to come
+      # from no entry's `source` or `settings`.
       name = "an entry whose source reads environment.etc evaluates, on NixOS and nix-darwin";
       expected = {
-        nixos = [
-          "app.json"
-          "config-graft"
-        ];
+        nixos = [ "app.json" ];
         darwin = [ "app.json" ];
       };
       actual =
@@ -525,8 +569,8 @@ in
         };
     }
     {
-      # `home.file`'s names don't depend on which entries are active, which reads
-      # every plan's `active` and so each entry's `source` and `settings`.
+      # The module defines nothing in `home.file`, which would have to come from no
+      # entry's `source` or `settings`.
       name = "an entry whose source or settings reads home.file evaluates";
       expected = {
         source = [ ];
@@ -542,7 +586,7 @@ in
             builtins.deepSeq [
               (builtins.attrNames config.home.file)
               config.home.activation.managedJson.data
-              config.home.file.".local/state/config-graft/base".source.drvPath
+              config.home.activation.managedBaseSweep.data
             ] (failedAssertions config);
         in
         {

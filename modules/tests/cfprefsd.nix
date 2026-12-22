@@ -1,6 +1,6 @@
-# `cfprefsdDomain` entries: how a domain is addressed, and what the snippets hand
-# `config-graft-activate-cfprefsd`, whose spec covers each way an export can turn
-# out (issue #59); a run through a stub `defaults` checks the wiring.
+# `cfprefsdDomain` entries: how a domain is addressed, and what their reconciler
+# is given; its phases' spec covers each way an export can turn out (issue #59),
+# and a run through a stub `defaults` checks the wiring.
 { t }:
 let
   inherit (t)
@@ -9,13 +9,14 @@ let
     entry
     failedAssertions
     fileReconcile
+    fileReconciler
     lib
     package
     pkgs
+    reconcilerOf
     resolvedBinary
     scenario
-    script
-    spacedSourceFile
+    testBaseLink
     stubPgrep
     systemConfig
     ;
@@ -42,12 +43,6 @@ let
         name = "plist";
       };
       entry = domainEntry;
-      desired = configGraftLib.mkDesired {
-        format = configGraftLib.formats.plist;
-        name = "com.example.app.plist";
-        entry = domainEntry;
-      };
-      target = "/unused";
       commands.pgrep = stubPgrep;
     };
 
@@ -149,45 +144,35 @@ in
       });
     }
     {
-      name = "a cfprefsd entry quotes a source path holding a space";
+      # The domain's graft phase writes binary itself, whatever `binary` says (its
+      # spec); the flags hold no encoding of their own, and no `--follow-symlinks`,
+      # since the domain path writes a scratch file it made itself, never `target`.
+      # Its arrays merge in the scratch file, by the same keys.
+      name = "cfprefsd path passes only `mergeKeys`, whatever `binary` and `followSymlinks` say";
+      expected = [ "--merge-key=name" ];
+      actual =
+        (reconcilerOf {
+          cfprefsdDomain = "com.example.app";
+          binary = false;
+          followSymlinks = true;
+          mergeKeys = [ "name" ];
+        }).configGraftArgs;
+    }
+    {
+      name = "a file flag in a `cfprefsdDomain` entry's `args` is refused";
       expected = true;
       actual =
-        lib.hasInfix (builtins.unsafeDiscardStringContext "--desired '${spacedSourceFile}'")
-          (fileReconcile {
-            inherit lib pkgs;
-            format.name = "plist";
-            entry = entry { cfprefsdDomain = "com.example.app"; };
-            desired = spacedSourceFile;
-            target = "/target.plist";
+        lib.any (lib.hasInfix "holds `--plist-format`, `--follow-symlinks`, which describe a file")
+          (assertionFailures {
+            entries.probe = {
+              cfprefsdDomain = "com.example.app";
+              settings.a = 1;
+              args = [
+                "--plist-format=xml"
+                "--follow-symlinks"
+              ];
+            };
           });
-    }
-    {
-      # config-graft-activate-cfprefsd writes binary itself, whatever `binary` says
-      # (its spec); the snippet adds no encoding flag of its own.
-      name = "cfprefsd path passes no --plist-format of its own, even when `binary` is false";
-      expected = false;
-      actual = lib.hasInfix "--plist-format" (script {
-        cfprefsdDomain = "com.example.app";
-        binary = false;
-      });
-    }
-    {
-      # The domain path writes a scratch file it made itself, never `target`.
-      name = "cfprefsd path ignores `followSymlinks`";
-      expected = false;
-      actual = lib.hasInfix "--follow-symlinks" (script {
-        cfprefsdDomain = "com.example.app";
-        followSymlinks = true;
-      });
-    }
-    {
-      # The domain's arrays merge in the scratch file, by the same keys.
-      name = "cfprefsd path passes `mergeKeys` too";
-      expected = true;
-      actual = lib.hasInfix " -- '--merge-key=name'\n" (script {
-        cfprefsdDomain = "com.example.app";
-        mergeKeys = [ "name" ];
-      });
     }
     {
       name = "`binary` defaults to true for a cfprefsdDomain entry";
@@ -205,20 +190,30 @@ in
         "/Library/Preferences/Custom/com.example.app"
         "relative/com.example.app"
       ];
-      actual = map configGraftLib.systemDomain [
-        "com.example.app"
-        "NSGlobalDomain"
-        "-g"
-        "-globalDomain"
-        "/Library/Preferences/Custom/com.example.app"
-        "relative/com.example.app"
-      ];
+      actual =
+        map
+          (
+            domain:
+            (fileReconciler {
+              inherit lib pkgs;
+              format.name = "plist";
+              entry = entry { cfprefsdDomain = domain; };
+              domainByPath = true;
+            }).target
+          )
+          [
+            "com.example.app"
+            "NSGlobalDomain"
+            "-g"
+            "-globalDomain"
+            "/Library/Preferences/Custom/com.example.app"
+            "relative/com.example.app"
+          ];
     }
     {
-      # The script cannot see home-manager's `run`, so home-manager hands it
-      # `DRY_RUN`; the system script never honours it (its `run` would still
-      # reconcile).
-      name = "a home-manager domain hands DRY_RUN to config-graft-activate-cfprefsd, a system one never";
+      # The reconciler cannot see home-manager's `run`, so home-manager hands it
+      # `DRY_RUN`; the system script never honours it.
+      name = "a home-manager domain hands DRY_RUN to its reconciler, a system one never";
       expected = {
         home = true;
         system = false;
@@ -231,12 +226,10 @@ in
               inherit lib pkgs honourDryRun;
               format.name = "plist";
               entry = entry { cfprefsdDomain = "com.example.app"; };
-              desired = "/desired.plist";
-              target = "/unused";
             };
         in
         {
-          home = lib.hasInfix "--base \"$_prev\" \${DRY_RUN+--dry-run}\n" (domainCall true);
+          home = lib.hasSuffix "/bin/reconcile ${testBaseLink} \${DRY_RUN+--dry-run}\n" (domainCall true);
           system = lib.hasInfix "DRY_RUN" (domainCall false);
         };
     }
@@ -244,9 +237,7 @@ in
       # home-manager runs as the user, whose own domain a bare id already is.
       name = "a home-manager cfprefsdDomain stays a bare id";
       expected = true;
-      actual = lib.hasInfix "--domain com.example.app " (script {
-        cfprefsdDomain = "com.example.app";
-      });
+      actual = (reconcilerOf { cfprefsdDomain = "com.example.app"; }).target == "com.example.app";
     }
   ];
 }

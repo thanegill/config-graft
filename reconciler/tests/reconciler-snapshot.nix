@@ -1,6 +1,6 @@
 # `checks.<system>.reconciler-snapshot`: what each level of the reconciler makes
 # of the base, diffed against reconciler-snapshot.json, as module-snapshot.json
-# is for the modules. For each builder (a file, domain and
+# is for the modules. For each builder the modules call (a file, domain and
 # directory reconciler, and a file one under each platform's), it records
 # the attributes that differ from the base's, the inputs (`tools`) by name,
 # every phase and hook that is set, and the order each program runs its phases
@@ -100,7 +100,7 @@ let
     createIfMissing = false;
   };
 
-  # What each builder makes.
+  # What each builder makes, as the modules call them.
   recorded = {
     inherit base;
     file = mkFileReconciler { };

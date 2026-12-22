@@ -1,6 +1,6 @@
 # `checks.<system>.reconciler-phases`: the reconcilers' phases under shellspec.
 # A probe is built by one of the reconciler's builders (`reconciler/lib.nix`),
-# for each set of extensions a phase comes from: a
+# for each set of extensions a phase comes from, as the modules pick them: a
 # file, `cfprefsdDomain` and directory reconciler under the build host's and
 # home-manager's; a NixOS file reconciler (`mkSystemdReconciler`), and the start
 # path's (`mkStartPathReconciler`); and Darwin's acting as a user. Each ends with
