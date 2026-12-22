@@ -27,7 +27,8 @@ Describe 'reconciler phases'
   # target, or fails for the DESIRED named by $STUB_FAILS. A stub defaults answers
   # `read` with $STUB_READ, and `export` as $STUB_EXPORT says (fail, empty or
   # good), and fails `import` when $STUB_IMPORT is `fail`. A stub guard exits
-  # $STUB_SKIP. pgrep is only ever named.
+  # $STUB_SKIP for `skip`, writes an app to the quit list and exits $STUB_QUIT for
+  # `quit`, and exits $STUB_RELAUNCH for `relaunch`. pgrep is only ever named.
   setup() {
     work="$SHELLSPEC_TMPBASE/work"
     rm -rf "$work"
@@ -37,7 +38,7 @@ Describe 'reconciler phases'
     : >"$CALLS"
     export PATH="$work/bin:$SPEC_BASE_PATH"
     export STUB_READ=0 STUB_EXPORT=good STUB_IMPORT=ok
-    export STUB_SKIP=0
+    export STUB_SKIP=0 STUB_QUIT=0 STUB_RELAUNCH=0
     unset STUB_FAILS RECONCILER_PRE_GUARD
     tool config-graft <<'STUB'
 if [ "$3" = "${STUB_FAILS:-}" ]; then
@@ -56,7 +57,15 @@ case $1:$STUB_EXPORT in
 esac
 STUB
     tool config-graft-while-running <<'STUB'
-exit "$STUB_SKIP"
+case $1 in
+  skip) exit "$STUB_SKIP" ;;
+  quit)
+    while [ "$1" != --quit-list ]; do shift; done
+    echo com.example.App > "$2"
+    exit "$STUB_QUIT"
+    ;;
+  relaunch) exit "$STUB_RELAUNCH" ;;
+esac
 STUB
     tool config-graft-base </dev/null
     tool pgrep </dev/null
@@ -66,8 +75,12 @@ STUB
     createIfMissing=1
     removing=
     baseRecord=
+    quitTimeout=10
+    asUser=
+    pgrepNameLimit=
     configGraftArgs=()
     whileRunningSkip=()
+    whileRunningRestart=()
     decodeEncodeFlags=()
   }
   BeforeEach 'setup'
@@ -90,8 +103,8 @@ STUB
     probe=$1
     shift
     declare -p format target desired createIfMissing removing \
-      baseRecord configGraftArgs \
-      whileRunningSkip decodeEncodeFlags >"$work/attrs.sh"
+      baseRecord quitTimeout asUser pgrepNameLimit configGraftArgs \
+      whileRunningSkip whileRunningRestart decodeEncodeFlags >"$work/attrs.sh"
     RECONCILER_ATTRS=$work/attrs.sh "$root/$probe" "$@"
   }
 
@@ -104,7 +117,7 @@ STUB
       The status should be success
       The line 1 of output should equal 'config-graft: Reconciling managed json file app.json'
       The line 2 of output should equal "config-graft json app.json /desired.json link/base --merge-key=name"
-      The line 3 of output should equal 'config-graft-base record --link link --base /record'
+      The line 3 of output should equal 'config-graft-base record --link link --base /record --add-root'
       The lines of output should equal 3
       Assert test ! -s "$CALLS"
     End
@@ -133,9 +146,17 @@ STUB
       The output should include 'Reconciling managed json file app.json'
       Assert called 'config-graft json app.json /desired.json /other-base.json'
     End
+
+    It 'removes the quit list once it exits'
+      whileRunningRestart=(com.example.App)
+      When run reconcile darwinFile
+      The status should be success
+      The output should include 'Reconciling'
+      Assert test ! -e "$(grep -o -- '--quit-list [^ ]*' "$CALLS" | head -n 1 | cut -d' ' -f2)"
+    End
   End
 
-  Describe 'guardPhase'
+  Describe 'guardPhase, and on Darwin quitPhase and releasePhase'
     It 'looks for no process and quits nothing without whileRunning'
       When run reconcile file
       The status should be success
@@ -167,6 +188,85 @@ STUB
       The status should equal 2
       Assert not_called 'config-graft '
     End
+
+    It 'quits the listed apps, reconciles, and relaunches them'
+      whileRunningRestart=(com.example.App com.example.Other)
+      quitTimeout=5
+      When run reconcile darwinFile
+      The status should be success
+      The output should include 'Reconciling'
+      Assert called "config-graft-while-running quit --entry app.json --quit-timeout 5 --quit-list "
+      Assert called '-- com.example.App com.example.Other'
+      Assert called 'config-graft json'
+      Assert called "config-graft-while-running relaunch --entry app.json --quit-list "
+    End
+
+    It 'quits and relaunches as asUser, and quits nothing on a dry run'
+      whileRunningRestart=(com.example.App)
+      asUser=alice
+      When run reconcile darwinFile "" --dry-run
+      The status should be success
+      The output should include 'Reconciling'
+      Assert called "config-graft-while-running quit --entry app.json --as-user alice --quit-timeout 10 --quit-list "
+      Assert called ' --dry-run -- com.example.App'
+      Assert called "config-graft-while-running relaunch --entry app.json --as-user alice --quit-list "
+    End
+
+    It 'skips the entry when a quit blocks it, and still relaunches'
+      whileRunningRestart=(com.example.App)
+      export STUB_QUIT=1
+      When run reconcile darwinFile
+      The status should be success
+      Assert not_called 'config-graft '
+      Assert called 'config-graft-while-running relaunch'
+    End
+
+    It 'fails the entry when a quit fails, after the relaunch'
+      whileRunningRestart=(com.example.App)
+      export STUB_QUIT=4
+      When run reconcile darwinFile
+      The status should equal 4
+      Assert not_called 'config-graft '
+      Assert called 'config-graft-while-running relaunch'
+    End
+
+    It 'relaunches after a failed graft, and fails with the graft'
+      whileRunningRestart=(com.example.App)
+      export STUB_FAILS=/desired.json
+      When run reconcile darwinFile
+      The status should equal 3
+      The output should include 'Reconciling'
+      The stderr should equal 'stub: refused app.json'
+      Assert called 'config-graft-while-running relaunch'
+    End
+
+    It 'fails an entry whose relaunch fails'
+      whileRunningRestart=(com.example.App)
+      export STUB_RELAUNCH=5
+      When run reconcile darwinFile
+      The status should equal 5
+      The output should include 'Reconciling'
+    End
+
+    It "keeps a failed graft's status when the relaunch after it fails too"
+      whileRunningRestart=(com.example.App)
+      export STUB_FAILS=/desired.json STUB_RELAUNCH=5
+      When run reconcile darwinFile
+      The status should equal 3
+      The output should include 'Reconciling'
+      The stderr should equal 'stub: refused app.json'
+      Assert called 'config-graft-while-running relaunch'
+    End
+
+    It 'names the relaunch under CONFIG_GRAFT_DEBUG, as the failure hook after a failed graft'
+      export CONFIG_GRAFT_DEBUG=1 STUB_FAILS=/desired.json
+      When run reconcile darwinFile
+      The status should equal 3
+      The line 1 of output should equal 'config-graft: running setup'
+      The output should include 'config-graft: running graft'
+      The output should end with 'config-graft: running release'
+      The stderr should equal 'stub: refused app.json'
+    End
   End
 
   # Every probe holds its own copy of the guard, which kcov counts file by file.
@@ -174,6 +274,7 @@ STUB
     Parameters
       domain
       directory
+      darwinFile
     End
 
     It "runs the $1 entry's guard before the merge"
@@ -207,6 +308,7 @@ STUB
       file --dry-run
       domain --dry-run
       directory --dry-run
+      darwinFile --dry-run
       file --help
     End
 
@@ -221,9 +323,10 @@ STUB
   # Every probe holds its own copy of these two phases too.
   Describe 'basePhase and recordPhase'
     Parameters
-      file
-      domain
-      directory
+      file ' --add-root'
+      domain ' --add-root'
+      directory ' --add-root'
+      darwinFile ''
     End
 
     It "take BASE from the $1 entry's link, and record what it applied"
@@ -233,7 +336,7 @@ STUB
       The status should be success
       The output should include 'Reconciling'
       Assert called '/desired.json link/base'
-      Assert called_exactly "config-graft-base record --link link --base /record"
+      Assert called_exactly "config-graft-base record --link link --base /record$2"
     End
 
     It "merge the $1 entry with no BASE before its first record"
@@ -318,6 +421,7 @@ STUB
       file
       domain
       directory
+      darwinFile
     End
 
     It "names each of the $1 entry's phases before it runs"
@@ -353,6 +457,7 @@ STUB
     Parameters
       file missing
       file empty
+      darwinFile missing
     End
 
     It "is left alone by the $1 entry without createIfMissing when $2"

@@ -1,7 +1,8 @@
 # `checks.<system>.reconciler-phases`: the reconcilers' phases under shellspec.
 # A probe is built by one of the reconciler's builders (`reconciler/lib.nix`),
 # for each set of extensions a phase comes from: a
-# file, `cfprefsdDomain` and directory reconciler. Each ends with
+# file, `cfprefsdDomain` and directory reconciler under the build host's and
+# home-manager's; and Darwin's acting as a user. Each ends with
 # `testExtension`:
 # no `runtimeInputs`, the `setup` phase, a `preSetup` that sources the
 # attributes an example sets from `$RECONCILER_ATTRS`, and a `preGuard` that
@@ -24,6 +25,9 @@ let
     mkFileReconciler
     mkCfprefsdReconciler
     mkDirectoryReconciler
+    withLinux
+    withDarwin
+    withHomeManager
     ;
 
   testExtension = _finalAttrs: previousAttrs: {
@@ -53,10 +57,18 @@ let
     ).overrideAttrs
       testExtension;
 
+  # The build host's builder over `builder`, as home-manager builds it.
+  host =
+    builder:
+    withHomeManager (
+      if pkgs.stdenv.hostPlatform.isDarwin then withDarwin builder else withLinux builder
+    );
+
   probes = {
-    file = probe mkFileReconciler { };
-    domain = probe mkCfprefsdReconciler { };
-    directory = probe mkDirectoryReconciler { };
+    file = probe (host mkFileReconciler) { };
+    domain = probe (host mkCfprefsdReconciler) { };
+    directory = probe (host mkDirectoryReconciler) { };
+    darwinFile = probe (withDarwin mkFileReconciler) { asUser = "alice"; };
   };
 
   programs = reconciler.mkReconciler {

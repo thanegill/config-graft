@@ -4,14 +4,16 @@
 # - `mkBaseReconciler` (`default.nix`, through `pkgs.callPackage`, given the
 #   packaged scripts `config-graft-while-running` and `config-graft-base`);
 # - a format's over it (`formats/`): `mkFileReconciler`, `mkCfprefsdReconciler`,
-#   `mkDirectoryReconciler`.
+#   `mkDirectoryReconciler`;
+# - a platform's over a format's (`platforms/`): `withLinux` and `withDarwin`
+#   take a format's builder and return one, and `withHomeManager` a platform's.
 # A level's parameters are its builder's arguments. Each result is
 # `makeOverridableReconciler`'s: `.override` swaps the base's inputs (the
 # entry's config-graft), `.overrideReconcilerAttrs` the builder's arguments, and
-# `.overrideAttrs` its attributes. `mkReconciler` is the file builder.
-# `config-graft` is what every reconciler runs unless `.override` swaps it, and
-# is always handed on by name, so that one an overlay adds to `pkgs` is never
-# taken instead.
+# `.overrideAttrs` its attributes. `mkReconciler` is the file builder of the
+# platform `pkgs` is for. `config-graft` is what every reconciler runs unless
+# `.override` swaps it, and is always handed on by name, so that one an overlay
+# adds to `pkgs` is never taken instead.
 {
   lib,
   pkgs,
@@ -88,14 +90,22 @@ let
   };
   cfprefsd = import ./formats/cfprefsd.nix { inherit extendReconciler mkBaseReconciler; };
   directory = import ./formats/directory.nix { inherit lib extendReconciler mkBaseReconciler; };
+  darwin = import ./platforms/darwin.nix { inherit lib pkgs extendReconciler; };
+  linux = import ./platforms/linux.nix { inherit pkgs extendReconciler; };
+  homeManager = import ./platforms/home-manager.nix { inherit extendReconciler; };
 in
 {
   inherit mkBaseReconciler;
   inherit (file) mkFileReconciler;
   inherit (cfprefsd) mkCfprefsdReconciler;
   inherit (directory) mkDirectoryReconciler;
+  inherit (linux) withLinux;
+  inherit (darwin) withDarwin;
+  inherit (homeManager) withHomeManager;
 
   # A finished reconciler, from what `stdenv.mkDerivation` takes: attributes, or
   # a function of the final ones.
-  mkReconciler = file.mkFileReconciler;
+  mkReconciler =
+    (if pkgs.stdenv.hostPlatform.isDarwin then darwin.withDarwin else linux.withLinux)
+      file.mkFileReconciler;
 }

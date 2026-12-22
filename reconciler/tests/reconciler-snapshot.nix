@@ -1,7 +1,7 @@
 # `checks.<system>.reconciler-snapshot`: what each level of the reconciler makes
 # of the base, diffed against reconciler-snapshot.json, as module-snapshot.json
 # is for the modules. For each builder (a file, domain and
-# directory reconciler), it records
+# directory reconciler, and a file one under each platform's), it records
 # the attributes that differ from the base's, the inputs (`tools`) by name,
 # every phase and hook that is set, and the order each program runs its phases
 # in (`runs`). It evaluates for x86_64-linux whatever the
@@ -29,6 +29,9 @@ let
     mkFileReconciler
     mkCfprefsdReconciler
     mkDirectoryReconciler
+    withLinux
+    withDarwin
+    withHomeManager
     ;
   base = mkBaseReconciler { };
   inherit (base) phaseAttrsOf;
@@ -89,6 +92,8 @@ let
     file = mkFileReconciler { };
     domain = mkCfprefsdReconciler { };
     directory = mkDirectoryReconciler { };
+    homeManager = withHomeManager (withLinux mkFileReconciler) { };
+    darwin = withDarwin mkFileReconciler { asUser = "alice"; };
   };
 
   generated = (pkgs.formats.json { }).generate "reconciler-snapshot.json" (
