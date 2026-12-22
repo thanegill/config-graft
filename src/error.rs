@@ -93,6 +93,9 @@ pub enum Error {
         target_path: PathBuf,
         desired_path: PathBuf,
     },
+    /// DESIRED's XML element at `path` is `xsi:nil` and holds content, which a
+    /// nil element cannot.
+    XmlNilBesideContent { path: DiagnosticPath },
     /// A directory-mode tree entry is a type we can't reconcile (FIFO, socket,
     /// device, ...).
     UnsupportedFileType(PathBuf),
@@ -370,6 +373,12 @@ impl fmt::Display for Error {
                 escape_debug(target),
                 desired_path.display(),
                 escape_debug(desired)
+            ),
+            Error::XmlNilBesideContent { path } => write!(
+                f,
+                "DESIRED's element `{}` is xsi:nil and holds content, which a nil element \
+                 cannot; drop one or the other",
+                path.render(FormatKind::Xml.path_sep())
             ),
             Error::UnsupportedFileType(p) => write!(
                 f,

@@ -19,7 +19,7 @@ use std::str::FromStr;
 
 use crate::error::{Error, Refusal, Role};
 pub(crate) use crate::reconcile::collapse::Normalized;
-use crate::reconcile::MergeKeys;
+use crate::reconcile::{MergeKeys, Options};
 use crate::render::escape_debug;
 use crate::value::{Leaf, Node};
 use crate::warning::{DiagnosticPath, Step, Warning};
@@ -257,7 +257,8 @@ pub trait Format {
     /// Settle, across TARGET, DESIRED and BASE, a shape the format's syntax leaves
     /// open in any one document, and return what it has to warn about. Runs once a
     /// pass, after [`Format::normalize_for_run`] and before the reconcile, with the
-    /// parsed `--merge-key` specs and the subcommand's `flags`. A format that
+    /// parsed `--merge-key` specs, the subcommand's `flags`, and where TARGET and
+    /// DESIRED were read, for a refusal that names them. A format that
     /// unifies must not also normalize: `--diff` and change detection compare the
     /// result with TARGET as read, which would then be in its own shape. Default:
     /// every input's shape is its own.
@@ -271,12 +272,22 @@ pub trait Format {
     ) -> Result<Vec<Warning<Self::Leaf>>, Error> {
         Ok(Vec::new())
     }
-    /// Settle in the reconciled `result`, against `target`, what only the format
-    /// can (what its writer adds to any document, or a combination its syntax
-    /// cannot hold), so `--diff` and change detection compare it with TARGET as it
-    /// would land. Runs once a pass, after the reconcile. Default: the result as
-    /// the reconcile gave it.
-    fn settle_result(_target: &Node<Self::Leaf>, _result: &mut Node<Self::Leaf>) {}
+    /// Settle in the reconciled `result`, against `target` and `desired` as the
+    /// reconcile saw them, what only the format can (what its writer adds to any
+    /// document, or a combination its syntax cannot hold), so `--diff` and change
+    /// detection compare it with TARGET as it would land, returning a warning for
+    /// what it removed that the user should hear of. Pairs a node with the inputs'
+    /// only through [`for_each_merged`](crate::reconcile::merged::for_each_merged),
+    /// which pairs records as the engine did. Runs once a pass, after the
+    /// reconcile. Default: the result as the reconcile gave it.
+    fn settle_result(
+        _options: &Options,
+        _target: &Node<Self::Leaf>,
+        _desired: &Node<Self::Leaf>,
+        _result: &mut Node<Self::Leaf>,
+    ) -> Vec<Warning<Self::Leaf>> {
+        Vec::new()
+    }
     /// Serialize `result` to bytes, so plist can write binary. `current` is the
     /// target's existing on-disk bytes and `target` what they parsed to: YAML,
     /// TOML and XML edit them in place through [`write_in_place`] to keep

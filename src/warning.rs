@@ -161,6 +161,15 @@ pub enum WarningKind<L: Leaf> {
     /// input, so it applied to nothing. `path` is its names joined by `/`;
     /// `names_root` says it named the root element itself, which is never a list.
     UnusedList { path: String, names_root: bool },
+    /// TARGET's XML element was `xsi:nil`, and DESIRED gives it content without
+    /// saying it is nil, so the nil is removed.
+    XmlNilCleared,
+    /// DESIRED makes an XML element `xsi:nil`, so the content TARGET gave it is
+    /// removed: its child elements, by name, or its text when `children` is empty.
+    XmlNilDropsContent { children: Vec<String> },
+    /// An XML element keeps TARGET's `xsi:nil` or text beside what DESIRED gives
+    /// it, because `--no-prune` removes neither.
+    XmlNilKept,
     /// A rewrite of `file` kept its permission bits but not every special bit, as
     /// `change` says. About the file rather than a key, so its warning's `path` is
     /// always the document root.
@@ -274,6 +283,27 @@ impl<L: Leaf> Warning<L> {
                  or BASE, so it applies to nothing; a path starts with the root element's \
                  name",
                 path.escape_debug()
+            ),
+            WarningKind::XmlNilCleared => format!(
+                "`{at}` was xsi:nil in TARGET, and DESIRED gives it content, which a nil \
+                 element cannot hold, so its xsi:nil is removed"
+            ),
+            WarningKind::XmlNilDropsContent { children } => format!(
+                "DESIRED makes `{at}` xsi:nil, which holds no content, so the content TARGET \
+                 gave it is removed: {}",
+                if children.is_empty() {
+                    "its text".to_owned()
+                } else {
+                    let names: Vec<String> = children
+                        .iter()
+                        .map(|name| format!("`{}`", name.escape_debug()))
+                        .collect();
+                    format!("its child elements {}", names.join(", "))
+                }
+            ),
+            WarningKind::XmlNilKept => format!(
+                "`{at}` holds both xsi:nil and content, which a nil element cannot: DESIRED \
+                 gives one, and --no-prune keeps TARGET's other"
             ),
             WarningKind::SpecialModeBitsCleared { file, change } => {
                 let ModeChange {
