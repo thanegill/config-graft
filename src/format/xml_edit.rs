@@ -159,6 +159,10 @@ impl<'t> Editor<'t> {
             .filter(|&at| at >= tag.end)
             .ok_or_else(|| refuse_at("an element of TARGET has no end tag", path))?;
         if !parts.has_content() {
+            // What it holds already reads as empty: comments, kept as written.
+            if text_of(original).is_empty() && !element.children().any(|c| c.is_element()) {
+                return Ok(());
+            }
             let empty = self.style.empty_tail(tag.name);
             self.replace(tag.attributes_end..element.range().end, empty);
             return Ok(());
@@ -1163,6 +1167,21 @@ mod tests {
             ),
             "<s>\n  <!-- b -->\n  <x id=\"b\"><!-- in -->2</x>\n  \
              <x id=\"c\"><![CDATA[<z>]]></x>\n  <x id=\"d\">4</x>\n</s>"
+        );
+    }
+
+    #[test]
+    fn an_element_holding_only_a_comment_keeps_it_when_an_attribute_changes() {
+        assert_eq!(
+            edited(
+                "<r>\n  <p a=\"1\">\n    <!-- keep this note -->\n  </p>\n</r>\n",
+                "<r><p a=\"2\"/></r>"
+            ),
+            "<r>\n  <p a=\"2\">\n    <!-- keep this note -->\n  </p>\n</r>\n"
+        );
+        assert_eq!(
+            edited("<r>\n  <p a=\"1\">t</p>\n</r>\n", "<r><p a=\"1\"/></r>"),
+            "<r>\n  <p a=\"1\"/>\n</r>\n"
         );
     }
 
