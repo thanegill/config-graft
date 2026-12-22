@@ -2,11 +2,15 @@
 # `entryOptions` for a byte format, `directoryOptions` for a tree. Each declares
 # its `managed*` option again with a submodule of its own, which merges with the
 # platform's declaration and with its format record's options module
-# (`formats/`, `optionsModule`). Every format is serialized by the `pkgs.formats` generator its format
+# (`formats/`, `optionsModule`), and each option adds its own flags to `args`
+# beside its declaration, but `followSymlinks`, whose flag its format record
+# adds. Every format is serialized by the `pkgs.formats` generator its format
 # record names (`format.generator`); the entry's `format` option defaults to that
 # generator. Beside them, the guards on these options.
 { lib, pkgs }:
 let
+  inherit ((import ../../lib { inherit lib; }).lists) heldFlags;
+
   # The type of `source`: a path literal, which interpolation copies into the store,
   # or a string already inside the store (a derivation, or a file within one). An
   # absolute string outside the store names a live file: the system BASE would
@@ -115,6 +119,30 @@ let
     };
   };
 
+  # `args`, the same on every entry type: the flags every config-graft run of the
+  # entry passes, to which each of the entry's other options adds its own.
+  argsOption = lib.mkOption {
+    type = lib.types.listOf lib.types.str;
+    default = [ ];
+    example = [ "--merge-key=name" ];
+    description = ''
+      Flags passed to every config-graft run of this entry, one argument per
+      element, as its subcommand's {command}`--help` lists them.
+
+      The entry's other options add theirs here as ordinary definitions, such
+      as {option}`mergeKeys` one `--merge-key=` per spec and
+      {option}`followSymlinks` `--follow-symlinks`, a plist entry's
+      {option}`binary` `--plist-format binary`, an XML entry's
+      {option}`lists`, and each list in its {option}`settings`, `--list=`, and
+      a directory entry's {option}`manageRoot`, {option}`noOwner` and
+      {option}`xattrs` theirs. A definition of your own is added to theirs, and
+      `lib.mkForce` replaces them all. The module passes `--base`, `--check`,
+      `--diff`, `--no-prune` and `--stdout` itself where it needs them, so an
+      entry holding one fails the build, as does one holding `--help` or
+      `--version`.
+    '';
+  };
+
   # A module declaring `<parent>.<optionName>` again, its entries taking the
   # submodule `module` too: how each piece of an entry's options (the shared
   # ones, a format record's own, NixOS's unit options) joins the platform's
@@ -128,10 +156,28 @@ let
 
   # The guards on these options, which an entry's plan carries after its
   # format record's (a directory entry has no `settings`):
-  # `settings`/`source` are exclusive; `whileRunning.restart` drives osascript
-  # and open, which only Darwin has.
+  # `settings`/`source` are exclusive; `args` holds no flag the module
+  # passes itself, nor one that stops config-graft before it reconciles;
+  # `whileRunning.restart` drives osascript and open, which only Darwin has.
   entryAssertions =
     { id, entry, ... }:
+    let
+      quoted = lib.concatMapStringsSep ", " (flag: "`${flag}`");
+      held = refused: heldFlags refused (entry.args or [ ]);
+      moduleHeld = held [
+        "--base"
+        "--check"
+        "--diff"
+        "--no-prune"
+        "--stdout"
+      ];
+      exitHeld = held [
+        "--help"
+        "-h"
+        "--version"
+        "-V"
+      ];
+    in
     lib.optional (entry ? settings) {
       assertion = !(entry.settings != { } && entry.source != null);
       message = ''
@@ -139,6 +185,23 @@ let
         `source`; they are mutually exclusive; use one.
       '';
     }
+    ++ [
+      {
+        assertion = moduleHeld == [ ];
+        message = ''
+          ${id}.args holds ${quoted moduleHeld}, which
+          the module passes itself where it needs it. Remove it from `args`.
+        '';
+      }
+      {
+        assertion = exitHeld == [ ];
+        message = ''
+          ${id}.args holds ${quoted exitHeld}, which
+          makes config-graft print and exit without reconciling. Remove it from
+          `args`.
+        '';
+      }
+    ]
     ++ lib.optionals (entry.whileRunning.restart != [ ]) [
       {
         assertion = pkgs.stdenv.hostPlatform.isDarwin;
@@ -262,8 +325,8 @@ in
               a target linked to a file kept elsewhere, such as a dotfiles checkout.
               A link into {file}`/nix/store` cannot be written through even with
               this set; a former `home.file` or `environment.etc` link is removed
-              by activation before this entry runs. Ignored when the entry
-              reconciles through `cfprefsdDomain`.
+              by activation before this entry runs. A `cfprefsdDomain` entry passes
+              no `--follow-symlinks`.
             '';
           };
 
@@ -284,9 +347,17 @@ in
               `${format.pathSeparator}`, each key written unquoted.${format.mergeKeysNote or ""}
             '';
           };
+
+          args = argsOption;
         };
 
-        config.target = lib.mkDefault name;
+        # `followSymlinks`' flag is its format record's (`formats/`), since a
+        # plist entry passes it only for a file.
+        config = {
+          target = lib.mkDefault name;
+          # `=` keeps a spec that starts with `-` from reading as a flag of its own.
+          args = map (spec: "--merge-key=${spec}") config.mergeKeys;
+        };
       }
     );
 
@@ -350,6 +421,8 @@ in
           };
 
           whileRunning = whileRunningOption;
+
+          args = argsOption;
         };
 
         config.target = lib.mkDefault name;

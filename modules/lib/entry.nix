@@ -1,8 +1,8 @@
 # Each entry's plan: the plain facts every platform module and renderer reads
 # (`planFileEntry`, `planDirectoryEntry`), worked out from its format record
-# (`formats/`), and the flags each graft takes. Flags are kept as argv, one list
-# element per argument, so a renderer quotes them for whatever runs them: a shell,
-# or a systemd `Exec` line.
+# (`formats/`). Its flags are the entry's `args`, argv with one list element per
+# argument, so a renderer quotes them for whatever runs them: a shell, or a
+# systemd `Exec` line.
 {
   lib,
   pkgs,
@@ -11,47 +11,6 @@
 }:
 let
   inherit (import ./base-key.nix { inherit lib; }) baseKey;
-  inherit (import ./xml.nix) xmlListPaths;
-
-  # The attribute *policy* flags of a directory entry, separate from `--manage-root`:
-  # the policy says which attributes are reconciled at all, `--manage-root` says
-  # whether the target's own attributes are among them. A reconcile wants both; a
-  # caller with a DESIRED tree of its own making wants only the policy.
-  directoryPolicyFlags =
-    entry:
-    lib.optional entry.noOwner "--no-owner"
-    ++ lib.optionals (entry.xattrs != "all") [
-      "--xattrs"
-      entry.xattrs
-    ];
-
-  # The write flags of a byte-format file entry: how the result is encoded, and
-  # whether a symlinked target is written through. A `cfprefsdDomain` entry takes
-  # neither, since it writes a scratch file of its own.
-  fileWriteFlags =
-    { format, entry }:
-    lib.optionals (format.name == "plist" && entry.binary) [
-      "--plist-format"
-      "binary"
-    ]
-    ++ lib.optional entry.followSymlinks "--follow-symlinks";
-
-  # A byte-format entry's `mergeKeys`, one flag per spec, for every graft it runs.
-  # `=` keeps a spec that starts with `-` from reading as a flag of its own.
-  mergeKeyFlags = entry: map (spec: "--merge-key=${spec}") entry.mergeKeys;
-
-  # An XML entry's `--list` paths: its `lists`, and those of its `settings` and
-  # `unprunedSettings`, since the two grafts take one flags list and a one-item
-  # list either declares must stay a list in both.
-  listFlags =
-    { format, entry }:
-    lib.optionals (format.name == "xml") (
-      map (path: "--list=${path}") (
-        lib.unique (
-          xmlListPaths lib entry.settings ++ xmlListPaths lib (entry.unprunedSettings or { }) ++ entry.lists
-        )
-      )
-    );
 in
 {
   # One byte-format entry's facts, worked out once and read by every renderer: what
@@ -109,15 +68,9 @@ in
               settings = unprunedSettings;
             };
           };
-      # Every graft of a file takes these, the main one and the unpruned one, in
+      # Every graft of the entry takes these, the main one and the unpruned one, in
       # activation and in the start path alike.
-      flags =
-        fileWriteFlags { inherit format entry; }
-        ++ mergeKeyFlags entry
-        ++ listFlags { inherit format entry; };
-      # A domain's graft writes a scratch file of its own, so it takes only the
-      # merge keys.
-      domainFlags = mergeKeyFlags entry;
+      flags = entry.args;
       createIfMissing = entry.createIfMissing or true;
       unit = entry.systemdService or null;
       # NixOS: where a `systemdService` entry is merged, and where its start path
@@ -153,9 +106,7 @@ in
         inherit entry;
       };
       desired = if removing then pkgs.emptyDirectory else entry.source;
-      # The empty tree is a store directory, so managing the root would stamp its
-      # mode and ownership onto the target.
-      flags = lib.optional (entry.manageRoot && !removing) "--manage-root" ++ directoryPolicyFlags entry;
+      flags = entry.args;
       inherit (entry.whileRunning) skip restart quitTimeout;
       exe = lib.getExe entry.package;
     };

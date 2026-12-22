@@ -1,12 +1,14 @@
 # How an entry's options reach config-graft: the flags (`followSymlinks`,
-# `mergeKeys`, a directory's `manageRoot`, `noOwner` and `xattrs`), and the YAML
-# entry's default `format`, whose DESIRED the binary must read as written.
+# `mergeKeys` and `args`, a directory's `manageRoot`, `noOwner` and `xattrs`),
+# and the YAML entry's default `format`, whose DESIRED the binary must read as
+# written.
 { t }:
 let
   inherit (t)
     directoryReconcile
     fileReconcile
     entry
+    failedAssertions
     hmActivation
     hmConfig
     homeBaseLinks
@@ -52,6 +54,36 @@ let
       jq -e '."my servers" == [{"-id":"a","port":2,"app":true}]' target.json > /dev/null \
         || { echo "the record was not merged by its key:"; cat target.json; exit 1; }
       echo "mergeKeys ok" > $out
+    '';
+
+  # `args` through the live reconcile script and the real binary: an entry's own
+  # `--indent 4` lays out what it writes.
+  argsRun =
+    let
+      reconcile = fileReconcile {
+        inherit lib pkgs;
+        format = {
+          name = "json";
+        };
+        entry = entry {
+          inherit package;
+          format = pkgs.formats.json { };
+          args = [
+            "--indent"
+            "4"
+          ];
+        };
+        desired = pkgs.writeText "desired.json" ''{"a":1}'';
+        target = "target.json";
+      };
+    in
+    pkgs.runCommand "config-graft-module-args" { } ''
+      run() { "$@"; }
+      _prev=""
+      ${reconcile}
+      printf '{\n    "a": 1\n}\n' | cmp -s - target.json \
+        || { echo "--indent 4 did not reach config-graft:"; cat target.json; exit 1; }
+      echo "args ok" > $out
     '';
 
   # A YAML entry at its default `format`: strings that are numbers in YAML 1.2,
@@ -100,6 +132,7 @@ let
 in
 {
   inherit
+    argsRun
     mergeKeyRun
     yamlDefaultDesired
     yamlDefaultRun
@@ -171,6 +204,77 @@ in
       name = "a home-manager managedJson entry maps `mergeKeys` to the flag";
       expected = true;
       actual = lib.hasInfix " '--merge-key=name'" hmActivation.managedJson.data;
+    }
+    {
+      name = "an entry's own `args` follow its options' flags, and `mkForce` replaces them all";
+      expected = {
+        added = [
+          "--follow-symlinks"
+          "--merge-key=id"
+          "--plist-format"
+          "xml"
+        ];
+        forced = [ "--no-prune" ];
+      };
+      actual = {
+        added =
+          (resolvedEntry "home" {
+            settings.a = 1;
+            followSymlinks = true;
+            mergeKeys = [ "id" ];
+            args = [
+              "--plist-format"
+              "xml"
+            ];
+          }).args;
+        forced =
+          (resolvedEntry "home" {
+            settings.a = 1;
+            followSymlinks = true;
+            args = lib.mkForce [ "--no-prune" ];
+          }).args;
+      };
+    }
+    {
+      # Its graft writes a binary scratch file and passes `--plist-format binary`
+      # itself (cfprefsd.nix).
+      name = "a `cfprefsdDomain` entry's `binary` and `followSymlinks` put no flag in `args`, its `mergeKeys` do";
+      expected = [ "--merge-key=id" ];
+      actual =
+        (resolvedEntry "home" {
+          cfprefsdDomain = "com.example";
+          settings.a = 1;
+          followSymlinks = true;
+          mergeKeys = [ "id" ];
+        }).args;
+    }
+    {
+      name = "a flag in `args` that makes config-graft print and exit is refused";
+      expected = [
+        "--help"
+        "-h"
+        "--version"
+        "-V"
+      ];
+      actual =
+        builtins.filter
+          (
+            flag:
+            lib.any (lib.hasInfix "holds `${flag}`, which") (
+              failedAssertions (hmConfig {
+                managedJson."app.json" = {
+                  settings.a = 1;
+                  args = [ flag ];
+                };
+              })
+            )
+          )
+          [
+            "--help"
+            "-h"
+            "--version"
+            "-V"
+          ];
     }
     {
       name = "`followSymlinks` defaults to false";

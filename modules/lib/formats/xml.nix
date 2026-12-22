@@ -6,11 +6,13 @@
   reconciler,
   entryOptionsModule,
   byteAttributes,
+  followSymlinksArgs,
   ...
 }:
 let
   inherit (import ../xml.nix)
     xmlShape
+    xmlListPaths
     xmlAttributeValues
     isListablePath
     doctypeKey
@@ -175,29 +177,43 @@ let
     assertions =
       context: shapeAssertions context ++ togetherAssertions context ++ listsAssertions context;
 
-    # `lists`.
+    # `lists`, whose flags pass the lists of `settings` and `unprunedSettings` too:
+    # the two grafts take one flags list, and a one-item list either declares must
+    # stay a list in both.
     optionsModule =
       { parent, ... }:
-      entryOptionsModule parent "managedXml" {
-        options.lists = lib.mkOption {
-          type = lib.types.listOf lib.types.nonEmptyStr;
-          default = [ ];
-          example = [ "configuration/folder" ];
-          description = ''
-            Elements to treat as a list in every input, each passed as
-            `--list`, so a list holding one item keeps the app's own elements
-            beside it rather than being merged into one of them. A path starts
-            at the root element and joins element names with `/`, a list item
-            adding no segment (`configuration/folder/device`). Every Nix list
-            in {option}`settings` is passed already, so this is for a
-            {option}`source` entry, or for an element {option}`settings` holds
-            once that the app may repeat; the two add up. Evaluation fails on a
-            path that is the root element alone, holds an empty name, or starts
-            at another root than {option}`settings` (or `unprunedSettings`)
-            declares.
-          '';
-        };
-      };
+      entryOptionsModule parent "managedXml" (
+        { config, ... }: {
+          options.lists = lib.mkOption {
+            type = lib.types.listOf lib.types.nonEmptyStr;
+            default = [ ];
+            example = [ "configuration/folder" ];
+            description = ''
+              Elements to treat as a list in every input, each passed as
+              `--list`, so a list holding one item keeps the app's own elements
+              beside it rather than being merged into one of them. A path starts
+              at the root element and joins element names with `/`, a list item
+              adding no segment (`configuration/folder/device`). Every Nix list
+              in {option}`settings` is passed already, so this is for a
+              {option}`source` entry, or for an element {option}`settings` holds
+              once that the app may repeat; the two add up. Evaluation fails on a
+              path that is the root element alone, holds an empty name, or starts
+              at another root than {option}`settings` (or `unprunedSettings`)
+              declares.
+            '';
+          };
+
+          config.args =
+            followSymlinksArgs config
+            ++ map (path: "--list=${path}") (
+              lib.unique (
+                xmlListPaths lib config.settings
+                ++ xmlListPaths lib (config.unprunedSettings or { })
+                ++ config.lists
+              )
+            );
+        }
+      );
 
     # An attribute's bool and null as element text has them, and no document type,
     # which `postProcessDesired` writes.

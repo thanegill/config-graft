@@ -4,7 +4,7 @@
 # builder's arguments (`attributes`, given `{ name, entry }`, which
 # `entryReconciler` merges);
 # its own guards on an entry (`assertions`, given
-# `{ id, entry }`); its own entry options, as a
+# `{ id, entry }`); its own entry options, with their flags, as a
 # module the platform modules import (`optionsModule`, given the platform's
 # `parent` and what else its options need); how it rewrites `settings` before the
 # generator (`generatorSettings`); and how it post-processes a
@@ -37,6 +37,7 @@
 let
   inherit (import ../options.nix { inherit lib pkgs; }) entryOptionsModule;
   sharedLib = import ../../../lib { inherit lib; };
+  inherit (sharedLib.lists) heldFlags;
   inherit (sharedLib.strings) hasXmlIllegalChar;
 
   # DESIRED store path for one byte-format entry: a pre-built `source` when given,
@@ -80,6 +81,21 @@ let
       active = entry.settings != { } || entry.source != null || (entry.unprunedSettings or { }) != { };
     };
 
+  # `--follow-symlinks` for a file entry's `followSymlinks`.
+  followSymlinksArgs = config: lib.optional config.followSymlinks "--follow-symlinks";
+
+  # The options module of a byte format with no options of its own: the flag of
+  # the shared `followSymlinks`, which plist's record defines only for a file.
+  fileOptionsModule =
+    optionName:
+    { parent, ... }:
+    entryOptionsModule parent optionName (
+      { config, ... }:
+      {
+        config.args = followSymlinksArgs config;
+      }
+    );
+
   # An XML plist DESIRED cannot carry an XML-illegal character, and the reconcile would
   # refuse that write rather than emit a file only Darwin can read (a `source`
   # replaces `settings` only, never `unprunedSettings`).
@@ -111,7 +127,10 @@ let
       pkgs
       reconciler
       entryOptionsModule
+      heldFlags
       byteAttributes
+      fileOptionsModule
+      followSymlinksArgs
       xmlPlistAssertions
       ;
   };

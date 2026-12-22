@@ -5,7 +5,9 @@
   pkgs,
   reconciler,
   entryOptionsModule,
+  heldFlags,
   byteAttributes,
+  followSymlinksArgs,
   xmlPlistAssertions,
   ...
 }:
@@ -34,7 +36,10 @@ let
     attributes = byteAttributes record;
     assertions = xmlPlistAssertions;
 
-    # `cfprefsdDomain` and `binary`.
+    # `cfprefsdDomain` and `binary`, and for a file, not a domain, the flags of
+    # `binary` and `followSymlinks`: a domain's graft writes a scratch file it
+    # exports and imports, always binary, and names it `--plist-format binary`
+    # itself.
     optionsModule =
       { parent, cfprefsdDescription, ... }:
       entryOptionsModule parent "managedPlist" (
@@ -47,7 +52,13 @@ let
               type = lib.types.nullOr lib.types.str;
               default = null;
               example = "com.example.app";
-              description = cfprefsdDescription;
+              description = cfprefsdDescription + ''
+
+                It passes {option}`mergeKeys` too, but not {option}`binary`'s and
+                {option}`followSymlinks`' flags, since its merge writes a scratch
+                file the module exports and imports as binary; `--plist-format` or
+                `--follow-symlinks` in {option}`args` fails the build.
+              '';
             };
 
             binary = lib.mkOption {
@@ -82,6 +93,14 @@ let
               '';
             };
           };
+
+          config.args = lib.mkIf (config.cfprefsdDomain == null) (
+            lib.optionals config.binary [
+              "--plist-format"
+              "binary"
+            ]
+            ++ followSymlinksArgs config
+          );
         }
       );
 
@@ -125,7 +144,13 @@ let
           inherit (context.entry) cfprefsdDomain;
         };
       assertions =
-        ctx@{ id, ... }:
+        ctx@{ id, entry, ... }:
+        let
+          fileFlags = heldFlags [
+            "--plist-format"
+            "--follow-symlinks"
+          ] entry.args;
+        in
         [
           {
             assertion = pkgs.stdenv.hostPlatform.isDarwin;
@@ -134,6 +159,16 @@ let
               but cfprefsd and defaults exist only on Darwin (this configuration
               targets ${pkgs.stdenv.hostPlatform.system}). Unset it to edit the
               plist file in place instead.
+            '';
+          }
+          {
+            assertion = fileFlags == [ ];
+            message = ''
+              ${id}.args holds ${
+                lib.concatMapStringsSep ", " (flag: "`${flag}`") fileFlags
+              }, which describe a file, but a `cfprefsdDomain` entry's merge writes a
+              scratch file it exports and imports as a binary plist. Remove it from
+              `args`.
             '';
           }
         ]

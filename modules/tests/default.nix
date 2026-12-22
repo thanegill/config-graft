@@ -4,20 +4,21 @@
 # `--plist-format binary` would reintroduce issue #33 with the Rust suite fully
 # green (the engine's floor never runs on a binary write).
 #
-# Almost everything here is a pure evaluation of `lib/`, so the assertions read as
-# plain expected/actual. `binaryTargetRun`, `homeFileMigrationRun`, `homeBaseRun`,
-# `mergeKeyRun`, `xmlCommentRun`, `xmlRun`, `xmlSourceRun`, `xmlDoctypeRun`,
-# `domainRuns`, `runningRuns`, `restartRuns`, `failingSystemRun`, `bootBaseRun`,
-# `spacedSourceRun`, `removeRuns`, `unitRun`, `createRuns`, `guardRun`,
-# `leftoverRun` and `seedRun` are the exceptions: they run the generated script
-# (for `unitRun`, the drop-in's `ExecStartPre=` lines), with the real binary,
-# against files the builder makes. `yamlDefaultRun` runs the real binary itself,
-# on the DESIRED the module generates, and `spacedNameRun` only runs the system
-# builder's commands. A `systemdService` entry inside systemd is vm-units.nix's, a
-# VM test. `hmActivation` evaluates the home-manager module itself, with
-# home-manager's own pieces stubbed, `homeBaseRun` runs its activation,
-# `failingSystemRun` the system module itself, `bootBaseRun` the NixOS module, and
-# `realNixosConfig` the NixOS module in a real NixOS evaluation.
+# Almost everything here is a pure evaluation of `lib/`, so the assertions read
+# as plain expected/actual. `binaryTargetRun`, `homeFileMigrationRun`,
+# `homeBaseRun`, `mergeKeyRun`, `argsRun`, `xmlCommentRun`, `xmlRun`,
+# `xmlSourceRun`, `xmlDoctypeRun`, `domainRuns`, `runningRuns`, `restartRuns`,
+# `failingSystemRun`, `bootBaseRun`, `spacedSourceRun`, `removeRuns`, `unitRun`,
+# `createRuns`, `guardRun`, `leftoverRun` and `seedRun` are the exceptions: they
+# run the generated script (for `unitRun`, the drop-in's `ExecStartPre=` lines),
+# with the real binary, against files the builder makes. `yamlDefaultRun` runs
+# the real binary itself, on the DESIRED the module generates, and
+# `spacedNameRun` only runs the system builder's commands. A `systemdService`
+# entry inside systemd is vm-units.nix's, a VM test. `hmActivation` evaluates
+# the home-manager module itself, with home-manager's own pieces stubbed,
+# `homeBaseRun` runs its activation, `failingSystemRun` the system module
+# itself, `bootBaseRun` the NixOS module, and `realNixosConfig` the NixOS module
+# in a real NixOS evaluation.
 #
 # harness.nix holds the shared helpers; each other file is one area and returns
 # its bindings and its `cases`. Every file reads the others' bindings from `t`,
@@ -82,6 +83,7 @@ pkgs.runCommand "config-graft-module-tests" { } ''
   cat ${t.runningRuns} >> $out
   cat ${t.homeFileMigrationRun} >> $out
   cat ${t.mergeKeyRun} >> $out
+  cat ${t.argsRun} >> $out
   cat ${t.xmlCommentRun} >> $out
   cat ${t.xmlRun} >> $out
   cat ${t.xmlSourceRun} >> $out

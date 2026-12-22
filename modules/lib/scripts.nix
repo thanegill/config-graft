@@ -182,7 +182,7 @@ in
             ]
             ++ lib.optional removing "--no-create"
           )
-        } --base "$_prev"${dryRunFlag}${graftFlags plan.domainFlags}
+        } --base "$_prev"${dryRunFlag}${graftFlags plan.flags}
       '';
 
       # The graft is `config-graft-activate-file`'s: a missing or empty target,

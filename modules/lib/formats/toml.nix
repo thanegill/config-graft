@@ -2,6 +2,7 @@
 {
   reconciler,
   byteAttributes,
+  fileOptionsModule,
   ...
 }:
 let
@@ -19,7 +20,7 @@ let
     builder = reconciler.mkFileReconciler;
     attributes = byteAttributes record;
     assertions = _: [ ];
-    optionsModule = _: { };
+    optionsModule = fileOptionsModule "managedToml";
     generatorSettings = settings: settings;
     postProcessDesired = { generated, ... }: generated;
   };

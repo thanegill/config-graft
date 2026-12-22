@@ -9,12 +9,23 @@
             ""
           ],
           [
+            "home.managedJson.\"module-flags.json\".args holds `--base`, `--check`, which",
+            "the module passes itself where it needs it. Remove it from `args`.",
+            ""
+          ],
+          [
             "home.managedPlist.\"esc.plist\" has `settings` holding a",
             "character an XML plist cannot carry (a C0 control other than tab,",
             "newline or carriage return -- e.g. the ESC 0x1B separators in",
             "`NSUserKeyEquivalents` -- or U+FFFE or U+FFFF), but `binary` is false,",
             "so its DESIRED would be generated as XML and the reconcile would",
             "refuse the write. Set `binary = true` on this entry.",
+            ""
+          ],
+          [
+            "home.managedPlist.\"file-flags\".args holds `--plist-format`, `--follow-symlinks`, which describe a file, but a `cfprefsdDomain` entry's merge writes a",
+            "scratch file it exports and imports as a binary plist. Remove it from",
+            "`args`.",
             ""
           ],
           [
@@ -157,6 +168,20 @@
             "/nix/store/<hash>-config-graft-activate-file/bin/config-graft-activate-file --format json --target /home/golden/.config/app/config.json --desired /nix/store/<hash>-managed-json-.config-app-config.json --config-graft /nix/store/<hash>-config-graft/bin/config-graft --base \"$_prev\" ${DRY_RUN+--dry-run} -- --follow-symlinks '--merge-key=plugins=name'",
             "",
             "_prev=\"\"",
+            "if [[ -v oldGenPath && -e \"$oldGenPath/home-files\"/'.local/state/config-graft/base/managed-json/\\x2econfig-app-forced.json' ]]; then",
+            "  _prev=\"$oldGenPath/home-files\"/'.local/state/config-graft/base/managed-json/\\x2econfig-app-forced.json'",
+            "  verboseEcho \"Pruning against previous BASE $_prev\"",
+            "fi",
+            "/nix/store/<hash>-config-graft-activate-file/bin/config-graft-activate-file --format json --target /home/golden/.config/app/forced.json --desired /nix/store/<hash>-managed-json-.config-app-forced.json --config-graft /nix/store/<hash>-config-graft/bin/config-graft --base \"$_prev\" ${DRY_RUN+--dry-run} -- --indent tab",
+            "",
+            "_prev=\"\"",
+            "if [[ -v oldGenPath && -e \"$oldGenPath/home-files\"/'.local/state/config-graft/base/managed-json/\\x2econfig-app-indent.json' ]]; then",
+            "  _prev=\"$oldGenPath/home-files\"/'.local/state/config-graft/base/managed-json/\\x2econfig-app-indent.json'",
+            "  verboseEcho \"Pruning against previous BASE $_prev\"",
+            "fi",
+            "/nix/store/<hash>-config-graft-activate-file/bin/config-graft-activate-file --format json --target /home/golden/.config/app/indent.json --desired /nix/store/<hash>-managed-json-.config-app-indent.json --config-graft /nix/store/<hash>-config-graft/bin/config-graft --base \"$_prev\" ${DRY_RUN+--dry-run} -- '--merge-key=plugins=name' --indent 4",
+            "",
+            "_prev=\"\"",
             "if [[ -v oldGenPath && -e \"$oldGenPath/home-files\"/'.local/state/config-graft/base/managed-json/\\x2econfig-app-literal.json' ]]; then",
             "  _prev=\"$oldGenPath/home-files\"/'.local/state/config-graft/base/managed-json/\\x2econfig-app-literal.json'",
             "  verboseEcho \"Pruning against previous BASE $_prev\"",
@@ -245,7 +270,7 @@
             "  _prev=\"$oldGenPath/home-files\"/'.local/state/config-graft/base/managed-xml/\\x2econfig-app-config.xml'",
             "  verboseEcho \"Pruning against previous BASE $_prev\"",
             "fi",
-            "/nix/store/<hash>-config-graft-activate-file/bin/config-graft-activate-file --format xml --target /home/golden/.config/app/config.xml --desired /nix/store/<hash>-managed-xml-.config-app-config.xml --config-graft /nix/store/<hash>-config-graft/bin/config-graft --base \"$_prev\" ${DRY_RUN+--dry-run} -- '--merge-key=configuration/folder=@id' '--list=configuration/folder' '--list=configuration/device'",
+            "/nix/store/<hash>-config-graft-activate-file/bin/config-graft-activate-file --format xml --target /home/golden/.config/app/config.xml --desired /nix/store/<hash>-managed-xml-.config-app-config.xml --config-graft /nix/store/<hash>-config-graft/bin/config-graft --base \"$_prev\" ${DRY_RUN+--dry-run} -- '--list=configuration/folder' '--list=configuration/device' '--merge-key=configuration/folder=@id'",
             ""
           ]
         },
@@ -269,6 +294,8 @@
         "managed-directory/\\x2econfig-app-old\\x2dplugins": "/nix/store/<hash>-empty-directory",
         "managed-directory/\\x2econfig-app-root": "/nix/store/<hash>-a.json/plugins",
         "managed-json/\\x2econfig-app-config.json": "/nix/store/<hash>-managed-json-.config-app-config.json",
+        "managed-json/\\x2econfig-app-forced.json": "/nix/store/<hash>-managed-json-.config-app-forced.json",
+        "managed-json/\\x2econfig-app-indent.json": "/nix/store/<hash>-managed-json-.config-app-indent.json",
         "managed-json/\\x2econfig-app-literal.json": "/nix/store/<hash>-module-snapshot-source.json",
         "managed-json/\\x2econfig-app-package.json": "/nix/store/<hash>-managed-json-.config-app-package.json",
         "managed-json/\\x2econfig-app-removed.json": "/nix/store/<hash>-managed-json-.config-app-removed.json",
@@ -302,6 +329,7 @@
     },
     "entryOptions": [
       "home.managedJson: attribute set of (submodule) = { }",
+      "home.managedJson.<name>.args: list of string = [ ]",
       "home.managedJson.<name>.followSymlinks: boolean = false",
       "home.managedJson.<name>.format: raw value = pkgs.formats.json { }",
       "home.managedJson.<name>.mergeKeys: list of non-empty string = [ ]",
@@ -314,6 +342,7 @@
       "home.managedJson.<name>.whileRunning.restart: list of string matching the pattern [A-Za-z0-9.-]+ = [ ]",
       "home.managedJson.<name>.whileRunning.skip: list of non-empty string = [ ]",
       "home.managedXml: attribute set of (submodule) = { }",
+      "home.managedXml.<name>.args: list of string = [ ]",
       "home.managedXml.<name>.followSymlinks: boolean = false",
       "home.managedXml.<name>.format: raw value = pkgs.formats.xml { }",
       "home.managedXml.<name>.lists: list of non-empty string = [ ]",
@@ -747,6 +776,7 @@
     },
     "entryOptions": [
       "environment.managedDirectory: attribute set of (submodule) = { }",
+      "environment.managedDirectory.<name>.args: list of string = [ ]",
       "environment.managedDirectory.<name>.manageRoot: boolean = false",
       "environment.managedDirectory.<name>.noOwner: boolean = false",
       "environment.managedDirectory.<name>.package: package = config.environment.managed.package",
@@ -758,6 +788,7 @@
       "environment.managedDirectory.<name>.whileRunning.skip: list of non-empty string = [ ]",
       "environment.managedDirectory.<name>.xattrs: one of \"all\", \"safe\", \"none\" = \"all\"",
       "environment.managedPlist: attribute set of (submodule) = { }",
+      "environment.managedPlist.<name>.args: list of string = [ ]",
       "environment.managedPlist.<name>.basePath: string = \"${dirOf target}/.${baseNameOf target}.config-graft-base\"",
       "environment.managedPlist.<name>.binary: boolean = config.cfprefsdDomain != null",
       "environment.managedPlist.<name>.cfprefsdDomain: null or string = null",

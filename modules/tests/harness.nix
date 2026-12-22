@@ -8,6 +8,7 @@ let
     package
     pkgs
     ;
+  inherit (import ../lib/xml.nix) xmlListPaths;
 
   # The lib as a module with `pkgs` imports it; `libOf` for a test's own `pkgs`.
   libOf = pkgs: import ../lib { inherit lib pkgs; };
@@ -57,6 +58,27 @@ let
       };
     };
 
+  # The `args` a hand-built entry's other options define, as its submodule
+  # defines them (`options.nix`, and its record in `formats/`, which gives a
+  # `cfprefsdDomain` entry no `binary` or `followSymlinks` flag).
+  entryArgs =
+    { format, entry, ... }:
+    lib.optionals (format.name != "plist" || (entry.cfprefsdDomain or null) == null) (
+      lib.optionals (format.name == "plist" && entry.binary or false) [
+        "--plist-format"
+        "binary"
+      ]
+      ++ lib.optional (entry.followSymlinks or false) "--follow-symlinks"
+    )
+    ++ lib.optionals (format.name == "xml") (
+      map (path: "--list=${path}") (
+        lib.unique (
+          xmlListPaths lib entry.settings ++ xmlListPaths lib (entry.unprunedSettings or { }) ++ entry.lists
+        )
+      )
+    )
+    ++ map (spec: "--merge-key=${spec}") (entry.mergeKeys or [ ]);
+
   # The plan of a hand-built `entry` (`planFileEntry`), with what a platform module
   # adds: `target` (the entry's own by default), `domain` (its `cfprefsdDomain`
   # as given) and whatever else `args` fixes (`desired`, `unpruned`, `credential`,
@@ -69,7 +91,10 @@ let
     testLib.planFileEntry {
       # The format record, with whatever the test gives on top.
       format = testLib.formats.${args.format.name} // args.format;
-      inherit (args) entry;
+      entry = {
+        args = entryArgs args;
+      }
+      // args.entry;
       option = args.option or "test";
       name = args.name or "test";
     }
@@ -130,7 +155,17 @@ let
       // {
         plan =
           (libOf args.pkgs).planDirectoryEntry {
-            inherit (args) entry;
+            # As the directory format record's options define it (`formats/`).
+            entry = {
+              args =
+                lib.optional ((args.entry.manageRoot or false) && args.entry.source != null) "--manage-root"
+                ++ lib.optional (args.entry.noOwner or false) "--no-owner"
+                ++ lib.optionals ((args.entry.xattrs or "all") != "all") [
+                  "--xattrs"
+                  args.entry.xattrs
+                ];
+            }
+            // args.entry;
             option = "test";
             name = "test";
           }
@@ -158,30 +193,34 @@ let
   # An entry's option defaults, `binary`'s computed from `cfprefsdDomain` among
   # them, observed through the evaluated option modules rather than the plain
   # attrset above.
-  resolvedEntry =
-    parent: overrides:
+  resolvedEntry = resolvedEntryOf "plist";
+
+  resolvedEntryOf =
+    formatName: parent: overrides:
+    let
+      format = configGraftLib.formats.${formatName};
+    in
     (lib.evalModules {
       modules = [
         { _module.args.pkgs = pkgs; }
         {
-          options.${parent}.managedPlist = lib.mkOption {
+          options.${parent}.${format.optionName} = lib.mkOption {
             type = lib.types.attrsOf (lib.types.submodule { });
             default = { };
           };
         }
         (configGraftLib.entryOptions {
-          inherit parent;
+          inherit parent format;
           defaultPackage = pkgs.hello;
-          format = configGraftLib.formats.plist;
           targetOption = lib.mkOption { type = lib.types.str; };
         })
-        (configGraftLib.formats.plist.optionsModule {
+        (format.optionsModule {
           inherit parent;
           cfprefsdDescription = "test";
         })
-        { ${parent}.managedPlist.probe = overrides; }
+        { ${parent}.${format.optionName}.probe = overrides; }
       ];
-    }).config.${parent}.managedPlist.probe;
+    }).config.${parent}.${format.optionName}.probe;
 
   # A failing export still leaves a well-formed empty plist behind, so the exit
   # status is the only thing that can tell it from a missing domain.
@@ -519,6 +558,7 @@ in
     scriptOn
     script
     resolvedEntry
+    resolvedEntryOf
     stubDefaults
     scenario
     sink

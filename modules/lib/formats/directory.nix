@@ -25,43 +25,54 @@ let
     assertions = _: [ ];
     optionsModule =
       { parent, noOwnerDefault, ... }:
-      entryOptionsModule parent "managedDirectory" ({
-        options = {
-          manageRoot = lib.mkOption {
-            type = lib.types.bool;
-            default = false;
-            description = ''
-              Also reconcile {option}`target`'s own directory attributes
-              (mode/owner/xattrs), not just its contents (`--manage-root`).
-            '';
+      entryOptionsModule parent "managedDirectory" (
+        { config, ... }:
+        {
+          options = {
+            manageRoot = lib.mkOption {
+              type = lib.types.bool;
+              default = false;
+              description = ''
+                Also reconcile {option}`target`'s own directory attributes
+                (mode/owner/xattrs), not just its contents (`--manage-root`).
+              '';
+            };
+
+            noOwner = lib.mkOption {
+              type = lib.types.bool;
+              default = noOwnerDefault;
+              description = ''
+                Don't reconcile file/directory ownership, uid/gid (`--no-owner`). A
+                store-built {option}`source` is owned by root, which a non-root
+                activation can't chown to, so this defaults to `true` under
+                home-manager and to `false` under NixOS and nix-darwin, which
+                activate as root.
+              '';
+            };
+
+            xattrs = lib.mkOption {
+              type = lib.types.enum [
+                "all"
+                "safe"
+                "none"
+              ];
+              default = "all";
+              description = ''
+                Which extended attributes to reconcile (`--xattrs`): `all`, `safe`
+                (skip privileged/system namespaces), or `none`.
+              '';
+            };
           };
 
-          noOwner = lib.mkOption {
-            type = lib.types.bool;
-            default = noOwnerDefault;
-            description = ''
-              Don't reconcile file/directory ownership, uid/gid (`--no-owner`). A
-              store-built {option}`source` is owned by root, which a non-root
-              activation can't chown to, so this defaults to `true` under
-              home-manager and to `false` under NixOS and nix-darwin, which
-              activate as root.
-            '';
-          };
-
-          xattrs = lib.mkOption {
-            type = lib.types.enum [
-              "all"
-              "safe"
-              "none"
+          config.args =
+            lib.optional (config.manageRoot && config.source != null) "--manage-root"
+            ++ lib.optional config.noOwner "--no-owner"
+            ++ lib.optionals (config.xattrs != "all") [
+              "--xattrs"
+              config.xattrs
             ];
-            default = "all";
-            description = ''
-              Which extended attributes to reconcile (`--xattrs`): `all`, `safe`
-              (skip privileged/system namespaces), or `none`.
-            '';
-          };
-        };
-      });
+        }
+      );
   };
 in
 record

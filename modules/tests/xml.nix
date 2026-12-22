@@ -14,16 +14,17 @@ let
     lib
     package
     pkgs
+    resolvedEntryOf
     ;
 
-  # An XML entry's graft flags, as its plan gives them.
+  # An XML entry's graft flags, as its options define them, with the one option
+  # only nixos.nix declares that they read.
   xmlFlags =
     overrides:
-    (filePlan {
-      inherit lib pkgs;
-      format = formatsByName.xml;
-      entry = entry ({ format = pkgs.formats.xml { }; } // overrides);
-    }).flags;
+    (resolvedEntryOf "xml" "home" (_: {
+      options.unprunedSettings = lib.mkOption { default = { }; };
+      config = overrides;
+    })).args;
 
   # The `--list` paths among them, in order.
   xmlLists =
@@ -428,10 +429,10 @@ in
             }).flags;
     }
     {
-      name = "an XML entry passes `mergeKeys` as `--merge-key=`, ahead of its `--list`";
+      name = "an XML entry passes `mergeKeys` as `--merge-key=`, after its `--list`";
       expected = [
-        "--merge-key=configuration/folder=@id"
         "--list=configuration/folder"
+        "--merge-key=configuration/folder=@id"
       ];
       actual = xmlFlags {
         settings.configuration.folder = [ { "@id" = "a"; } ];

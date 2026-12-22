@@ -231,6 +231,22 @@ let
       ".config/app/removed.json".settings = null;
       ".config/app/inert.json".followSymlinks = true;
       "/home/golden/.config/app/absolute.json".settings.a = 1;
+      ".config/app/indent.json" = {
+        settings.a = 1;
+        mergeKeys = [ "plugins=name" ];
+        args = [
+          "--indent"
+          "4"
+        ];
+      };
+      ".config/app/forced.json" = {
+        settings.a = 1;
+        followSymlinks = true;
+        args = lib.mkForce [
+          "--indent"
+          "tab"
+        ];
+      };
     };
     home.managedYaml.".config/app/config.yaml".settings.plugins = [ "git" ];
     home.managedXml.".config/app/config.xml" = {
@@ -421,6 +437,13 @@ let
               "overlap.json".settings.a = 1;
               "shared.json".settings.a = 1;
               "./shared.json".settings.a = 1;
+              "module-flags.json" = {
+                settings.a = 1;
+                args = [
+                  "--check"
+                  "--base=old.json"
+                ];
+              };
               "both.json" = {
                 settings.a = 1;
                 source = darwinPkgs.writeText "both.json" "{}";
@@ -452,6 +475,15 @@ let
               "second" = {
                 cfprefsdDomain = "com.example.shared";
                 settings.b = 1;
+              };
+              "file-flags" = {
+                cfprefsdDomain = "com.example.file-flags";
+                settings.a = 1;
+                args = [
+                  "--plist-format"
+                  "xml"
+                  "--follow-symlinks"
+                ];
               };
             };
           }
