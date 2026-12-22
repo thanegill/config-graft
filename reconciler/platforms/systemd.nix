@@ -55,10 +55,10 @@ rec {
       inStore = file: file != null && lib.types.pathInStore.check "${file}";
       withSkip = drv: drv // { whileRunningSkip = drv.whileRunning.skip; };
       # What an activation entry's trigger hashes beside the contents of DESIRED
-      # (one outside the store counts by its path): each attribute and phase the
-      # entry sets, whose value differs from the builder's own, and its tools beyond
-      # the platform's. A store path among them counts as it is, so an update of a
-      # tool the entry itself names restarts the unit too.
+      # and the next BASE (a DESIRED outside the store counts by its path): each
+      # attribute and phase the entry sets, whose value differs from the builder's
+      # own, and its tools beyond the platform's. A store path among them counts as
+      # it is, so an update of a tool the entry itself names restarts the unit too.
       entryTrigger = pkgs.writeText "config-graft-entry.json" (
         builtins.toJSON (
           lib.filterAttrs (name: value: value != (withSkip defaultReconciler).${name} or null) (
@@ -76,6 +76,8 @@ rec {
             ) (_: null)) (withSkip finalAttrs)
           )
           // {
+            # A next BASE that is an empty file hashes as none does.
+            hasNextBase = finalAttrs.nextBase != null;
             runtimeInputs = lib.subtractLists (
               [ systemd ] ++ defaultReconciler.runtimeInputs
             ) finalAttrs.runtimeInputs;
@@ -177,7 +179,7 @@ rec {
           + (
             if finalAttrs.active && !finalAttrs.startPath then
               ''
-                entry=$(sha256sum ${entryTrigger} ${contentsOf finalAttrs.desired} \
+                entry=$(sha256sum ${entryTrigger} ${contentsOf finalAttrs.desired} ${contentsOf finalAttrs.nextBase} \
                   | cut -c 1-64 | sha256sum | cut -c 1-64)
                 substitute ${systemdUnitDropInFile} "$dropIn" --subst-var entry
               ''

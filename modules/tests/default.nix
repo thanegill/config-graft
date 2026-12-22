@@ -11,15 +11,17 @@
 # `failingSystemRun`, `systemBaseRun`, `movedTargetRun`, `caseRenameRun`,
 # `movedBasePathRun`, `spacedSourceRun`, `removeRuns`,
 # `unitRun`, `createRuns`, `guardRun`, `leftoverRun`, `enterRun`,
-# `unrecordedRun`, and `spacedNameRun` are the exceptions: they run the
-# generated script (for `unitRun` and `unrecordedRun`, the drop-in's
-# `ExecStartPre=` lines), with the real binary, against files the builder makes. `yamlDefaultRun` runs the real binary itself, on the
-# DESIRED the module generates. A `systemdService` entry inside systemd is
-# vm-units.nix's, a VM test. `hmActivation` evaluates the home-manager module
-# itself, with home-manager's own pieces stubbed, `homeBaseRun` runs its
-# activation, `failingSystemRun` the system module itself, `systemBaseRun` the
-# NixOS and nix-darwin modules, and `realNixosConfig` the NixOS module in a real
-# NixOS evaluation.
+# `unrecordedRun`, `keepRun`, `keepSkippedRun`, `keepSourceRun`, `keepStartRun`,
+# `keepDomainRun` and `spacedNameRun` are the exceptions: they run the generated
+# script (for `unitRun`, `unrecordedRun`, `keepSourceRun` and `keepStartRun`,
+# the drop-in's `ExecStartPre=` lines), with the real binary, against files the builder makes.
+# `yamlDefaultRun` runs the real binary itself, on the DESIRED the module
+# generates. A `systemdService` entry inside systemd is vm-units.nix's, a VM
+# test. `hmActivation` evaluates the home-manager module itself, with
+# home-manager's own pieces stubbed, `homeBaseRun` runs its activation,
+# `failingSystemRun` the system module itself, `systemBaseRun` the NixOS and
+# nix-darwin modules, and `realNixosConfig` the NixOS module in a real NixOS
+# evaluation.
 #
 # harness.nix holds the shared helpers; each other file is one area and returns
 # its bindings and its `cases`. Every file reads the others' bindings from `t`,
@@ -41,6 +43,7 @@ let
     ./cfprefsd.nix
     ./while-running.nix
     ./removal.nix
+    ./keep.nix
     ./activation.nix
     ./units.nix
     ./xml.nix
@@ -106,4 +109,9 @@ pkgs.runCommand "config-graft-module-tests" { } ''
   cat ${t.enterRun} >> $out
   cat ${t.unrecordedRun} >> $out
   cat ${t.movedBasePathRun} >> $out
+  cat ${t.keepRun} >> $out
+  cat ${t.keepSkippedRun} >> $out
+  cat ${t.keepSourceRun} >> $out
+  cat ${t.keepStartRun} >> $out
+  cat ${t.keepDomainRun} >> $out
 ''

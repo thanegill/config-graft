@@ -46,9 +46,10 @@
 # - BASE. The program's first argument is a link, whose `base` is what was last
 #   applied, and whose `target` is what it was applied to: the `base` phase reads
 #   it, and `record`, after the graft, points it at this run's (`baseRecord`), so
-#   a run that skips, fails or is dry leaves it as it was. A link for another
-#   target is no BASE, since what was applied there says nothing about this one.
-#   Without the argument there is no BASE, and nothing is recorded.
+#   a run that skips, fails or is dry leaves it as it was. `base` is DESIRED, or
+#   `nextBase` when the caller keeps keys of it from ever being pruned. A link for
+#   another target is no BASE, since what was applied there says nothing about
+#   this one. Without the argument there is no BASE, and nothing is recorded.
 # - Output. Each program is a `writeShellApplication` built from the reconciler's
 #   final attributes, so `overrideAttrs` reaches it; the reconciler links them,
 #   and a builder's `extraApps` (`mkFileReconciler`'s `decode` and `encode`), into
@@ -225,6 +226,7 @@ let
         "active"
         "baseKey"
         "baseLinkPath"
+        "nextBase"
         "isDomain"
         "readonlyAttributes"
         "safetyPhases"
@@ -386,17 +388,23 @@ lib.extendMkDerivation {
       format = args.format or null;
       target = args.target or null;
       desired = args.desired or null;
-      # What the link points at once DESIRED has applied: a store directory whose
-      # `base` links to it, and whose `target` holds the target as the entry spells
-      # it. One of its own, since a program naming the reconciler that holds it
-      # would be a cycle, and a whole store path, since `nix-store --add-root` drops
-      # what follows one, as in a `source` of "${pkg}/etc/app.json". Null for a
-      # DESIRED outside the store, whose contents nothing here can keep.
+      # What the next run takes as BASE once this one has applied DESIRED: DESIRED
+      # when null, or DESIRED less the keys no later run may prune.
+      nextBase = args.nextBase or null;
+      # What the link points at then: a store directory whose `base` links to it,
+      # and whose `target` holds the target as the entry spells it. One of its own,
+      # since a program naming the reconciler that holds it would be a cycle, and a
+      # whole store path, since `nix-store --add-root` drops what follows one, as in
+      # a `source` of "${pkg}/etc/app.json". Null for a DESIRED outside the store,
+      # whose contents nothing here can keep.
       baseRecord =
-        if finalAttrs.desired != null && lib.types.pathInStore.check "${finalAttrs.desired}" then
+        let
+          applied = if finalAttrs.nextBase != null then finalAttrs.nextBase else finalAttrs.desired;
+        in
+        if applied != null && lib.types.pathInStore.check "${applied}" then
           runCommandLocal "${finalAttrs.name}-base"
             {
-              base = "${finalAttrs.desired}";
+              base = "${applied}";
               inherit (finalAttrs) target;
             }
             ''

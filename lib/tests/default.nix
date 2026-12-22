@@ -17,7 +17,10 @@ let
   extendedLib = import ./extended-lib.nix lib;
 
   failures = lib.runTests (
-    import ./strings.nix extendedLib // import ./lists.nix extendedLib // docExamplesParser.cases
+    import ./strings.nix extendedLib
+    // import ./lists.nix extendedLib
+    // import ./attrsets.nix extendedLib
+    // docExamplesParser.cases
   );
 
   libDocExamples = docExamples.pairsFromDirectory ../.;

@@ -8,6 +8,7 @@
   heldFlags,
   byteAttributes,
   followSymlinksArgs,
+  keepAssertions,
   xmlPlistAssertions,
   ...
 }:
@@ -34,7 +35,7 @@ let
     };
     builder = reconciler.mkFileReconciler;
     attributes = byteAttributes record;
-    assertions = xmlPlistAssertions;
+    assertions = context: keepAssertions record context ++ xmlPlistAssertions context;
 
     # `cfprefsdDomain` and `binary`, and for a file, not a domain, the flags of
     # `binary` and `followSymlinks`: a domain's graft writes a scratch file it
@@ -134,6 +135,7 @@ let
         name
         emptyDocument
         generatorSettings
+        pathSeparator
         postProcessDesired
         ;
       builder = reconciler.mkCfprefsdReconciler;
@@ -172,7 +174,7 @@ let
             '';
           }
         ]
-        ++ xmlPlistAssertions ctx;
+        ++ record.assertions ctx;
     };
   };
 in

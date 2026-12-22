@@ -433,6 +433,8 @@ let
 in
 {
   inherit
+    snippetScript
+    credentialOf
     unitConfig
     activationText
     unitEntry

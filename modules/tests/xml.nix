@@ -394,7 +394,7 @@ in
       expected = [ ];
       actual =
         xmlLists {
-          source = "/nix/store/app.xml";
+          source = pkgs.emptyFile;
           settings = { };
         }
         ++ xmlLists { settings = null; }
@@ -464,7 +464,7 @@ in
         "configuration/folder/device"
       ];
       actual = xmlLists {
-        source = "/nix/store/app.xml";
+        source = pkgs.emptyFile;
         lists = [
           "configuration/folder"
           "configuration/folder/device"

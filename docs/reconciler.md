@@ -53,7 +53,7 @@ Its programs, `bin/reconcile` and, when their phases are set, `bin/decode` and `
 
 `bin/reconcile`'s first argument is the path of a link: `bin/reconcile /nix/var/nix/gcroots/my-app/settings`. (Its second may be `--dry-run`, [below](#a-dry-run).) The link holds BASE, what was last applied, as `<link>/base`, and what it was applied to as `<link>/target`. `basePhase` reads them, and `recordPhase`, which runs once the graft and what follows it have succeeded, points it at what this run applied, so a run that skips, fails or is dry leaves it as it was. The first run, with no link yet, prunes nothing. Neither does one whose `target` is not, letter for letter, the one in the link, or whose link names none: what was applied to another target says nothing about this one, so the run says it starts fresh. A link whose `base` is gone from the store gives a warning, and no BASE. Without the argument there is no BASE and nothing is recorded.
 
-The link points at `baseRecord`, a small store directory whose `base` links to DESIRED and whose `target` is a file holding the reconciler's `target` and a newline, rather than at the reconciler (whose own programs could then not name it) or at the document itself (which may be a file inside a store path, and a garbage collector root registered through Nix is always a whole one). Under `/nix/var/nix/gcroots` the link is a garbage collector root as it is; anywhere else, build the reconciler with `withHomeManager`, whose `recordPhase` registers it with `nix-store`, or a garbage collection takes BASE away. It leaves a link alone that already points there and that Nix lists as a root (in `gcroots/auto`), so a run that changes nothing calls no Nix command. A DESIRED outside the store has no `baseRecord`, so nothing is recorded for it.
+The link points at `baseRecord`, a small store directory whose `base` links to DESIRED (or to `nextBase`, when that is set) and whose `target` is a file holding the reconciler's `target` and a newline, rather than at the reconciler (whose own programs could then not name it) or at the document itself (which may be a file inside a store path, and a garbage collector root registered through Nix is always a whole one). Under `/nix/var/nix/gcroots` the link is a garbage collector root as it is; anywhere else, build the reconciler with `withHomeManager`, whose `recordPhase` registers it with `nix-store`, or a garbage collection takes BASE away. It leaves a link alone that already points there and that Nix lists as a root (in `gcroots/auto`), so a run that changes nothing calls no Nix command. A DESIRED outside the store has no `baseRecord`, so nothing is recorded for it.
 
 ## Attributes
 
@@ -62,9 +62,10 @@ Its attributes:
 - `format`: `json`, `yaml`, `toml`, `plist`, `xml` or `directory`.
 - `target`: the file, the preference domain as `defaults` addresses it, or the directory.
 - `desired`: DESIRED's path, which the phases read as `$desired`. A start-path run reads it from the service's credential `credentialId`.
-- `baseRecord`: what the BASE link points at once DESIRED has applied, [above](#base); computed from `desired`, and null for one outside the store.
+- `nextBase`: what the next run takes as BASE, when that is not DESIRED: the module's holds `settings` without the keys marked `_keep` ([Keys config-graft never removes](nix-modules.md#keys-config-graft-never-removes-_keep)), so no run prunes one. Null, the default, records `desired`.
+- `baseRecord`: what the BASE link points at once DESIRED has applied, [above](#base); computed from `nextBase` or `desired`, and null for one outside the store.
 - `active`, `baseKey` and `baseLinkPath`: whether the entry does anything, its BASE key, and the path of its BASE link under the module's BASE directory (`<format>/<key>`), which the module reads back; a `cfprefsdDomain` entry's also has `isDomain`.
-- `configGraftArgs`: the flags the graft passes: the entry's `args` ([Flags: `args`](nix-modules.md#flags-args)). It is the one attribute not named after its option, since a derivation's `args` are its builder's.
+- `configGraftArgs`: the flags the graft passes: the entry's `args` ([Flags: `args`](nix-modules.md#flags-args)), and a `--keep` for each key `settings` hands to the app. It is the one attribute not named after its option, since a derivation's `args` are its builder's.
 - `runtimeInputs`: packages whose `bin` is put on `PATH` for every phase, after the inputs: the platform's `pgrep`, `systemctl` and `defaults`, and whatever an override adds.
 - `createIfMissing` (a file or domain entry): whether a missing or empty target is created; off with `settings = null`, or on NixOS `createIfMissing = false`. A directory entry has `removing` instead (`source = null`).
 - `decodeEncodeFlags` (a file entry): the `--decode` and `--encode` its graft passes ([below](#a-file-in-a-wrapper-decodephase-and-encodephase)).
@@ -127,7 +128,7 @@ Every phase runs in one bash under errexit, nounset and pipefail. These are the 
 | `format` | the base | yes | the config-graft subcommand: `json`, `yaml`, `toml`, `plist`, `xml` or `directory` |
 | `target` | the base | yes | the file, the preference domain as `defaults` addresses it, or the directory |
 | `desired` | the base | yes | DESIRED's path (a start path's, its credential) |
-| `configGraftArgs` | the base | yes | an array of the flags the graft passes: the entry's `args` |
+| `configGraftArgs` | the base | yes | an array of the flags the graft passes: the entry's `args`, and a `--keep` for each key handed to the app |
 | `whileRunningSkip` | the base | yes | an array of `whileRunning.skip` |
 | `baseLink` | the run | yes | the link `bin/reconcile` was given, or empty |
 | `baseRecord` | the base | yes | the store directory the link points at once DESIRED has applied, or empty for a DESIRED outside the store |
@@ -182,7 +183,7 @@ It covers the commands a phase runs through `run`, as the built-in phases do for
 
 A NixOS service with an entry tied to it restarts on a switch that changes its drop-in, which holds one trigger per entry:
 
-- An `"activation"` entry's is a hash of the entry: what DESIRED holds, and each attribute, phase and hook it sets (`target`, `format`, `configGraftArgs`, what an override changes, ...). An update of config-graft, bash or coreutils changes none of them, and neither does another `package`, so none restarts the service, and the entry is next merged when something does, or at a boot. A tool an override adds, or any other store path it names, counts as part of the entry, so an update of that does restart it. So does a config-graft release that changes a default phase an override extends (`old.graftPhase + ...`).
+- An `"activation"` entry's is a hash of the entry: what DESIRED and the next BASE hold, and each attribute, phase and hook it sets (`target`, `format`, `configGraftArgs`, what an override changes, ...). An update of config-graft, bash or coreutils changes none of them, and neither does another `package`, so none restarts the service, and the entry is next merged when something does, or at a boot. A tool an override adds, or any other store path it names, counts as part of the entry, so an update of that does restart it. So does a config-graft release that changes a default phase an override extends (`old.graftPhase + ...`).
 - A `"startPath"` entry's is its `bin/reconcile` program, which the service itself runs, so any change to what that runs, a new config-graft included, restarts the service.
 
 ## A file in a wrapper: `decodePhase` and `encodePhase`

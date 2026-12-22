@@ -7,6 +7,8 @@
   entryOptionsModule,
   byteAttributes,
   followSymlinksArgs,
+  keptSettings,
+  keepAssertions,
   ...
 }:
 let
@@ -40,7 +42,7 @@ let
       unwritable = lib.unique (
         map describe (
           builtins.filter (finding: finding.kind != "list" || !(isListablePath lib finding.path)) (
-            xmlShape lib entry.settings
+            xmlShape lib (keptSettings entry).desired
           )
         )
       );
@@ -55,16 +57,63 @@ let
       }
     ];
 
+  # A document's root elements: one, unless the settings are wrong.
+  rootsOf =
+    settings:
+    lib.optionals (builtins.isAttrs settings) (
+      builtins.filter (name: !(lib.hasPrefix "#" name) && name != doctypeKey) (
+        builtins.attrNames settings
+      )
+    );
+
+  # What `_keep` means only in XML: a document needs a root element once the marked
+  # keys are taken out, from DESIRED or from the next BASE; and `--keep` names a key
+  # as config-graft reads it, where xmltodict's mapping spells two of them otherwise.
+  xmlKeepAssertions =
+    { id, entry, ... }:
+    let
+      kept = keptSettings entry;
+      rootless = tree: builtins.isAttrs tree && tree != { } && rootsOf tree == [ ];
+      misspelt = lib.concatMap (
+        path:
+        let
+          key = lib.last path;
+          element = lib.init path;
+          pathOf = names: "`${lib.concatStringsSep "/" names}`";
+        in
+        if key == "#text" && builtins.attrNames (lib.attrByPath element { } entry.settings) == [ key ] then
+          [ "${pathOf path}: mark the element, ${pathOf element}, whose value its text is" ]
+        else if element != [ ] && lib.last element == "@xmlns" && key != "" then
+          [ "${pathOf path}: mark `\"@xmlns:${key}\"` beside `\"@xmlns\"` instead" ]
+        else
+          [ ]
+      ) kept.released;
+    in
+    [
+      {
+        assertion = !(rootless kept.desired || rootless kept.base);
+        message = ''
+          ${id} has `settings` with no root element once the keys marked
+          `_keep` are set aside, and an XML document needs one. Mark what
+          stands beside the root element, such as `"!DOCTYPE"`, `_keep` too.
+        '';
+      }
+      {
+        assertion = misspelt == [ ];
+        message = ''
+          ${id} hands a key to the app (`{ _keep = true; }`) that config-graft
+          reads under another name:
+          ${lib.concatMapStringsSep "\n" (problem: "- ${problem}") misspelt}
+        '';
+      }
+    ];
+
   # config-graft trims each name, refuses an empty one, and ignores the root
   # alone or a path from another root, but only at activation.
   listsAssertions =
     { id, entry, ... }:
     let
-      roots = lib.optionals (builtins.isAttrs entry.settings) (
-        builtins.filter (name: !(lib.hasPrefix "#" name) && name != doctypeKey) (
-          builtins.attrNames entry.settings
-        )
-      );
+      roots = rootsOf entry.settings;
       unlistable = builtins.filter (
         path:
         let
@@ -129,7 +178,12 @@ let
     mergeKeysNote = " The path starts at the root element, and a field is a child element's name or an `@attribute` (`configuration/folder=@id`).";
     builder = reconciler.mkFileReconciler;
     attributes = byteAttributes record;
-    assertions = context: shapeAssertions context ++ listsAssertions context;
+    assertions =
+      context:
+      keepAssertions record context
+      ++ xmlKeepAssertions context
+      ++ shapeAssertions context
+      ++ listsAssertions context;
 
     # `lists`, whose flags pass the lists of `settings` too.
     optionsModule =
@@ -156,7 +210,9 @@ let
 
           config.args =
             followSymlinksArgs config
-            ++ map (path: "--list=${path}") (lib.unique (xmlListPaths lib config.settings ++ config.lists));
+            ++ map (path: "--list=${path}") (
+              lib.unique (xmlListPaths lib (keptSettings config).desired ++ config.lists)
+            );
         }
       );
 
@@ -165,14 +221,17 @@ let
     generatorSettings = settings: xmlAttributeValues lib (removeAttrs settings [ doctypeKey ]);
 
     # The document type must come after the XML declaration, if there is one,
-    # and before the root element.
+    # and before the root element. `settings` that only hand keys to the app hold no
+    # root element, which the generator refuses.
     postProcessDesired =
       {
         storeName,
         entry,
         generated,
       }:
-      if entry.settings ? ${doctypeKey} then
+      if entry.settings == { } then
+        pkgs.writeText storeName record.emptyDocument
+      else if entry.settings ? ${doctypeKey} then
         pkgs.runCommand storeName { doctype = entry.settings.${doctypeKey}; } ''
           awk 'NR == 1 && /^<\?xml[ \t?]/ { print; print "<!DOCTYPE " ENVIRON["doctype"] ">"; next }
             NR == 1 { print "<!DOCTYPE " ENVIRON["doctype"] ">" }

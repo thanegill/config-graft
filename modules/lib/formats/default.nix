@@ -39,6 +39,7 @@ let
   sharedLib = import ../../../lib { inherit lib; };
   inherit (sharedLib.lists) heldFlags;
   inherit (sharedLib.strings) hasXmlIllegalChar;
+  inherit (sharedLib.attrsets) splitKept;
 
   # DESIRED store path for one byte-format entry: a pre-built `source` when given,
   # the format's empty document when `settings` is null, otherwise generated from
@@ -63,20 +64,52 @@ let
     else
       format.postProcessDesired { inherit storeName entry generated; };
 
+  # An entry's `settings` with the `_keep` markers taken out of it (`splitKept`),
+  # which neither a `source`, a finished file, nor a null `settings` holds.
+  keptSettings =
+    entry:
+    if entry.source == null && builtins.isAttrs entry.settings then
+      splitKept entry.settings
+    else
+      {
+        desired = entry.settings;
+        base = entry.settings;
+        released = [ ];
+        refused = [ ];
+      };
+
   # How a byte-format entry's options map to its reconciler's attributes, a
-  # domain's included: its format and DESIRED; with `settings = null` it
-  # removes what was applied, so a missing target is not created; and it is
-  # active with `settings` or a `source`, inert with `settings = {}` and neither.
-  # `createIfMissing` is NixOS's option (true where an entry has none), off with
-  # `settings = null`.
+  # domain's included: its format and DESIRED, which holds every kept key's value;
+  # `nextBase`, which holds no kept key, so no later run prunes one; and beside its
+  # `args` a `--keep` for each key handed to the app, so the run that stops writing
+  # one does not prune it either. It is active with `settings` or a `source`, inert
+  # with `settings = {}` and neither.
+  # `createIfMissing` is NixOS's option (true where an entry has none), off for an
+  # entry with nothing to write: `settings = null`, which removes what was applied,
+  # or `settings` that only hand keys to the app.
   byteAttributes =
     format:
     { name, entry }:
+    let
+      kept = keptSettings entry;
+      documentOf =
+        name: settings:
+        mkDesired {
+          inherit format name;
+          entry = entry // {
+            inherit settings;
+          };
+        };
+      nothingToWrite =
+        entry.source == null && (entry.settings == null || (kept.desired == { } && kept.released != [ ]));
+    in
     {
       format = format.name;
-      desired = mkDesired { inherit format name entry; };
-      createIfMissing =
-        (entry.createIfMissing or true) && !(entry.source == null && entry.settings == null);
+      desired = documentOf name kept.desired;
+      nextBase = if kept.base == kept.desired then null else documentOf "${name}-base" kept.base;
+      configGraftArgs =
+        entry.args ++ map (path: "--keep=${lib.concatStringsSep format.pathSeparator path}") kept.released;
+      createIfMissing = (entry.createIfMissing or true) && !nothingToWrite;
       active = entry.settings != { } || entry.source != null;
     };
 
@@ -95,13 +128,49 @@ let
       }
     );
 
+  # A `_keep` marker in `settings` that cannot be used, each with where it is and
+  # why; and a key handed to the app that `--keep`, a path of keys, cannot name.
+  keepAssertions =
+    format:
+    { id, entry, ... }:
+    let
+      kept = keptSettings entry;
+      pathOf = path: "`${lib.concatStringsSep format.pathSeparator path}`";
+      unnameable = builtins.filter (lib.any (
+        key: key == "" || lib.hasInfix format.pathSeparator key
+      )) kept.released;
+    in
+    [
+      {
+        assertion = kept.refused == [ ];
+        message = ''
+          ${id} has `settings` with a `_keep` marker that cannot be used:
+          ${lib.concatMapStringsSep "\n" (
+            refusal: "- at ${pathOf refusal.path}, ${refusal.reason}"
+          ) kept.refused}
+          A marker is `{ _keep = true; value = ...; }` or `{ _keep = true; }`, in
+          place of the value of one key.
+        '';
+      }
+      {
+        assertion = unnameable == [ ];
+        message = ''
+          ${id} hands ${lib.concatMapStringsSep ", " pathOf unnameable} to the app
+          (`{ _keep = true; }`), but config-graft cannot be told to keep a key
+          that is empty or holds `${format.pathSeparator}`, which joins the keys of a path. Give it a
+          `value`, or switch once with a `value` and then remove it.
+        '';
+      }
+    ];
+
   # An XML plist DESIRED cannot carry an XML-illegal character, and the reconcile would
   # refuse that write rather than emit a file only Darwin can read.
   xmlPlistAssertions =
     { id, entry, ... }:
     [
       {
-        assertion = entry.binary || entry.source != null || !(hasXmlIllegalChar entry.settings);
+        assertion =
+          entry.binary || entry.source != null || !(hasXmlIllegalChar (keptSettings entry).desired);
         message = ''
           ${id} has `settings` holding a
           character an XML plist cannot carry (a C0 control other than tab,
@@ -123,6 +192,8 @@ let
       byteAttributes
       fileOptionsModule
       followSymlinksArgs
+      keptSettings
+      keepAssertions
       xmlPlistAssertions
       ;
   };

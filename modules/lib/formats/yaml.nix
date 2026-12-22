@@ -3,6 +3,7 @@
   reconciler,
   byteAttributes,
   fileOptionsModule,
+  keepAssertions,
   ...
 }:
 let
@@ -19,7 +20,7 @@ let
     };
     builder = reconciler.mkFileReconciler;
     attributes = byteAttributes record;
-    assertions = _: [ ];
+    assertions = keepAssertions record;
     optionsModule = fileOptionsModule "managedYaml";
     generatorSettings = settings: settings;
     postProcessDesired = { generated, ... }: generated;

@@ -1694,6 +1694,20 @@
     "bad": {
       "failedAssertions": [
         [
+          "environment.managedJson.\"/etc/app/keep.json\" has `settings` with a `_keep` marker that cannot be used:",
+          "- at `a`, it is inside a list",
+          "A marker is `{ _keep = true; value = ...; }` or `{ _keep = true; }`, in",
+          "place of the value of one key.",
+          ""
+        ],
+        [
+          "environment.managedJson.\"/etc/app/keep.json\" hands `b.c` to the app",
+          "(`{ _keep = true; }`), but config-graft cannot be told to keep a key",
+          "that is empty or holds `.`, which joins the keys of a path. Give it a",
+          "`value`, or switch once with a `value` and then remove it.",
+          ""
+        ],
+        [
           "environment.managedPlist.\"/etc/app/domain.plist\".cfprefsdDomain is set,",
           "but cfprefsd and defaults exist only on Darwin (this configuration",
           "targets x86_64-linux). Unset it to edit the",
@@ -1944,7 +1958,7 @@
         "#!/nix/store/<hash>-bash-5.3p9/bin/bash",
         "_failed=0",
         "trap '_failed=1' ERR",
-        "/nix/store/<hash>-config-graft-base/bin/config-graft-base sweep --root /nix/var/nix/gcroots/config-graft --keep json/etc-app-config.json --keep 'json/etc-app-start\\x2dremoved.json' --keep json/etc-app-start.json --keep json/etc-app-unit.json --keep json/var-lib-worker-config.json --keep plist/etc-app-start.plist --keep xml/etc-app-start.xml --keep directory/etc-app-plugins",
+        "/nix/store/<hash>-config-graft-base/bin/config-graft-base sweep --root /nix/var/nix/gcroots/config-graft --keep json/etc-app-config.json --keep 'json/etc-app-start\\x2dkeep.json' --keep 'json/etc-app-start\\x2dremoved.json' --keep json/etc-app-start.json --keep json/etc-app-unit.json --keep json/var-lib-worker-config.json --keep plist/etc-app-start.plist --keep xml/etc-app-start.xml --keep directory/etc-app-plugins",
         "/nix/store/<hash>-config-graft-reconciler--etc-app-config.json/bin/reconcile /nix/var/nix/gcroots/config-graft/json/etc-app-config.json",
         "/nix/store/<hash>-config-graft-reconciler--etc-app-unit.json/bin/reconcile /nix/var/nix/gcroots/config-graft/json/etc-app-unit.json",
         "/nix/store/<hash>-config-graft-reconciler--etc-app-plugins/bin/reconcile /nix/var/nix/gcroots/config-graft/directory/etc-app-plugins",
@@ -1972,6 +1986,7 @@
         ],
         "systemd.packages": [
           [
+            "/nix/store/<hash>-config-graft-reconciler--etc-app-start-keep.json",
             "/nix/store/<hash>-config-graft-reconciler--etc-app-start-removed.json",
             "/nix/store/<hash>-config-graft-reconciler--etc-app-start.json",
             "/nix/store/<hash>-config-graft-reconciler--etc-app-unit.json",
@@ -2069,6 +2084,61 @@
               }
             },
             "phases": "3e260e5d7bc1",
+            "tools": [
+              "coreutils",
+              "config-graft",
+              "config-graft-while-running",
+              "config-graft-base"
+            ]
+          },
+          "/etc/app/start-keep.json": {
+            "attributes": {
+              "appliedMarker": "/etc/app/.start-keep.json.config-graft-base.applied",
+              "baseKey": "etc-app-start\\x2dkeep.json",
+              "baseLinkPath": "json/etc-app-start\\x2dkeep.json",
+              "basePath": "/etc/app/.start-keep.json.config-graft-base",
+              "baseRecord": "/nix/store/<hash>-config-graft-reconciler--etc-app-start-keep.json-base",
+              "checkPhases": [],
+              "configGraftArgs": [
+                "--keep=b"
+              ],
+              "createIfMissing": false,
+              "credentialId": "config-graft-json-a20431e547c602c8",
+              "decodeEncodeFlags": [],
+              "desired": "/nix/store/<hash>-managed-json--etc-app-start-keep.json",
+              "format": "json",
+              "name": "config-graft-reconciler--etc-app-start-keep.json",
+              "pgrepNameLimit": "15",
+              "phases": [
+                "setup",
+                "checkTarget",
+                "base",
+                "graft",
+                "record"
+              ],
+              "prePhases": [
+                "setup"
+              ],
+              "runtimeInputs": [
+                "/nix/store/<hash>-procps-4.0.6",
+                "/nix/store/<hash>-systemd-260.1"
+              ],
+              "safetyPhases": {
+                "checkTargetPhase": "leaves a missing or empty target for the app to create",
+                "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
+                "recordPhase": "records DESIRED as BASE only once the graft has succeeded, so a failed start retries against the old BASE",
+                "setupPhase": "reads DESIRED from the unit's credential, and keeps what the merge writes private"
+              },
+              "startPath": true,
+              "target": "/etc/app/start-keep.json",
+              "unit": "app",
+              "whileRunning": {
+                "quitTimeout": 10,
+                "restart": [],
+                "skip": []
+              }
+            },
+            "phases": "77390810b883",
             "tools": [
               "coreutils",
               "config-graft",
@@ -2194,12 +2264,16 @@
                 "guard",
                 "checkUnit"
               ],
+              "configGraftArgs": [
+                "--keep=c.d"
+              ],
               "createIfMissing": false,
               "credentialId": "config-graft-json-420ed2162166a92b",
               "decodeEncodeFlags": [],
               "desired": "/nix/store/<hash>-managed-json--etc-app-unit.json",
               "format": "json",
               "name": "config-graft-reconciler--etc-app-unit.json",
+              "nextBase": "/nix/store/<hash>-managed-json--etc-app-unit.json-base",
               "pgrepNameLimit": "15",
               "phases": [
                 "guard",
@@ -2412,6 +2486,21 @@
         "managedYaml": {}
       },
       "systemdUnitDropIns": [
+        {
+          "baseLink": "/nix/var/nix/gcroots/config-graft/json/etc-app-start\\x2dkeep.json",
+          "file": "zz-config-graft-json-etc-app-start\\x2dkeep.json.conf",
+          "text": [
+            "[Unit]",
+            "X-ConfigGraft-Triggers=/nix/store/<hash>-config-graft-reconciler--etc-app-start-keep.json-reconcile",
+            "",
+            "[Service]",
+            "ExecStartPre=\"/nix/store/<hash>-config-graft-reconciler--etc-app-start-keep.json-reconcile/bin/config-graft-reconciler--etc-app-start-keep.json-reconcile\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-start\\\\x2dkeep.json\"",
+            "LoadCredential=config-graft-json-a20431e547c602c8:/nix/store/<hash>-managed-json--etc-app-start-keep.json",
+            "ExecStartPre=+\"/nix/store/<hash>-config-graft-base/bin/config-graft-base\" \"record\" \"--link\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-start\\\\x2dkeep.json\" \"--base\" \"/nix/store/<hash>-config-graft-reconciler--etc-app-start-keep.json-base\" \"--applied\" \"/etc/app/.start-keep.json.config-graft-base.applied\" \"--leftover\" \"/etc/app/.start-keep.json.config-graft-base\"",
+            ""
+          ],
+          "unit": "app"
+        },
         {
           "baseLink": "/nix/var/nix/gcroots/config-graft/json/etc-app-start\\x2dremoved.json",
           "file": "zz-config-graft-json-etc-app-start\\x2dremoved.json.conf",

@@ -360,7 +360,14 @@ let
       };
       "/etc/app/unit.json" = {
         systemdService = "app";
-        settings.a = 1;
+        settings = {
+          a = 1;
+          b = {
+            _keep = true;
+            value = 2;
+          };
+          c.d._keep = true;
+        };
       };
       "/var/lib/worker/config.json" = {
         systemdService = "worker";
@@ -380,6 +387,11 @@ let
         systemdService = "app";
         mode = "startPath";
         settings = null;
+      };
+      "/etc/app/start-keep.json" = {
+        systemdService = "app";
+        mode = "startPath";
+        settings.b._keep = true;
       };
     };
     environment.managedPlist."/etc/app/start.plist" = {
@@ -586,6 +598,10 @@ let
           "/etc/app/shared.json".settings.a = 1;
           "/etc/app/./shared.json".settings.a = 1;
           "/etc/app/runtime.json".source = "/run/secrets/app.json";
+          "/etc/app/keep.json".settings = {
+            a = [ { _keep = true; } ];
+            "b.c"._keep = true;
+          };
           "/etc/app/mode.json" = {
             mode = "startPath";
             settings.a = 1;

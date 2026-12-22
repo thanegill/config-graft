@@ -22,11 +22,11 @@
 # the default) and one config-graft creates (`createIfMissing` on). Generations,
 # switched with `switch-to-configuration test`: the default one, `same` (an
 # unrelated change), `updated` (another build of config-graft and no changed
-# entry), and `changed`, which drops a key from both apps' `settings` and one from
-# the runtime secret's file. `changed` also moves hass's `leave.json` from a
-# runtime source in the start path to a store one in activation, and
-# `enter-path.json` into the start path, dropping a key from each in the same
-# switch.
+# entry), and `changed`, which drops keys from both apps' `settings`,
+# an identity record marked `_keep` among them, and a key from the runtime
+# secret's file. `changed` also moves hass's `leave.json` from a runtime source in
+# the start path to a store one in activation, and `enter-path.json` into the
+# start path, dropping a key from each in the same switch.
 { self }:
 {
   name = "config-graft-unit";
@@ -215,8 +215,14 @@
             editor.fontSize = 14;
             providers.p1 = {
               config.token = "t";
-              domain = "demo";
-              instance_id = "p1";
+              domain = {
+                _keep = true;
+                value = "demo";
+              };
+              instance_id = {
+                _keep = true;
+                value = "p1";
+              };
             };
           };
         };
@@ -286,13 +292,7 @@
 
       specialisation.changed.configuration = {
         environment.managedJson = {
-          "/var/lib/app/settings.json".settings = lib.mkForce {
-            theme = "dark";
-            providers.p1 = {
-              domain = "demo";
-              instance_id = "p1";
-            };
-          };
+          "/var/lib/app/settings.json".settings = lib.mkForce { theme = "dark"; };
           "/var/lib/hass/.storage/http".settings = lib.mkForce {
             data = removeAttrs hassHttp [ "use_x_forwarded_for" ];
           };
@@ -421,11 +421,11 @@
         got = read(secrets)
         assert got == {"theme": "light", "app": {"own": 1}, "api": {"key": "k1", "old": "o1"}}, got
 
-    with subtest("start path: BASE holds settings, and only a runtime source's is a private copy"):
+    with subtest("start path: BASE holds settings less the kept keys, and only a runtime source's is a private copy"):
         assert read_base(settings) == {
             "theme": "dark",
             "editor": {"fontSize": 14},
-            "providers": {"p1": {"config": {"token": "t"}, "domain": "demo", "instance_id": "p1"}},
+            "providers": {"p1": {"config": {"token": "t"}}},
         }, read_base(settings)
         machine.fail(f"test -e {settings_base}")
         machine.fail(f"test -e {settings_base}.applied")
@@ -491,7 +491,7 @@
         assert invocation("hub") == before["hub"]
         assert "Leaving /var/lib/hass/hub.json alone: hub is running" in out, out
 
-    with subtest("a settings change restarts both apps and prunes what was dropped"):
+    with subtest("a settings change restarts both apps and prunes what was dropped, but no kept key"):
         before = {unit: invocation(unit) for unit in ("app", "hass")}
         # As a runtime source this entry once had leaves its BASE, with no link.
         leftover = json.dumps(read_base(settings))

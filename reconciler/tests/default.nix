@@ -307,6 +307,7 @@ let
         format = "json";
         target = "/srv/app.json";
         inherit desired;
+        nextBase = desired;
       };
       activation = reconciler.mkSystemdReconciler;
       startPath =
@@ -322,10 +323,17 @@ let
         tools = (activation args).override updated;
         # How a dry run words its report is no part of the entry.
         dryRunPrefix = activation (args // { dryRunPrefix = "would run "; });
-        generator = activation (args // { desired = pkgs.writeText "b.json" "{}"; });
+        generator = activation (
+          args
+          // {
+            desired = pkgs.writeText "b.json" "{}";
+            nextBase = pkgs.writeText "c.json" "{}";
+          }
+        );
       };
       different = {
         desired = activation (args // { desired = pkgs.writeText "a.json" "{ }"; });
+        nextBase = activation (args // { nextBase = pkgs.writeText "a.json" "{ }"; });
         runtime = activation (args // { desired = "/run/app.json"; });
         flags = activation (args // { configGraftArgs = [ "--keep=a" ]; });
         target = activation (args // { target = "/srv/other.json"; });
@@ -344,6 +352,10 @@ let
         });
         startPathTools = (startPath args).override updated;
       };
+      # Nothing kept, and every key kept: BASE goes from DESIRED to an empty
+      # document, which in TOML is an empty file.
+      unkept = activation (args // { nextBase = null; });
+      allKept = activation (args // { nextBase = pkgs.writeText "empty.toml" ""; });
       triggerOf =
         drv: "$(grep -h ^X-ConfigGraft-Triggers= ${drv}/lib/systemd/system/app.service.d/*.conf)";
     in
@@ -353,6 +365,7 @@ let
         entry=${triggerOf (activation args)}
         echo "$entry" | grep -qxE 'X-ConfigGraft-Triggers=[0-9a-f]{64}' || fail "not a hash: $entry"
         startPath=${triggerOf (startPath args)}
+        [ "${triggerOf unkept}" != "${triggerOf allKept}" ] || fail "an empty next BASE does not restart the unit"
         # An entry that changes no phase list holds none, so that a release which
         # orders them otherwise restarts nothing.
         entryJson=$(grep -o '/nix/store/[^ ]*-config-graft-entry.json' ${pkgs.writeText "build-command" (activation args).buildCommand})

@@ -124,10 +124,12 @@ let
       {option}`lists`, and each list in its {option}`settings`, `--list=`, and
       a directory entry's {option}`manageRoot`, {option}`noOwner` and
       {option}`xattrs` theirs. A definition of your own is added to theirs, and
-      `lib.mkForce` replaces them all. The module passes `--base`, `--check`,
-      `--diff`, `--no-prune` and `--stdout` itself where it needs them, so an
-      entry holding one fails the build, as does one holding `--help` or
-      `--version`.
+      `lib.mkForce` replaces them all. A `--keep` for each key
+      {option}`settings` hands to the app (`{ _keep = true; }`) is passed
+      beside this list, whatever it holds. The module passes `--base`,
+      `--check`, `--diff`, `--no-prune` and `--stdout` itself where it needs
+      them, so an entry holding one fails the build, as does one holding
+      `--help` or `--version`.
     '';
   };
 
@@ -261,6 +263,15 @@ in
               exist is left alone rather than created. An entry that is skipped
               or fails is tried again at the next activation, so remove it only
               once one has reconciled it.
+
+              A key set to `{ _keep = true; value = ...; }` gets that value and
+              is never pruned: removing it from here later leaves it in
+              {option}`target`. `{ _keep = true; }`, with no `value`, hands the
+              key to the app, which keeps whatever is there. `_keep` protects a
+              key from being removed, not from being overwritten: with a value,
+              the value is still written on every run. A marker inside a list, or
+              inside another, fails the build. A key that really is named `_keep`
+              cannot be set.
 
               Empty (`{}`, the default) with no {option}`source` makes the entry
               inactive: every key it last applied stays in {option}`target`,

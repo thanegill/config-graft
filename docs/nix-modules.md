@@ -43,7 +43,7 @@ BASE is the DESIRED an entry last applied successfully. Each entry keeps its own
 - on NixOS and nix-darwin, `/nix/var/nix/gcroots/config-graft/<format>/<entry>`, which root owns;
 - under home-manager, `~/.local/state/config-graft/base/<format>/<entry>` (or under `$XDG_STATE_HOME`), registered with Nix as a garbage collector root.
 
-The link points at a store directory whose `base` is that DESIRED and whose `target` names the file, domain or directory it was applied to, and garbage collection keeps it. It belongs to no generation, so it says what the target last got whatever was activated in between: a `switch`, `nixos-rebuild test`, a reboot into a generation `nixos-rebuild boot` installed, or a rollback to a generation built with this release or later. An entry that has no link yet, on a first switch, merges with no BASE, which prunes nothing. A NixOS entry whose `source` is outside the store keeps a copy instead ([`mode = "startPath"`](#mode--startpath)).
+The link points at a store directory whose `base` is that DESIRED (less the keys marked [`_keep`](#keys-config-graft-never-removes-_keep)) and whose `target` names the file, domain or directory it was applied to, and garbage collection keeps it. It belongs to no generation, so it says what the target last got whatever was activated in between: a `switch`, `nixos-rebuild test`, a reboot into a generation `nixos-rebuild boot` installed, or a rollback to a generation built with this release or later. An entry that has no link yet, on a first switch, merges with no BASE, which prunes nothing. A NixOS entry whose `source` is outside the store keeps a copy instead ([`mode = "startPath"`](#mode--startpath)).
 
 **BASE belongs to its target.** An entry you point at another `target` or `cfprefsdDomain` starts fresh there: that merge says so, takes no BASE and prunes nothing, and the one after prunes as usual. What the entry applied to the old target stays in it. Targets are compared as written, a home-manager file's under the home directory, so another spelling of the same path, or a home directory that moved, starts fresh too. A NixOS entry's [`basePath`](#mode--startpath) names no target; its default follows `target`, but one you set by hand has to change with it.
 
@@ -107,6 +107,41 @@ A target the first activation creates (a `cfprefsdDomain` entry creates none) is
 
 There is no owner or mode option. On NixOS and nix-darwin, which activate as root, a rewrite keeps the owner and mode the file already has, so set them once with `chown` and `chmod` after the first activation. On NixOS a `systemd.tmpfiles` `z` rule can do that, and puts them back at every boot.
 
+### Keys config-graft never removes: `_keep`
+
+A key you delete from `settings` is pruned at the next activation, while the file still holds the value applied last. A `_keep` marker, written in place of a key's value, stops that for one key:
+
+```nix
+environment.managedJson."/var/lib/music-assistant/settings.json" = {
+  systemdService = "music-assistant";
+  mode = "startPath";
+  settings = {
+    # Written on every run, and never removed: deleting this line leaves the key.
+    providers."spotify--abc".domain = { _keep = true; value = "spotify"; };
+    providers."spotify--abc".config.quality = "high";
+
+    # Handed to the app: no longer written, and whatever the file holds stays.
+    ui.theme = { _keep = true; };
+  };
+};
+```
+
+`_keep` protects a key from being removed, not from being overwritten. With a `value`, the value is still written on every run, over any change the app made. Use it for a key the app can't load a record without, such as a provider's identity fields, which removing the record's other settings must not take along. Without a `value`, the key is the app's from then on, everything under it included; the marker can be deleted once an activation has reconciled it.
+
+- It works in the `settings` of every format and platform, `cfprefsdDomain` entries included. Two modules can set the same marker, and `lib.mkForce` works on its `value`.
+- A marker takes effect when an activation reconciles the entry. If you delete the line before one has (every run since was skipped or failed), the key is still pruned, since BASE is what last applied.
+- Nothing under a kept key is removed either, so what you drop from a list or an object kept with a `value` stays in the file. What you drop from it in the switch that adds the marker is still pruned.
+- If an array is found where a key handed to the app has an object, nothing in that array is removed, and a warning names the key and the array. In XML that happens when the app repeats the element that holds the key.
+- Taking the marker off and leaving the plain value makes the key an ordinary one again: deleting it after the next activation prunes it.
+- An entry whose `settings` only hand keys to the app writes nothing, so it leaves a target that doesn't exist alone.
+- The build fails, naming the entry and the key, for a marker with another field beside `_keep` and `value`, a `_keep` that isn't `true`, a marker inside a list or inside another marker, and a key handed to the app that is empty or holds the format's path separator (`.`, `:` for plist or `/` for XML), which config-graft's `--keep` can't name; one with a `value` may.
+- In XML, an attribute (`gui."@theme"`), a list of elements and the `"!DOCTYPE"` are marked like any key. The build also fails for these, saying what to mark instead:
+  - a `#text` handed to the app as its element's only key: mark the element, whose value the text is;
+  - a prefix handed to the app inside `"@xmlns"`: mark `"@xmlns:x"`, beside it;
+  - settings left with no root element once the marked keys are taken out, as `"!DOCTYPE"` beside a root element whose keys are all marked: mark the `"!DOCTYPE"` too.
+- A key of the app's that is really named `_keep` can't be set in `settings`. Use a `source`.
+- A `source` is a finished file and holds no markers, a runtime one (a sops template) included. Pass `args = [ "--keep" "ui.theme" ]` instead: while it is there, that key is never pruned, whether `source` still holds it or not.
+
 ### Flags: `args`
 
 Every entry passes its config-graft flags from one list, `args`, to its merge, in activation and in a NixOS start path alike. The entry's other options put their flags there as ordinary definitions of that list:
@@ -127,7 +162,7 @@ home.managedJson.".config/app/config.json" = {
 };
 ```
 
-That entry passes `--merge-key=plugins=name --indent 4`; its reconciler holds the list as `configGraftArgs`. `lib.mkForce [ ... ]` replaces the whole list, the options' flags included. The module passes `--base`, `--check`, `--diff`, `--no-prune` and `--stdout` itself where it needs them; `--help`, `-h`, `--version` and `-V` would print instead of merging. An entry whose `args` holds one of these fails the build. A `cfprefsdDomain` entry gets no flag from `binary` or `followSymlinks`, since its merge writes a scratch file the module exports and imports as a binary plist and passes `--plist-format binary` itself; `--plist-format` or `--follow-symlinks` in its `args` fails the build.
+That entry passes `--merge-key=plugins=name --indent 4`; its reconciler holds the list as `configGraftArgs`. `lib.mkForce [ ... ]` replaces the whole list, the options' flags included, but not the `--keep` of each key `settings` hands to the app ([Keys config-graft never removes](#keys-config-graft-never-removes-_keep)), which is passed beside it. The module passes `--base`, `--check`, `--diff`, `--no-prune` and `--stdout` itself where it needs them; `--help`, `-h`, `--version` and `-V` would print instead of merging. An entry whose `args` holds one of these fails the build. A `cfprefsdDomain` entry gets no flag from `binary` or `followSymlinks`, since its merge writes a scratch file the module exports and imports as a binary plist and passes `--plist-format binary` itself; `--plist-format` or `--follow-symlinks` in its `args` fails the build.
 
 ## Entries tied to a service (NixOS)
 
