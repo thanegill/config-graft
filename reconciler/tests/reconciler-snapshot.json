@@ -1,0 +1,57 @@
+{
+  "base": {
+    "attributes": {},
+    "phases": {
+      "basePhase": [
+        "if [[ -z $base && -L $baseLink ]]; then",
+        "  baseTarget=",
+        "  IFS= read -r -d '' baseTarget 2>/dev/null <\"$baseLink/target\" || true",
+        "  baseTarget=${baseTarget%$'\\n'}",
+        "  if [[ ! -e $baseLink/base ]]; then",
+        "    warn \"Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store\"",
+        "  elif [[ $baseTarget != \"$target\" ]]; then",
+        "    info \"Starting fresh on $target: this entry last applied to ${baseTarget:-another target}\"",
+        "  else",
+        "    base=$baseLink/base",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "guardPhase": [
+        "if ((${#whileRunningSkip[@]} > 0)); then",
+        "  skipStatus=0",
+        "  config-graft-while-running skip --entry \"$target\" --pgrep \"$(command -v pgrep)\" \\",
+        "    ${pgrepNameLimit:+--name-limit \"$pgrepNameLimit\"} -- \"${whileRunningSkip[@]}\" || skipStatus=$?",
+        "  if ((skipStatus == 1)); then",
+        "    exit 0",
+        "  elif ((skipStatus != 0)); then",
+        "    exit \"$skipStatus\"",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "recordPhase": [
+        "if [[ -n $baseLink && -n $baseRecord ]]; then",
+        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\"",
+        "fi",
+        ""
+      ]
+    },
+    "runs": {
+      "exitHooks": [],
+      "failureHooks": [],
+      "reconcile": [
+        "guard",
+        "checkTarget",
+        "base",
+        "graft",
+        "record"
+      ]
+    },
+    "tools": [
+      "coreutils",
+      "config-graft-while-running",
+      "config-graft-base"
+    ]
+  }
+}

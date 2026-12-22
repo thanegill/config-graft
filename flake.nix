@@ -78,6 +78,24 @@
         default = import ./modules/darwin.nix { inherit self; };
       };
 
+      # The reconciler without the modules (`reconciler/lib.nix`), for a
+      # `pkgs`: its builder (`mkBaseReconciler`).
+      lib.reconciler =
+        pkgs:
+        import ./reconciler/lib.nix {
+          inherit (pkgs) lib;
+          inherit pkgs;
+          config-graft = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+          inherit
+            (import ./reconciler/scripts {
+              inherit pkgs;
+              runSpecs = false;
+            })
+            config-graft-while-running
+            config-graft-base
+            ;
+        };
+
       # All the tools needed to build, test, lint, and format the crate.
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
@@ -139,6 +157,12 @@
             config-graft-start-path
             config-graft-start-path-seed
             ;
+          # The reconciler alone, without the modules: its snapshot.
+          reconciler-snapshot = import ./reconciler/tests/reconciler-snapshot.nix {
+            inherit pkgs;
+            inherit (pkgs) lib;
+            linuxPkgs = nixpkgs.legacyPackages.x86_64-linux;
+          };
         }
         # A NixOS VM test, so Linux only; it needs KVM to build.
         // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {

@@ -1,0 +1,133 @@
+# The reconciler
+
+The binary reconciles one file or tree when it is run. The reconciler, in [`reconciler/`](../reconciler), is a program built for one target that runs the binary at the right moment: it checks the target, chooses BASE, grafts, cleans up and records what it applied, as shell phases of a derivation.
+
+Its attributes are its interface. The flake exports it as `config-graft.lib.reconciler pkgs` (its builder, below).
+
+## How it is built
+
+It is built as nixpkgs builds a Python package: by builders, each made with `lib.extendMkDerivation` over the one below, as `buildPythonPackage` is over `stdenv.mkDerivation`. Each adds what its level needs (its `extendDrvArgs`) to the arguments it is called with, and calls the one below:
+
+- `mkBaseReconciler`, built with `pkgs.callPackage`, holds only what every reconciler has.
+
+A builder's arguments stay attributes, which the build reads back, so an `overrideAttrs` keeps the programs and the phases in step. A builder's own value for an attribute is a default the arguments replace, but for a list or set it adds to (`runtimeInputs`, the phase slots, `readonlyAttributes`, `safetyPhases`, `passthru`), where the builder below comes first. A list of phases names only phases an attribute defines: one without its `<name>Phase` fails the build.
+
+A reconciler takes three overrides, as a Python package does:
+
+```nix
+let
+  inherit (config-graft.lib.reconciler pkgs) mkBaseReconciler;
+  app = mkBaseReconciler {
+    format = "json";
+    target = "/var/lib/app/settings.json";
+    desired = pkgs.writeText "settings.json" ''{"theme": "dark"}'';
+    checkTargetPhase = ''info "Reconciling $target"'';
+    graftPhase = ''run config-graft "$format" "$target" "$desired" "$base"'';
+  };
+in
+{
+  # The base's inputs: this flake's packages it runs.
+  withPackage = app.override { config-graft = myConfigGraft; };
+  # The builder's own arguments; the builder runs again, before any
+  # `overrideAttrs`.
+  elsewhere = app.overrideReconcilerAttrs { target = "/srv/app/settings.json"; };
+  # Its attributes and phases.
+  louder = app.overrideAttrs (old: { postGraft = old.postGraft + "info merged\n"; });
+}
+```
+
+Each attribute, phase and tool is set by the latest builder that has what it needs. A reconciler for a service needs a `baseKey` and a `baseLinkPath`, which name its drop-in and BASE link: evaluation stops with an error naming the one it lacks.
+
+Its program, `bin/reconcile`, is a `writeShellApplication` built from its attributes, so an override reaches it. A phase calls its tools by name (`config-graft`, `config-graft-while-running`, `config-graft-base`, `defaults`, `pgrep`, ...). config-graft (the entry's `package`) and the two packaged scripts, the `whileRunning` guard and the BASE recorder, are the reconciler's callPackage inputs, which `.override` swaps. Any other tool, `pgrep` and `defaults` among them, goes on `runtimeInputs`.
+
+## BASE
+
+`bin/reconcile`'s first argument is the path of a link: `bin/reconcile /nix/var/nix/gcroots/my-app/settings`. (Its second may be `--dry-run`, [below](#a-dry-run).) The link holds BASE, what was last applied, as `<link>/base`, and what it was applied to as `<link>/target`. `basePhase` reads them, and `recordPhase`, which runs once the graft and what follows it have succeeded, points it at what this run applied, so a run that skips, fails or is dry leaves it as it was. The first run, with no link yet, prunes nothing. Neither does one whose `target` is not, letter for letter, the one in the link, or whose link names none: what was applied to another target says nothing about this one, so the run says it starts fresh. A link whose `base` is gone from the store gives a warning, and no BASE. Without the argument there is no BASE and nothing is recorded.
+
+The link points at `baseRecord`, a small store directory whose `base` links to DESIRED and whose `target` is a file holding the reconciler's `target` and a newline, rather than at the reconciler (whose own programs could then not name it) or at the document itself (which may be a file inside a store path, and a garbage collector root registered through Nix is always a whole one). Under `/nix/var/nix/gcroots` the link is a garbage collector root as it is; anywhere else, a garbage collection takes BASE away unless it is registered with Nix. A DESIRED outside the store has no `baseRecord`, so nothing is recorded for it.
+
+## Attributes
+
+Its attributes:
+
+- `format`: `json`, `yaml`, `toml`, `plist`, `xml` or `directory`.
+- `target`: what it reconciles.
+- `desired`: DESIRED's path, which the phases read as `$desired`.
+- `baseRecord`: what the BASE link points at once DESIRED has applied, [above](#base); computed from `desired`, and null for one outside the store.
+- `active`, `baseKey` and `baseLinkPath`: whether the entry does anything, its BASE key, and the path of its BASE link under the caller's BASE directory (`<format>/<key>`), for the caller to read back.
+- `configGraftArgs`: the flags the graft passes. It is not named `args`, since a derivation's `args` are its builder's.
+- `runtimeInputs`: packages whose `bin` is put on `PATH` for every phase, after the inputs.
+- `phases`, made of `prePhases`, `checkPhases`, `preGraftPhases`, `postGraftPhases` and `postPhases` around the fixed ones, `exitHooks` and `failureHooks`: the phases `bin/reconcile` and its exit trap run, below.
+- `dryRunPrefix`: what a dry run prints before each command it would run; empty by default.
+- `readonlyAttributes` and `safetyPhases`: the attributes no phase may change, and the phases that carry a safety rule, below.
+- `whileRunning`: `{ skip }`, the processes the entry is left alone for, which the phases see as `$whileRunningSkip`. `pgrepNameLimit` cuts each process name to the bytes the platform's pgrep matches: 15 on Linux, and empty, the default, which cuts none, on Darwin.
+
+## Phases
+
+Its phases, each a string of shell between its `pre*` and `post*` hook (`preGuard`, `guardPhase`, `postGuard`, and so on). An attribute is a phase by stdenv's naming: `<name>Phase`, with `pre<Name>` and `post<Name>`.
+
+The order comes from lists, as in stdenv's `genericBuild`. `phases` names what `bin/reconcile` runs, in order. By default it is:
+
+1. `prePhases`: empty;
+2. `checkPhases`: whether this run may touch the target now. `guard`;
+3. `checkTarget`;
+4. `base`;
+5. `preGraftPhases`: empty;
+6. `graft`;
+7. `postGraftPhases`: empty;
+8. `record`;
+9. `postPhases`: empty.
+
+`prePhases`, `preGraftPhases`, `postGraftPhases` and `postPhases` are slots: a builder over this one adds its own phases to one. `checkPhases` is one list, which a builder sets whole. The base has no `checkTargetPhase` or `graftPhase`, so a reconciler builds once a builder over it, or its own attributes, define them.
+
+A phase named twice runs twice. To skip a phase, take it out of its list or of `phases`: there is no `dont<Phase>` flag. To add one, append it to a list and define it; its hooks run only with it. A name in any of these lists, `exitHooks` and `failureHooks` included, that no `<name>Phase` defines fails the build, so a misspelt phase can't be skipped in silence. The order is yours to keep, and nothing checks it: with `record` before `graft`, a failed graft is recorded as applied, and a `guard` after `graft` protects nothing.
+
+Unlike stdenv, the driver runs each phase's `pre*` and `post*` hooks around it, so a phase never calls `runHook`, and replacing a phase keeps its hooks.
+
+When the run ends, its exit trap runs `exitHooks` after a run that succeeded and `failureHooks` after one that failed, as stdenv's `exitHandler` does, each a list of phases run with their hooks (stdenv's are commands). A failed run keeps its own exit status whatever its failure hooks do; after a run that succeeded, the exit hooks' status becomes the run's.
+
+With `CONFIG_GRAFT_DEBUG` set to anything but empty in its environment, `bin/reconcile` prints `config-graft: running <phase>` before each phase.
+
+One bash runs them all under errexit, nounset and pipefail, so a phase sees what an earlier one set, and the first failure ends the run and fails the entry. Every phase sees the attributes, `$base` (the BASE `basePhase` chose), `$dryRun` (set on [a dry run](#a-dry-run)), and the helpers `info`, `warn` and `run`. Once the `prePhases` have run, the attributes in `readonlyAttributes` (`target`, `format`, `desired`, `configGraftArgs`, `baseLink`, `baseRecord` and `whileRunningSkip`) are read-only, so a hook that sets one fails the run; `base` stays writable. A temporary file a phase adds to the `tempFiles` array is removed when the run ends. [The variables a phase reads](#the-variables-a-phase-reads) lists every variable.
+
+- `guardPhase`: `whileRunning.skip`: skip the entry while a listed process runs. `exit 0` from any phase skips the entry.
+- `checkTargetPhase`: whether to reconcile at all.
+- `basePhase`: which BASE: the link's, when it was applied to this `target`. A `base` an earlier hook set stands.
+- `graftPhase`: the graft into the target.
+- `recordPhase`: pointing the BASE link at what was applied.
+
+## The variables a phase reads
+
+Every phase runs in one bash under errexit, nounset and pipefail. These are the shell variables it can read, by what sets them. An attribute you add is one too, but for the names stdenv gives a meaning (`src`, `version`, `env`, `nativeBuildInputs`, ...), which stay the build's. A variable marked read-only is in `readonlyAttributes`: once the `prePhases` have run, a phase or hook that assigns it fails the run.
+
+| Variable | Set by | Read-only | What it holds |
+|---|---|---|---|
+| `format` | the base | yes | the config-graft subcommand: `json`, `yaml`, `toml`, `plist`, `xml` or `directory` |
+| `target` | the base | yes | what it reconciles |
+| `desired` | the base | yes | DESIRED's path |
+| `configGraftArgs` | the base | yes | an array of the flags the graft passes |
+| `whileRunningSkip` | the base | yes | an array of `whileRunning.skip` |
+| `baseLink` | the run | yes | the link `bin/reconcile` was given, or empty |
+| `baseRecord` | the base | yes | the store directory the link points at once DESIRED has applied, or empty for a DESIRED outside the store |
+| `base` | the run | no | the BASE `basePhase` chose; empty before it, unless a hook sets one |
+| `dryRun` | the run | yes, from the start | `1` on a dry run, when `run` reports each command instead of running it |
+| `dryRunPrefix` | the base | no | what `run` prints before a command on a dry run |
+| `tempFiles` | the run | no | an array of files removed when the run ends |
+| `CONFIG_GRAFT_DEBUG` | your environment | no | set to anything but empty, each program prints `config-graft: running <phase>` before each phase |
+| `pgrepNameLimit` | the base | no | the bytes of a process name pgrep matches: empty for all of it, `15` for Linux's |
+
+## What an override can break
+
+An override may change anything but a dry run, including what these rules rest on. `safetyPhases` names the phases that carry one: `guardPhase` and `recordPhase`. Keep the default in your own text (`old.graftPhase + ...`), or add a hook instead:
+
+- `guardPhase` keeps the merge from running under an app that would overwrite it.
+- `basePhase` decides what is pruned. A BASE that is not what was last applied to this target prunes keys the app owns, or never prunes.
+- `graftPhase` must fail when its graft fails: `recordPhase` then records the next BASE, which only a merge that succeeded may.
+
+`runtimeInputs` replaced as a whole, rather than added to with `old.runtimeInputs ++ [ ... ]`, takes the builder's own tools away with it.
+
+## A dry run
+
+With `--dry-run` as its second argument, after the link, `bin/reconcile` prints each command it would run instead of running it, and writes, links and deletes nothing. Without a link, give an empty one: `bin/reconcile '' --dry-run`. An option in the link's place, a second argument other than `--dry-run`, or a third one is refused with exit status 2, before any phase runs. Every reconciler takes it: it is read before any phase runs, and `$dryRun` is read-only from then on, so no override can lose it.
+
+It covers the commands a phase runs through `run`, as the built-in phases do for each one that changes something. A phase or hook of your own runs on a dry run too, so put `run` in front of each command that changes something: `run systemctl reload app.service`. A command with a redirection needs a test of `$dryRun` instead, since the shell opens the file before `run` sees the command. The checks still run, so a dry run says when an entry would be skipped.

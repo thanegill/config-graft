@@ -1,0 +1,81 @@
+# The reconciler as a library, for the flake's `lib`: its
+# builders, each made with `lib.extendMkDerivation` over the one below, as
+# nixpkgs' `buildPythonPackage` is over `stdenv.mkDerivation`:
+# - `mkBaseReconciler` (`default.nix`, through `pkgs.callPackage`, given the
+#   packaged scripts `config-graft-while-running` and `config-graft-base`).
+# A level's parameters are its builder's arguments. Each result is
+# `makeOverridableReconciler`'s: `.override` swaps the base's inputs (the
+# entry's config-graft), `.overrideReconcilerAttrs` the builder's arguments, and
+# `.overrideAttrs` its attributes. `config-graft` is what every reconciler runs
+# unless `.override` swaps it, and is always handed on by name, so that one an
+# overlay adds to `pkgs` is never taken instead.
+{
+  lib,
+  pkgs,
+  config-graft ? null,
+  config-graft-while-running,
+  config-graft-base,
+}:
+let
+  # A builder whose results can be overridden as nixpkgs' Python packages can
+  # (`makeOverridablePythonPackage`): `overrideReconcilerAttrs` re-runs the
+  # builder with its arguments changed, as `overridePythonAttrs` does, and is
+  # always applied before an `overrideAttrs`, even one made first; `override`
+  # re-runs it with the base's inputs changed. `f` is a builder that has its own
+  # `override`.
+  makeOverridableReconciler =
+    f:
+    lib.mirrorFunctionArgs f (
+      origArgs:
+      let
+        result = f origArgs;
+        overrideWith =
+          if lib.isFunction origArgs then
+            newArgs: lib.extends (lib.toExtension newArgs) origArgs
+          else
+            newArgs:
+            if !(lib.isFunction newArgs) then
+              origArgs // newArgs
+            else if !(lib.isFunction (newArgs origArgs)) then
+              origArgs // newArgs origArgs
+            else
+              finalAttrs: origArgs // newArgs finalAttrs origArgs;
+      in
+      result
+      // {
+        overrideReconcilerAttrs = newArgs: makeOverridableReconciler f (overrideWith newArgs);
+        overrideAttrs = newAttrs: makeOverridableReconciler (withAttrs f newAttrs) origArgs;
+        override = newInputs: makeOverridableReconciler (f.override newInputs) origArgs;
+      }
+    )
+    // {
+      override = newInputs: makeOverridableReconciler (f.override newInputs);
+    };
+
+  # `f` with `newAttrs` given to each result's `overrideAttrs`, keeping its
+  # `override`.
+  withAttrs = f: newAttrs: {
+    __functor = _: args: (f args).overrideAttrs newAttrs;
+    __functionArgs = lib.functionArgs f;
+    override = newInputs: withAttrs (f.override newInputs) newAttrs;
+  };
+
+  # A builder over `constructDrv`, as `lib.extendMkDerivation` makes one from
+  # `spec`, whose `override` swaps the base's inputs all the way down.
+  extendReconciler =
+    constructDrv: spec:
+    makeOverridableReconciler (
+      lib.extendMkDerivation (spec // { inherit constructDrv; })
+      // {
+        override = newInputs: extendReconciler (constructDrv.override newInputs) spec;
+      }
+    );
+
+  mkBaseReconciler = makeOverridableReconciler (
+    pkgs.callPackage ./. { inherit config-graft config-graft-while-running config-graft-base; }
+  );
+
+in
+{
+  inherit mkBaseReconciler;
+}
