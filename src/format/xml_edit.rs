@@ -13,8 +13,8 @@ use std::ops::Range;
 use indexmap::IndexMap;
 
 use super::xml::{
-    canonical, escape_attribute, escape_text, is_xml_space, scan_prolog, start_tag, write_element,
-    written_name, Empty, Parts, StartTag, Style, XmlLeaf, TEXT_KEY,
+    canonical, escape_attribute, escape_text, is_space, line_end, start_tag, write_element,
+    written_name, Empty, Parts, Source, StartTag, Style, Version, XmlLeaf, TEXT_KEY,
 };
 use super::{Format, Xml};
 use crate::error::{Error, Refusal};
@@ -36,11 +36,9 @@ pub(super) fn apply(
 }
 
 fn edit(text: &str, target: &Node<XmlLeaf>, result: &Node<XmlLeaf>) -> Result<String, Refusal> {
-    let options = roxmltree::ParsingOptions {
-        allow_dtd: scan_prolog(text).map_err(|_| refuse("TARGET would not read again"))?,
-        ..roxmltree::ParsingOptions::default()
-    };
-    let document = roxmltree::Document::parse_with_options(text, options)
+    let source = Source::of(text).map_err(|_| refuse("TARGET would not read again"))?;
+    let document = source
+        .document()
         .map_err(|_| refuse("TARGET would not read again"))?;
     let root = document.root_element();
     let name = written_name(text, root);
@@ -58,10 +56,11 @@ fn edit(text: &str, target: &Node<XmlLeaf>, result: &Node<XmlLeaf>) -> Result<St
             .ok_or_else(|| refuse("the result's root element is not TARGET's"))?,
         _ => return Err(refuse("the result has more than one root element")),
     };
-    let lines = Lines::new(text);
+    let lines = Lines::new(text, source.version);
     let mut editor = Editor {
         text,
-        style: Style::of(&lines, &document),
+        version: source.version,
+        style: Style::of(&lines, &document, source.version),
         lines,
         edits: Vec::new(),
         removed: HashSet::new(),
@@ -84,6 +83,8 @@ fn refuse_at(why: &'static str, path: &DiagnosticPath) -> Refusal {
 /// The edits to one document, applied together by [`Editor::finish`].
 struct Editor<'t> {
     text: &'t str,
+    /// Which XML `text` is written in.
+    version: Version,
     style: Style,
     lines: Lines<'t>,
     /// Replacements of byte ranges of `text`, in the order they were made.
@@ -138,7 +139,7 @@ impl<'t> Editor<'t> {
         if canonical(original) == canonical(result) {
             return Ok(());
         }
-        let tag = start_tag(text, element)
+        let tag = start_tag(text, self.version, element)
             .map_err(|_| refuse_at("an element of TARGET would not read again", path))?;
         let parts = Parts::of(result, path)?;
         self.attributes(&tag, &parts);
@@ -563,7 +564,7 @@ impl<'t> Editor<'t> {
             if let Some(next_line) = self
                 .lines
                 .next_start(end)
-                .filter(|_| line_rest.chars().all(is_xml_space))
+                .filter(|_| line_rest.chars().all(|c| is_space(c, self.version)))
             {
                 return self.lines.start_of(start).max(taken)..next_line;
             }
@@ -573,7 +574,7 @@ impl<'t> Editor<'t> {
             }
         }
         let before = text[..start]
-            .trim_end_matches(is_xml_space)
+            .trim_end_matches(|c| is_space(c, self.version))
             .len()
             .max(taken);
         if before < start {
@@ -663,15 +664,46 @@ fn text_of(element: &Node<XmlLeaf>) -> &str {
 /// without scanning back through the text.
 struct Lines<'t> {
     text: &'t str,
+    version: Version,
     starts: Vec<usize>,
+    /// Each line end, as written.
+    ends: Vec<&'t str>,
 }
 
 impl<'t> Lines<'t> {
-    fn new(text: &'t str) -> Lines<'t> {
-        let starts = std::iter::once(0)
-            .chain(text.match_indices('\n').map(|(at, _)| at + 1))
-            .collect();
-        Lines { text, starts }
+    /// `text`'s lines, ended where `version` ends one: at a line feed, a
+    /// carriage return and a line feed, or a carriage return alone, and in XML
+    /// 1.1 at a NEL or U+2028 too.
+    fn new(text: &'t str, version: Version) -> Lines<'t> {
+        let (mut starts, mut ends) = (vec![0], Vec::new());
+        let mut rest = text;
+        while let Some(c) = rest.chars().next() {
+            let at = text.len() - rest.len();
+            rest = &rest[c.len_utf8()..];
+            if let Some(after) = line_end(c, rest, version) {
+                let next = text.len() - after.len();
+                starts.push(next);
+                ends.push(&text[at..next]);
+                rest = after;
+            }
+        }
+        Lines {
+            text,
+            version,
+            starts,
+            ends,
+        }
+    }
+
+    /// The line end most of the lines end with, a line feed where none does.
+    fn commonest_end(&self) -> &'static str {
+        const ENDS: [&str; 6] = ["\n", "\r\n", "\r", "\u{85}", "\r\u{85}", "\u{2028}"];
+        ENDS.into_iter()
+            .max_by_key(|end| {
+                let count = self.ends.iter().filter(|written| *written == end).count();
+                (count, *end == "\n")
+            })
+            .unwrap_or("\n")
     }
 
     /// Where the line `at` is on starts.
@@ -686,7 +718,7 @@ impl<'t> Lines<'t> {
             .copied()
     }
 
-    /// The text from `at` through the end of its line, line feed included.
+    /// The text from `at` through the end of its line, line end included.
     fn rest_of_line(&self, at: usize) -> &'t str {
         &self.text[at..self.next_start(at).unwrap_or(self.text.len())]
     }
@@ -694,7 +726,9 @@ impl<'t> Lines<'t> {
     /// Whether only whitespace stands between the start of `at`'s line and
     /// `at`.
     fn starts_line(&self, at: usize) -> bool {
-        self.text[self.start_of(at)..at].chars().all(is_xml_space)
+        self.text[self.start_of(at)..at]
+            .chars()
+            .all(|c| is_space(c, self.version))
     }
 
     /// The spaces and tabs the line `at` is on opens with.
@@ -710,14 +744,10 @@ impl Style {
     /// How `text` is already written, for what an edit adds to it: the
     /// indentation one level adds, its line ending, how it closes an empty
     /// element and how it quotes an attribute.
-    fn of(lines: &Lines<'_>, document: &roxmltree::Document<'_>) -> Style {
+    fn of(lines: &Lines<'_>, document: &roxmltree::Document<'_>, version: Version) -> Style {
         let text = lines.text;
         let mut style = Style {
-            newline: if super::mostly_crlf(text) {
-                "\r\n"
-            } else {
-                "\n"
-            },
+            newline: lines.commonest_end(),
             ..Style::default()
         };
         let elements = || document.descendants().filter(roxmltree::Node::is_element);
@@ -744,7 +774,9 @@ impl Style {
             style.unit = unit;
         }
         let tags: Vec<(StartTag<'_>, usize)> = elements()
-            .filter_map(|element| Some((start_tag(text, element).ok()?, element.range().end)))
+            .filter_map(|element| {
+                Some((start_tag(text, version, element).ok()?, element.range().end))
+            })
             .collect();
         if let Some(quote) = tags
             .iter()
@@ -1029,6 +1061,20 @@ mod tests {
         assert_eq!(
             edited("<r><a/>\t<c/> <b/></r>", "<r><b/></r>"),
             "<r><b/></r>"
+        );
+    }
+
+    #[test]
+    fn lines_end_where_the_documents_version_ends_them() {
+        let nel =
+            "<?xml version=\"1.1\"?>\u{85}<cfg>\u{85}  <a>3</a>\u{85}  <b>2</b>\u{85}</cfg>\u{85}";
+        assert_eq!(
+            edited(nel, "<cfg><a>3</a><c>4</c></cfg>"),
+            "<?xml version=\"1.1\"?>\u{85}<cfg>\u{85}  <a>3</a>\u{85}  <c>4</c>\u{85}</cfg>\u{85}"
+        );
+        assert_eq!(
+            edited("<r>\r  <a>1</a>\r</r>\r", "<r><a>1</a><b>2</b></r>"),
+            "<r>\r  <a>1</a>\r  <b>2</b>\r</r>\r"
         );
     }
 
