@@ -1,5 +1,5 @@
 # What a fixed set of configurations makes the modules generate, diffed against
-# golden.json. See "Tests and examples" in CLAUDE.md for what it records and how
+# module-snapshot.json. See "Tests and examples" in CLAUDE.md for what it records and how
 # to regenerate it.
 {
   lib,
@@ -12,7 +12,7 @@ let
     (import ./harness.nix {
       t = {
         inherit lib pkgs;
-        package = throw "golden.nix uses no harness helper that reads the package";
+        package = throw "module-snapshot.nix uses no harness helper that reads the package";
       };
     })
     failedAssertions
@@ -40,10 +40,10 @@ let
     );
 
   # Derivations and paths become their store paths, and every string loses its
-  # context and its store hashes, so golden.json depends on no build and no
+  # context and its store hashes, so module-snapshot.json depends on no build and no
   # nixpkgs revision. A path is copied, as an interpolation copies it:
   # `toString` would name it inside this flake's own source, which every commit
-  # moves. Multi-line text becomes a list of lines, so a change to golden.json
+  # moves. Multi-line text becomes a list of lines, so a change to module-snapshot.json
   # diffs line by line.
   withoutContext =
     value:
@@ -135,7 +135,7 @@ let
   scriptOf =
     wrapper: activated: script:
     assert lib.assertMsg (activated == "${script}") ''
-      golden.nix records a different reconcile script from the one ${wrapper}
+      module-snapshot.nix records a different reconcile script from the one ${wrapper}
       activates; make `systemScript`'s call match the wrapper's.
     '';
     script.text;
@@ -245,7 +245,7 @@ let
         followSymlinks = true;
         mergeKeys = [ "plugins=name" ];
       };
-      ".config/app/literal.json".source = ./golden-source.json;
+      ".config/app/literal.json".source = ./module-snapshot-source.json;
       ".config/app/package.json" = {
         settings.a = 1;
         package = darwinPkgs.writeShellScriptBin "config-graft-entry" "exit 2";
@@ -382,7 +382,7 @@ let
 
   # nixos.nix itself over the NixOS sinks, as `darwinConfig` evaluates
   # darwin.nix: the real evaluation accepts a definition of any option, and
-  # golden records only five, so a write the wrapper adds elsewhere fails here.
+  # the snapshot records only five, so a write the wrapper adds elsewhere fails here.
   nixosWrapperWrites = systemSinkEval {
     pkgs = linuxPkgs;
     platformSinks = nixosSinks;
@@ -653,7 +653,7 @@ let
     };
   };
 
-  generated = (pkgs.formats.json { }).generate "golden.json" (withoutContext facts);
+  generated = (pkgs.formats.json { }).generate "module-snapshot.json" (withoutContext facts);
 
   # `checks.<system>.inline-shell`: shellcheck over every piece of shell the good
   # configurations generate, as they generate it: each home-manager snippet, the
@@ -724,9 +724,9 @@ let
         touch $out
       '';
 
-  regenerate = ''cat "$(nix build --no-link --print-out-paths ".#checks.$(nix config show system).golden.json")" > modules/tests/golden.json'';
+  regenerate = ''cat "$(nix build --no-link --print-out-paths ".#checks.$(nix config show system).module-snapshot.json")" > modules/tests/module-snapshot.json'';
 in
-pkgs.runCommand "config-graft-module-golden"
+pkgs.runCommand "config-graft-module-snapshot"
   {
     passthru = {
       json = generated;
@@ -734,8 +734,8 @@ pkgs.runCommand "config-graft-module-golden"
     };
   }
   ''
-    if ! diff -u ${./golden.json} ${generated}; then
-      echo "modules/tests/golden.json does not match what the modules generate (diff above)."
+    if ! diff -u ${./module-snapshot.json} ${generated}; then
+      echo "modules/tests/module-snapshot.json does not match what the modules generate (diff above)."
       echo "If the change is intended, regenerate it and commit the diff:"
       echo ${lib.escapeShellArg "  ${regenerate}"}
       exit 1

@@ -1,6 +1,6 @@
 # The module tests' shared helpers: the entry stub, the stub `defaults` and
 # `pgrep` (never the real ones), and the home-manager, system and NixOS
-# evaluators, which golden.nix shares.
+# evaluators, which module-snapshot.nix shares.
 { t }:
 let
   inherit (t)
@@ -251,7 +251,7 @@ let
 
   # The home-manager module evaluated without a home-manager input:
   # `lib.hm.dag.entryAfter` and the few options the module writes are stubbed,
-  # which is enough to read each activation entry's ordering. golden.nix uses it
+  # which is enough to read each activation entry's ordering. module-snapshot.nix uses it
   # too, with its own `pkgs` and stand-in package.
   homeModuleEval =
     {
@@ -315,7 +315,7 @@ let
 
   # A system module over plain sinks for the options both system platforms write,
   # and `platformSinks` (`nixosSinks` or `darwinSinks`) for its platform's own.
-  # golden.nix uses it too, with its own `pkgs`.
+  # module-snapshot.nix uses it too, with its own `pkgs`.
   systemSinkEval =
     {
       pkgs,
@@ -386,12 +386,12 @@ let
     }
   );
 
-  # What the NixOS module's own definitions are tagged with, so golden.nix can
+  # What the NixOS module's own definitions are tagged with, so module-snapshot.nix can
   # tell them from every other module's.
   moduleFile = "config-graft-module";
 
   # The NixOS module inside a real x86_64-linux NixOS evaluation with `modules`.
-  # Only evaluated, never built. golden.nix uses it too, with its own stand-in
+  # Only evaluated, never built. module-snapshot.nix uses it too, with its own stand-in
   # package.
   nixosEval =
     {

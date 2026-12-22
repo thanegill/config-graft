@@ -103,7 +103,7 @@
       checks = forAllSystems (
         pkgs:
         let
-          golden = import ./modules/tests/golden.nix {
+          moduleSnapshot = import ./modules/tests/module-snapshot.nix {
             inherit pkgs;
             inherit (pkgs) lib;
             linuxPkgs = nixpkgs.legacyPackages.x86_64-linux;
@@ -116,9 +116,9 @@
             inherit (pkgs) lib;
             package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
           };
-          inherit golden;
-          # Shellcheck over the shell golden's configurations generate.
-          inline-shell = golden.inlineShell;
+          module-snapshot = moduleSnapshot;
+          # Shellcheck over the shell the module snapshot's configurations generate.
+          inline-shell = moduleSnapshot.inlineShell;
           corpus = import ./tests/corpus.nix {
             inherit pkgs;
             package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
