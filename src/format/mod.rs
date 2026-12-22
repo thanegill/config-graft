@@ -30,6 +30,7 @@ pub(crate) mod plist;
 pub(crate) mod toml;
 mod toml_edit_apply;
 pub(crate) mod xml;
+mod xml_edit;
 pub(crate) mod yaml;
 mod yaml_edit;
 
@@ -277,9 +278,9 @@ pub trait Format {
     /// the reconcile gave it.
     fn settle_result(_target: &Node<Self::Leaf>, _result: &mut Node<Self::Leaf>) {}
     /// Serialize `result` to bytes, so plist can write binary. `current` is the
-    /// target's existing on-disk bytes and `target` what they parsed to: YAML and
-    /// TOML edit them in place through [`write_in_place`] to keep comments, and
-    /// JSON and plist ignore them.
+    /// target's existing on-disk bytes and `target` what they parsed to: YAML,
+    /// TOML and XML edit them in place through [`write_in_place`] to keep
+    /// comments, and JSON and plist ignore them.
     fn serialize(
         result: &Node<Self::Leaf>,
         target: &Node<Self::Leaf>,

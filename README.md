@@ -221,7 +221,7 @@ On NixOS, an entry with `systemdService` set is merged only while that systemd s
 
 ## Documentation
 
-- [`docs/formats.md`](docs/formats.md): how each format reads and writes, including JSON number spelling, plist encodings and dates, YAML/TOML in-place edits, and how XML maps onto keys.
+- [`docs/formats.md`](docs/formats.md): how each format reads and writes, including JSON number spelling, plist encodings and dates, YAML/TOML/XML in-place edits, and how XML maps onto keys.
 - [`docs/arrays.md`](docs/arrays.md): the three-way array merge, and `--merge-key` for lists of records.
 - [`docs/directory.md`](docs/directory.md): reconciling a directory tree, with metadata.
 - [`docs/nix-modules.md`](docs/nix-modules.md): every module option, including `cfprefsdDomain` for macOS preferences.
