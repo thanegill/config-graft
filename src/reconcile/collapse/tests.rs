@@ -141,7 +141,7 @@ fn xml_pass_warnings(
     base: Option<plist::Value>,
     flags: &[&str],
 ) -> String {
-    let session = Plist::session(b"bplist00", PlistFormat::Xml);
+    let session = Plist::session(b"bplist00", &PlistFormat::Xml);
     let read = |value: &plist::Value| -> Read {
         let mut binary = Vec::new();
         value.to_writer_binary(&mut binary).unwrap();

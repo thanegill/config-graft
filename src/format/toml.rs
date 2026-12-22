@@ -105,7 +105,7 @@ impl Format for Toml {
         decode_table(doc.as_table())
     }
 
-    fn session(_current: &[u8], _flags: ()) {}
+    fn session(_current: &[u8], _flags: &()) {}
 
     fn serialize(
         result: &Node<TomlLeaf>,
@@ -118,7 +118,7 @@ impl Format for Toml {
 }
 
 impl EditsInPlace for Toml {
-    fn write_canonical(node: &Node<TomlLeaf>) -> String {
+    fn write_canonical(node: &Node<TomlLeaf>) -> Result<String, Refusal> {
         let mut doc = DocumentMut::new();
         // Callers guarantee a map root (DESIRED must be a mapping); anything else
         // would be a non-table the engine never produces here.
@@ -133,7 +133,7 @@ impl EditsInPlace for Toml {
         if !out.is_empty() && !out.ends_with('\n') {
             out.push('\n');
         }
-        out
+        Ok(out)
     }
 
     fn edit(
@@ -276,9 +276,9 @@ mod tests {
 
     #[test]
     fn an_empty_table_is_written_as_an_empty_file() {
-        assert_eq!(Toml::write_canonical(&Node::empty_map()), "");
+        assert_eq!(Toml::write_canonical(&Node::empty_map()).unwrap(), "");
         let one = Toml::parse(b"a = 1\n").unwrap();
-        assert_eq!(Toml::write_canonical(&one), "a = 1\n");
+        assert_eq!(Toml::write_canonical(&one).unwrap(), "a = 1\n");
     }
 
     #[test]
@@ -399,7 +399,7 @@ mod tests {
         // Canonical emit of a nested structure must itself be valid TOML that
         // parses back to the same node.
         let node = toml_to_node("a = 1\nb = \"x\"\narr = [1, 2]\n\n[m]\ndeep = true\n").unwrap();
-        let text = Toml::write_canonical(&node);
+        let text = Toml::write_canonical(&node).unwrap();
         assert_eq!(toml_to_node(&text), Some(node));
     }
 

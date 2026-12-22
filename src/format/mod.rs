@@ -19,6 +19,7 @@ use std::str::FromStr;
 
 use crate::error::{Error, Refusal, Role};
 pub(crate) use crate::reconcile::collapse::Normalized;
+use crate::reconcile::MergeKeys;
 use crate::render::escape_debug;
 use crate::value::{Leaf, Node};
 use crate::warning::{DiagnosticPath, Step, Warning};
@@ -157,9 +158,9 @@ pub trait Format {
     /// mapping words and key-path separator.
     const KIND: FormatKind;
     /// The flags only this format's subcommand has, the part of the byte backend's
-    /// flags [`Format::session`] reads: JSON's [`Indent`], plist's [`PlistFormat`],
-    /// nothing for YAML and TOML.
-    type Flags: Copy;
+    /// flags [`Format::session`] and [`Format::unify`] read: JSON's [`Indent`],
+    /// plist's [`PlistFormat`], nothing for YAML and TOML.
+    type Flags;
     /// What a pass settles once from TARGET's bytes and the flags, before any input
     /// is parsed, for the hooks that shape the write to read: JSON's [`Indent`],
     /// plist's [`PlistSession`](plist::PlistSession), nothing for YAML and TOML.
@@ -174,7 +175,7 @@ pub trait Format {
     /// against an encoding the write does not use. A plist session holds what it
     /// made of `current` too, so the encoding `follow` writes and what may carry
     /// over into it are one judgement of the bytes, never two.
-    fn session(current: &[u8], flags: Self::Flags) -> Self::Session;
+    fn session(current: &[u8], flags: &Self::Flags) -> Self::Session;
     /// Whether this pass's write, over a TARGET that holds something, would move it
     /// from one of the format's encodings to another: a change even when the value
     /// is not. Only plist has two; `follow` keeps the file's, so only
@@ -207,6 +208,22 @@ pub trait Format {
         _session: &Self::Session,
     ) -> Result<Option<Normalization<Self::Leaf>>, Error> {
         Ok(None)
+    }
+    /// Settle, across TARGET, DESIRED and BASE, a shape the format's syntax leaves
+    /// open in any one document, and return what it has to warn about. Runs once a
+    /// pass, after [`Format::normalize_for_run`] and before the reconcile, with the
+    /// parsed `--merge-key` specs and the subcommand's `flags`. A format that
+    /// unifies must not also normalize: `--diff` and change detection compare the
+    /// result with TARGET as read, which would then be in its own shape. Default:
+    /// every input's shape is its own.
+    fn unify(
+        _merge_keys: &MergeKeys,
+        _flags: &Self::Flags,
+        _target: &mut Node<Self::Leaf>,
+        _desired: &mut Node<Self::Leaf>,
+        _base: Option<&mut Node<Self::Leaf>>,
+    ) -> Result<Vec<Warning<Self::Leaf>>, Error> {
+        Ok(Vec::new())
     }
     /// Serialize `result` to bytes, so plist can write binary. `current` is the
     /// target's existing on-disk bytes and `target` what they parsed to: YAML and
@@ -383,8 +400,9 @@ enum Written {
 /// survive (YAML, TOML). [`write_in_place`] is the one frame they share: each such
 /// format implements these three and routes its [`Format::serialize`] to it.
 trait EditsInPlace: Format {
-    /// `result` written canonically, for a TARGET that holds nothing.
-    fn write_canonical(result: &Node<Self::Leaf>) -> String;
+    /// `result` written canonically, for a TARGET that holds nothing, or why the
+    /// format cannot write it.
+    fn write_canonical(result: &Node<Self::Leaf>) -> Result<String, Refusal>;
     /// `body`, TARGET's text without a byte-order mark, edited so it reads as
     /// `result`. `target` is what TARGET's whole bytes parsed to; the editor takes
     /// it rather than re-deriving it from `body`, though it may still parse `body`
@@ -424,15 +442,17 @@ fn write_in_place<F: EditsInPlace>(
     if !blank && target == result {
         return Ok(current.as_bytes().to_vec());
     }
+    let unsafe_edit = |refusal| Error::UnsafeEdit {
+        kind: F::KIND,
+        refusal,
+    };
     let (text, how) = if blank {
-        (F::write_canonical(result), Written::Canonically)
+        let text = F::write_canonical(result).map_err(unsafe_edit)?;
+        (text, Written::Canonically)
     } else {
         (F::edit(body, target, result)?, Written::InPlace)
     };
-    F::reads_back(&text, result, how).map_err(|refusal| Error::UnsafeEdit {
-        kind: F::KIND,
-        refusal,
-    })?;
+    F::reads_back(&text, result, how).map_err(unsafe_edit)?;
     Ok(format!("{bom}{text}").into_bytes())
 }
 

@@ -120,14 +120,28 @@ pub(crate) trait Backend {
         Ok(None)
     }
 
+    /// Settle, across TARGET, DESIRED and BASE, a shape that one input alone leaves
+    /// open, before anything compares them, and return what it has to warn about.
+    /// Called once per pass, after [`Backend::normalize_for_run`]. Default: every
+    /// input's shape is its own.
+    fn unify(
+        _args: &RunArgs<Self::Flags>,
+        _target: &mut Node<Self::Leaf>,
+        _desired: &mut Node<Self::Leaf>,
+        _base: Option<&mut Node<Self::Leaf>>,
+    ) -> Result<Vec<Warning<Self::Leaf>>, Error> {
+        Ok(Vec::new())
+    }
+
     /// Prepare the reconciled `result` for the output phase: its [`Backend::Output`],
     /// whether applying it would change on-disk state, and the warnings for what
     /// the write carries over, which the pass prints only once this succeeds.
     /// The first two come from
     /// `target_bytes`, the bytes `target` was parsed from: serializing from a later
     /// read could apply the comment-preserving edit to a template the reconcile
-    /// never saw. `target` is as read, before [`Backend::normalize_for_run`], since
-    /// what decides a change is the value a write would replace. `base` is the
+    /// never saw. `target` is as read, before [`Backend::normalize_for_run`] but in
+    /// the shape [`Backend::unify`] settled, since what decides a change is the
+    /// value a write would replace. `base` is the
     /// reconcile ancestor; the tree backend uses it here to refuse deleting app
     /// content before anything is written. Under [`Disposition::Check`], whatever
     /// `apply` would refuse before touching TARGET is refused here too, so a
@@ -171,22 +185,24 @@ pub(crate) trait Backend {
     /// reconcile, then `--diff` / `--check` / `--stdout` / apply.
     fn pass(args: &RunArgs<Self::Flags>, target_bytes: Self::TargetBytes) -> Result<Pass, Error> {
         let Inputs {
-            target,
-            desired,
-            base,
+            mut target,
+            mut desired,
+            mut base,
         } = read_inputs::<Self>(args, &target_bytes)?;
 
         let opts = Options {
             prune: !args.no_prune,
             merge_keys: Self::merge_keys(args),
         };
+        let mut warnings = Self::unify(args, &mut target.node, &mut desired.node, base.as_mut())?;
         // Diagnostics only: none of these change the exit code.
-        let (result, mut warnings) = collapse::reconcile_and_judge(
+        let (result, reconciled) = collapse::reconcile_and_judge(
             target.for_audit(),
             desired.for_audit(),
             base.as_ref(),
             &opts,
         );
+        warnings.extend(reconciled);
         let before = target.as_read();
         // A warning says what the run does ("... is removed"), which a write
         // `prepare` refuses never does.
@@ -241,8 +257,9 @@ impl<L: Leaf> ReadInput<L> {
         }
     }
 
-    /// The input as read, before any normalization: what a write would replace,
-    /// and what `--diff` and change detection compare the result against.
+    /// The input as read, before any normalization but in the shape unify
+    /// settled: what a write would replace, and what `--diff` and change
+    /// detection compare the result against.
     fn as_read(&self) -> &Node<L> {
         self.original.as_ref().unwrap_or(&self.node)
     }
@@ -342,13 +359,28 @@ impl<F: Format> Backend for ByteBackend<F> {
         args.flags.merge_keys.clone()
     }
 
+    fn unify(
+        args: &RunArgs<ByteFlags<F>>,
+        target: &mut Node<F::Leaf>,
+        desired: &mut Node<F::Leaf>,
+        base: Option<&mut Node<F::Leaf>>,
+    ) -> Result<Vec<Warning<F::Leaf>>, Error> {
+        F::unify(
+            &args.flags.merge_keys,
+            &args.flags.format_flags,
+            target,
+            desired,
+            base,
+        )
+    }
+
     /// Read through a symlinked TARGET, so under `--follow-symlinks` this is the
     /// file the write resolves to and re-reads before its rename.
     fn read_target_bytes(args: &RunArgs<ByteFlags<F>>) -> Result<TargetBytes<F>, Error> {
         let bytes = read_bytes(&args.target).map_err(|source| Error::read(&args.target, source))?;
         let session = F::session(
             bytes.as_deref().unwrap_or_default(),
-            args.flags.format_flags,
+            &args.flags.format_flags,
         );
         Ok(TargetBytes { bytes, session })
     }
