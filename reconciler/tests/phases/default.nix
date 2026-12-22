@@ -2,7 +2,8 @@
 # A probe is built by one of the reconciler's builders (`reconciler/lib.nix`),
 # for each set of extensions a phase comes from: a
 # file, `cfprefsdDomain` and directory reconciler under the build host's and
-# home-manager's; and Darwin's acting as a user. Each ends with
+# home-manager's; a NixOS file reconciler (`mkSystemdReconciler`), and the start
+# path's (`mkStartPathReconciler`); and Darwin's acting as a user. Each ends with
 # `testExtension`:
 # no `runtimeInputs`, the `setup` phase, a `preSetup` that sources the
 # attributes an example sets from `$RECONCILER_ATTRS`, and a `preGuard` that
@@ -28,6 +29,8 @@ let
     withLinux
     withDarwin
     withHomeManager
+    mkSystemdReconciler
+    mkStartPathReconciler
     ;
 
   testExtension = _finalAttrs: previousAttrs: {
@@ -64,10 +67,32 @@ let
       if pkgs.stdenv.hostPlatform.isDarwin then withDarwin builder else withLinux builder
     );
 
+  nixosFileArgs = {
+    systemd = null;
+    escapeSystemdExecArgs = lib.escapeShellArgs;
+    baseRoot = "/gcroots";
+    baseLinkPath = "json/probe";
+    baseKey = "probe";
+    format = "json";
+    dryRunPrefix = "config-graft: would run ";
+    unit = "app";
+    desired = "/unset.json";
+    basePath = null;
+    credentialId = "config-graft-json-probe";
+  };
+
   probes = {
     file = probe (host mkFileReconciler) { };
     domain = probe (host mkCfprefsdReconciler) { };
     directory = probe (host mkDirectoryReconciler) { };
+    unitFile = probe mkSystemdReconciler nixosFileArgs;
+    startPath = probe mkStartPathReconciler (
+      nixosFileArgs
+      // {
+        basePath = "/unset";
+        dryRunPrefix = "";
+      }
+    );
     darwinFile = probe (withDarwin mkFileReconciler) { asUser = "alice"; };
   };
 

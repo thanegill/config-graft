@@ -80,7 +80,8 @@
 
       # The reconciler without the modules (`reconciler/lib.nix`), for a
       # `pkgs`: its builders (`mkBaseReconciler`, `mkFileReconciler`,
-      # `mkCfprefsdReconciler`, `mkDirectoryReconciler`, and `withLinux`,
+      # `mkCfprefsdReconciler`, `mkDirectoryReconciler`, `mkNixosFileReconciler`,
+      # `mkSystemdReconciler`, `mkStartPathReconciler`, and `withLinux`,
       # `withDarwin` and `withHomeManager` over another), and `mkReconciler`,
       # each with this flake's config-graft.
       lib.reconciler =

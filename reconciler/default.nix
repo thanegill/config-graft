@@ -11,7 +11,9 @@
 #   1. a format's over the base (`formats/`): `mkFileReconciler`,
 #      `mkCfprefsdReconciler`, `mkDirectoryReconciler`;
 #   2. a platform's over a format's (`platforms/`): `withLinux`, `withDarwin`;
-#      home-manager's over a platform's (`withHomeManager`).
+#      home-manager's over a platform's (`withHomeManager`); NixOS's
+#      `mkNixosFileReconciler` over Linux's file builder, `mkSystemdReconciler`
+#      over that and `mkStartPathReconciler` over that.
 #   Each attribute, phase and tool lives in the latest builder that has what it
 #   needs; the base holds only what every entry has.
 # - Attributes. The entry's attributes under its options' own names (`target`,
@@ -22,18 +24,19 @@
 #   docs/reconciler.md lists every variable a phase reads.
 # - Phases. As in stdenv, `phases` names what `bin/reconcile` runs, in order; by
 #   default the slot `prePhases`, `checkPhases` (`guard`, to which Darwin adds
-#   `quit`), `checkTarget`, `base`, the slot `preGraftPhases`, `graft`, the slot
-#   `postGraftPhases`, `record` and the slot `postPhases`. Its EXIT trap runs
-#   `exitHooks` after a run that succeeded and `failureHooks` after one that
-#   failed, as stdenv's `exitHandler` does. Each builder adds its own phases to
-#   a slot, or sets `checkPhases` as a whole, and defines the phase and its
-#   empty `pre*`/`post*` hooks, which the driver runs around it (a phase never
-#   calls `runHook`); a phase is skipped by taking it out of its list, with no
-#   `dont*` flag. A listed phase no attribute defines fails the evaluation.
+#   `quit` and a unit entry `checkUnit`), `checkTarget`, `base`, the slot
+#   `preGraftPhases`, `graft`, the slot `postGraftPhases`, `record` and the slot
+#   `postPhases`. Its EXIT trap runs `exitHooks` after a run that succeeded and
+#   `failureHooks` after one that failed, as stdenv's `exitHandler` does. Each
+#   builder adds its own phases to a slot, or sets `checkPhases` as a whole, and
+#   defines the phase and its empty `pre*`/`post*` hooks, which the driver runs
+#   around it (a phase never calls `runHook`); a phase is skipped by taking it
+#   out of its list, with no `dont*` flag. A listed phase no attribute defines
+#   fails the evaluation.
 #   An attribute is a phase by stdenv's naming, `<name>Phase` with `pre<Name>`
 #   and `post<Name>` (`phaseAttrsOf`). A phase calls its tools by name from
 #   PATH: this function's inputs, then `runtimeInputs`, to which a platform's
-#   builders add its own tools (`pgrep`, `defaults`), and an
+#   builders add its own tools (`pgrep`, `systemctl`, `defaults`), and an
 #   override what it needs.
 # - Dry run. `bin/reconcile`'s second argument may be `--dry-run`, which every
 #   reconciler takes: it is read before any phase, so no override can drop it.
@@ -309,8 +312,9 @@ lib.extendMkDerivation {
       #   expansion that will not happen (an entry named `$HOME.json`);
       # - SC2089 and SC2090: it single-quotes a value holding a quote or a
       #   backslash, which reads as quoting meant for a later command.
-      # `readonlyAttributes` are read-only once the `prePhases` have run;
-      # `base` is not among them, since `basePhase` sets it.
+      # `readonlyAttributes` are read-only once the `prePhases` have run (a
+      # start path's `setup` sets `desired` from its credential); `base` is not
+      # among them, since `basePhase` sets it.
       apps = {
         # The EXIT trap runs `exitHooks` after a run that succeeded, whose
         # status becomes the run's, and `failureHooks` after one that failed,

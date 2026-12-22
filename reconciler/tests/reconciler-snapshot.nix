@@ -32,6 +32,9 @@ let
     withLinux
     withDarwin
     withHomeManager
+    mkNixosFileReconciler
+    mkSystemdReconciler
+    mkStartPathReconciler
     ;
   base = mkBaseReconciler { };
   inherit (base) phaseAttrsOf;
@@ -86,6 +89,17 @@ let
       };
     };
 
+  nixosArgs = {
+    systemd = "/systemd";
+    escapeSystemdExecArgs = lib.escapeShellArgs;
+    baseRoot = "/gcroots";
+    baseLinkPath = "json/app.json";
+    unit = "app";
+    basePath = "/srv/.app.json.config-graft-base";
+    credentialId = "config-graft-json-app";
+    createIfMissing = false;
+  };
+
   # What each builder makes.
   recorded = {
     inherit base;
@@ -94,6 +108,9 @@ let
     directory = mkDirectoryReconciler { };
     homeManager = withHomeManager (withLinux mkFileReconciler) { };
     darwin = withDarwin mkFileReconciler { asUser = "alice"; };
+    nixosFile = mkNixosFileReconciler { inherit (nixosArgs) basePath; };
+    nixosActivation = mkSystemdReconciler nixosArgs;
+    nixosStartPath = mkStartPathReconciler nixosArgs;
   };
 
   generated = (pkgs.formats.json { }).generate "reconciler-snapshot.json" (
