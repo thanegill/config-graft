@@ -28,6 +28,10 @@ in
     inherit writeShellspecApplication runSpecs;
   };
 
+  config-graft-base = pkgs.callPackage ./config-graft-base/package.nix {
+    inherit writeShellspecApplication runSpecs;
+  };
+
   config-graft-start-path = pkgs.callPackage ./config-graft-start-path/package.nix {
     inherit writeShellspecApplication runSpecs;
   };

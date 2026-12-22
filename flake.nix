@@ -133,6 +133,7 @@
           # Each packaged script with its suite, which a module's build never runs.
           inherit (import ./reconciler/scripts { inherit pkgs; })
             config-graft-while-running
+            config-graft-base
             config-graft-activate-cfprefsd
             config-graft-activate-file
             config-graft-start-path
