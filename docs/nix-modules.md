@@ -261,7 +261,7 @@ Set it to a preference domain (`com.example.app`) to reconcile through `cfprefsd
 - A graft that fails is never imported, and the failure fails the activation ([see above](#when-an-entry-fails-or-is-skipped)).
 - A running app keeps its own copy of its preferences, so quit it before switching and relaunch it afterwards: `whileRunning.restart` does that for you, or `whileRunning.skip` leaves the domain alone while the app runs. Since the import replaces the whole domain, a write the app makes during the run is lost even under keys the entry doesn't manage.
 
-MeetingBar under nix-darwin, quit and relaunched as `system.primaryUser` around the reconcile of its system-wide domain (`/Library/Preferences/leits.MeetingBar`):
+MeetingBar under nix-darwin, quit and relaunched as `system.primaryUser` around the reconcile of its system-wide domain (`/Library/Preferences/leits.MeetingBar`), as in [`examples/nix-darwin`](../examples/nix-darwin/flake.nix):
 
 ```nix
 system.primaryUser = "alice";

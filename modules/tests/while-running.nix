@@ -293,8 +293,8 @@ let
         CASES
         echo "whileRunning.restart ok" > $out
       '';
-  # darwin.nix's system script for the MeetingBar entry docs/nix-modules.md shows, its
-  # reconciler given the stub `defaults` and
+  # darwin.nix's system script for the MeetingBar entry docs/nix-modules.md and
+  # examples/nix-darwin show, its reconciler given the stub `defaults` and
   # `pgrep` ahead of the tools on PATH by its `reconciler` option.
   meetingBarScript =
     (systemSinkEval {

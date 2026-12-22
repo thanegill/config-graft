@@ -51,6 +51,23 @@
               settings.LogLevel = "info";
             };
           }
+
+          # config-graft (3): MeetingBar's system-wide domain, through cfprefsd,
+          # with the app quit before the reconcile and relaunched after it
+          # (`whileRunning.restart`), so it starts with the new settings. A system
+          # entry quits and relaunches an app as `system.primaryUser`. A user's own
+          # domain is home-manager's to reconcile (`home.managedPlist`).
+          {
+            system.primaryUser = "alice";
+            environment.managedPlist."/Library/Preferences/leits.MeetingBar.plist" = {
+              cfprefsdDomain = "leits.MeetingBar";
+              settings = {
+                showEventDetails = true;
+                menuEventTitleLength = 60;
+              };
+              whileRunning.restart = [ "leits.MeetingBar" ];
+            };
+          }
         ];
       };
     };

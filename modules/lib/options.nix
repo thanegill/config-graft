@@ -65,7 +65,7 @@ let
       options.restart = lib.mkOption {
         type = lib.types.listOf (lib.types.strMatching "[A-Za-z0-9.-]+");
         default = [ ];
-        example = [ "com.leits.MeetingBar" ];
+        example = [ "leits.MeetingBar" ];
         description = ''
           Bundle ids of apps to quit before this entry is reconciled and to
           relaunch afterwards (Darwin only; a build-time assertion rejects it
