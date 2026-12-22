@@ -2,8 +2,9 @@
 //! magic exit codes.
 
 use crate::format::plist::CurrentBytes;
-use crate::format::{FormatKind, ParseFailure, MAX_DEPTH, MAX_EXPANDED_BYTES};
+use crate::format::{FormatKind, ParseFailure, MAX_EXPANDED_BYTES};
 use crate::mode::{special_bit_names, SETGID};
+use crate::render::escape_debug;
 use crate::warning::DiagnosticPath;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -84,6 +85,14 @@ pub enum Error {
     /// risking corruption, so the write was refused. One variant serves every
     /// in-place format, so their refusals read alike.
     UnsafeEdit { kind: FormatKind, refusal: Refusal },
+    /// TARGET's and DESIRED's root elements differ. A document holds one, so the
+    /// result could not be written as XML.
+    XmlRootMismatch {
+        target: String,
+        desired: String,
+        target_path: PathBuf,
+        desired_path: PathBuf,
+    },
     /// A directory-mode tree entry is a type we can't reconcile (FIFO, socket,
     /// device, ...).
     UnsupportedFileType(PathBuf),
@@ -219,10 +228,13 @@ fn write_reason(
     let name = kind.name();
     match failure {
         ParseFailure::Syntax(detail) => write!(f, "{exists}is not valid {name} ({detail})"),
-        ParseFailure::TooDeep => write!(
-            f,
-            "{exists}nests deeper than the {MAX_DEPTH} levels config-graft reads"
-        ),
+        ParseFailure::TooDeep => {
+            let (depth, unit) = kind.depth();
+            write!(
+                f,
+                "{exists}nests deeper than the {depth} {unit} config-graft reads"
+            )
+        }
         ParseFailure::TooLarge => write!(
             f,
             "{exists}expands past the {} MiB config-graft reads once each value it \
@@ -345,6 +357,20 @@ impl fmt::Display for Error {
                  render (0 to 9999); pass --plist-format binary to write it unchanged"
             ),
             Error::UnsafeEdit { kind, refusal } => refusal.write(f, *kind),
+            Error::XmlRootMismatch {
+                target,
+                desired,
+                target_path,
+                desired_path,
+            } => write!(
+                f,
+                "TARGET at {} has the root element <{}> but DESIRED at {} has <{}>; an XML \
+                 document has one root element, so there is nothing to merge DESIRED into",
+                target_path.display(),
+                escape_debug(target),
+                desired_path.display(),
+                escape_debug(desired)
+            ),
             Error::UnsupportedFileType(p) => write!(
                 f,
                 "unsupported file type (not a regular file, directory, or symlink): {}",

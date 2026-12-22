@@ -15,12 +15,14 @@ use std::path::Path;
 
 use crate::error::{Error, Outcome, Role};
 use crate::format::directory::{self, FsLeaf};
-use crate::format::{is_blank, parse_file, read_bytes, read_file, Format, Normalization};
+use crate::format::{
+    is_blank, parse_file, read_bytes, read_file, Format, InputPaths, Normalization,
+};
 use crate::reconcile::collapse::{self, Normalized, NormalizedInput};
 use crate::reconcile::{MergeKeys, Options};
 use crate::run::{deliver, run_passes, Disposition, Pass};
 use crate::value::{Leaf, Node};
-use crate::warning::{emit, DiagnosticPath, Warning, WarningKind};
+use crate::warning::{drop_superseded, emit, DiagnosticPath, Warning, WarningKind};
 use crate::write::WriteOutcome;
 use crate::{symlink, ByteFlags, DirFlags, RunArgs};
 
@@ -209,6 +211,8 @@ pub(crate) trait Backend {
         );
         Self::settle_result(target.as_read(), &mut result);
         warnings.extend(reconciled);
+        drop_superseded(&mut warnings);
+
         let before = target.as_read();
         // A warning says what the run does ("... is removed"), which a write
         // `prepare` refuses never does.
@@ -371,9 +375,14 @@ impl<F: Format> Backend for ByteBackend<F> {
         desired: &mut Node<F::Leaf>,
         base: Option<&mut Node<F::Leaf>>,
     ) -> Result<Vec<Warning<F::Leaf>>, Error> {
+        let paths = InputPaths {
+            target: &args.target,
+            desired: &args.desired,
+        };
         F::unify(
             &args.flags.merge_keys,
             &args.flags.format_flags,
+            &paths,
             target,
             desired,
             base,

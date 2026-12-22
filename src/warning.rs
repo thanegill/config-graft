@@ -153,6 +153,14 @@ pub enum WarningKind<L: Leaf> {
     /// A scoped `--merge-key` whose path named no array in any input, so it applied
     /// to nothing. `scope` is the `PATH` as the user wrote it.
     UnusedMergeKeyScope { scope: String },
+    /// An XML scoped `--merge-key` whose path holds an element carrying none of
+    /// its `fields` (joined by `,`), so the merge does not key it. `scope` is the
+    /// `PATH` as the user wrote it.
+    UnkeyedScope { scope: String, fields: String },
+    /// An XML `--list` path that named no element below the root element in any
+    /// input, so it applied to nothing. `path` is its names joined by `/`;
+    /// `names_root` says it named the root element itself, which is never a list.
+    UnusedList { path: String, names_root: bool },
     /// A rewrite of `file` kept its permission bits but not every special bit, as
     /// `change` says. About the file rather than a key, so its warning's `path` is
     /// always the document root.
@@ -182,7 +190,8 @@ pub enum WarningKind<L: Leaf> {
 
 impl<L: Leaf> Warning<L> {
     /// The message body, without the `config-graft: warning: ` prefix. `sep` is
-    /// the format's key-path separator (`.`, or `:` for plist, `/` for a tree).
+    /// the format's key-path separator (`.`, `:` for plist, `/` for XML and for a
+    /// tree).
     pub fn render(&self, sep: &str) -> String {
         let at = self.path.render(sep);
         match &self.kind {
@@ -241,15 +250,30 @@ impl<L: Leaf> Warning<L> {
                  it applies to nothing; a key a warning shows quoted \
                  (`x{sep}\"[b]\"`) is written unquoted in a scope (`x{sep}[b]`), and \
                  inside a keyed record a scope starts at the record",
-                // As typed, so a quote or backslash the user wrote shows as is;
-                // anything else `escape_debug` escapes cannot reach the terminal.
-                scope
-                    .chars()
-                    .map(|c| match c {
-                        '"' | '\'' | '\\' => c.to_string(),
-                        _ => c.escape_debug().to_string(),
-                    })
-                    .collect::<String>()
+                as_typed(scope)
+            ),
+            WarningKind::UnkeyedScope { scope, fields } => format!(
+                "--merge-key scope `{}`: an element there carries none of `{}`, so it is \
+                 not keyed and merges field by field; --list makes it a list",
+                as_typed(scope),
+                as_typed(fields)
+            ),
+            WarningKind::UnusedList {
+                path,
+                names_root: true,
+            } => format!(
+                "--list `{}` names the root element, which is never a list, so it applies \
+                 to nothing; a path below it starts with its name",
+                path.escape_debug()
+            ),
+            WarningKind::UnusedList {
+                path,
+                names_root: false,
+            } => format!(
+                "--list `{}` names no element below the root element in TARGET, DESIRED \
+                 or BASE, so it applies to nothing; a path starts with the root element's \
+                 name",
+                path.escape_debug()
             ),
             WarningKind::SpecialModeBitsCleared { file, change } => {
                 let ModeChange {
@@ -323,6 +347,37 @@ impl<L: Leaf> Warning<L> {
             ),
         }
     }
+}
+
+/// `text` from the command line as the user typed it: a quote or backslash
+/// shows as is, and anything else `escape_debug` escapes, which cannot reach
+/// the terminal raw, escaped.
+fn as_typed(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '"' | '\'' | '\\' => c.to_string(),
+            _ => c.escape_debug().to_string(),
+        })
+        .collect()
+}
+
+/// Drops from `warnings` each one another there says better: a scope reported
+/// as naming elements the format cannot key names something, so saying it
+/// names nothing would send the user hunting for a typo.
+pub(crate) fn drop_superseded<L: Leaf>(warnings: &mut Vec<Warning<L>>) {
+    let unkeyed: Vec<String> = warnings
+        .iter()
+        .filter_map(|warning| match &warning.kind {
+            WarningKind::UnkeyedScope { scope, .. } => Some(scope.clone()),
+            _ => None,
+        })
+        .collect();
+    warnings.retain(|warning| {
+        !matches!(
+            &warning.kind,
+            WarningKind::UnusedMergeKeyScope { scope } if unkeyed.contains(scope)
+        )
+    });
 }
 
 /// Print run diagnostics to stderr. The one place a warning becomes text, so
