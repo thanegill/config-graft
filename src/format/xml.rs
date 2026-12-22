@@ -54,6 +54,18 @@ pub(super) const ATTRIBUTE_PREFIX: char = '@';
 /// container of its own, so an element counts as two of [`MAX_DEPTH`]'s levels.
 const MAX_ELEMENT_DEPTH: usize = MAX_DEPTH / 2;
 
+/// How many attributes one element may have, and how many namespace
+/// declarations may be in scope at one. The parser compares each attribute
+/// with every one before it to find a repeat, and each element's namespaces
+/// with every one in scope, so one start tag holding tens of thousands of
+/// attributes, or nested elements declaring as many prefixes between them, take
+/// seconds; [`check_attribute_counts`] refuses either before the parser sees it.
+const MAX_ATTRIBUTES: usize = 1024;
+const _: () = assert!(
+    MAX_ATTRIBUTES == 1024,
+    "the refusals in check_attribute_counts name the cap"
+);
+
 /// What a document whose root element is `plist` is: one for the `plist`
 /// subcommand, whose `<key>` and value siblings pair up by position, which a
 /// mapping by element name would tear apart.
@@ -344,6 +356,7 @@ impl<'t> Source<'t> {
     /// The parsed document. Its ranges are ranges of `text`; what it reads as
     /// text and attribute values is not used.
     pub(super) fn document(&self) -> Result<roxmltree::Document<'_>, ParseFailure> {
+        check_attribute_counts(&self.input)?;
         let options = roxmltree::ParsingOptions {
             allow_dtd: self.has_doctype,
             ..roxmltree::ParsingOptions::default()
@@ -408,6 +421,93 @@ fn syntax_at(text: &str, version: Version, at: usize, message: impl fmt::Display
         }
     }
     ParseFailure::syntax_at_line(line, column, message)
+}
+
+/// Refuses a start tag holding more than [`MAX_ATTRIBUTES`] attributes, or an
+/// element with more than that many namespace declarations in scope, its own
+/// and its ancestors', in one pass over `text` and before the parser, which
+/// takes time quadratic in either. An attribute is counted by its `=` outside
+/// quotes, and is a declaration when its name is `xmlns` or starts `xmlns:`;
+/// comments, CDATA sections, processing instructions and declarations (to
+/// their `>` outside quotes) are passed over, an end tag closes the element
+/// the last start tag opened, and anything malformed is left to the parser.
+fn check_attribute_counts(text: &str) -> Result<(), ParseFailure> {
+    let mut rest = text;
+    // The declarations each open element makes, outermost first, and their sum.
+    let mut scopes: Vec<usize> = Vec::new();
+    let mut in_scope = 0;
+    while let Some(open) = rest.find('<') {
+        rest = &rest[open + 1..];
+        let skip_to = |closer: &str, rest: &mut &str| match rest.find(closer) {
+            Some(end) => *rest = &rest[end + closer.len()..],
+            None => *rest = "",
+        };
+        if rest.starts_with("!--") {
+            skip_to("-->", &mut rest);
+        } else if rest.starts_with("![CDATA[") {
+            skip_to("]]>", &mut rest);
+        } else if rest.starts_with('?') {
+            skip_to("?>", &mut rest);
+        } else if rest.starts_with('/') {
+            skip_to(">", &mut rest);
+            in_scope -= scopes.pop().unwrap_or(0);
+        } else {
+            let mut quote = None;
+            let (mut attributes, mut declarations) = (0, 0);
+            // Where the name being read starts, and the last one read, which
+            // an `=` after whitespace belongs to.
+            let (mut name_start, mut last_name) = (0, "");
+            let mut end = rest.len();
+            for (at, c) in rest.char_indices() {
+                match (quote, c) {
+                    (Some(open), _) if c == open => {
+                        quote = None;
+                        name_start = at + 1;
+                    }
+                    (Some(_), _) => {}
+                    (None, '"' | '\'') => quote = Some(c),
+                    (None, '=') => {
+                        attributes += 1;
+                        let name = Some(&rest[name_start..at]).filter(|n| !n.is_empty());
+                        let name = name.unwrap_or(last_name);
+                        if name == "xmlns" || name.starts_with("xmlns:") {
+                            declarations += 1;
+                        }
+                        name_start = at + 1;
+                    }
+                    (None, '>') => {
+                        end = at + 1;
+                        break;
+                    }
+                    (None, c) if c.is_whitespace() => {
+                        if name_start < at {
+                            last_name = &rest[name_start..at];
+                        }
+                        name_start = at + c.len_utf8();
+                    }
+                    (None, _) => {}
+                }
+            }
+            if !rest.starts_with('!') {
+                if attributes > MAX_ATTRIBUTES {
+                    return Err(ParseFailure::Unsupported(
+                        "an element with more than 1024 attributes",
+                    ));
+                }
+                if in_scope + declarations > MAX_ATTRIBUTES {
+                    return Err(ParseFailure::Unsupported(
+                        "an element with more than 1024 namespace declarations in scope",
+                    ));
+                }
+                if !rest[..end].ends_with("/>") {
+                    scopes.push(declarations);
+                    in_scope += declarations;
+                }
+            }
+            rest = &rest[end..];
+        }
+    }
+    Ok(())
 }
 
 /// `text`, an XML 1.1 document, as the parser is given it (see [`Source`]).
@@ -2627,6 +2727,89 @@ mod tests {
             panic!("{error}");
         };
         assert!(refusal.why.contains("XML 1.0 cannot"), "{}", refusal.why);
+    }
+
+    #[test]
+    fn an_element_with_more_attributes_than_the_cap_is_refused_before_parsing() {
+        let tag = |count: usize| {
+            let attributes: String = (0..count).map(|i| format!(" a{i}='>{i}'")).collect();
+            format!("<!-- <a x=1> --><?pi y=2?><r{attributes}><![CDATA[ z=3 ]]></r>")
+        };
+        let Node::Map(document) = parse(&tag(MAX_ATTRIBUTES)) else {
+            panic!("not a document");
+        };
+        assert_eq!(document["r"].as_map().unwrap().len(), MAX_ATTRIBUTES + 1);
+        assert!(matches!(
+            refused(&tag(MAX_ATTRIBUTES + 1)),
+            ParseFailure::Unsupported("an element with more than 1024 attributes")
+        ));
+        // Quick however many there are, so a run never waits on the parser.
+        let started = std::time::Instant::now();
+        refused(&tag(100_000));
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        // A quoted literal in a declaration holds no tag.
+        let attributes: String = (0..=MAX_ATTRIBUTES).map(|i| format!(" a{i}=1")).collect();
+        assert_eq!(
+            parse(&format!("<!DOCTYPE r SYSTEM \"a>b<r{attributes}>\"><r/>")),
+            map([("r", leaf(""))])
+        );
+        assert!(matches!(refused("<!--><r/>"), ParseFailure::Syntax(_)));
+    }
+
+    #[test]
+    fn more_namespace_declarations_in_scope_than_the_cap_are_refused_before_parsing() {
+        // `levels` nested elements, each declaring `each` prefixes of its own.
+        let nested = |levels: usize, each: usize| {
+            let opened: String = (0..levels)
+                .map(|level| {
+                    let declared: String = (0..each)
+                        .map(|i| format!(" xmlns:p{level}x{i}  = 'u{i}'"))
+                        .collect();
+                    format!("<e{declared}>")
+                })
+                .collect();
+            format!("<r>{opened}{}</r>", "</e>".repeat(levels))
+        };
+        let refused_for_scope = |text: &str| {
+            matches!(
+                refused(text),
+                ParseFailure::Unsupported(
+                    "an element with more than 1024 namespace declarations in scope"
+                )
+            )
+        };
+        assert!(Xml::parse(nested(4, 256).as_bytes()).is_ok());
+        assert!(refused_for_scope(&nested(5, 205)));
+        // Other attributes are no declarations, however many the elements hold.
+        let plain: String = (0..5)
+            .map(|level| {
+                let attributes: String = (0..1000).map(|i| format!(" a{level}x{i}='u'")).collect();
+                format!("<e{attributes}>")
+            })
+            .collect();
+        assert!(Xml::parse(format!("<r>{plain}{}</r>", "</e>".repeat(5)).as_bytes()).is_ok());
+        // A sibling's, or an element closed with `/>`, are out of scope again.
+        let siblings = format!(
+            "<r>{}</r>",
+            nested(1, 1000)
+                .replace("<r>", "")
+                .replace("</r>", "")
+                .repeat(2)
+        );
+        assert!(Xml::parse(siblings.as_bytes()).is_ok());
+        let closed: String = (0..2)
+            .map(|level| {
+                let declared: String = (0..1000)
+                    .map(|i| format!(" xmlns:q{level}x{i}='u'"))
+                    .collect();
+                format!("<s{declared}/>")
+            })
+            .collect();
+        assert!(Xml::parse(format!("<r>{closed}</r>").as_bytes()).is_ok());
+        // Quick however many there are, so a run never waits on the parser.
+        let started = std::time::Instant::now();
+        assert!(refused_for_scope(&nested(200, 100)));
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
     }
 
     #[test]

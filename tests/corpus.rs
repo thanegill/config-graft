@@ -1171,6 +1171,15 @@ fn xml_corpus() {
             Expect::Valid,
         ));
     }
+    // The parser's check for a repeated attribute is quadratic in their number.
+    for attributes in [1024, 1025, 100_000] {
+        let text: String = (0..attributes).map(|i| format!(" a{i}='{i}'")).collect();
+        cases.push(built(
+            &format!("attributes-{attributes}"),
+            format!("<r{text}/>").into_bytes(),
+            Expect::Valid,
+        ));
+    }
     let entities: String = (1..10)
         .map(|level| {
             format!(
@@ -1194,7 +1203,7 @@ fn xml_corpus() {
             ("W3C not-wf before 5th edition", 312),
             ("W3C not-wf, external", 93),
             ("W3C valid", 812),
-            ("built", 4),
+            ("built", 7),
             ("fontconfig", 44),
             ("maven", 2),
             ("syncthing", 19),
@@ -1424,16 +1433,22 @@ fn xml_corpus() {
                 6,
             ),
             ("W3C valid", "target", "unchanged", 53),
-            ("built", "edit", "wrote", 1),
-            ("built", "self", "unchanged", 1),
+            ("built", "edit", "wrote", 2),
+            ("built", "self", "unchanged", 2),
             ("built", "target", "refused: TooDeep", 2),
+            (
+                "built",
+                "target",
+                "refused: unsupported an element with more than 1024 attributes",
+                2,
+            ),
             (
                 "built",
                 "target",
                 "refused: unsupported an internal DTD subset",
                 1,
             ),
-            ("built", "target", "unchanged", 1),
+            ("built", "target", "unchanged", 2),
             ("fontconfig", "edit", "wrote", 43),
             ("fontconfig", "prune", "wrote", 15),
             ("fontconfig", "self", "unchanged", 43),
@@ -1472,6 +1487,15 @@ fn xml_corpus() {
             "refused: unsupported an internal DTD subset"
         ),
         ["billion-laughs"]
+    );
+    assert_eq!(
+        files(
+            &outcomes,
+            "built",
+            "target",
+            "refused: unsupported an element with more than 1024 attributes"
+        ),
+        ["attributes-1025", "attributes-100000"]
     );
     assert_eq!(
         files(
