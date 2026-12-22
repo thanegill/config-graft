@@ -43,7 +43,8 @@
 #   Without the argument there is no BASE, and nothing is recorded.
 # - Output. Each program is a `writeShellApplication` built from the reconciler's
 #   final attributes, so `overrideAttrs` reaches it; the reconciler links them,
-#   and a builder's `extraApps`, into `bin/`.
+#   and a builder's `extraApps` (`mkFileReconciler`'s `decode` and `encode`), into
+#   `bin/`.
 {
   lib,
   stdenvNoCC,

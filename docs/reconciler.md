@@ -37,7 +37,7 @@ in
 
 Each attribute, phase and tool is set by the latest builder that has what it needs.
 
-Its program, `bin/reconcile`, is a `writeShellApplication` built from its attributes, so an override reaches it. A phase calls its tools by name (`config-graft`, `config-graft-while-running`, `config-graft-base`, `defaults`, `pgrep`, ...). config-graft (the entry's `package`) and the two packaged scripts, the `whileRunning` guard and the BASE recorder, are the reconciler's callPackage inputs, which `.override` swaps. Any other tool, `pgrep` and `defaults` among them, goes on `runtimeInputs`.
+Its programs, `bin/reconcile` and, when their phases are set, `bin/decode` and `bin/encode`, are each a `writeShellApplication` built from its attributes, so an override reaches them. A phase calls its tools by name (`config-graft`, `config-graft-while-running`, `config-graft-base`, `defaults`, `pgrep`, ...). config-graft (the entry's `package`) and the two packaged scripts, the `whileRunning` guard and the BASE recorder, are the reconciler's callPackage inputs, which `.override` swaps. Any other tool, `pgrep` and `defaults` among them, goes on `runtimeInputs`.
 
 ## BASE
 
@@ -57,6 +57,7 @@ Its attributes:
 - `configGraftArgs`: the flags the graft passes. It is not named `args`, since a derivation's `args` are its builder's.
 - `runtimeInputs`: packages whose `bin` is put on `PATH` for every phase, after the inputs.
 - `createIfMissing` (a file or domain entry): whether a missing or empty target is created; on by default. A directory entry has `removing` instead, for one that removes what was applied.
+- `decodeEncodeFlags` (a file entry): the `--decode` and `--encode` its graft passes ([below](#a-file-in-a-wrapper-decodephase-and-encodephase)).
 - `phases`, made of `prePhases`, `checkPhases`, `preGraftPhases`, `postGraftPhases` and `postPhases` around the fixed ones, `exitHooks` and `failureHooks`: the phases `bin/reconcile` and its exit trap run, below.
 - `dryRunPrefix`: what a dry run prints before each command it would run; empty by default.
 - `readonlyAttributes` and `safetyPhases`: the attributes no phase may change, and the phases that carry a safety rule, below.
@@ -117,10 +118,16 @@ Every phase runs in one bash under errexit, nounset and pipefail. These are the 
 | `tempFiles` | the run | no | an array of files removed when the run ends |
 | `CONFIG_GRAFT_DEBUG` | your environment | no | set to anything but empty, each program prints `config-graft: running <phase>` before each phase |
 | `createIfMissing` | `fileFormat`, `cfprefsdExportImport` | no | `1` when a missing or empty target (or a domain that does not exist) is created, empty when it is left alone |
+| `decodeEncodeFlags` | `fileFormat` | no | an array of `--decode` and `--encode`, each with its program, for the phases that are set |
 | `cfprefsdDomain` | `cfprefsdExportImport` | no | the entry's `cfprefsdDomain` |
 | `scratch` | `cfprefsdExportImport` | no | the export `checkTargetPhase` wrote, which the graft writes and `importPhase` imports |
 | `removing` | `directoryTree` | no | `1` when `source = null` removes what was applied |
 | `pgrepNameLimit` | the base | no | the bytes of a process name pgrep matches: empty for all of it, `15` for Linux's |
+| `in` | decode and encode | no | the phase's input file, also `$1`: the target's bytes as read (decode), or the merged document (encode) |
+| `original` | decode and encode | no | the target's bytes as read, also `$2`; an empty file on a first apply |
+| `out` | decode and encode | no | the file to write the phase's output to, in the program's temporary directory (not the build's `$out`) |
+| `targetResolved` | decode and encode | no | the file the write lands on, under `followSymlinks` |
+| `firstApply` | decode and encode | no | `1` when there is no target yet, otherwise `0` |
 
 ## What an override can break
 
@@ -138,6 +145,55 @@ An override may change anything but a dry run, including what these rules rest o
 With `--dry-run` as its second argument, after the link, `bin/reconcile` prints each command it would run instead of running it, and writes, links and deletes nothing. Without a link, give an empty one: `bin/reconcile '' --dry-run`. An option in the link's place, a second argument other than `--dry-run`, or a third one is refused with exit status 2, before any phase runs. Every reconciler made with these builders takes it: it is read before any phase runs, and `$dryRun` is read-only from then on, so no override can lose it.
 
 It covers the commands a phase runs through `run`, as the built-in phases do for each one that changes something. A phase or hook of your own runs on a dry run too, so put `run` in front of each command that changes something: `run systemctl reload app.service`. A command with a redirection needs a test of `$dryRun` instead, since the shell opens the file before `run` sees the command. The checks still run, so a dry run says when an entry would be skipped.
+
+## A file in a wrapper: `decodePhase` and `encodePhase`
+
+Some apps wrap a document that is otherwise plain JSON, YAML, TOML, plist or XML in something config-graft can't parse: compression, a comment banner, a version header. Set `decodePhase` and `encodePhase`, and the reconciler builds them into two programs, `bin/decode` and `bin/encode`, which its graft passes to config-graft as `--decode` and `--encode` ([formats.md](formats.md#a-file-in-a-wrapper---decode-and---encode)). The unwrap, the merge and the rewrap all happen inside config-graft's own pass, so an app that saves the file meanwhile is read and decoded again rather than overwritten.
+
+```nix
+firefox.overrideAttrs (old: {
+  runtimeInputs = old.runtimeInputs ++ [ pkgs.mozlz4a ];
+  decodePhase = ''
+    mozlz4a -d "$in" "$out"
+  '';
+  encodePhase = ''
+    mozlz4a "$in" "$out"
+  '';
+})
+```
+
+- Both read their input from `$in`, which is also `$1`, and write their output to `$out`. The target's bytes as read are `$original`, also `$2`, in both.
+- Decode runs on every merge of a target that holds something. Its input is the target's bytes as read, so `$in` and `$original` are one file, and it writes the document to merge.
+- Encode runs only for a merge that changes the file. Its input is the merged document, and it writes the bytes to write. It can put back what decode set aside from `$original`, which is an empty file on a first apply, when `$firstApply` is `1` (otherwise `0`).
+- `$out` is a path in the program's own temporary directory, which does not exist until the phase writes it. It is not the derivation's output, which `$out` usually means in Nix: the phases run when the reconciler does, not when it is built.
+- Both also see `$target`, `$targetResolved` (the file the write lands on, under `followSymlinks`), `$format`, and the reconciler's `$desired`, `$base` and `$dryRun`. Each runs in a private temporary directory of its own, removed afterwards, with `runtimeInputs` and coreutils on `PATH`, under errexit, nounset and pipefail.
+- A phase's stdout goes to stderr, so a stray `echo` shows in the log instead of in the file. A program that fails, or leaves its output file missing or empty, fails the merge and leaves the target as it is.
+- Each has `pre*` and `post*` hooks (`preDecode`, `postEncode`, ...). A hook set without its phase fails the build, and a program whose phase is unset is not built. `decodePhase` needs `encodePhase`, or the build fails: a merge would otherwise replace the wrapped file with the plain document. To do that on purpose, set `encodePhase` to `cat -- "$in" >"$out"`. `encodePhase` alone is fine.
+- They run as the merge does, as its user. A `cfprefsdDomain` or directory entry's graft passes neither.
+- Only the target goes through them: DESIRED and BASE are plain documents.
+
+JSON under a `//` banner the app writes, kept as it is, or defaulted on a first apply:
+
+```nix
+app.overrideAttrs {
+  decodePhase = ''
+    if [[ $(head -c 2 -- "$in") == // ]]; then
+      tail -n +2 -- "$in" >"$out"
+    else
+      cp -- "$in" "$out"
+    fi
+  '';
+  encodePhase = ''
+    banner='// generated by example-app; do not edit'
+    if [[ $firstApply == 0 && $(head -c 2 -- "$original") == // ]]; then
+      banner=$(head -n 1 -- "$original")
+    fi
+    { printf '%s\n' "$banner"; cat -- "$in"; } >"$out"
+  '';
+}
+```
+
+Deluge's `core.conf` is the banner case with a JSON version header (`{"file": 1, "format": 1}`) in place of the comment line: decode drops the header object, and encode puts the original's back.
 
 ## Writing your own
 

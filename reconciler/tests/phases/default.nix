@@ -9,7 +9,9 @@
 # Each is given no input but coreutils (`.override`), so the spec's stub tools on
 # PATH answer every call. phases_spec.sh runs each probe's own `bin/reconcile`,
 # copied into `probes` so kcov measures those files; on a Linux build it is held
-# to `coverageFloor` over them.
+# to `coverageFloor` over them. It also runs `programs`' `bin/decode` and
+# `bin/encode`, whose phases echo what they were told and wrap or unwrap a
+# `wrapped:` prefix.
 { pkgs }:
 let
   inherit (pkgs) lib;
@@ -57,6 +59,24 @@ let
     directory = probe mkDirectoryReconciler { };
   };
 
+  programs = reconciler.mkReconciler {
+    decodePhase = ''
+      [[ $1 == "$in" && $2 == "$original" && $1 == "$2" ]]
+      echo "decode format=$format target=$target resolved=$targetResolved first=$firstApply desired=$desired"
+      if [[ -s $in ]]; then
+        cut -c 9- "$in" >"$out"
+      fi
+    '';
+    encodePhase = ''
+      [[ $1 == "$in" && $2 == "$original" && $1 != "$2" ]]
+      echo "encode in $PWD original=$(cat -- "$2")"
+      if grep -q fail "$in"; then
+        exit 3
+      fi
+      { printf 'wrapped:'; cat -- "$in"; } >"$out"
+    '';
+  };
+
   # Each probe's `bin/reconcile`, as a file of its own.
   probesTree = pkgs.runCommand "config-graft-reconciler-probes" { } (
     ''
@@ -76,7 +96,10 @@ pkgs.runCommand "config-graft-reconciler-phases"
       pkgs.bash
       pkgs.shellspec
     ];
-    passthru.probes = probesTree;
+    passthru = {
+      probes = probesTree;
+      inherit programs;
+    };
   }
   (
     runShellspec {
@@ -84,7 +107,7 @@ pkgs.runCommand "config-graft-reconciler-phases"
       specPath = "reconciler/tests/phases/phases_spec.sh";
       copy."reconciler/scripts/spec_helper.sh" = "${../../scripts/spec_helper.sh}";
       preRun = ''
-        export RECONCILER_PROBES=${probesTree}
+        export RECONCILER_PROBES=${probesTree} RECONCILER_PROGRAMS=${programs}
       '';
       coverageSubject = "${probesTree}";
       coverageFloor = 100;

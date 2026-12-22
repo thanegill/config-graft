@@ -78,7 +78,14 @@ let
     pkgs.callPackage ./. { inherit config-graft config-graft-while-running config-graft-base; }
   );
 
-  file = import ./formats/file.nix { inherit lib extendReconciler mkBaseReconciler; };
+  file = import ./formats/file.nix {
+    inherit
+      lib
+      pkgs
+      extendReconciler
+      mkBaseReconciler
+      ;
+  };
   cfprefsd = import ./formats/cfprefsd.nix { inherit extendReconciler mkBaseReconciler; };
   directory = import ./formats/directory.nix { inherit lib extendReconciler mkBaseReconciler; };
 in

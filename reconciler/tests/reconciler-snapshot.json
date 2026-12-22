@@ -243,6 +243,7 @@
   "file": {
     "attributes": {
       "createIfMissing": true,
+      "decodeEncodeFlags": [],
       "safetyPhases": {
         "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
         "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
@@ -274,7 +275,7 @@
         ""
       ],
       "graftPhase": [
-        "run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\"",
+        "run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
         ""
       ],
       "guardPhase": [
