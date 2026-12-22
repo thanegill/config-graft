@@ -13,8 +13,9 @@ use std::ops::Range;
 use indexmap::IndexMap;
 
 use super::xml::{
-    canonical, escape_attribute, escape_text, is_space, line_end, start_tag, write_element,
-    written_name, Empty, Parts, Source, StartTag, Style, Version, XmlLeaf, TEXT_KEY,
+    canonical, escape_attribute, escape_text, is_space, is_xml_space, line_end, start_tag,
+    write_element, written_name, Doctype, Empty, Parts, Source, StartTag, Style, Version, XmlLeaf,
+    DOCTYPE_KEY, TEXT_KEY,
 };
 use super::{Format, Xml};
 use crate::error::{Error, Refusal};
@@ -49,11 +50,15 @@ fn edit(text: &str, target: &Node<XmlLeaf>, result: &Node<XmlLeaf>) -> Result<St
     // A document needs a root element, so a result that pruned away TARGET's
     // keeps it, emptied.
     let emptied = Node::Leaf(XmlLeaf(String::new()));
-    let result_root = match result.as_map() {
-        Some(map) if map.is_empty() => &emptied,
-        Some(map) if map.len() == 1 => map
-            .get(name)
-            .ok_or_else(|| refuse("the result's root element is not TARGET's"))?,
+    let mut roots = result
+        .as_map()
+        .into_iter()
+        .flatten()
+        .filter(|(key, _)| *key != DOCTYPE_KEY);
+    let result_root = match (roots.next(), roots.next()) {
+        (None, _) => &emptied,
+        (Some((root, element)), None) if root == name => element,
+        (Some(_), None) => return Err(refuse("the result's root element is not TARGET's")),
         _ => return Err(refuse("the result has more than one root element")),
     };
     let lines = Lines::new(text, source.version);
@@ -66,10 +71,23 @@ fn edit(text: &str, target: &Node<XmlLeaf>, result: &Node<XmlLeaf>) -> Result<St
         removed: HashSet::new(),
         removals: Vec::new(),
     };
+    editor.doctype(
+        source.doctype.as_ref(),
+        doctype_of(target),
+        doctype_of(result),
+    );
     let mut path = DiagnosticPath::new();
     path.push(Step::Key(name.to_owned()));
     editor.element(root, target_root, result_root, &mut path)?;
     editor.finish()
+}
+
+/// The DOCTYPE `document` holds, as normalized.
+fn doctype_of(document: &Node<XmlLeaf>) -> Option<&str> {
+    match document.as_map()?.get(DOCTYPE_KEY)? {
+        Node::Leaf(XmlLeaf(doctype)) => Some(doctype),
+        _ => None,
+    }
 }
 
 fn refuse(why: &'static str) -> Refusal {
@@ -98,6 +116,69 @@ struct Editor<'t> {
 }
 
 impl<'t> Editor<'t> {
+    /// What goes with the DOCTYPE at `span` when it is removed, by the line ends
+    /// `version` reads: its line, when it has the line to itself; the spaces and
+    /// tabs before it, when it ends its line; and otherwise those after it, so
+    /// what shares its line keeps its place.
+    fn doctype_removal(&self, span: Range<usize>) -> Range<usize> {
+        let text = self.text;
+        let is_blank = |c: char| c == ' ' || c == '\t';
+        let before = text[..span.start].trim_end_matches(is_blank);
+        let opens_line = before.is_empty()
+            || before
+                .chars()
+                .next_back()
+                .is_some_and(|c| line_end(c, "", self.version).is_some());
+        let after = text[span.end..].trim_start_matches(is_blank);
+        let next_line = after
+            .chars()
+            .next()
+            .and_then(|c| line_end(c, &after[c.len_utf8()..], self.version));
+        match next_line {
+            Some(next_line) if opens_line => before.len()..text.len() - next_line.len(),
+            Some(_) => before.len()..span.end,
+            None => span.start..text.len() - after.len(),
+        }
+    }
+
+    /// Edits TARGET's DOCTYPE, at `span` when it has one, from `target` to
+    /// `result`: replaced where both hold one, removed with its line when that
+    /// holds nothing else, or added on a line of its own after the XML
+    /// declaration, or at the start of a document without one.
+    fn doctype(&mut self, span: Option<&Doctype>, target: Option<&str>, result: Option<&str>) {
+        if target == result {
+            return;
+        }
+        match (span, result) {
+            (Some(Doctype { span, .. }), Some(result)) => {
+                self.replace(span.clone(), format!("<!DOCTYPE {result}>"));
+            }
+            (Some(Doctype { span, .. }), None) => {
+                let removed = self.doctype_removal(span.clone());
+                self.replace(removed, String::new());
+            }
+            (None, Some(result)) => {
+                // Not the style's: a root written on one line below a prolog on
+                // lines of its own leaves that empty.
+                let newline = match self.lines.starts.len() {
+                    1 => "",
+                    _ => self.lines.commonest_end(),
+                };
+                let declaration_end = self
+                    .text
+                    .strip_prefix("<?xml")
+                    .filter(|after| after.starts_with(is_xml_space))
+                    .and_then(|_| self.text.find("?>"))
+                    .map(|end| end + "?>".len());
+                match declaration_end {
+                    Some(end) => self.insert(end, format!("{newline}<!DOCTYPE {result}>")),
+                    None => self.insert(0, format!("<!DOCTYPE {result}>{newline}")),
+                }
+            }
+            (None, None) => {}
+        }
+    }
+
     fn replace(&mut self, range: Range<usize>, with: String) {
         self.edits.push((range, with));
     }

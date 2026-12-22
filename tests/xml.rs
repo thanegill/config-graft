@@ -1414,3 +1414,140 @@ fn a_nil_the_result_does_not_write_as_one_removes_nothing() {
     assert_eq!((code, stderr.as_str()), (Some(0), ""));
     assert!(written.contains("<b>1</b>"), "{written}");
 }
+
+#[test]
+fn a_doctype_desired_declares_is_written_from_nothing() {
+    let desired = "<!DOCTYPE fontconfig SYSTEM 'urn:fontconfig:fonts.dtd'>\n<fontconfig><a>1</a></fontconfig>";
+    let expected = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+                    <!DOCTYPE fontconfig SYSTEM \"urn:fontconfig:fonts.dtd\">\n\
+                    <fontconfig>\n  <a>1</a>\n</fontconfig>\n";
+    assert_eq!(reconciled("", desired, None, &[]), expected);
+    let (code, diff, _, _) = nil_run("", desired, None, &["--diff", "--check"]);
+    assert_eq!(code, Some(3));
+    assert_eq!(
+        diff,
+        "+ !DOCTYPE = \"fontconfig SYSTEM \\\"urn:fontconfig:fonts.dtd\\\"\"\n\
+         + fontconfig/a = \"1\"\n"
+    );
+    assert_eq!(reconciled_twice("", desired, desired, &[]), expected);
+}
+
+#[test]
+fn a_doctype_is_added_after_the_declaration_or_first_in_place() {
+    let desired = "<!DOCTYPE r SYSTEM \"r.dtd\"><r/>";
+    for (target, expected) in [
+        (
+            "<?xml version=\"1.0\"?>\n<r>\n  <a>1</a>\n</r>\n",
+            "<?xml version=\"1.0\"?>\n<!DOCTYPE r SYSTEM \"r.dtd\">\n<r>\n  <a>1</a>\n</r>\n",
+        ),
+        (
+            "<!-- c -->\n<r>\n  <a>1</a>\n</r>\n",
+            "<!DOCTYPE r SYSTEM \"r.dtd\">\n<!-- c -->\n<r>\n  <a>1</a>\n</r>\n",
+        ),
+        (
+            "<?xml version=\"1.0\"?>\r\n<r/>\r\n",
+            "<?xml version=\"1.0\"?>\r\n<!DOCTYPE r SYSTEM \"r.dtd\">\r\n<r/>\r\n",
+        ),
+        // A root on one line still takes it on a line of its own.
+        (
+            "<?xml version=\"1.0\"?>\n<r><a>1</a></r>\n",
+            "<?xml version=\"1.0\"?>\n<!DOCTYPE r SYSTEM \"r.dtd\">\n<r><a>1</a></r>\n",
+        ),
+        (
+            "<r><a>1</a></r>\n",
+            "<!DOCTYPE r SYSTEM \"r.dtd\">\n<r><a>1</a></r>\n",
+        ),
+        // A document on one line keeps to it.
+        (
+            "<r><a>1</a></r>",
+            "<!DOCTYPE r SYSTEM \"r.dtd\"><r><a>1</a></r>",
+        ),
+    ] {
+        assert_eq!(
+            reconciled(target, desired, None, &[]),
+            expected,
+            "{target:?}"
+        );
+        assert_eq!(reconciled_twice(target, desired, desired, &[]), expected);
+    }
+}
+
+#[test]
+fn a_doctype_desired_changes_is_replaced_in_place() {
+    let target = "<?xml version=\"1.0\"?>\n<!-- c -->\n<!DOCTYPE r SYSTEM \"old.dtd\">\n<r/>\n";
+    let desired = "<!DOCTYPE r PUBLIC \"-//X//Y\" \"new.dtd\"><r/>";
+    let (code, diff, _, _) = nil_run(target, desired, None, &["--diff", "--check"]);
+    assert_eq!(code, Some(3));
+    assert_eq!(
+        diff,
+        "~ !DOCTYPE: \"r SYSTEM \\\"old.dtd\\\"\" => \"r PUBLIC \\\"-//X//Y\\\" \\\"new.dtd\\\"\"\n"
+    );
+    assert_eq!(
+        reconciled(target, desired, None, &[]),
+        "<?xml version=\"1.0\"?>\n<!-- c -->\n<!DOCTYPE r PUBLIC \"-//X//Y\" \"new.dtd\">\n<r/>\n"
+    );
+}
+
+#[test]
+fn a_doctype_spelled_another_way_is_the_same_value() {
+    let target = "<!DOCTYPE  r\n  PUBLIC\t'-//X//Y'  'r.dtd' >\n<r/>\n";
+    let (code, diff, _, written) = nil_run(
+        target,
+        "<!DOCTYPE r PUBLIC \"-//X//Y\" \"r.dtd\"><r/>",
+        None,
+        &["--diff", "--check"],
+    );
+    assert_eq!(
+        (code, diff.as_str(), written.as_str()),
+        (Some(0), "", target)
+    );
+}
+
+#[test]
+fn a_doctype_desired_drops_is_pruned_and_the_apps_own_is_kept() {
+    let declared = "<!DOCTYPE r SYSTEM \"r.dtd\"><r/>";
+    for (target, expected) in [
+        (
+            "<?xml version=\"1.0\"?>\n<!DOCTYPE r SYSTEM \"r.dtd\">\n<r/>\n",
+            "<?xml version=\"1.0\"?>\n<r/>\n",
+        ),
+        ("<!DOCTYPE r SYSTEM \"r.dtd\"><r/>\n", "<r/>\n"),
+        (
+            "<!-- c --><!DOCTYPE r SYSTEM \"r.dtd\"> <r/>\n",
+            "<!-- c --><r/>\n",
+        ),
+        (
+            "<?xml version=\"1.0\"?> <!DOCTYPE r SYSTEM \"r.dtd\">\n<r/>\n",
+            "<?xml version=\"1.0\"?>\n<r/>\n",
+        ),
+        (
+            "<?xml version=\"1.0\"?>\r\n  <!DOCTYPE r SYSTEM \"r.dtd\">  \r\n<r/>\r\n",
+            "<?xml version=\"1.0\"?>\r\n<r/>\r\n",
+        ),
+        (
+            "<?xml version=\"1.1\"?>\u{85}<!DOCTYPE r SYSTEM \"r.dtd\">\u{85}<r/>\u{85}",
+            "<?xml version=\"1.1\"?>\u{85}<r/>\u{85}",
+        ),
+    ] {
+        let (code, diff, _, _) = nil_run(target, "<r/>", Some(declared), &["--diff", "--check"]);
+        assert_eq!(
+            (code, diff.as_str()),
+            (Some(3), "- !DOCTYPE = \"r SYSTEM \\\"r.dtd\\\"\"\n")
+        );
+        assert_eq!(
+            reconciled(target, "<r/>", Some(declared), &[]),
+            expected,
+            "{target:?}"
+        );
+        assert_eq!(
+            reconciled(target, "<r/>", Some(declared), &["--no-prune"]),
+            target
+        );
+    }
+    // TARGET's alone, which BASE never held, is the app's.
+    let target = "<!DOCTYPE r SYSTEM \"r.dtd\">\n<r/>\n";
+    assert_eq!(
+        reconciled(target, "<r><a>1</a></r>", Some("<r/>"), &[]),
+        "<!DOCTYPE r SYSTEM \"r.dtd\">\n<r>\n  <a>1</a>\n</r>\n"
+    );
+}

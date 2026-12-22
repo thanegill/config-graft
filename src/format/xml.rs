@@ -48,6 +48,11 @@ impl Leaf for XmlLeaf {}
 /// The key an element's text takes beside its attributes.
 pub(super) const TEXT_KEY: &str = "#text";
 
+/// The key a document's DOCTYPE takes beside its root element's name, holding
+/// the declaration as [`read_doctype`] normalizes it. `!` cannot start an XML
+/// name, so no element's name is this.
+pub(super) const DOCTYPE_KEY: &str = "!DOCTYPE";
+
 /// The prefix an attribute's name takes as a key.
 pub(super) const ATTRIBUTE_PREFIX: char = '@';
 
@@ -98,7 +103,13 @@ impl Format for Xml {
         if name == "plist" {
             return Err(ParseFailure::Unsupported(PLIST));
         }
-        let mut map = IndexMap::with_capacity(1);
+        let mut map = IndexMap::with_capacity(2);
+        if let Some(doctype) = &source.doctype {
+            map.insert(
+                DOCTYPE_KEY.to_owned(),
+                Node::Leaf(XmlLeaf(doctype.value.clone())),
+            );
+        }
         map.insert(name.to_owned(), decode_element(&source, root)?);
         Ok(Node::Map(map))
     }
@@ -206,6 +217,11 @@ impl EditsInPlace for Xml {
         } else {
             DECLARATION
         });
+        if let Some(Node::Leaf(XmlLeaf(doctype))) =
+            result.as_map().and_then(|map| map.get(DOCTYPE_KEY))
+        {
+            out.push_str(&format!("<!DOCTYPE {doctype}>\n"));
+        }
         write_element(
             &mut out,
             name,
@@ -261,13 +277,18 @@ impl EditsInPlace for Xml {
 
 /// `result`'s root element, or `None` when it has none.
 fn only_root(result: &Node<XmlLeaf>) -> Result<Option<(&String, &Node<XmlLeaf>)>, Refusal> {
-    let roots = result.as_map().map(IndexMap::len).unwrap_or_default();
-    if roots > 1 {
+    let mut roots = result
+        .as_map()
+        .into_iter()
+        .flatten()
+        .filter(|(key, _)| !is_value_key(key));
+    let root = roots.next();
+    if roots.next().is_some() {
         return Err(Refusal::because(
             "the result has more than one root element",
         ));
     }
-    Ok(result.as_map().and_then(IndexMap::first))
+    Ok(root)
 }
 
 /// Settles each element the merge made of TARGET's and DESIRED's, a record the
@@ -396,10 +417,11 @@ fn settle_content(
 /// emptied: a document needs one, so a write keeps it.
 fn with_root_kept(document: &Node<XmlLeaf>, result: &Node<XmlLeaf>) -> Node<XmlLeaf> {
     match (result.as_map(), root_name(document)) {
-        (Some(map), Some(name)) if map.is_empty() => Node::Map(IndexMap::from([(
-            name.to_owned(),
-            Node::Leaf(XmlLeaf(String::new())),
-        )])),
+        (Some(map), Some(name)) if root_name(result).is_none() => {
+            let mut kept = map.clone();
+            kept.insert(name.to_owned(), Node::Leaf(XmlLeaf(String::new())));
+            Node::Map(kept)
+        }
         _ => result.clone(),
     }
 }
@@ -465,6 +487,7 @@ pub(super) struct Source<'t> {
     input: Cow<'t, str>,
     pub(super) version: Version,
     has_doctype: bool,
+    pub(super) doctype: Option<Doctype>,
 }
 
 impl<'t> Source<'t> {
@@ -473,6 +496,7 @@ impl<'t> Source<'t> {
     pub(super) fn of(text: &'t str) -> Result<Source<'t>, ParseFailure> {
         let Prolog {
             has_doctype,
+            doctype,
             version,
         } = scan_prolog(text)?;
         let input = match version {
@@ -484,6 +508,7 @@ impl<'t> Source<'t> {
             input,
             version,
             has_doctype,
+            doctype,
         })
     }
 
@@ -694,7 +719,17 @@ fn input_1_1(text: &str) -> Result<String, ParseFailure> {
 /// What [`scan_prolog`] found ahead of the root element.
 pub(super) struct Prolog {
     pub(super) has_doctype: bool,
+    /// The DOCTYPE, when [`read_doctype`] could read it; the parser refuses one
+    /// it cannot.
+    pub(super) doctype: Option<Doctype>,
     pub(super) version: Version,
+}
+
+/// A document's DOCTYPE: where it stands in the text, `<!DOCTYPE` through
+/// `>`, and the declaration as [`read_doctype`] normalizes it.
+pub(super) struct Doctype {
+    pub(super) span: std::ops::Range<usize>,
+    pub(super) value: String,
 }
 
 /// Refuses what the prolog holds that config-graft does not read, before the
@@ -713,6 +748,7 @@ pub(super) struct Prolog {
 pub(super) fn scan_prolog(text: &str) -> Result<Prolog, ParseFailure> {
     let mut prolog = Prolog {
         has_doctype: false,
+        doctype: None,
         version: Version::V1_0,
     };
     // Only the document's first characters can be its declaration.
@@ -745,6 +781,7 @@ pub(super) fn scan_prolog(text: &str) -> Result<Prolog, ParseFailure> {
             }
             check_public_id(text, after, prolog.version)?;
             prolog.has_doctype = true;
+            prolog.doctype = read_doctype(text, after, prolog.version);
             return Ok(prolog);
         } else {
             return Ok(prolog);
@@ -856,6 +893,76 @@ fn read_declaration(text: &str) -> Result<Version, ParseFailure> {
         Version::V1_1
     } else {
         Version::V1_0
+    })
+}
+
+/// The DOCTYPE whose text after `<!DOCTYPE` is `after`, a suffix of `text`,
+/// with no internal subset: its name, then `SYSTEM` and the system literal or
+/// `PUBLIC` and both literals, one space apart, each literal in double quotes
+/// unless it holds one, with its line ends read as `version` reads them and, in
+/// a public identifier, each run of whitespace one space and none at either
+/// end, as XML matches one. So two spellings of one declaration are one value.
+/// `None` for one malformed, which the parser refuses.
+fn read_doctype(text: &str, after: &str, version: Version) -> Option<Doctype> {
+    /// The quoted literal `rest` opens with after whitespace, and what follows it.
+    fn literal(rest: &str, version: Version) -> Option<(&str, &str)> {
+        let quoted = rest.trim_start_matches(|c| is_space(c, version));
+        if quoted.len() == rest.len() {
+            return None;
+        }
+        let quote = quoted.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+        quoted[1..].split_once(quote)
+    }
+    let space = |c| is_space(c, version);
+    let quoted = |value: &str| {
+        let mut lines_ended = String::with_capacity(value.len());
+        let mut rest = value;
+        while let Some(c) = rest.chars().next() {
+            rest = &rest[c.len_utf8()..];
+            match line_end(c, rest, version) {
+                Some(after) => {
+                    lines_ended.push('\n');
+                    rest = after;
+                }
+                None => lines_ended.push(c),
+            }
+        }
+        let quote = if lines_ended.contains('"') { '\'' } else { '"' };
+        format!("{quote}{lines_ended}{quote}")
+    };
+    let collapsed = |public: &str| {
+        let words: Vec<&str> = public
+            .split(|c| is_xml_space(c) || line_end(c, "", version).is_some())
+            .filter(|word| !word.is_empty())
+            .collect();
+        words.join(" ")
+    };
+    let start = text.len() - after.len() - "<!DOCTYPE".len();
+    let body = after.trim_start_matches(space);
+    if body.len() == after.len() {
+        return None;
+    }
+    let name_end = body.find(|c: char| space(c) || c == '>')?;
+    let mut value = body[..name_end].to_owned();
+    let mut rest = body[name_end..].trim_start_matches(space);
+    if let Some(after_keyword) = rest.strip_prefix("SYSTEM") {
+        let (system, after_literal) = literal(after_keyword, version)?;
+        value = format!("{value} SYSTEM {}", quoted(system));
+        rest = after_literal;
+    } else if let Some(after_keyword) = rest.strip_prefix("PUBLIC") {
+        let (public, after_public) = literal(after_keyword, version)?;
+        let (system, after_literal) = literal(after_public, version)?;
+        value = format!(
+            "{value} PUBLIC {} {}",
+            quoted(&collapsed(public)),
+            quoted(system)
+        );
+        rest = after_literal;
+    }
+    let tail = rest.trim_start_matches(space).strip_prefix('>')?;
+    Some(Doctype {
+        span: start..text.len() - tail.len(),
+        value,
     })
 }
 
@@ -1392,18 +1499,19 @@ fn decode_element(
     Ok(Node::Map(map))
 }
 
-/// The root element's name: a document's one key, if it has one.
+/// The root element's name: a document's one key beside its DOCTYPE, if it
+/// has one.
 fn root_name(document: &Node<XmlLeaf>) -> Option<&str> {
     document
         .as_map()
-        .and_then(|map| map.keys().next())
+        .and_then(|map| map.keys().find(|key| !is_value_key(key)))
         .map(String::as_str)
 }
 
-/// Whether `key` names an attribute or an element's text rather than a child
-/// element, which is never a list or a map.
+/// Whether `key` names an attribute, an element's text or the document's
+/// DOCTYPE rather than a child element, which is never a list or a map.
 fn is_value_key(key: &str) -> bool {
-    key.starts_with(ATTRIBUTE_PREFIX) || key == TEXT_KEY
+    key.starts_with(ATTRIBUTE_PREFIX) || key == TEXT_KEY || key == DOCTYPE_KEY
 }
 
 /// What the inputs together say about one element path, an array's elements
@@ -2133,6 +2241,59 @@ mod tests {
     }
 
     #[test]
+    fn a_doctype_is_read_as_one_normalized_value_beside_the_root() {
+        let system = map([("!DOCTYPE", leaf("r SYSTEM \"a'b\"")), ("r", leaf(""))]);
+        assert_eq!(parse("<!DOCTYPE r SYSTEM \"a'b\"><r/>"), system);
+        assert_eq!(parse("<!DOCTYPE\n r  SYSTEM\t\"a'b\" ><r/>"), system);
+        assert_eq!(
+            parse("<!DOCTYPE r PUBLIC '-//X' 'q\"'\n><r/>"),
+            map([
+                ("!DOCTYPE", leaf("r PUBLIC \"-//X\" 'q\"'")),
+                ("r", leaf(""))
+            ])
+        );
+        assert_eq!(
+            parse("<?xml version='1.1'?><!DOCTYPE\u{85}r\u{2028}SYSTEM 's'><r/>"),
+            map([("!DOCTYPE", leaf("r SYSTEM \"s\"")), ("r", leaf(""))])
+        );
+        assert_eq!(
+            parse("<!DOCTYPE r><r/>"),
+            map([("!DOCTYPE", leaf("r")), ("r", leaf(""))])
+        );
+        // Line ends as each version reads them; a public identifier's whitespace
+        // as XML matches it.
+        let spaced = map([
+            ("!DOCTYPE", leaf("r PUBLIC \"-//A B\" \"a\nb\"")),
+            ("r", leaf("")),
+        ]);
+        assert_eq!(
+            parse("<!DOCTYPE r PUBLIC ' -//A \r\n B\n' \"a\r\nb\"><r/>"),
+            spaced
+        );
+        assert_eq!(
+            parse("<?xml version='1.1'?><!DOCTYPE r PUBLIC '-//A\u{2028}B' 'a\u{85}b'><r/>"),
+            spaced
+        );
+        assert_eq!(
+            parse("<!DOCTYPE r SYSTEM 'a\u{85}b'><r/>"),
+            map([("!DOCTYPE", leaf("r SYSTEM \"a\u{85}b\"")), ("r", leaf(""))])
+        );
+    }
+
+    #[test]
+    fn the_read_back_compares_the_doctype() {
+        let result = map([("!DOCTYPE", leaf("r SYSTEM \"s\"")), ("r", leaf(""))]);
+        assert!(Xml::reads_back("<!DOCTYPE r SYSTEM 's'><r/>", &result, Written::InPlace).is_ok());
+        for text in ["<r/>", "<!DOCTYPE r SYSTEM 't'><r/>"] {
+            let refusal = Xml::reads_back(text, &result, Written::InPlace).expect_err(text);
+            assert!(
+                format!("{refusal:?}").contains("!DOCTYPE"),
+                "{text}: {refusal:?}"
+            );
+        }
+    }
+
+    #[test]
     fn text_is_read_as_xml_reads_it() {
         assert_eq!(
             parse("<r><t> a &amp; <![CDATA[<b>]]><!-- c -->d\r\ne </t></r>"),
@@ -2210,11 +2371,17 @@ mod tests {
                           \"urn:fontconfig:fonts.dtd\">\n<fontconfig><dir>~/f</dir></fontconfig>";
         assert_eq!(
             parse(fontconfig),
-            map([("fontconfig", map([("dir", leaf("~/f"))]))])
+            map([
+                (
+                    "!DOCTYPE",
+                    leaf("fontconfig SYSTEM \"urn:fontconfig:fonts.dtd\"")
+                ),
+                ("fontconfig", map([("dir", leaf("~/f"))]))
+            ])
         );
         assert_eq!(
             parse("<!DOCTYPE r SYSTEM \"a[b\"><r/>"),
-            map([("r", leaf(""))])
+            map([("!DOCTYPE", leaf("r SYSTEM \"a[b\"")), ("r", leaf(""))])
         );
         assert!(matches!(
             refused("<!DOCTYPE r SYSTEM \"http://127.0.0.1:1/x.dtd\"><r>&e;</r>"),
@@ -2500,7 +2667,7 @@ mod tests {
         let current =
             format!("{BYTE_ORDER_MARK}<!-- app --><!DOCTYPE r SYSTEM \"r.dtd\">\n<r><old/></r>");
         assert_eq!(
-            written(&parse("<r><new/></r>"), &current),
+            written(&parse("<!DOCTYPE r SYSTEM 'r.dtd'><r><new/></r>"), &current),
             format!("{BYTE_ORDER_MARK}<!-- app --><!DOCTYPE r SYSTEM \"r.dtd\">\n<r><new/></r>")
         );
         assert_eq!(written(&parse("<r/>"), "<r/>"), "<r/>");
@@ -2914,7 +3081,10 @@ mod tests {
                 "<?xml version='1.1'?>\u{85}<!DOCTYPE\u{85}r\u{85}PUBLIC\u{85}'-//A\u{85}B'\u{85}'r.dtd'>\
                  <r><?pi\u{85}x?></r>"
             ),
-            map([("r", leaf(""))])
+            map([
+                ("!DOCTYPE", leaf("r PUBLIC \"-//A B\" \"r.dtd\"")),
+                ("r", leaf(""))
+            ])
         );
         assert!(matches!(
             refused("<!DOCTYPE r PUBLIC '-//A\u{85}B' 'r.dtd'><r/>"),
@@ -3011,10 +3181,8 @@ mod tests {
         assert!(started.elapsed() < std::time::Duration::from_secs(2));
         // A quoted literal in a declaration holds no tag.
         let attributes: String = (0..=MAX_ATTRIBUTES).map(|i| format!(" a{i}=1")).collect();
-        assert_eq!(
-            parse(&format!("<!DOCTYPE r SYSTEM \"a>b<r{attributes}>\"><r/>")),
-            map([("r", leaf(""))])
-        );
+        let document = parse(&format!("<!DOCTYPE r SYSTEM \"a>b<r{attributes}>\"><r/>"));
+        assert_eq!(child(&document, &["r"]), &leaf(""));
         assert!(matches!(refused("<!--><r/>"), ParseFailure::Syntax(_)));
     }
 
@@ -3209,7 +3377,13 @@ mod tests {
         );
         assert_eq!(
             parse("<!DOCTYPE r PUBLIC \"-//A//DTD 'B' (1.0)//EN\" 'r.dtd'><r/>"),
-            map([("r", leaf(""))])
+            map([
+                (
+                    "!DOCTYPE",
+                    leaf("r PUBLIC \"-//A//DTD 'B' (1.0)//EN\" \"r.dtd\"")
+                ),
+                ("r", leaf(""))
+            ])
         );
     }
 

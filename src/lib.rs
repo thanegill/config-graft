@@ -88,7 +88,8 @@ enum Command {
     /// Reconcile an XML file.
     ///
     /// An element is a map of its child elements, its attributes as @name keys and,
-    /// beside attributes, its text as #text; a text-only element is a value. A name
+    /// beside attributes, its text as #text; a text-only element is a value, and a
+    /// DOCTYPE is the value !DOCTYPE beside the root element. A name
     /// repeated among siblings is a list in all three inputs, as is one named by
     /// --list, or one whose every element carries the field of a --merge-key that
     /// applies there. Text beside child elements, an internal DTD subset, an
