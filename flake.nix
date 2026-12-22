@@ -145,6 +145,7 @@
             inherit pkgs;
             inherit (pkgs) lib;
             package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+            mkReconciler = self.lib.mkReconciler pkgs;
           };
           module-snapshot = moduleSnapshot;
           # Shellcheck over the shell the module snapshot's configurations generate.

@@ -13,7 +13,7 @@ It is built as nixpkgs builds a Python package: by builders, each made with `lib
 - a platform's over a format's: `withLinux` (the 15-byte process name cut) and `withDarwin` (Apple's `/usr/bin/pgrep` and `/usr/bin/defaults` on PATH, and `whileRunning.restart`, acting as `asUser`) each take a format's builder and return one, and `withHomeManager` (a BASE link registered with Nix) takes a platform's;
 - on NixOS, `mkNixosFileReconciler`, over Linux's file builder (`basePath`), `mkSystemdReconciler` over that, for an entry tied to a service, and `mkStartPathReconciler` over that, for a `"startPath"` entry.
 
-A level's parameters are its builder's arguments (`asUser`, `unit`, `basePath`, ...), and they stay attributes, which the build reads back, so an `overrideAttrs` keeps the drop-in, the programs and the phases in step. Only the arguments no phase reads are not attributes: NixOS's `systemd`, `escapeSystemdExecArgs` and `baseRoot`. A builder's own value for an attribute is a default the arguments replace, but for a list or set it adds to (`runtimeInputs`, the phase slots, `readonlyAttributes`, `safetyPhases`, `passthru`), where the builder below comes first. A list of phases names only phases an attribute defines: one without its `<name>Phase` fails the build. The modules build an entry's reconciler with one call of its builder.
+A level's parameters are its builder's arguments (`asUser`, `unit`, `basePath`, ...), and they stay attributes, which the build reads back, so an `overrideAttrs` keeps the drop-in, the programs and the phases in step. Only the arguments no phase reads are not attributes: NixOS's `systemd`, `escapeSystemdExecArgs` and `baseRoot`. A builder's own value for an attribute is a default the arguments replace, but for a list or set it adds to (`runtimeInputs`, the phase slots, `readonlyAttributes`, `safetyPhases`, `passthru`), where the builder below comes first. A list of phases names only phases an attribute defines: one without its `<name>Phase` fails the build. The modules build an entry's reconciler with one call of its builder, then apply your `reconciler`.
 
 A reconciler takes three overrides, as a Python package does:
 
@@ -40,7 +40,7 @@ in
   # The builder's own arguments, the build-only ones included; the builder runs
   # again, before any `overrideAttrs`.
   elsewhere = app.overrideReconcilerAttrs { baseRoot = "/nix/var/nix/gcroots/elsewhere"; };
-  # Its attributes and phases.
+  # Its attributes and phases, as an entry's `reconciler` option does.
   louder = app.overrideAttrs (old: { postGraft = old.postGraft + "info merged\n"; });
 }
 ```
@@ -71,7 +71,7 @@ Its attributes:
 - `decodeEncodeFlags` (a file entry): the `--decode` and `--encode` its graft passes ([below](#a-file-in-a-wrapper-decodephase-and-encodephase)).
 - `phases`, made of `prePhases`, `checkPhases`, `preGraftPhases`, `postGraftPhases` and `postPhases` around the fixed ones, `exitHooks` and `failureHooks`: the phases `bin/reconcile` and its exit trap run, below.
 - `dryRunPrefix`: what a dry run prints before each command it would run; empty by default.
-- `readonlyAttributes` and `safetyPhases`: the attributes no phase may change, and the phases that carry a safety rule, below.
+- `readonlyAttributes` and `safetyPhases`: the attributes no phase may change, and the phases whose replacement or removal warns, below.
 - `whileRunning`: the option itself, `{ skip, restart, quitTimeout }` (`restart` and `quitTimeout` only matter on Darwin). The phases see `skip` as `$whileRunningSkip`; on Darwin also `restart` as `$whileRunningRestart` and `$quitTimeout`, with nix-darwin's `asUser`, who a restart acts as. `pgrepNameLimit` cuts each process name to the bytes the platform's pgrep matches: 15 on Linux, and empty, which cuts none, elsewhere.
 - `cfprefsdDomain` (a `cfprefsdDomain` entry): the domain.
 - `basePath` (a NixOS file entry): where a start-path entry whose DESIRED is outside the store keeps its BASE, and which any file entry takes as BASE once if it finds it.
@@ -160,7 +160,7 @@ Every phase runs in one bash under errexit, nounset and pipefail. These are the 
 
 ## What an override can break
 
-An override may change anything but a dry run, including what these rules rest on. `safetyPhases` names the phases that carry one: `guardPhase`, `quitPhase`, `releasePhase`, `checkUnitPhase`, `graftPhase`, a domain's `importPhase`, a NixOS file entry's `cleanupPhase`, `recordPhase`, a start path's `setupPhase`, and `checkTargetPhase` where it does more than report (a domain's, a file's without `createIfMissing`, a directory's when it removes). Keep the default in your own text (`old.graftPhase + ...`), or add a hook instead:
+An override may change anything but a dry run, including what the module's own rules rest on. It may not move the entry: the build fails when its `target`, its `unit` or `startPath`, a service's `baseKey`, or the BASE link of a start path's drop-in (`baseRoot` and `baseLinkPath`) is not the entry's, in a finished reconciler or after a function. One that replaces a phase carrying a rule, or takes it out of a list that ran it, gets a build warning naming the entry and the rule; one that keeps the default in its own text (`old.graftPhase + ...`) or adds a hook does not. Those phases are `guardPhase`, `quitPhase`, `releasePhase`, `checkUnitPhase`, `graftPhase`, a domain's `importPhase`, a NixOS file entry's `cleanupPhase`, `recordPhase`, a start path's `setupPhase`, and `checkTargetPhase` where it does more than report (a domain's, a file's without `createIfMissing`, a directory's when it removes):
 
 - `guardPhase` and `quitPhase` keep the merge from running under an app that would overwrite it.
 - `checkTargetPhase` keeps a file only the app may create from being created, and a failed or empty `defaults export` from being imported over the whole domain ([#59](https://github.com/thanegill/config-graft/issues/59)).
@@ -183,23 +183,27 @@ It covers the commands a phase runs through `run`, as the built-in phases do for
 
 A NixOS service with an entry tied to it restarts on a switch that changes its drop-in, which holds one trigger per entry:
 
-- An `"activation"` entry's is a hash of the entry: what DESIRED and the next BASE hold, and each attribute, phase and hook it sets (`target`, `format`, `configGraftArgs`, what an override changes, ...). An update of config-graft, bash or coreutils changes none of them, and neither does another `package`, so none restarts the service, and the entry is next merged when something does, or at a boot. A tool an override adds, or any other store path it names, counts as part of the entry, so an update of that does restart it. So does a config-graft release that changes a default phase an override extends (`old.graftPhase + ...`).
+- An `"activation"` entry's is a hash of the entry: what DESIRED and the next BASE hold, and each attribute, phase and hook it sets (`target`, `format`, `args`, what your `reconciler` changes, ...). An update of config-graft, bash or coreutils changes none of them, and neither does another `package`, so none restarts the service, and the entry is next merged when something does, or at a boot. A tool your `reconciler` adds, or any other store path it names, counts as part of the entry, so an update of that does restart it. So does a config-graft release that changes a default phase your `reconciler` extends (`old.graftPhase + ...`).
 - A `"startPath"` entry's is its `bin/reconcile` program, which the service itself runs, so any change to what that runs, a new config-graft included, restarts the service.
 
 ## A file in a wrapper: `decodePhase` and `encodePhase`
 
-Some apps wrap a document that is otherwise plain JSON, YAML, TOML, plist or XML in something config-graft can't parse: compression, a comment banner, a version header. Set `decodePhase` and `encodePhase`, and the reconciler builds them into two programs, `bin/decode` and `bin/encode`, which its graft passes to config-graft as `--decode` and `--encode` ([formats.md](formats.md#a-file-in-a-wrapper---decode-and---encode)). The unwrap, the merge and the rewrap all happen inside config-graft's own pass, so an app that saves the file meanwhile is read and decoded again rather than overwritten.
+Some apps wrap a document that is otherwise plain JSON, YAML, TOML, plist or XML in something config-graft can't parse: compression, a comment banner, a version header. Set `decodePhase` and `encodePhase` in the entry's `reconciler`, and the reconciler builds them into two programs, `bin/decode` and `bin/encode`, which its graft passes to config-graft as `--decode` and `--encode` ([formats.md](formats.md#a-file-in-a-wrapper---decode-and---encode)). The unwrap, the merge and the rewrap all happen inside config-graft's own pass, so an app that saves the file meanwhile is read and decoded again rather than overwritten.
 
 ```nix
-firefox.overrideAttrs (old: {
-  runtimeInputs = old.runtimeInputs ++ [ pkgs.mozlz4a ];
-  decodePhase = ''
-    mozlz4a -d "$in" "$out"
-  '';
-  encodePhase = ''
-    mozlz4a "$in" "$out"
-  '';
-})
+home.managedJson.".mozilla/firefox/default/search.json.mozlz4" = {
+  settings.engines = [ { id = "bing"; _metaData.hidden = true; } ];
+  mergeKeys = [ "engines=id" ];
+  reconciler = old: {
+    runtimeInputs = old.runtimeInputs ++ [ pkgs.mozlz4a ];
+    decodePhase = ''
+      mozlz4a -d "$in" "$out"
+    '';
+    encodePhase = ''
+      mozlz4a "$in" "$out"
+    '';
+  };
+};
 ```
 
 - Both read their input from `$in`, which is also `$1`, and write their output to `$out`. The target's bytes as read are `$original`, also `$2`, in both.
@@ -209,31 +213,88 @@ firefox.overrideAttrs (old: {
 - Both also see `$target`, `$targetResolved` (the file the write lands on, under `followSymlinks`), `$format`, and the reconciler's `$desired`, `$base` and `$dryRun`. Each runs in a private temporary directory of its own, removed afterwards, with `runtimeInputs` and coreutils on `PATH`, under errexit, nounset and pipefail.
 - A phase's stdout goes to stderr, so a stray `echo` shows in the log instead of in the file. A program that fails, or leaves its output file missing or empty, fails the merge and leaves the target as it is.
 - Each has `pre*` and `post*` hooks (`preDecode`, `postEncode`, ...). A hook set without its phase fails the build, and a program whose phase is unset is not built. `decodePhase` needs `encodePhase`, or the build fails: a merge would otherwise replace the wrapped file with the plain document. To do that on purpose, set `encodePhase` to `cat -- "$in" >"$out"`. `encodePhase` alone is fine.
-- They run as the merge does: as the activating user, or in a `"startPath"` service as its user. A `cfprefsdDomain` or directory entry's graft passes neither.
-- Only the target goes through them: DESIRED and BASE are plain documents.
+- They run as the merge does: as the activating user, or in a `"startPath"` service as its user. A `cfprefsdDomain` or directory entry's graft passes neither, so setting them there fails the build.
+- Only the target goes through them: DESIRED and BASE are plain documents. To change what DESIRED holds at build time, build it yourself and pass it as `source`.
+
+A gzipped JSON file (NixOS):
+
+```nix
+environment.managedJson."/var/lib/app/config.json.gz" = {
+  settings.theme = "dark";
+  reconciler = old: {
+    runtimeInputs = old.runtimeInputs ++ [ pkgs.gzip ];
+    decodePhase = ''
+      gzip -dc "$in" >"$out"
+    '';
+    encodePhase = ''
+      gzip -cn "$in" >"$out"
+    '';
+  };
+};
+```
 
 JSON under a `//` banner the app writes, kept as it is, or defaulted on a first apply:
 
 ```nix
-app.overrideAttrs {
-  decodePhase = ''
-    if [[ $(head -c 2 -- "$in") == // ]]; then
-      tail -n +2 -- "$in" >"$out"
-    else
-      cp -- "$in" "$out"
-    fi
-  '';
-  encodePhase = ''
-    banner='// generated by example-app; do not edit'
-    if [[ $firstApply == 0 && $(head -c 2 -- "$original") == // ]]; then
-      banner=$(head -n 1 -- "$original")
-    fi
-    { printf '%s\n' "$banner"; cat -- "$in"; } >"$out"
-  '';
-}
+environment.managedJson."/var/lib/app/app.json" = {
+  settings.theme = "dark";
+  reconciler = old: {
+    decodePhase = ''
+      if [[ $(head -c 2 -- "$in") == // ]]; then
+        tail -n +2 -- "$in" >"$out"
+      else
+        cp -- "$in" "$out"
+      fi
+    '';
+    encodePhase = ''
+      banner='// generated by example-app; do not edit'
+      if [[ $firstApply == 0 && $(head -c 2 -- "$original") == // ]]; then
+        banner=$(head -n 1 -- "$original")
+      fi
+      { printf '%s\n' "$banner"; cat -- "$in"; } >"$out"
+    '';
+  };
+};
 ```
 
 Deluge's `core.conf` is the banner case with a JSON version header (`{"file": 1, "format": 1}`) in place of the comment line: decode drops the header object, and encode puts the original's back.
+
+A gzipped TOML file whose DESIRED needs an unquoted datetime, which `pkgs.formats.toml` can't write: build DESIRED with `pkgs.runCommand` and pass it as `source`, and let a shared gzip reconciler wrap the file.
+
+```nix
+let
+  gzip = old: {
+    runtimeInputs = old.runtimeInputs ++ [ pkgs.gzip ];
+    decodePhase = ''
+      gzip -dc "$in" >"$out"
+    '';
+    encodePhase = ''
+      gzip -cn "$in" >"$out"
+    '';
+  };
+in
+{
+  environment.managedToml."/var/lib/backup/backup.toml.gz" = {
+    source = pkgs.runCommand "backup.toml" {
+      generated = (pkgs.formats.toml { }).generate "backup.toml" {
+        window.start = "2026-01-01T02:00:00Z";
+      };
+    } ''
+      sed '/^\[window\]$/,/^\[/ s/^start = "\(.*\)"$/start = \1/' "$generated" > $out
+    '';
+    reconciler = gzip;
+  };
+}
+```
+
+An override can add a flag without the `args` option, too:
+
+```nix
+home.managedJson.".config/app/config.json" = {
+  settings.theme = "dark";
+  reconciler = old: { configGraftArgs = old.configGraftArgs ++ [ "--indent" "4" ]; };
+};
+```
 
 ## Writing your own
 
@@ -248,3 +309,5 @@ config-graft.lib.mkReconciler pkgs {
   configGraftArgs = [ "--indent" "2" ];
 }
 ```
+
+An entry's `reconciler` option takes such a derivation in place of the one its module builds. It must be for the entry's own target, as the module addresses it (under home-manager the absolute path), and, for a NixOS entry with `systemdService`, built with `mkSystemdReconciler`, or `mkStartPathReconciler` for `mode = "startPath"`, with that service as its `unit`, or the build fails, as it does for a derivation that is no reconciler. Of the entry's options only those the module reads itself still apply: `systemdService`, `mode` and `target`. `settings`, `args` and `whileRunning` are the module's reconciler's, so give the derivation its own.

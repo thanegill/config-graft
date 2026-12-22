@@ -168,6 +168,7 @@ let
       activation = config.home.activation;
       files = config.home.file;
       reconcilers = reconcilersFacts config.home.managed.reconcilers;
+      inherit (config) warnings;
       failedAssertions = failedAssertions config;
     };
 
@@ -290,6 +291,44 @@ let
         package = darwinPkgs.writeShellScriptBin "config-graft-entry" "exit 2";
       };
       ".config/app/removed.json".settings = null;
+      ".config/app/override.json" = {
+        settings.a = 1;
+        reconciler = old: {
+          configGraftArgs = old.configGraftArgs ++ [
+            "--indent"
+            "2"
+          ];
+          preCheckTarget = ''
+            info "Checking $target"
+          '';
+        };
+      };
+      ".mozilla/firefox/default/search.json.mozlz4" = {
+        settings.engines = [ { id = "bing"; } ];
+        mergeKeys = [ "engines=id" ];
+        reconciler = old: {
+          runtimeInputs = old.runtimeInputs ++ [ darwinPkgs.mozlz4a ];
+          decodePhase = ''
+            mozlz4a -d "$in" "$out"
+          '';
+          encodePhase = ''
+            mozlz4a "$in" "$out"
+          '';
+        };
+      };
+      # Replaces every phase that carries a safety rule on a Darwin file entry,
+      # which warns for each.
+      ".config/app/unsafe.json" = {
+        settings.a = 1;
+        whileRunning.restart = [ "com.example.Unsafe" ];
+        reconciler = _: {
+          guardPhase = "";
+          graftPhase = ''
+            config-graft "$format" "$target" "$desired" || true
+          '';
+          releasePhase = "";
+        };
+      };
       ".config/app/inert.json".followSymlinks = true;
       "/home/golden/.config/app/absolute.json".settings.a = 1;
       ".config/app/indent.json" = {
@@ -326,6 +365,16 @@ let
       "Library/Preferences/com.example.format.plist" = {
         settings.a = 1;
         format = darwinPkgs.formats.json { };
+      };
+      "com.example.unsafe" = {
+        cfprefsdDomain = "com.example.unsafe";
+        settings.a = 1;
+        reconciler = _: {
+          checkTargetPhase = ''
+            scratch=$(mktemp)
+            defaults export "$target" "$scratch" || true
+          '';
+        };
       };
       "com.example.domain" = {
         cfprefsdDomain = "com.example.domain";
@@ -392,6 +441,31 @@ let
         systemdService = "app";
         mode = "startPath";
         settings.b._keep = true;
+      };
+      "/etc/app/unsafe-unit.json" = {
+        systemdService = "app";
+        settings.a = 1;
+        reconciler = _: { cleanupPhase = ""; };
+      };
+      "/etc/app/unsafe-start.json" = {
+        systemdService = "app";
+        mode = "startPath";
+        settings.a = 1;
+        reconciler = _: { cleanupPhase = ""; };
+      };
+      "/etc/app/packed.json.gz" = {
+        systemdService = "app";
+        mode = "startPath";
+        settings.a = 1;
+        reconciler = old: {
+          runtimeInputs = old.runtimeInputs ++ [ linuxPkgs.gzip ];
+          decodePhase = ''
+            gzip -dc "$in" >"$out"
+          '';
+          encodePhase = ''
+            gzip -cn "$in" >"$out"
+          '';
+        };
       };
     };
     environment.managedPlist."/etc/app/start.plist" = {

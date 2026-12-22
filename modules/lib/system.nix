@@ -337,6 +337,8 @@ in
         environment.managed.activationScript = activationScript;
       }
       (lib.mkIf (activeEntries != [ ] || directoryEntries != [ ]) {
+        warnings = lib.concatMap (e: e.drv.warnings) (activeEntries ++ directoryEntries);
+
         assertions =
           lib.concatMap (e: e.drv.assertions) (activeEntries ++ directoryEntries)
           # A system entry acts as `system.primaryUser`, which must be set.

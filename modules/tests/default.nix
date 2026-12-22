@@ -8,20 +8,20 @@
 # as plain expected/actual. `binaryTargetRun`, `homeFileMigrationRun`,
 # `homeBaseRun`, `mergeKeyRun`, `argsRun`, `xmlCommentRun`, `xmlRun`,
 # `xmlSourceRun`, `xmlDoctypeRun`, `domainRuns`, `runningRuns`, `restartRuns`,
-# `failingSystemRun`, `systemBaseRun`, `movedTargetRun`, `caseRenameRun`,
-# `movedBasePathRun`, `spacedSourceRun`, `removeRuns`,
-# `unitRun`, `createRuns`, `guardRun`, `leftoverRun`, `enterRun`,
+# `meetingBarRun`, `failingSystemRun`, `systemBaseRun`, `movedTargetRun`,
+# `caseRenameRun`, `movedBasePathRun`, `spacedSourceRun`,
+# `removeRuns`, `unitRun`, `createRuns`, `guardRun`, `leftoverRun`, `enterRun`,
 # `unrecordedRun`, `keepRun`, `keepSkippedRun`, `keepSourceRun`, `keepStartRun`,
-# `keepDomainRun` and `spacedNameRun` are the exceptions: they run the generated
-# script (for `unitRun`, `unrecordedRun`, `keepSourceRun` and `keepStartRun`,
-# the drop-in's `ExecStartPre=` lines), with the real binary, against files the builder makes.
-# `yamlDefaultRun` runs the real binary itself, on the DESIRED the module
-# generates. A `systemdService` entry inside systemd is vm-units.nix's, a VM
-# test. `hmActivation` evaluates the home-manager module itself, with
-# home-manager's own pieces stubbed, `homeBaseRun` runs its activation,
-# `failingSystemRun` the system module itself, `systemBaseRun` the NixOS and
-# nix-darwin modules, and `realNixosConfig` the NixOS module in a real NixOS
-# evaluation.
+# `keepDomainRun`, `spacedNameRun` and `reconcilerOptionRun` are the exceptions:
+# they run the generated script (for `unitRun`, `unrecordedRun`, `keepSourceRun`
+# and `keepStartRun`, the drop-in's `ExecStartPre=` lines), with the real
+# binary, against files the builder makes. `yamlDefaultRun` runs the real binary itself, on the DESIRED
+# the module generates. A `systemdService` entry inside systemd is
+# vm-units.nix's, a VM test. `hmActivation` evaluates the home-manager module
+# itself, with home-manager's own pieces stubbed, `homeBaseRun` runs its
+# activation, `failingSystemRun` the system module itself, `systemBaseRun` and
+# `meetingBarRun` the NixOS and nix-darwin modules, and `realNixosConfig` the NixOS
+# module in a real NixOS evaluation.
 #
 # harness.nix holds the shared helpers; each other file is one area and returns
 # its bindings and its `cases`. Every file reads the others' bindings from `t`,
@@ -32,6 +32,7 @@
   lib,
   pkgs,
   package,
+  mkReconciler,
 }:
 let
   harness = import ./harness.nix { inherit t; };
@@ -47,6 +48,7 @@ let
     ./activation.nix
     ./units.nix
     ./xml.nix
+    ./reconciler-option.nix
   ];
 
   inputs = {
@@ -54,6 +56,7 @@ let
       lib
       pkgs
       package
+      mkReconciler
       ;
   };
 
@@ -93,6 +96,7 @@ pkgs.runCommand "config-graft-module-tests" { } ''
   cat ${t.xmlSourceRun} >> $out
   cat ${t.xmlDoctypeRun} >> $out
   cat ${t.restartRuns} >> $out
+  cat ${t.meetingBarRun} >> $out
   cat ${t.failingSystemRun} >> $out
   cat ${t.systemBaseRun} >> $out
   cat ${t.movedTargetRun} >> $out
@@ -114,4 +118,5 @@ pkgs.runCommand "config-graft-module-tests" { } ''
   cat ${t.keepSourceRun} >> $out
   cat ${t.keepStartRun} >> $out
   cat ${t.keepDomainRun} >> $out
+  cat ${t.reconcilerOptionRun} >> $out
 ''

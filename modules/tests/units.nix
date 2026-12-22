@@ -9,7 +9,9 @@ let
     failedAssertions
     fileReconcile
     fileReconciler
+    finishedReconciler
     formatsByName
+    gzipReconciler
     hmConfig
     lib
     nixosConfig
@@ -52,10 +54,11 @@ let
   # A start-path entry whose name needs quoting in an `Exec` line.
   quotedName = ''my "servers" \ $HOME 100%.json'';
 
-  # The drop-ins a unit gets from four start-path entries: one active, one emptied
+  # The drop-ins a unit gets from five start-path entries: one active, one emptied
   # (inactive) while its BASE is still on disk, one with `mergeKeys`
-  # under `quotedName`, and one whose source is outside the store. Targets are
-  # relative, so they land in the build directory.
+  # under `quotedName`, a gzipped one, whose reconciler's programs run in the start
+  # path too, and one whose source is outside the store. Targets are relative, so
+  # they land in the build directory.
   unitStartConfig = nixosConfig (_: {
     systemd.services.app.serviceConfig.ExecStart = "/bin/app";
     environment.managedJson = {
@@ -65,6 +68,9 @@ let
         mode = "startPath";
       };
       ${quotedName} = mergeKeyUnitEntry;
+      "packed.json.gz" = startPathEntry // {
+        reconciler = gzipReconciler;
+      };
       "runtime.json" = {
         systemdService = "app";
         mode = "startPath";
@@ -131,6 +137,7 @@ let
     echo '{"theme": "dark"}' > .off.json.config-graft-base
     echo '{"my servers": [{"-id": "a", "port": 1, "app": true}]}' > "$name"
     echo '{"my servers": [{"-id": "a", "port": 1}]}' > ".$name.config-graft-base"
+    echo '{"app": 1}' | gzip -n > packed.json.gz
     echo '{"theme": "old", "gone": 1}' > .runtime.json.config-graft-base
     echo '{"theme": "old", "gone": 1, "app": 1}' > runtime.json
     start "''${lines[@]}" || fail "an ExecStartPre line failed"
@@ -147,15 +154,17 @@ let
     [ ! -e gcroots/json/runtime.json ] || fail "a source outside the store was linked"
     [ -e .off.json.config-graft-base ] || fail "an inactive entry's basePath was deleted"
     [ -z "$(find . -name '*.applied')" ] || fail "a marker was left behind"
+    [ "$(gzip -dc packed.json.gz | jq -cS .)" = '{"app":1,"theme":"dark"}' ] \
+      || fail "the gzipped entry was not merged through its programs"
 
     # A second start finds nothing to change: each target keeps its bytes and
     # inode, and the run prints nothing but each entry's check.
-    for file in on.json "$name"; do
+    for file in on.json "$name" packed.json.gz; do
       cp -- "$file" "$file.first"
       stat -c %i:%Y -- "$file" > "$file.stat"
     done
     start "''${lines[@]}" || fail "an ExecStartPre line failed on a second start"
-    for file in on.json "$name"; do
+    for file in on.json "$name" packed.json.gz; do
       cmp -s -- "$file" "$file.first" && [ "$(stat -c %i:%Y -- "$file")" = "$(cat -- "$file.stat")" ] \
         || fail "a second start rewrote $file"
     done
@@ -167,7 +176,7 @@ let
     rm on.json
     start "''${lines[@]}" || fail "a start with a missing target failed"
     [ ! -e gcroots/json/on.json ] || fail "a merge that skipped itself was recorded"
-    [ -e 'gcroots/json/${baseKeyOf quotedName}' ] || fail "a merge was not recorded"
+    [ -e gcroots/json/packed.json.gz ] || fail "a merge was not recorded"
     echo 'not json' > on.json
     ! start "''${lines[@]}" || fail "a refused target did not fail the start"
     [ ! -e gcroots/json/on.json ] || fail "a failed merge was recorded"

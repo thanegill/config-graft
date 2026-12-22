@@ -397,6 +397,77 @@ in
             path merges it.
           '';
         }) (builtins.filter (e: e.entry.systemdService == null) activeEntries)
+        # A reconciler holds its own drop-in and phases, so one that knows nothing
+        # of the entry's service, or of its BASE link, would merge under the
+        # running app, or against a BASE the next sweep deletes.
+        ++ map (
+          e:
+          let
+            builder = if e.entry.mode == "startPath" then "mkStartPathReconciler" else "mkSystemdReconciler";
+          in
+          {
+            assertion =
+              unitOf e == e.entry.systemdService
+              && (e.entry.systemdService == null || (e.drv.startPath or false) == (e.entry.mode == "startPath"));
+            message = ''
+              ${e.option}."${e.name}".reconciler is one for
+              ${if unitOf e == null then "no service" else "the service `${unitOf e}`"}${
+                lib.optionalString (e.drv.startPath or false) ", merged in its start path"
+              }, but the entry has
+              `systemdService = ${builtins.toJSON e.entry.systemdService}` and `mode = "${e.entry.mode}"`.
+              ${
+                if lib.isFunction e.entry.reconciler then
+                  "Leave `unit` and `startPath` to those options in the function."
+                else if e.entry.systemdService == null then
+                  "Set `systemdService` to that service."
+                else
+                  "Build it with `${builder}` of `config-graft.lib.reconciler`, whose `unit` is that service, or give a function that changes the module's."
+              }
+            '';
+          }
+        ) (builtins.filter (e: e.entry.reconciler != null) activeEntries)
+        # An activation entry's is handed the entry's own link instead.
+        ++
+          map
+            (
+              e:
+              let
+                inherit (e.drv.systemdUnitDropIn) baseLink;
+                entryBaseLink = "${baseRoot}/${e.drv.baseLinkPath}";
+              in
+              {
+                assertion = baseLink == entryBaseLink;
+                message = ''
+                  ${e.option}."${e.name}".reconciler keeps BASE in
+                  `${baseLink}`, but the entry's link is
+                  `${entryBaseLink}`, and activation deletes any other. Build it with
+                  `baseRoot = config.environment.managed.baseRoot` and
+                  `baseLinkPath = ${lib.strings.escapeNixString e.drv.baseLinkPath}`, or leave both out of a function.
+                '';
+              }
+            )
+            (
+              builtins.filter (
+                e: e.entry.reconciler != null && e.drv.systemdUnitDropIn or null != null
+              ) unitEntries
+            )
+        # A service's drop-ins are named by it, and only one of a name is kept. An
+        # inactive entry has one too.
+        ++ map (
+          e:
+          let
+            entryBaseKey = baseNameOf e.drv.baseLinkPath;
+          in
+          {
+            assertion = e.drv.baseKey == entryBaseKey;
+            message = ''
+              ${e.option}."${e.name}".reconciler has another `baseKey` than the
+              entry's. It names the drop-in for `${e.drv.unit}`, of which only one
+              of a name is kept, so another entry's could go missing. Build it with
+              `baseKey = ${lib.strings.escapeNixString entryBaseKey}`, or leave it out of a function.
+            '';
+          }
+        ) (builtins.filter (e: e.entry.reconciler != null && unitOf e != null) systemModule.declaredEntries)
         ++ lib.concatMap (e: [
           {
             assertion = !(lib.hasSuffix ".service" e.drv.unit);

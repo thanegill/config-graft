@@ -28,6 +28,7 @@ let
     stubPgrep
     systemSinkEval
     testBaseLink
+    testBaseRoot
     whileRunning
     ;
 
@@ -292,9 +293,87 @@ let
         CASES
         echo "whileRunning.restart ok" > $out
       '';
+  # darwin.nix's system script for the MeetingBar entry docs/nix-modules.md shows, its
+  # reconciler given the stub `defaults` and
+  # `pgrep` ahead of the tools on PATH by its `reconciler` option.
+  meetingBarScript =
+    (systemSinkEval {
+      inherit pkgs;
+      platformSinks = darwinSinks;
+      modules = [
+        (import ../darwin.nix {
+          self.packages.${pkgs.stdenv.hostPlatform.system}.default = package;
+        })
+        testBaseRoot
+        {
+          system.primaryUser = "alice";
+          environment.managedPlist."/Library/Preferences/leits.MeetingBar.plist" = {
+            cfprefsdDomain = "leits.MeetingBar";
+            settings = {
+              showEventDetails = true;
+              menuEventTitleLength = 60;
+            };
+            whileRunning.restart = [ "leits.MeetingBar" ];
+            reconciler = old: {
+              runtimeInputs = [
+                stubDefaults
+                stubPgrep
+              ]
+              ++ old.runtimeInputs;
+            };
+          };
+        }
+      ];
+    }).config.environment.managed.activationScript;
+
+  # The MeetingBar example through the system script: the app is quit as
+  # `system.primaryUser` (stub `launchctl`, `sudo` and `id`), its system-wide
+  # domain exported, merged with the app's own key kept, and imported, and the
+  # app relaunched.
+  meetingBarRun =
+    pkgs.runCommand "config-graft-module-meetingbar"
+      {
+        nativeBuildInputs = [ pkgs.libplist ];
+      }
+      ''
+        export STUB_DIR=$PWD STUB_LOG=$PWD/defaults.log STUB_EXPORT=existing STUB_QUIT_SECOND=ok
+        export CONFIG_GRAFT_OSASCRIPT=${stubOsascript} CONFIG_GRAFT_OPEN=${stubOpen}
+        export CONFIG_GRAFT_SLEEP=${pkgs.writeShellScript "stub-sleep" ":"}
+        export CONFIG_GRAFT_ID=${pkgs.writeShellScript "stub-id" "echo 501"}
+        export CONFIG_GRAFT_LAUNCHCTL=${pkgs.writeShellScript "stub-launchctl" ''
+          echo "$*" >> "$STUB_DIR/launchctl.log"
+          shift 2
+          exec "$@"
+        ''}
+        export CONFIG_GRAFT_SUDO=${pkgs.writeShellScript "stub-sudo" ''
+          echo "$*" >> "$STUB_DIR/sudo.log"
+          while [ "$1" != -- ]; do shift; done
+          shift
+          exec "$@"
+        ''}
+        fail() { echo "$1"; cat out; exit 1; }
+        printf '<plist version="1.0"><dict><key>appOwned</key><string>x</string></dict></plist>' > existing.xml
+        plistutil -f bin -i existing.xml -o existing.plist
+        echo true > app.leits.MeetingBar
+
+        ${meetingBarScript} > out 2>&1 || fail "the activation failed"
+        grep -qx 'export /Library/Preferences/leits.MeetingBar .*' defaults.log \
+          || fail "the system-wide MeetingBar domain was not exported: $(cat defaults.log)"
+        plistutil -f xml -i imported.plist -o imported.xml
+        grep -A1 '<key>showEventDetails</key>' imported.xml | grep -q '<true/>' || fail "showEventDetails was not merged"
+        grep -A1 '<key>menuEventTitleLength</key>' imported.xml | grep -q '<integer>60</integer>' || fail "menuEventTitleLength was not merged"
+        grep -q '<key>appOwned</key>' imported.xml || fail "the app's own key was dropped"
+        grep -q 'application id "leits.MeetingBar" to quit' osascript.log || fail "MeetingBar was not asked to quit"
+        grep -q '^asuser 501 ' launchctl.log && grep -q -- '--user=alice' sudo.log \
+          || fail "MeetingBar was not quit as system.primaryUser"
+        [ "$(cat open.log)" = '-g -b leits.MeetingBar' ] || fail "MeetingBar was not relaunched: $(cat open.log)"
+        echo "MeetingBar ok" > $out
+      '';
 in
 {
   inherit
+    meetingBarScript
+    meetingBarRun
     stubOpen
     stubOsascript
     restartReconciler

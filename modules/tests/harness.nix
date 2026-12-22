@@ -28,6 +28,7 @@ let
       followSymlinks = false;
       mergeKeys = [ ];
       lists = [ ];
+      reconciler = null;
     }
     // overrides
     // {
@@ -207,6 +208,7 @@ let
           given = args.entry;
         in
         {
+          reconciler = null;
           # As the directory format record's options define it (`formats/`).
           args =
             lib.optional ((given.manageRoot or false) && given.source != null) "--manage-root"

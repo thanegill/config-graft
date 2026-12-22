@@ -10,6 +10,7 @@
   followSymlinksArgs,
   keepAssertions,
   xmlPlistAssertions,
+  noDecodeEncodeAssertions,
   ...
 }:
 let
@@ -174,7 +175,8 @@ let
             '';
           }
         ]
-        ++ record.assertions ctx;
+        ++ record.assertions ctx
+        ++ noDecodeEncodeAssertions "`cfprefsdDomain`" ctx;
     };
   };
 in

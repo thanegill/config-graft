@@ -4,7 +4,7 @@
 # builder's arguments (`attributes`, given `{ name, entry }`, which
 # `entryReconciler` merges);
 # its own guards on an entry (`assertions`, given
-# `{ id, entry }`); its own entry options, with their flags, as a
+# `{ id, entry, reconciler }`); its own entry options, with their flags, as a
 # module the platform modules import (`optionsModule`, given the platform's
 # `parent` and what else its options need); how it rewrites `settings` before the
 # generator (`generatorSettings`); and how it post-processes a
@@ -182,6 +182,23 @@ let
       }
     ];
 
+  # A format record whose graft passes no `--decode` or `--encode`, with no file
+  # to decode or encode, refuses a `decodePhase` or `encodePhase` in the entry's
+  # `reconciler`.
+  noDecodeEncodeAssertions =
+    what:
+    { id, reconciler, ... }:
+    [
+      {
+        assertion = reconciler.decodePhase or "" == "" && reconciler.encodePhase or "" == "";
+        message = ''
+          ${id} sets `decodePhase` or `encodePhase`
+          in its `reconciler`, but a ${what} entry's graft passes no programs:
+          it has no file to decode or encode. Unset them.
+        '';
+      }
+    ];
+
   shared = {
     inherit
       lib
@@ -195,6 +212,7 @@ let
       keptSettings
       keepAssertions
       xmlPlistAssertions
+      noDecodeEncodeAssertions
       ;
   };
 in

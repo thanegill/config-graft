@@ -14,7 +14,8 @@
 #      home-manager's over a platform's (`withHomeManager`); NixOS's
 #      `mkNixosFileReconciler` over Linux's file builder, `mkSystemdReconciler`
 #      over that and `mkStartPathReconciler` over that;
-#   3. in the modules, one call with the entry's arguments (`entryArgs`).
+#   3. in the modules, one call with the entry's arguments (`entryArgs`), then
+#      its `reconciler` option.
 #   Each attribute, phase and tool lives in the latest builder that has what it
 #   needs; the base holds only what every entry has.
 # - Attributes. The entry's attributes under its options' own names (`target`,
@@ -296,7 +297,8 @@ in
 # programs and DESIRED, so it runs locally (`preferLocalBuild`) and is never
 # looked up in a binary cache (`allowSubstitutes = false`), which would hold
 # nothing for an entry's own derivation. `safetyPhases` names each phase that
-# carries a safety rule, and the rule, for the phases the reconciler runs.
+# carries a safety rule, and the rule, for the phases the reconciler runs: an
+# override that drops one of them is warned about (`modules/lib/entry.nix`).
 # Every attribute here is a default the arguments replace, but the lists and
 # sets each builder adds to, which take the arguments' after the base's own.
 lib.extendMkDerivation {

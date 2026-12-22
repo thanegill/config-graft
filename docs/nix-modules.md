@@ -19,6 +19,7 @@ For a complete, working `flake.nix` per platform, start with [`examples/`](../ex
 - `package` is the config-graft build for this entry. The default for every entry is `home.managed.package` (or `environment.managed.package`), which defaults to this flake's own build.
 - `source` is a path literal (`./app.json`, which is copied into the store) or a path inside the Nix store, such as a derivation or a file in one. A string naming a path outside the store fails evaluation: BASE is a link to what was applied, and would be the live file itself, so nothing dropped from it would ever be pruned. A store symlink pointing out of the store, such as home-manager's `mkOutOfStoreSymlink` makes, has the same problem and is not caught. A NixOS entry with `systemdService` set and `mode = "startPath"` is the exception: its BASE is then a copy in a file beside the target, so it may name a runtime path.
 - `whileRunning` handles an app that rewrites its own configuration while it runs, whose write between config-graft's read and its write would otherwise be lost. See below.
+- `reconciler` changes the derivation that reconciles the entry ([below](#what-activation-runs-the-reconciler), and [reconciler.md](reconciler.md)).
 
 ### `whileRunning`
 
@@ -61,9 +62,23 @@ On NixOS, an `"activation"` entry with a `systemdService` that failed, or was sk
 
 ### What activation runs: the reconciler
 
-Each entry is reconciled by a derivation of its own, its reconciler, built with your nixpkgs. Activation runs its `bin/reconcile`, handing it the entry's BASE link, and a `"startPath"` entry's service runs it as an `ExecStartPre=`. The reconciler holds the entry's settings as derivation attributes, under the options' own names but for `configGraftArgs`, and its steps as shell phases.
+Each entry is reconciled by a derivation of its own, its reconciler, built with your nixpkgs. Activation runs its `bin/reconcile`, handing it the entry's BASE link, and a `"startPath"` entry's service runs it as an `ExecStartPre=`. The reconciler holds the entry's settings as derivation attributes, under the options' own names but for `configGraftArgs`, and its steps as shell phases, and the entry's `reconciler` option can change any of them.
 
-The reconciler is its own part of config-graft, which the modules only build and run: [reconciler.md](reconciler.md) covers how it is built, its attributes and phases, and writing your own.
+The reconciler is its own part of config-graft, which the modules only build and run: [reconciler.md](reconciler.md) covers how it is built, its attributes and phases, the safety rules an override can break, a file in a wrapper (`decodePhase` and `encodePhase`), and writing your own.
+
+`reconciler = old: { ... }` is applied with `overrideAttrs` to the reconciler the module builds, so `old` holds its attributes and phases. Only `overrideAttrs` is applied: to change a builder's argument that is not an attribute (NixOS's `baseRoot`, say), pass a finished derivation built with `.overrideReconcilerAttrs` ([reconciler.md](reconciler.md#how-it-is-built)). A finished derivation instead replaces it and is run as it is; `config-graft.lib.mkReconciler pkgs { ... }` builds one with the flake's config-graft and what every file entry's has (its check, graft, and decode and encode programs), so it must set the entry's own (`format`, `target`, `desired`, ...), and `.override` swaps its config-graft or guard. It must be for the entry's target and, with `systemdService`, its service ([reconciler.md](reconciler.md#writing-your-own)), or the build fails. It reads and records BASE as the module's own does and honours a dry run, but under home-manager it must come from a `withHomeManager` builder to keep its BASE from being garbage collected. An entry takes one `reconciler`: a second definition fails the build, naming both files.
+
+```nix
+home.managedJson.".config/app/config.json" = {
+  settings.theme = "dark";
+  reconciler = old: {
+    configGraftArgs = old.configGraftArgs ++ [ "--indent" "4" ];
+    postGraft = ''
+      info "Reconciled $target"
+    '';
+  };
+};
+```
 
 The guard reads `CONFIG_GRAFT_OSASCRIPT`, `CONFIG_GRAFT_OPEN`, `CONFIG_GRAFT_LAUNCHCTL`, `CONFIG_GRAFT_SUDO`, `CONFIG_GRAFT_ID` and `CONFIG_GRAFT_SLEEP` to locate the tools it runs. home-manager's activation runs in your environment, so leave these unset: one set in your shell replaces that tool for the whole activation. Every message starts with `config-graft:`, under home-manager too, and warnings go to stderr.
 
@@ -162,7 +177,7 @@ home.managedJson.".config/app/config.json" = {
 };
 ```
 
-That entry passes `--merge-key=plugins=name --indent 4`; its reconciler holds the list as `configGraftArgs`. `lib.mkForce [ ... ]` replaces the whole list, the options' flags included, but not the `--keep` of each key `settings` hands to the app ([Keys config-graft never removes](#keys-config-graft-never-removes-_keep)), which is passed beside it. The module passes `--base`, `--check`, `--diff`, `--no-prune` and `--stdout` itself where it needs them; `--help`, `-h`, `--version` and `-V` would print instead of merging. An entry whose `args` holds one of these fails the build. A `cfprefsdDomain` entry gets no flag from `binary` or `followSymlinks`, since its merge writes a scratch file the module exports and imports as a binary plist and passes `--plist-format binary` itself; `--plist-format` or `--follow-symlinks` in its `args` fails the build.
+That entry passes `--merge-key=plugins=name --indent 4`; its reconciler holds the list as `configGraftArgs`. `lib.mkForce [ ... ]` replaces the whole list, the options' flags included, but not the `--keep` of each key `settings` hands to the app ([Keys config-graft never removes](#keys-config-graft-never-removes-_keep)), which is passed beside it. The module passes `--base`, `--check`, `--diff`, `--no-prune` and `--stdout` itself where it needs them, and the reconciler `--decode` and `--encode` for its `decodePhase` and `encodePhase`; `--help`, `-h`, `--version` and `-V` would print instead of merging. An entry whose `args` holds one of these fails the build. A `cfprefsdDomain` entry gets no flag from `binary` or `followSymlinks`, since its merge writes a scratch file the module exports and imports as a binary plist and passes `--plist-format binary` itself; `--plist-format` or `--follow-symlinks` in its `args` fails the build.
 
 ## Entries tied to a service (NixOS)
 

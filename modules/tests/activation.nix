@@ -13,6 +13,8 @@ let
     pkgs
     realNixosConfig
     splitAtEtc
+    stubDefaults
+    stubPgrep
     systemConfig
     systemSinkEval
     darwinSinks
@@ -229,7 +231,8 @@ let
   # Entries that keep their names while their targets change to files the app
   # already has. BASE says nothing about those: a key and a tree entry the app
   # holds there stay, a declared element it lacks is added, and the run after
-  # prunes as usual. A file and a tree on each platform.
+  # prunes as usual. A file and a tree on each platform, and home-manager's domain,
+  # through the stub `defaults`.
   movedTargetRun =
     let
       files =
@@ -248,6 +251,13 @@ let
                 target = place;
                 source = files names;
                 noOwner = true;
+              };
+              managedPlist.domain = {
+                cfprefsdDomain = "com.example.${place}";
+                inherit settings;
+                reconciler = old: {
+                  runtimeInputs = [ stubDefaults ] ++ old.runtimeInputs;
+                };
               };
             };
           in
@@ -268,7 +278,11 @@ let
             after = entries "b" { plugins = [ "x" ]; } "kept";
           }
         );
-      system = evaluate: generations (entries: (evaluate entries).environment.managed.activationScript);
+      system =
+        evaluate:
+        generations (
+          entries: (evaluate (removeAttrs entries [ "managedPlist" ])).environment.managed.activationScript
+        );
       home = generations (
         entries:
         let
@@ -296,6 +310,7 @@ let
           platform,
           scripts,
           dir,
+          checkMoved ? "",
         }:
         ''
           mkdir ${platform}
@@ -307,31 +322,47 @@ let
           ${scripts.moved} > out 2>&1 || fail "${platform}: the switch to other targets failed"
           is ${dir}/b.json '{"k":1,"plugins":["z","x","y"]}'
           [ -e ${dir}/b/gone ] || fail "${platform}: a file the app has in the new tree was pruned"
+          ${checkMoved}
           ${scripts.after} > out 2>&1 || fail "${platform}: the switch after failed"
           is ${dir}/b.json '{"k":1,"plugins":["z","x"]}'
           cd ..
         '';
     in
-    pkgs.runCommand "config-graft-module-moved-target" { nativeBuildInputs = [ pkgs.jq ]; } ''
-      fail() { echo "$1"; cat out; exit 1; }
-      is() { [ "$(jq -cS . "$1")" = "$2" ] || fail "$1 is $(jq -cS . "$1"), expected $2"; }
-      ${run {
-        platform = "nixos";
-        scripts = system nixosConfig;
-        dir = ".";
-      }}
-      ${run {
-        platform = "darwin";
-        scripts = system darwinConfig;
-        dir = ".";
-      }}
-      ${run {
-        platform = "home-manager";
-        scripts = home;
-        dir = "home";
-      }}
-      echo "moved targets ok" > $out
-    '';
+    pkgs.runCommand "config-graft-module-moved-target"
+      {
+        nativeBuildInputs = [
+          pkgs.jq
+          pkgs.libplist
+        ];
+      }
+      ''
+        fail() { echo "$1"; cat out; exit 1; }
+        is() { [ "$(jq -cS . "$1")" = "$2" ] || fail "$1 is $(jq -cS . "$1"), expected $2"; }
+        export STUB_DIR=$PWD/seed STUB_LOG=$PWD/log STUB_EXPORT=existing
+        mkdir seed
+        echo '<plist version="1.0"><dict><key>k</key><integer>1</integer><key>plugins</key><array><string>z</string></array></dict></plist>' > seed/existing.xml
+        plistutil -f bin -i seed/existing.xml -o seed/existing.plist
+        ${run {
+          platform = "nixos";
+          scripts = system nixosConfig;
+          dir = ".";
+        }}
+        ${run {
+          platform = "darwin";
+          scripts = system darwinConfig;
+          dir = ".";
+        }}
+        ${run {
+          platform = "home-manager";
+          scripts = home;
+          dir = "home";
+          checkMoved = ''
+            plistutil -f json -i $STUB_DIR/imported.plist -o domain.json
+            is domain.json '{"k":1,"plugins":["z","x","y"]}'
+          '';
+        }}
+        echo "moved targets ok" > $out
+      '';
 
   # An entry renamed to a name that differs only in case, whose links are one file
   # where file names ignore case: the switch that renames it keeps the link it just
@@ -390,36 +421,76 @@ let
 
   # A failing entry fails the system activation without stopping the entries after
   # it: NixOS reports the snippet and fails the switch, nix-darwin aborts at the
-  # end. The script is the module's own. `bad.json` sorts first and holds no
-  # JSON, so config-graft refuses it.
+  # end. The script is the module's own, its domain entry's reconciler pointed at
+  # the stub `pgrep` and `defaults` through its `reconciler` option. `bad.json`
+  # sorts first and holds no JSON, so config-graft refuses it; a failed cfprefsd
+  # graft counts as a failure, while a skip and an empty pgrep probe do not.
   systemScenario = systemActivation {
     managedJson = {
       "bad.json".settings.a = 1;
       "good.json".settings.a = 1;
     };
+    managedPlist."com.example.app.plist" = {
+      cfprefsdDomain = "com.example.app";
+      settings.a = 1;
+      whileRunning.skip = [ "MeetingBar" ];
+      reconciler = old: {
+        runtimeInputs = [
+          stubPgrep
+          stubDefaults
+        ]
+        ++ old.runtimeInputs;
+      };
+    };
   };
 
-  failingSystemRun = pkgs.runCommand "config-graft-module-system-failure" { } ''
-    cp ${systemScenario} activate
+  failingSystemRun =
+    pkgs.runCommand "config-graft-module-system-failure"
+      {
+        nativeBuildInputs = [ pkgs.libplist ];
+      }
+      ''
+        export STUB_DIR=$PWD STUB_LOG=$PWD/log STUB_FIRST=1
+        printf '<plist version="1.0"><dict/></plist>' > empty.xml
+        plistutil -f bin -i empty.xml -o empty.plist
+        printf '<plist version="1.0"><dict><key>appOwned</key><string>x</string></dict></plist>' > existing.xml
+        plistutil -f bin -i existing.xml -o existing.plist
+        cp ${systemScenario} activate
 
-    fail() { echo "$1"; cat out; exit 1; }
-    expect() {
-      echo '{"app": true}' > good.json
-      status=0
-      ./activate > out 2>&1 || status=$?
-      [ "$status" = "$1" ] || fail "$2: exited $status, expected $1"
-      grep -q '"a"' good.json || fail "$2: good.json was not reconciled"
-    }
+        fail() { echo "$1"; cat out; exit 1; }
+        expect() {
+          echo '{"app": true}' > good.json
+          rm -f imported.plist
+          status=0
+          ./activate > out 2>&1 || status=$?
+          [ "$status" = "$1" ] || fail "$2: exited $status, expected $1"
+          grep -q '"a"' good.json || fail "$2: good.json was not reconciled"
+        }
 
-    echo 'not json' > bad.json
-    expect 1 "a refused file entry"
-    [ "$(cat bad.json)" = 'not json' ] || fail "the refused target was touched"
-    grep -q "a managed entry failed" out || fail "the failure went unreported"
+        echo 'not json' > bad.json
+        STUB_EXPORT=existing expect 1 "a refused file entry"
+        [ "$(cat bad.json)" = 'not json' ] || fail "the refused target was touched"
+        [ -e imported.plist ] || fail "the domain after the failure was not reconciled"
+        grep -q "a managed entry failed" out || fail "the failure went unreported"
 
-    echo '{"app": true}' > bad.json
-    expect 0 "a clean run"
-    echo "system failure handling ok" > $out
-  '';
+        echo '{"app": true}' > bad.json
+        rm -f log
+        STUB_EXPORT=existing expect 0 "a clean run"
+        [ -e imported.plist ] || fail "a clean run did not reconcile the domain"
+        for verb in export import; do
+          grep -q "^$verb /Library/Preferences/com.example.app " log \
+            || fail "$verb did not address the system-wide domain by path"
+        done
+        STUB_EXPORT=corrupt expect 1 "a failed cfprefsd graft"
+        [ ! -e imported.plist ] || fail "a failed cfprefsd graft was imported"
+        STUB_EXPORT=importfails expect 1 "a failed cfprefsd import"
+        [ ! -e imported.plist ] || fail "the stub imported after failing"
+        STUB_EXPORT=fail expect 0 "a skipped export"
+        [ ! -e imported.plist ] || fail "a skipped export was imported"
+        STUB_FIRST=0 STUB_EXPORT=existing expect 0 "a skip while running"
+        [ ! -e imported.plist ] || fail "a running app's domain was reconciled"
+        echo "system failure handling ok" > $out
+      '';
 in
 {
   inherit

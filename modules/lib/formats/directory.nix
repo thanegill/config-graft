@@ -4,6 +4,7 @@
   pkgs,
   reconciler,
   entryOptionsModule,
+  noDecodeEncodeAssertions,
   ...
 }:
 let
@@ -22,7 +23,7 @@ let
         desired = if entry.source == null then pkgs.emptyDirectory else entry.source;
         removing = entry.source == null;
       };
-    assertions = _: [ ];
+    assertions = noDecodeEncodeAssertions "directory";
     optionsModule =
       { parent, noOwnerDefault, ... }:
       entryOptionsModule parent "managedDirectory" (

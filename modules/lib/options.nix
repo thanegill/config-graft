@@ -107,6 +107,48 @@ let
     };
   };
 
+  # `reconciler`, the same on every entry type: a change to the derivation that
+  # reconciles the entry, which `entryReconciler` applies. `types.uniq`, so a
+  # second definition fails the build naming both files, since two overrides
+  # would not compose.
+  reconcilerOption = lib.mkOption {
+    type = lib.types.uniq (
+      lib.types.nullOr (lib.types.either lib.types.package (lib.types.functionTo lib.types.attrs))
+    );
+    default = null;
+    example = lib.literalExpression ''
+      old: {
+        configGraftArgs = old.configGraftArgs ++ [ "--indent" "4" ];
+      }
+    '';
+    description = ''
+      The derivation that reconciles this entry, whose `bin/reconcile` the
+      activation runs (and, for a NixOS `"startPath"` entry, the service's
+      `ExecStartPre`). The module builds one from the entry's other options: its
+      attributes are the entry's under the options' names (`target`, `desired`,
+      `configGraftArgs`, `whileRunning`, ...), and its phases are the shell that
+      runs, each between its `pre*` and `post*` hooks: `guardPhase` and the
+      platform's other checks, then `checkTargetPhase`, `basePhase`,
+      `graftPhase` and `recordPhase`, with what the entry's format, kind and
+      platform add. A file entry's `decodePhase` and `encodePhase`, when set, are
+      built into the programs its graft passes as `--decode` and `--encode`, for a
+      file the app wraps in something config-graft can't parse (compression, a
+      banner, a version header).
+
+      `null` uses the module's. A function `old: { ... }` is applied to it with
+      `overrideAttrs`, so it may change any attribute or phase, or add to a hook;
+      a finished derivation, built with `config-graft.lib` for this entry's
+      {option}`target` (and `systemdService`), replaces it, and is run as it is.
+      Only one definition is allowed. Replacing or removing a phase that carries
+      a safety rule warns at build time; docs/reconciler.md says what each rule
+      protects.
+
+      Its phases run in one bash under errexit, nounset and pipefail. The shell
+      variables a phase can read, which set them and which are read-only, are
+      listed in docs/reconciler.md, "The variables a phase reads".
+    '';
+  };
+
   # `args`, the same on every entry type: the flags every config-graft run of the
   # entry passes, to which each of the entry's other options adds its own.
   argsOption = lib.mkOption {
@@ -128,8 +170,8 @@ let
       {option}`settings` hands to the app (`{ _keep = true; }`) is passed
       beside this list, whatever it holds. The module passes `--base`,
       `--check`, `--diff`, `--no-prune` and `--stdout` itself where it needs
-      them, so an entry holding one fails the build, as does one holding
-      `--help` or `--version`.
+      them, and {option}`reconciler` `--decode` and `--encode`, so an entry
+      holding one fails the build, as does one holding `--help` or `--version`.
     '';
   };
 
@@ -146,9 +188,10 @@ let
 
   # The guards on these options, which an entry's reconciler carries after its
   # format record's (a directory entry has no `settings`):
-  # `settings`/`source` are exclusive; `args` holds no flag the module
-  # passes itself, nor one that stops config-graft before it reconciles;
-  # `whileRunning.restart` drives osascript and open, which only Darwin has.
+  # `settings`/`source` are exclusive; `args` holds no flag the module or the
+  # reconciler passes itself, nor one that stops config-graft before it
+  # reconciles; `whileRunning.restart` drives osascript and open,
+  # which only Darwin has.
   entryAssertions =
     { id, entry, ... }:
     let
@@ -160,6 +203,10 @@ let
         "--diff"
         "--no-prune"
         "--stdout"
+      ];
+      decodeEncodeHeld = held [
+        "--decode"
+        "--encode"
       ];
       exitHeld = held [
         "--help"
@@ -176,6 +223,14 @@ let
       '';
     }
     ++ [
+      {
+        assertion = decodeEncodeHeld == [ ];
+        message = ''
+          ${id}.args holds ${quoted decodeEncodeHeld}, which
+          the entry's reconciler passes for its `decodePhase` and
+          `encodePhase`. Set those in `reconciler` instead.
+        '';
+      }
       {
         assertion = moduleHeld == [ ];
         message = ''
@@ -314,6 +369,8 @@ in
 
           whileRunning = whileRunningOption;
 
+          reconciler = reconcilerOption;
+
           followSymlinks = mkOption {
             type = types.bool;
             default = false;
@@ -419,6 +476,8 @@ in
           };
 
           whileRunning = whileRunningOption;
+
+          reconciler = reconcilerOption;
 
           args = argsOption;
         };

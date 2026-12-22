@@ -307,6 +307,8 @@ in
       ]
     );
 
+    warnings = lib.concatMap (e: e.drv.warnings) activeEntries;
+
     assertions =
       lib.concatMap (e: e.drv.assertions) activeEntries
       ++ configGraftLib.mkSharedBaseAssertions {
