@@ -190,11 +190,13 @@ in
                 app's own elements beside it are kept. An attribute's bool is
                 written `true`/`false` and its `null` as empty, as element text is,
                 where `pkgs.formats.xml` alone would write `True`, `False` and
-                `None`. Evaluation fails on what has no XML form: a list directly
-                inside a list; a list or attribute set as an attribute's value or as
-                `#text`, except `@xmlns` holding an attribute set of namespace
-                prefixes; a namespace prefix that is null or empty; and a list
-                whose path holds an empty name or a `/`.
+                `None`. Evaluation fails on what config-graft cannot take as
+                generated: a list directly inside a list; a list or attribute set
+                as an attribute's value or as `#text`, except `@xmlns` holding an
+                attribute set of namespace prefixes; a namespace prefix that is null
+                or empty; a list whose path holds an empty name or a `/`; and
+                `#text` beside child elements (mixed content, which config-graft
+                refuses) unless it is only whitespace.
               '';
             };
 

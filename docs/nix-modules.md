@@ -251,13 +251,15 @@ The lists in `unprunedSettings` (NixOS) are passed too, to both of the entry's g
 
 **`lists`** names more paths for `--list`, written the same way (`lists = [ "configuration/folder" ];`). A `source` entry has no `settings` to read lists from, so `lists` is how it declares them. Without it, a list there is a list only where some input repeats it, or where every TARGET and DESIRED element there carries the field of a `mergeKeys` spec that applies to it. Beside `settings`, `lists` adds to the paths `settings` gives, for an element `settings` writes once as an attribute set that the app may repeat. A path that is the root element alone, that holds an empty name, or that starts with a name other than the root element `settings` or `unprunedSettings` declare, fails evaluation: config-graft would ignore the first and the last and refuse the second only at activation. A path naming an element none of TARGET, DESIRED and BASE holds yet, such as one the app has not written, is harmless but warns at each activation until one does. `lists` is passed with `settings = null` too, while the lists in `settings` are not.
 
-**Fails evaluation.** These have no XML form, but `pkgs.formats.xml` writes them rather than failing, the first two as a Python repr (`<a>[1, 2]</a>`), so the build stops with the attribute path of each, in `settings` or `unprunedSettings`:
+**Fails evaluation.** `pkgs.formats.xml` writes these rather than failing, so the build stops with the attribute path of each, in `settings` or `unprunedSettings`:
 
-- a list directly inside a list;
-- a list, or an attribute set, as an attribute's value or as `#text`. The one exception is `"@xmlns"` holding an attribute set of namespace prefixes, each mapped to a plain value, which `pkgs.formats.xml` writes as `xmlns:` attributes;
-- a namespace prefix that is `null` or empty (`"@xmlns".x = null`), which XML 1.0 cannot undeclare, so config-graft refuses it. The default namespace, under the empty prefix (`"@xmlns"."" = ""`), may be empty.
+- a list directly inside a list, written as a Python repr (`<a>[1, 2]</a>`);
+- a list, or an attribute set, as an attribute's value or as `#text`, also written as a repr. The one exception is `"@xmlns"` holding an attribute set of namespace prefixes, each mapped to a plain value, which `pkgs.formats.xml` writes as `xmlns:` attributes;
+- a carriage return in text or in an attribute's value, which `pkgs.formats.xml` writes as itself and XML reads back as a line feed (in an attribute, as a space), so the file would never hold it;
+- a namespace prefix that is `null` or empty (`"@xmlns".x = null`), which XML 1.0 cannot undeclare, so config-graft refuses it. The default namespace, under the empty prefix (`"@xmlns"."" = ""`), may be empty;
+- `#text` beside a child element: mixed content, which config-graft refuses at activation. A bool or a number is text once written, and an empty attribute set is an empty child element. Text that is empty, `null` or only whitespace passes, since config-graft reads whitespace beside children as layout, and so does `#text` beside only attributes or an empty list. On NixOS, `#text` in one of `settings` and `unprunedSettings` beside a child element in the other fails too: each graft would replace the other's side, deleting the app's children at every activation.
 
-A character XML 1.0 forbids, such as ESC (`0x1B`), an element or attribute name that isn't an XML name, and more than one root element fail the build inside `pkgs.formats.xml`, in xmltodict's own checks or its `xmllint` run. An element holding both `#text` and child elements is mixed content, which the generator writes but config-graft refuses at activation (exit 1, file untouched).
+A character XML 1.0 forbids, such as ESC (`0x1B`), an element or attribute name that isn't an XML name, and more than one root element fail the build inside `pkgs.formats.xml`, in xmltodict's own checks or its `xmllint` run.
 
 ## Directory entries
 

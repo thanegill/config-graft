@@ -21,9 +21,9 @@ let
     }) (builtins.groupBy (e: e.base) plans);
 
   # Build-time guards for one format's active plans: `cfprefsdDomain` drives
-  # macOS-only tooling, XML settings must have an XML form (`xmlShape`) and an XML
-  # entry's `lists` must be paths `--list` takes, and `settings`/`source` are
-  # mutually exclusive.
+  # macOS-only tooling, XML settings must be generated as config-graft reads them
+  # (`xmlShape`) and an XML entry's `lists` must be paths `--list` takes, and
+  # `settings`/`source` are mutually exclusive.
   fileAssertions =
     {
       lib,
@@ -99,7 +99,8 @@ let
             ]
       ) plans
     )
-    # `pkgs.formats.xml` writes these as a Python repr rather than failing.
+    # `pkgs.formats.xml` writes these rather than failing, as a Python repr or as
+    # mixed content config-graft refuses at activation.
     ++ lib.optionals (format.name == "xml") (
       lib.concatMap (
         plan:
@@ -115,6 +116,8 @@ let
                     nested = "a list directly inside a list";
                     markup = "a list or an attribute set as an attribute's value or as `#text`";
                     undeclare = "a namespace prefix that is null or empty, which XML 1.0 cannot undeclare";
+                    mixed = "text beside child elements (mixed content), which config-graft refuses";
+                    return = "a carriage return, which `pkgs.formats.xml` writes as itself and XML reads as a line feed (in an attribute, a space), so the file would never hold it";
                   }
                   .${finding.kind}
                 }";
@@ -129,7 +132,7 @@ let
             {
               assertion = unwritable == [ ];
               message = ''
-                ${plan.option}."${plan.name}" has `${field}` with no XML form:
+                ${plan.option}."${plan.name}" has `${field}` that config-graft cannot take as generated:
                 ${lib.concatMapStringsSep "\n" (problem: "  - ${problem}") unwritable}
               '';
             }
@@ -138,6 +141,41 @@ let
             "settings"
             "unprunedSettings"
           ]
+      ) plans
+      # Each of the two grafts writes its own side of an element, so text in one
+      # and child elements in the other undo each other at every activation, the
+      # text's graft deleting the app's children each time.
+      ++ map (
+        plan:
+        let
+          tree = field: if builtins.isAttrs (plan.entry.${field} or null) then plan.entry.${field} else { };
+          isNode = value: builtins.isAttrs value && !(lib.isStringLike value);
+          mixedIn =
+            settings:
+            map (finding: finding.path) (
+              builtins.filter (finding: finding.kind == "mixed") (xmlShape lib settings)
+            );
+          alone = mixedIn (tree "settings") ++ mixedIn (tree "unprunedSettings");
+          together = builtins.filter (path: !(lib.elem path alone)) (
+            mixedIn (
+              lib.recursiveUpdateUntil (
+                _: a: b:
+                !(isNode a && isNode b)
+              ) (tree "settings") (tree "unprunedSettings")
+            )
+          );
+        in
+        {
+          assertion = together == [ ];
+          message = ''
+            ${plan.option}."${plan.name}" sets ${
+              lib.concatMapStringsSep ", " (path: "`${lib.showAttrPath (lib.init path)}`") together
+            } with text in one of `settings` and `unprunedSettings` and child elements in
+            the other. An element holds one or the other, so each graft would replace
+            what the other wrote, deleting the app's child elements every time; set the
+            element in one of them.
+          '';
+        }
       ) plans
       # config-graft trims each name, refuses an empty one, and ignores the root
       # alone or a path from another root, but only at activation.

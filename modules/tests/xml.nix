@@ -1,5 +1,5 @@
 # XML entries: the `--list` paths their flags derive from `settings`, what their
-# generator is handed, the settings with no XML form, and a run through the
+# generator is handed, the settings config-graft cannot take, and a run through the
 # generator and the real binary.
 { t }:
 let
@@ -584,7 +584,7 @@ in
       };
     }
     {
-      name = "XML settings with no XML form fail evaluation, naming each path";
+      name = "XML settings config-graft cannot take fail evaluation, naming each path";
       expected = {
         failures = 1;
         named = [
@@ -665,9 +665,162 @@ in
         ];
     }
     {
-      name = "XML `unprunedSettings` with no XML form fail evaluation under their own name";
+      # A bool or a number is text once written, and an empty attribute set is an
+      # empty child element.
+      name = "XML text beside a child element fails evaluation as mixed content, naming each path";
+      expected = {
+        failures = 1;
+        named = [
+          true
+          true
+          true
+          true
+          true
+        ];
+        problems = 5;
+      };
+      actual =
+        let
+          failures = xmlFailures {
+            probe.settings.r = {
+              text = {
+                "#text" = "t";
+                b = 1;
+              };
+              bool = {
+                "#text" = false;
+                "@a" = 1;
+                b = 1;
+              };
+              number = {
+                "#text" = 0;
+                b = [ { } ];
+              };
+              emptyChild = {
+                "#text" = "t";
+                b = { };
+              };
+              item = [
+                {
+                  "#text" = "t";
+                  b = 1;
+                }
+              ];
+            };
+          };
+          message = lib.concatStrings failures;
+        in
+        {
+          failures = builtins.length failures;
+          named =
+            map (path: lib.hasInfix "settings.r.${path}.\"#text\": text beside child elements" message)
+              [
+                "text"
+                "bool"
+                "number"
+                "emptyChild"
+                "item"
+              ];
+          problems = builtins.length (lib.filter (lib.hasPrefix "  - ") (lib.splitString "\n" message));
+        };
+    }
+    {
+      # Whitespace beside children is layout to config-graft, and an empty list
+      # writes none.
+      name = "XML text beside no child element, or only whitespace beside one, passes evaluation";
+      expected = [ ];
+      actual = xmlFailures {
+        probe.settings.r = {
+          empty = {
+            "#text" = "";
+            b = 1;
+          };
+          null = {
+            "#text" = null;
+            b = 1;
+          };
+          whitespace = {
+            "#text" = " \n\t";
+            b = 1;
+          };
+          attributes = {
+            "#text" = "t";
+            "@a" = 1;
+          };
+          emptyList = {
+            "#text" = "t";
+            b = [ ];
+          };
+        };
+      };
+    }
+    {
+      name = "XML text or an attribute value holding a carriage return fails evaluation, naming each path";
+      expected = [
+        true
+        true
+        true
+        true
+      ];
+      actual =
+        let
+          message = lib.concatStrings (xmlFailures {
+            probe.settings.r = {
+              text = "a\rb";
+              attr."@a" = "a\r\nb";
+              mixed = {
+                "@a" = 1;
+                "#text" = "\r";
+              };
+              item = [ "\r" ];
+            };
+          });
+        in
+        map (path: lib.hasInfix "settings.${path}: a carriage return" message) [
+          "r.text"
+          "r.attr.\"@a\""
+          "r.mixed.\"#text\""
+          "r.item"
+        ];
+    }
+    {
+      # Neither alone is mixed content, but each graft replaces the other's side.
+      name = "XML text in `settings` beside child elements in `unprunedSettings` fails evaluation";
+      expected = [
+        [ true ]
+        [ true ]
+        [ ]
+      ];
+      actual =
+        map
+          (
+            probe:
+            map (lib.hasInfix "sets `r.x` with text in one of `settings` and `unprunedSettings`") (xmlFailures {
+              inherit probe;
+            })
+          )
+          [
+            {
+              settings.r.x."#text" = "t";
+              unprunedSettings.r.x.c = 1;
+            }
+            {
+              settings.r.x.c = 1;
+              unprunedSettings.r.x = {
+                "@a" = 1;
+                "#text" = "t";
+              };
+            }
+            {
+              settings.r.x."#text" = "t";
+              unprunedSettings.r.x."@a" = 1;
+            }
+          ];
+    }
+    {
+      name = "XML `unprunedSettings` config-graft cannot take fail evaluation under their own name";
       expected = [ true ];
-      actual = map (lib.hasInfix "has `unprunedSettings` with no XML form") (xmlFailures {
+      actual = map (lib.hasInfix "has `unprunedSettings` that config-graft cannot take") (xmlFailures {
         probe = {
           settings.r.a = 1;
           unprunedSettings.r.b = [ [ 1 ] ];
@@ -675,7 +828,7 @@ in
       });
     }
     {
-      name = "XML settings with an XML form, and `settings = null`, pass the XML assertion";
+      name = "XML settings config-graft can take, and `settings = null`, pass the XML assertion";
       expected = [ ];
       actual = xmlFailures {
         good.settings = xmlSettings;
