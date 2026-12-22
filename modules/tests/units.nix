@@ -407,6 +407,50 @@ let
       echo "unrecorded start ok" > $out
     '';
 
+  # `nixos-rebuild dry-activate`, through the `config-graft` snippet: an
+  # activation entry with a leftover `basePath`, a start-path entry, and the link
+  # of a removed one. Nothing in the directory changes, and the snippet says what
+  # it would run. What each phase prints is the phases' spec's.
+  dryActivateRun =
+    let
+      dryActivate = snippetScript "dry-activate" (
+        nixosConfig (_: {
+          systemd.package = pkgs.writeShellScriptBin "systemctl" "exit 3";
+          environment.managedJson."app.json" = unitEntry;
+          environment.managedJson."next.json" = startPathEntry;
+          environment.managedJson."finished.json" = {
+            settings.a = 1;
+            reconciler = finishedReconciler;
+          };
+        })
+      );
+    in
+    pkgs.runCommand "config-graft-module-dry-activate" { } ''
+      fail() { echo "$1"; cat out; exit 1; }
+      tree() { find . -path ./out -prune -o -printf '%p %y %s %T@ %l\n' | sort; }
+      mkdir -p gcroots/json
+      ln -s /nowhere gcroots/json/removed.json
+      echo '{"theme": "dark", "gone": 1}' > .app.json.config-graft-base
+      echo '{"theme": "dark", "gone": 1, "app": 1}' > app.json
+      : > out
+      before=$(tree)
+      NIXOS_ACTION=dry-activate ${dryActivate} > out 2>&1 || fail "dry-activate failed"
+      [ "$(tree)" = "$before" ] || fail "dry-activate changed the directory: $(diff <(echo "$before") <(tree))"
+      grep -q '^config-graft: would run config-graft json app.json /nix/store/.* ./.app.json.config-graft-base$' out \
+        || fail "the graft was not reported"
+      grep -qxF 'config-graft: would run rm -f -- ./.app.json.config-graft-base' out \
+        || fail "the leftover's removal was not reported"
+      grep -q '^config-graft: would run config-graft-base record --link gcroots/json/app.json --base /nix/store/' out \
+        || fail "the record was not reported"
+      grep -q '^config-graft json finished.json ' out || fail "a finished reconciler's graft was not reported"
+      grep -qxF 'config-graft: would remove gcroots/json/removed.json, the BASE of an entry no longer declared' out \
+        || fail "the removed entry's link was not reported"
+      rm gcroots/json/removed.json
+      NIXOS_ACTION=dry-activate ${dryActivate} > out 2>&1 || fail "a second dry-activate failed"
+      ! grep -q 'would remove\|sweep' out || fail "a sweep with nothing to remove was reported"
+      echo "dry-activate ok" > $out
+    '';
+
   # An activation entry's `bin/reconcile` with `createIfMissing` off or on, as a
   # NixOS `systemdService` entry has it by default and every other entry has it.
   createScript =
@@ -460,6 +504,7 @@ in
     enterRun
     unrecordedRun
     movedBasePathRun
+    dryActivateRun
     createScript
     createRuns
     ;

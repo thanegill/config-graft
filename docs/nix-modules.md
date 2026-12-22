@@ -82,6 +82,10 @@ home.managedJson.".config/app/config.json" = {
 
 The guard reads `CONFIG_GRAFT_OSASCRIPT`, `CONFIG_GRAFT_OPEN`, `CONFIG_GRAFT_LAUNCHCTL`, `CONFIG_GRAFT_SUDO`, `CONFIG_GRAFT_ID` and `CONFIG_GRAFT_SLEEP` to locate the tools it runs. home-manager's activation runs in your environment, so leave these unset: one set in your shell replaces that tool for the whole activation. Every message starts with `config-graft:`, under home-manager too, and warnings go to stderr.
 
+### `nixos-rebuild dry-activate` (NixOS)
+
+`nixos-rebuild dry-activate` runs config-graft's activation too, and it changes nothing: each entry is checked as a switch would check it, and every write, link or delete is reported instead, as `config-graft: would run ...` (the graft, the BASE it would record, a leftover `basePath`'s removal), and each link of a removed entry as `config-graft: would remove ...`. An entry whose service is running is reported as left alone, and as not applied yet if BASE says so; a real switch stops the service first if the entry changed, and merges it. A command in a phase of your own is reported only when it goes through `run` ([reconciler.md](reconciler.md#a-dry-run)). nix-darwin has no dry activation, and a `"startPath"` entry's merge runs only when its service starts.
+
 ### Removing an entry
 
 Removing an entry forgets it: what it applied stays where it is. To take it out, remove it by hand, or keep the entry for one more activation with `settings = null` (`source = null` for `managedDirectory`; for a file entry built from `source`, drop `source` and set `settings = null`):

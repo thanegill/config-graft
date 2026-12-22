@@ -31,6 +31,9 @@
 let
   configGraftLib = import ./lib { inherit lib pkgs; };
 
+  # Whether activation is `nixos-rebuild dry-activate`, as NixOS tells its
+  # snippets.
+  dryActivate = ''[[ "''${NIXOS_ACTION-}" == dry-activate ]]'';
   formats = lib.attrValues configGraftLib.formats;
 
   # The options of an entry tied to a systemd unit, a module declaring each
@@ -156,7 +159,8 @@ let
     # An entry's builder over its format's: a file's is NixOS's own, by whether
     # it is tied to a `systemdService` and merged in that unit's start path, with
     # its options mapped to the arguments (its credential is named by a hash of
-    # its name); a domain's or directory's is Linux's.
+    # its name); a domain's or directory's is Linux's. Each reports a dry run in
+    # the "would ..." words of NixOS's own dry activation.
     platformBuilder =
       {
         name,
@@ -170,21 +174,26 @@ let
           mkSystemdReconciler
           mkStartPathReconciler
           ;
+        dryRunPrefix = "config-graft: would run ";
       in
       if !(entry ? basePath) || (entry.cfprefsdDomain or null) != null then
         {
           builder = withLinux format.builder;
-          args = { };
+          args = { inherit dryRunPrefix; };
         }
       else if entry.systemdService == null then
         {
           builder = mkNixosFileReconciler;
-          args = { inherit (entry) basePath; };
+          args = {
+            inherit dryRunPrefix;
+            inherit (entry) basePath;
+          };
         }
       else
         {
           builder = if entry.mode == "startPath" then mkStartPathReconciler else mkSystemdReconciler;
           args = {
+            inherit dryRunPrefix;
             systemd = config.systemd.package;
             inherit (utils) escapeSystemdExecArgs;
             inherit (config.environment.managed) baseRoot;
@@ -368,10 +377,18 @@ in
   config = lib.mkMerge [
     {
       # Always, with no entry too, to forget the removed ones.
+      #
+      # `nixos-rebuild dry-activate` runs it too (`supportsDryActivation`), and
+      # it then changes nothing: every program takes `--dry-run`
+      # (`managed.dryRunCondition`) and says what it would do, and the sweep of
+      # removed entries' BASE is only reported.
       system.activationScripts.config-graft = {
         deps = [ "etc" ];
+        supportsDryActivation = true;
         text = "${systemModule.activationScript}\n";
       };
+
+      environment.managed.dryRunCondition = dryActivate;
 
       # The restart trigger, and a start-path entry's merge.
       systemd.packages = unitReconcilers;

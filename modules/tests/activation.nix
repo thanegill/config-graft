@@ -533,10 +533,11 @@ in
       actual = lib.mapAttrs (_: activation: activation.after) hmActivation;
     }
     {
-      name = "NixOS reconciles after the etc step, classic or overlay";
+      name = "NixOS reconciles after the etc step, classic or overlay, and so with it on nixos-rebuild dry-activate";
       expected = {
         classic = true;
         overlay = true;
+        dryActivate = true;
       };
       actual =
         let
@@ -553,6 +554,7 @@ in
         {
           classic = reconcilesAfter false;
           overlay = reconcilesAfter true;
+          dryActivate = (nixosConfig { }).system.activationScripts.config-graft.supportsDryActivation;
         };
     }
     {

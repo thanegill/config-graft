@@ -2204,9 +2204,13 @@
     "empty": {
       "activationScript": [
         "#!/nix/store/<hash>-bash-5.3p9/bin/bash",
+        "_dryRun=",
+        "if [[ \"${NIXOS_ACTION-}\" == dry-activate ]]; then",
+        "  _dryRun=1",
+        "fi",
         "_failed=0",
         "trap '_failed=1' ERR",
-        "/nix/store/<hash>-config-graft-base/bin/config-graft-base sweep --root /nix/var/nix/gcroots/config-graft",
+        "/nix/store/<hash>-config-graft-base/bin/config-graft-base sweep --root /nix/var/nix/gcroots/config-graft ${_dryRun:+--dry-run}",
         "if (( _failed )); then",
         "  printf \"config-graft: a managed entry failed (see above); the others still ran\\n\" >&2",
         "  exit 1",
@@ -2222,6 +2226,7 @@
               "deps": [
                 "etc"
               ],
+              "supportsDryActivation": true,
               "text": [
                 "/nix/store/<hash>-config-graft-activation",
                 ""
@@ -2284,13 +2289,17 @@
     "good": {
       "activationScript": [
         "#!/nix/store/<hash>-bash-5.3p9/bin/bash",
+        "_dryRun=",
+        "if [[ \"${NIXOS_ACTION-}\" == dry-activate ]]; then",
+        "  _dryRun=1",
+        "fi",
         "_failed=0",
         "trap '_failed=1' ERR",
-        "/nix/store/<hash>-config-graft-base/bin/config-graft-base sweep --root /nix/var/nix/gcroots/config-graft --keep json/etc-app-config.json --keep json/etc-app-packed.json.gz --keep 'json/etc-app-start\\x2dkeep.json' --keep 'json/etc-app-start\\x2dremoved.json' --keep json/etc-app-start.json --keep json/etc-app-unit.json --keep 'json/etc-app-unsafe\\x2dstart.json' --keep 'json/etc-app-unsafe\\x2dunit.json' --keep json/var-lib-worker-config.json --keep plist/etc-app-start.plist --keep xml/etc-app-start.xml --keep directory/etc-app-plugins",
-        "/nix/store/<hash>-config-graft-reconciler--etc-app-config.json/bin/reconcile /nix/var/nix/gcroots/config-graft/json/etc-app-config.json",
-        "/nix/store/<hash>-config-graft-reconciler--etc-app-unit.json/bin/reconcile /nix/var/nix/gcroots/config-graft/json/etc-app-unit.json",
-        "/nix/store/<hash>-config-graft-reconciler--etc-app-unsafe-unit.json/bin/reconcile '/nix/var/nix/gcroots/config-graft/json/etc-app-unsafe\\x2dunit.json'",
-        "/nix/store/<hash>-config-graft-reconciler--etc-app-plugins/bin/reconcile /nix/var/nix/gcroots/config-graft/directory/etc-app-plugins",
+        "/nix/store/<hash>-config-graft-base/bin/config-graft-base sweep --root /nix/var/nix/gcroots/config-graft --keep json/etc-app-config.json --keep json/etc-app-packed.json.gz --keep 'json/etc-app-start\\x2dkeep.json' --keep 'json/etc-app-start\\x2dremoved.json' --keep json/etc-app-start.json --keep json/etc-app-unit.json --keep 'json/etc-app-unsafe\\x2dstart.json' --keep 'json/etc-app-unsafe\\x2dunit.json' --keep json/var-lib-worker-config.json --keep plist/etc-app-start.plist --keep xml/etc-app-start.xml --keep directory/etc-app-plugins ${_dryRun:+--dry-run}",
+        "/nix/store/<hash>-config-graft-reconciler--etc-app-config.json/bin/reconcile /nix/var/nix/gcroots/config-graft/json/etc-app-config.json ${_dryRun:+--dry-run}",
+        "/nix/store/<hash>-config-graft-reconciler--etc-app-unit.json/bin/reconcile /nix/var/nix/gcroots/config-graft/json/etc-app-unit.json ${_dryRun:+--dry-run}",
+        "/nix/store/<hash>-config-graft-reconciler--etc-app-unsafe-unit.json/bin/reconcile '/nix/var/nix/gcroots/config-graft/json/etc-app-unsafe\\x2dunit.json' ${_dryRun:+--dry-run}",
+        "/nix/store/<hash>-config-graft-reconciler--etc-app-plugins/bin/reconcile /nix/var/nix/gcroots/config-graft/directory/etc-app-plugins ${_dryRun:+--dry-run}",
         "if (( _failed )); then",
         "  printf \"config-graft: a managed entry failed (see above); the others still ran\\n\" >&2",
         "  exit 1",
@@ -2306,6 +2315,7 @@
               "deps": [
                 "etc"
               ],
+              "supportsDryActivation": true,
               "text": [
                 "/nix/store/<hash>-config-graft-activation",
                 ""
@@ -2342,6 +2352,7 @@
                 "--no-owner"
               ],
               "desired": "/nix/store/<hash>-a.json/plugins",
+              "dryRunPrefix": "config-graft: would run ",
               "format": "directory",
               "name": "config-graft-reconciler--etc-app-plugins",
               "pgrepNameLimit": "15",
@@ -2385,6 +2396,7 @@
               "createIfMissing": true,
               "decodeEncodeFlags": [],
               "desired": "/nix/store/<hash>-managed-json--etc-app-config.json",
+              "dryRunPrefix": "config-graft: would run ",
               "format": "json",
               "name": "config-graft-reconciler--etc-app-config.json",
               "pgrepNameLimit": "15",
@@ -2440,6 +2452,7 @@
                 "/nix/store/<hash>-config-graft-reconciler--etc-app-packed.json.gz-encode/bin/config-graft-reconciler--etc-app-packed.json.gz-encode"
               ],
               "desired": "/nix/store/<hash>-managed-json--etc-app-packed.json.gz",
+              "dryRunPrefix": "config-graft: would run ",
               "format": "json",
               "name": "config-graft-reconciler--etc-app-packed.json.gz",
               "pgrepNameLimit": "15",
@@ -2496,6 +2509,7 @@
               "credentialId": "config-graft-json-a20431e547c602c8",
               "decodeEncodeFlags": [],
               "desired": "/nix/store/<hash>-managed-json--etc-app-start-keep.json",
+              "dryRunPrefix": "config-graft: would run ",
               "format": "json",
               "name": "config-graft-reconciler--etc-app-start-keep.json",
               "pgrepNameLimit": "15",
@@ -2548,6 +2562,7 @@
               "credentialId": "config-graft-json-729ae5ec1ffb0500",
               "decodeEncodeFlags": [],
               "desired": "/nix/store/<hash>-managed-json--etc-app-start-removed.json",
+              "dryRunPrefix": "config-graft: would run ",
               "format": "json",
               "name": "config-graft-reconciler--etc-app-start-removed.json",
               "pgrepNameLimit": "15",
@@ -2604,6 +2619,7 @@
               "credentialId": "config-graft-json-c10d6d0b4cc81d96",
               "decodeEncodeFlags": [],
               "desired": "/nix/store/<hash>-managed-json--etc-app-start.json",
+              "dryRunPrefix": "config-graft: would run ",
               "format": "json",
               "name": "config-graft-reconciler--etc-app-start.json",
               "pgrepNameLimit": "15",
@@ -2661,6 +2677,7 @@
               "credentialId": "config-graft-json-420ed2162166a92b",
               "decodeEncodeFlags": [],
               "desired": "/nix/store/<hash>-managed-json--etc-app-unit.json",
+              "dryRunPrefix": "config-graft: would run ",
               "format": "json",
               "name": "config-graft-reconciler--etc-app-unit.json",
               "nextBase": "/nix/store/<hash>-managed-json--etc-app-unit.json-base",
@@ -2718,6 +2735,7 @@
               "credentialId": "config-graft-json-a43d378b2575e94e",
               "decodeEncodeFlags": [],
               "desired": "/nix/store/<hash>-managed-json--etc-app-unsafe-start.json",
+              "dryRunPrefix": "config-graft: would run ",
               "format": "json",
               "name": "config-graft-reconciler--etc-app-unsafe-start.json",
               "pgrepNameLimit": "15",
@@ -2772,6 +2790,7 @@
               "credentialId": "config-graft-json-00ede114909d218b",
               "decodeEncodeFlags": [],
               "desired": "/nix/store/<hash>-managed-json--etc-app-unsafe-unit.json",
+              "dryRunPrefix": "config-graft: would run ",
               "format": "json",
               "name": "config-graft-reconciler--etc-app-unsafe-unit.json",
               "pgrepNameLimit": "15",
@@ -2827,6 +2846,7 @@
               "credentialId": "config-graft-json-209c007cb2f18d60",
               "decodeEncodeFlags": [],
               "desired": "/run/secrets/worker.json",
+              "dryRunPrefix": "config-graft: would run ",
               "format": "json",
               "name": "config-graft-reconciler--var-lib-worker-config.json",
               "pgrepNameLimit": "15",
@@ -2884,6 +2904,7 @@
               "credentialId": "config-graft-plist-9a0cc977931dfe58",
               "decodeEncodeFlags": [],
               "desired": "/nix/store/<hash>-managed-plist--etc-app-start.plist",
+              "dryRunPrefix": "config-graft: would run ",
               "format": "plist",
               "name": "config-graft-reconciler--etc-app-start.plist",
               "pgrepNameLimit": "15",
@@ -2942,6 +2963,7 @@
               "credentialId": "config-graft-xml-a1beec272e299b64",
               "decodeEncodeFlags": [],
               "desired": "/nix/store/<hash>-managed-xml--etc-app-start.xml",
+              "dryRunPrefix": "config-graft: would run ",
               "format": "xml",
               "name": "config-graft-reconciler--etc-app-start.xml",
               "pgrepNameLimit": "15",

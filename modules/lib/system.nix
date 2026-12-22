@@ -154,6 +154,9 @@ let
 
   inherit (config.environment.managed) baseRoot;
 
+  # Whether the wrapper's activation has a dry run (`managed.dryRunCondition`).
+  systemDryRun = config.environment.managed.dryRunCondition != null;
+
   # A single activation script for all managed system files, running each entry's
   # reconciler.
   #
@@ -165,20 +168,32 @@ let
   # First, the links of entries no longer declared are removed, so a removed entry
   # is forgotten; a start-path entry's is its unit's, and a declared entry with
   # nothing to apply keeps its own.
+  #
+  # Under the wrapper's `managed.dryRunCondition` (NixOS's dry-activate), every
+  # program takes `--dry-run`.
   activationScript = pkgs.writeShellScript "config-graft-activation" (
+    lib.optionalString systemDryRun ''
+      _dryRun=
+      if ${config.environment.managed.dryRunCondition}; then
+        _dryRun=1
+      fi
     ''
+    + ''
       _failed=0
       trap '_failed=1' ERR
-      ${configGraftLib.sweepCommand {
-        root = lib.escapeShellArg baseRoot;
-        baseLinkPaths = map (e: e.drv.baseLinkPath) (declaredEntries ++ directoryEntries);
-      }}
     ''
+    + configGraftLib.sweepCommand {
+      root = lib.escapeShellArg baseRoot;
+      baseLinkPaths = map (e: e.drv.baseLinkPath) (declaredEntries ++ directoryEntries);
+      inherit systemDryRun;
+    }
+    + "\n"
     + lib.concatMapStrings (
       e:
       configGraftLib.activationLine {
         reconciler = e.drv;
         baseLink = lib.escapeShellArg "${baseRoot}/${e.drv.baseLinkPath}";
+        inherit systemDryRun;
       }
     ) (activationEntries ++ directoryEntries)
     + ''
@@ -308,6 +323,17 @@ in
             The directory that holds each entry's BASE link, under Nix's
             `gcroots` so garbage collection keeps what it points at. An option
             only so that this flake's tests can keep theirs elsewhere.
+          '';
+        };
+
+        managed.dryRunCondition = lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
+          default = null;
+          internal = true;
+          description = ''
+            A shell condition under which every entry's programs run with
+            `--dry-run`, or null where the platform's activation has no dry run
+            (nix-darwin).
           '';
         };
 
