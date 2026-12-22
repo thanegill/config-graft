@@ -19,6 +19,16 @@ If the app writes TARGET while a run is working, the run notices. Just before th
 
 On a retry, a later pass that finds TARGET missing or empty, after an earlier pass saw it hold something, is an app caught between truncating and refilling its file, so that pass writes nothing and counts as another change; in practice the run then refuses rather than waits. A first read that itself catches such a save empty is still a first apply, and can write DESIRED alone.
 
+## Handing a key to the app: --keep
+
+A key you drop from DESIRED is pruned while TARGET still holds the value applied last. To stop managing a key and leave it as it is, drop it from DESIRED and name it:
+
+```sh
+config-graft json --keep ui.theme config.json desired.json base.json
+```
+
+`ui.theme` keeps the value it has, along with anything under it, and every other key DESIRED dropped is pruned as usual. `--keep` protects a key from being removed, not from being overwritten: a value DESIRED still holds for it is written on every run. The flag is needed only while BASE still holds the key. The path runs from the document root with its keys joined by `.` (`:` for plist, `/` for XML), each exactly as written, so it can't name a key that is empty or holds the separator. It can't name anything inside an array either: a path that runs into one keeps the whole array, elements and keyed records alike, and prints a warning naming both when that keeps something the run would have pruned. An XML element becomes an array when the app repeats it. In XML the path starts at the root element and can end in an attribute (`configuration/gui/@theme`) or in the text of an element that also has attributes (`configuration/name/#text`; a text-only element is the value at its own path). One that names no key is no error; an empty path, or one with an empty key in it, is a usage error (exit 2). It can be repeated.
+
 ## A file in a wrapper: --decode and --encode
 
 Some apps wrap a document that is otherwise plain JSON, plist, YAML, TOML or XML in something the format's parser can't read: compression, a comment banner, a version header. `--decode` and `--encode` name two programs that unwrap and rewrap it, so the reconcile works on the document inside. Both are optional, but `--decode` needs `--encode` (a usage error otherwise, with `--check` or `--stdout` too): without it, a write would replace the wrapped file with the bare document. If that is what you want, pass `--encode cat`. Each is run directly, not through a shell, with no arguments, with config-graft's environment and working directory, and with no timeout.

@@ -20,7 +20,7 @@ use crate::format::{
 };
 use crate::hook::{self, Hook, HookEnv, HookFailure};
 use crate::reconcile::collapse::{self, Normalized, NormalizedInput};
-use crate::reconcile::{MergeKeys, Options};
+use crate::reconcile::{KeptKeys, MergeKeys, Options};
 use crate::run::{deliver, run_passes, Disposition, Pass};
 use crate::value::{Leaf, Node};
 use crate::warning::{drop_superseded, emit, DiagnosticPath, Warning, WarningKind};
@@ -73,6 +73,12 @@ pub(crate) trait Backend {
     fn merge_keys(_args: &RunArgs<Self::Flags>) -> MergeKeys {
         MergeKeys::default()
     }
+
+    /// The parsed `--keep` paths, which only the byte formats take.
+    fn kept_keys(_args: &RunArgs<Self::Flags>) -> KeptKeys {
+        KeptKeys::default()
+    }
+
     /// DESIRED, which must exist and be this backend's mapping: one absent (or, for
     /// a file, empty), unreadable or of another shape is refused in DESIRED's words.
     fn read_desired(args: &RunArgs<Self::Flags>) -> Result<Node<Self::Leaf>, Error>;
@@ -209,6 +215,7 @@ pub(crate) trait Backend {
 
         let opts = Options {
             prune: !args.no_prune,
+            kept_keys: Self::kept_keys(args),
             merge_keys: Self::merge_keys(args),
         };
         let mut warnings = Self::unify(args, &mut target.node, &mut desired.node, base.as_mut())?;
@@ -432,6 +439,10 @@ impl<F: Format> Backend for ByteBackend<F> {
 
     fn merge_keys(args: &RunArgs<ByteFlags<F>>) -> MergeKeys {
         args.flags.merge_keys.clone()
+    }
+
+    fn kept_keys(args: &RunArgs<ByteFlags<F>>) -> KeptKeys {
+        args.flags.kept_keys.clone()
     }
 
     fn unify(

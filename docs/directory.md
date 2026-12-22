@@ -47,7 +47,7 @@ Only managed files are read. Any other TARGET file is the app's and is never ope
 
 ## Flags
 
-`directory` takes `--manage-root`, `--no-owner` and `--xattrs`, plus the shared `--base`, `--no-prune`, `--diff` and `--check`. The byte-format flags (`--stdout`, `--follow-symlinks`, `--indent`, `--plist-format`, `--merge-key`) don't exist on it, so passing one is a usage error (exit 2).
+`directory` takes `--manage-root`, `--no-owner` and `--xattrs`, plus the shared `--base`, `--no-prune`, `--diff` and `--check`. The byte-format flags (`--stdout`, `--follow-symlinks`, `--indent`, `--plist-format`, `--merge-key`, `--keep`) don't exist on it, so passing one is a usage error (exit 2).
 
 ## Trade-offs
 

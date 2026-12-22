@@ -162,8 +162,8 @@ fn xml_pass_warnings(
         })
         .collect();
     let opts = Options {
-        prune: true,
         merge_keys: MergeKeys::parse(&specs, Plist::KIND.path_sep()).unwrap(),
+        ..Options::default()
     };
     let (_, warnings) = reconcile_and_judge(
         NormalizedInput {

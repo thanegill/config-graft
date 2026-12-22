@@ -27,6 +27,7 @@ config-graft json config.json desired.json .state/last-applied.json
 config-graft json --check config.json desired.json base.json    # exit 3 if it would change
 config-graft json --stdout --diff config.json desired.json       # preview without writing
 config-graft json --merge-key name config.json desired.json          # match list-of-objects by `name`
+config-graft json --keep ui.theme config.json desired.json base.json  # leave `ui.theme` to the app
 
 config-graft plist app.plist desired.plist base.plist        # same merge, plist files
 config-graft plist config desired                            # plist on any name (the subcommand names the format)

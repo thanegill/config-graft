@@ -25,7 +25,7 @@ use backend::{Backend, ByteBackend, Directory};
 use format::directory::{AttrPolicy, XattrScope};
 use format::{Format, FormatKind, Indent, Json, Plist, PlistFormat, Toml, Xml, Yaml};
 use hook::Hooks;
-use reconcile::{ManagedPath, MergeKeys};
+use reconcile::{KeptKeys, ManagedPath, MergeKeys};
 use run::Disposition;
 use symlink::SymlinkPolicy;
 
@@ -178,6 +178,10 @@ pub(crate) struct ByteArgs {
     #[arg(long = "merge-key", value_name = "[PATH=]FIELD")]
     merge_key: Vec<String>,
 
+    // No doc comment, for the reason `desired` has none.
+    #[arg(long, value_name = "PATH")]
+    keep: Vec<String>,
+
     /// Program that turns TARGET's bytes into the document to reconcile, for a file
     /// the app wraps in something this format's parser can't read (compression, a
     /// banner, a version header). It gets the bytes on stdin and prints the document
@@ -207,14 +211,15 @@ pub(crate) struct ByteArgs {
     encode: Option<PathBuf>,
 }
 
-/// The help of `<DESIRED>` and `--merge-key` on the byte subcommand for `format`:
-/// DESIRED names only that format's mapping, and the `--merge-key` example joins a
-/// scope's keys with the separator its paths use. Applied with `mut_args`, which
+/// The help of `<DESIRED>`, `--merge-key` and `--keep` on the byte subcommand for
+/// `format`: DESIRED names only that format's mapping, and the two flags' examples
+/// join a path's keys with the separator its paths use. Applied with `mut_args`, which
 /// edits each argument in place; `mut_arg` would move it last, behind BASE.
 fn byte_help(format: FormatKind) -> impl FnMut(clap::Arg) -> clap::Arg {
     move |arg| match arg.get_id().as_str() {
         "desired" => arg.help(format!("Managed data to apply: {}", format.root_mapping())),
         "merge_key" => arg.help(merge_key_help(format)),
+        "keep" => arg.help(keep_help(format)),
         _ => arg,
     }
 }
@@ -234,6 +239,23 @@ fn merge_key_help(format: FormatKind) -> String {
         sep = format.path_sep(),
         joined_by = format.path_sep_words(),
         note = format.merge_key_note(),
+    )
+}
+
+/// `--keep`'s help on the byte subcommand for `format`.
+fn keep_help(format: FormatKind) -> String {
+    format!(
+        "Never prune the key at PATH, or anything under it, even when BASE holds it and \
+         DESIRED does not: this hands a key to the app, with the value it has. It \
+         protects the key from being removed, not from being overwritten: a value \
+         DESIRED holds for it is still written on every run. PATH is the key's full \
+         path from the document root, its keys joined by {joined_by} and taken exactly \
+         as written. One that runs into an array keeps the whole array, with a warning \
+         when that stops a prune, and one that names no key is no error. An empty PATH, \
+         or one with an empty key in it, is a usage error. Repeatable, e.g. --keep \
+         theme --keep ui{sep}font",
+        sep = format.path_sep(),
+        joined_by = format.path_sep_words(),
     )
 }
 
@@ -325,6 +347,7 @@ pub(crate) struct RunArgs<F> {
 pub(crate) struct ByteFlags<F: Format> {
     symlinks: SymlinkPolicy,
     merge_keys: MergeKeys,
+    kept_keys: KeptKeys,
     hooks: Hooks,
     /// As given; [`Format::session`] settles them per pass.
     format_flags: F::Flags,
@@ -371,22 +394,29 @@ impl<F> RunArgs<F> {
     }
 }
 
+/// Exit with a usage error (2) that says why `flag`'s value is invalid, worded as
+/// clap words its own.
+fn exit_invalid(flag: &str, reason: &str) -> ! {
+    let message = format!(
+        "invalid value for '{flag}': {reason}\n\n\
+         For more information, try '--help'.\n"
+    );
+    clap::Error::raw(ErrorKind::ValueValidation, message).exit()
+}
+
 impl<F: Format> RunArgs<ByteFlags<F>> {
     /// A byte-format subcommand's run, given the flags only `F`'s subcommand has.
     ///
     /// Exits with a usage error (2), as clap does for a value it cannot parse, when
-    /// a `--merge-key` is malformed. That is checked here rather than by a value
-    /// parser because whether a scope's PATH is well formed depends on the format's
-    /// separator, and every byte format shares the flag.
+    /// a `--merge-key` or `--keep` is malformed. That is checked here rather
+    /// than by a value parser because whether a PATH is well formed depends on the
+    /// format's separator, and every byte format shares the flags.
     fn byte(byte: ByteArgs, format_flags: F::Flags) -> RunArgs<ByteFlags<F>> {
         let sep = F::KIND.path_sep();
-        let merge_keys = MergeKeys::parse(&byte.merge_key, sep).unwrap_or_else(|reason| {
-            let message = format!(
-                "invalid value for '--merge-key <[PATH=]FIELD>': {reason}\n\n\
-                 For more information, try '--help'.\n"
-            );
-            clap::Error::raw(ErrorKind::ValueValidation, message).exit()
-        });
+        let merge_keys = MergeKeys::parse(&byte.merge_key, sep)
+            .unwrap_or_else(|reason| exit_invalid("--merge-key <[PATH=]FIELD>", &reason));
+        let kept_keys = KeptKeys::parse(&byte.keep, sep)
+            .unwrap_or_else(|reason| exit_invalid("--keep <PATH>", &reason));
         let flags = ByteFlags {
             symlinks: if byte.follow_symlinks {
                 SymlinkPolicy::Follow
@@ -394,6 +424,7 @@ impl<F: Format> RunArgs<ByteFlags<F>> {
                 SymlinkPolicy::Refuse
             },
             merge_keys,
+            kept_keys,
             hooks: Hooks {
                 decode: byte.decode,
                 encode: byte.encode,
@@ -433,11 +464,10 @@ impl RunArgs<ByteFlags<Xml>> {
                     .map(|name| name.trim().to_string())
                     .collect();
                 if names.iter().any(String::is_empty) {
-                    let message = format!(
-                        "invalid value for '--list <PATH>': {path:?} has an empty name in \
-                         it\n\nFor more information, try '--help'.\n"
-                    );
-                    clap::Error::raw(ErrorKind::ValueValidation, message).exit()
+                    exit_invalid(
+                        "--list <PATH>",
+                        &format!("{path:?} has an empty name in it"),
+                    )
                 }
                 names
             })
@@ -503,8 +533,8 @@ mod tests {
         assert_eq!(names, ["json", "yaml", "toml", "plist", "xml", "directory"]);
     }
 
-    /// Each byte subcommand's help names only its own format, and its `--merge-key`
-    /// help names and uses the separator its paths take, on `-h`, `--help` and the
+    /// Each byte subcommand's help names only its own format, and its `--merge-key` and
+    /// `--keep` help name and use the separator its paths take, on `-h`, `--help` and the
     /// man page alike: no `long_help` stands in front of it.
     #[test]
     fn byte_subcommand_help_speaks_of_its_own_format() {
@@ -557,6 +587,13 @@ mod tests {
                 name == "xml",
                 "{name}"
             );
+            let keep = help("keep");
+            for expected in [
+                format!("ui{sep}font"),
+                format!("keys joined by {joined_by} "),
+            ] {
+                assert!(keep.contains(&expected), "{name}: {keep}");
+            }
         }
     }
 }
