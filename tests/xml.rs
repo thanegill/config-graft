@@ -209,6 +209,27 @@ fn a_root_the_prune_removes_over_its_empty_self_is_no_change() {
 }
 
 #[test]
+fn a_prune_that_drops_a_prefix_still_in_use_is_refused_by_name() {
+    let fx = Fixture::new("xml");
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
+    let app = "<cfg xmlns:p=\"u\"><p:a/></cfg>";
+    fs::write(&target, app).unwrap();
+    fs::write(&desired, "<cfg/>").unwrap();
+    fs::write(&base, "<cfg xmlns:p=\"u\"/>").unwrap();
+    let stderr = stderr_of(&[
+        "xml",
+        target.to_str().unwrap(),
+        desired.to_str().unwrap(),
+        base.to_str().unwrap(),
+    ]);
+    assert!(
+        stderr.contains("a namespace prefix whose declaration the result drops"),
+        "{stderr}"
+    );
+    assert_eq!(fs::read_to_string(&target).unwrap(), app);
+}
+
+#[test]
 fn a_document_nested_too_deep_is_refused_in_elements() {
     let fx = Fixture::new("xml");
     let (target, desired) = (fx.target(), fx.desired());

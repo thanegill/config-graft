@@ -12,10 +12,10 @@
 //!    documents on both sides of them.
 //! 2. A file that does not parse is never treated as empty: as TARGET, with a
 //!    one-key DESIRED that such a reading would write over it, the run exits 1
-//!    with the file untouched; as DESIRED it writes nothing, unless the parser
-//!    reads it ([`Expect::Lenient`]). The exception is a file of only
-//!    whitespace: as TARGET, SPEC 7 treats it as absent, a first apply, and as
-//!    DESIRED, where the empty document is blank, it manages nothing.
+//!    with the file untouched; as DESIRED it writes nothing. The exception is a
+//!    file of only whitespace: as TARGET, SPEC 7 treats it as absent, a first
+//!    apply, and as DESIRED, where the empty document is blank, it manages
+//!    nothing.
 //! 3. A run that changes nothing writes nothing. A mapping reconciled with an
 //!    empty DESIRED, and with itself as DESIRED (no BASE either time), is left
 //!    byte-identical, or the run refuses or warns, which is counted.
@@ -396,11 +396,6 @@ enum Expect {
     Valid,
     /// Malformed: invariant 2.
     Invalid,
-    /// Malformed, but the parser reads some such files (roxmltree reads W3C
-    /// `not-wf` tests that break rules it does not check): invariant 2, except
-    /// that as DESIRED a file the TARGET run shows the parser read may be
-    /// written. It still must never be read as empty.
-    Lenient,
     /// The suite leaves it to the parser (JSONTestSuite's `i_`), or it reaches
     /// what config-graft refuses by design (the W3C tests that are not
     /// `not-wf`, through DTDs and encodings): recorded, and held to invariants
@@ -439,7 +434,7 @@ fn check(codec: &Codec, case: &Case) -> Checked {
     let mut violations = Vec::new();
 
     let desired = match case.expect {
-        Expect::Invalid | Expect::Lenient => codec.probe,
+        Expect::Invalid => codec.probe,
         Expect::Valid | Expect::Either => codec.empty,
     };
     let as_target = reconcile(format, Some(&case.bytes), desired);
@@ -461,7 +456,7 @@ fn check(codec: &Codec, case: &Case) -> Checked {
         false
     } else {
         match (&as_target, case.expect) {
-            (Outcome::Unchanged, Expect::Invalid | Expect::Lenient) => {
+            (Outcome::Unchanged, Expect::Invalid) => {
                 violations.push("as TARGET: a malformed file was read and the run exited 0".into());
                 false
             }
@@ -533,8 +528,6 @@ fn check(codec: &Codec, case: &Case) -> Checked {
         match (&as_desired, case.expect) {
             (Outcome::Refused(_), _) => {}
             (Outcome::Wrote { .. }, Expect::Either) => {}
-            (Outcome::Wrote { .. }, Expect::Lenient)
-                if matches!(as_target, Outcome::Refused(Refusal::RootMismatch)) => {}
             // Where the empty document is blank (TOML, XML), so is a blank file,
             // and it manages nothing.
             (Outcome::Unchanged, _) if blank && codec.empty.is_empty() => {}
@@ -1061,10 +1054,14 @@ fn plist_corpus() {
 }
 
 /// The W3C XML Conformance Test Suite's tests, from the catalogs `xmlconf.xml`
-/// names, grouped by the TYPE each gives: `not-wf` must never be read as empty,
-/// and the rest are recorded, since `valid`, `invalid` and `error` tests reach
-/// DTD features and encodings config-graft refuses by design. A test a catalog
-/// comments out is not run.
+/// names, grouped by the TYPE each gives: `not-wf` must be refused, and the rest
+/// are recorded, since `valid`, `invalid` and `error` tests reach DTD features
+/// and encodings config-graft refuses by design. Two kinds of `not-wf` test are
+/// recorded too, in groups of their own: one that uses an external entity or
+/// DTD, whose error may be there, where config-graft never looks, and one only
+/// XML 1.0's editions before the fifth call malformed (its EDITION leaves out
+/// 5), which the fifth edition's wider name characters make well-formed. A test
+/// a catalog comments out is not run.
 fn xml_conformance_cases() -> Vec<Case> {
     let suite = corpus_root("CORPUS_XML_CONFORMANCE");
     let catalog = without_comments(&fs::read_to_string(suite.join("xmlconf.xml")).unwrap());
@@ -1083,8 +1080,16 @@ fn xml_conformance_cases() -> Vec<Case> {
             let tag = &test[..test.find('>').unwrap()];
             let kind = quoted_after(tag, "TYPE=").unwrap();
             let uri = quoted_after(tag, "URI=").unwrap();
+            let before_fifth_edition = quoted_after(tag, "EDITION=")
+                .is_some_and(|editions| !editions.split_whitespace().any(|e| e == "5"));
+            let external = quoted_after(tag, "ENTITIES=").is_some_and(|e| e != "none")
+                || NOT_WF_IN_AN_EXTERNAL_DTD.contains(&uri);
             let (group, expect) = match kind {
-                "not-wf" => ("W3C not-wf", Expect::Lenient),
+                "not-wf" if before_fifth_edition => {
+                    ("W3C not-wf before 5th edition", Expect::Either)
+                }
+                "not-wf" if external => ("W3C not-wf, external", Expect::Either),
+                "not-wf" => ("W3C not-wf", Expect::Invalid),
                 "valid" => ("W3C valid", Expect::Either),
                 "invalid" => ("W3C invalid", Expect::Either),
                 "error" => ("W3C error", Expect::Either),
@@ -1095,6 +1100,10 @@ fn xml_conformance_cases() -> Vec<Case> {
     }
     cases
 }
+
+/// `not-wf` tests whose catalog entry says they use no entities, but whose
+/// error is in the external DTD their DOCTYPE names.
+const NOT_WF_IN_AN_EXTERNAL_DTD: &[&str] = &["not-wf/P77/ibm77n14.xml"];
 
 fn without_comments(text: &str) -> String {
     let mut kept = String::new();
@@ -1181,7 +1190,9 @@ fn xml_corpus() {
         &[
             ("W3C error", 33),
             ("W3C invalid", 242),
-            ("W3C not-wf", 1498),
+            ("W3C not-wf", 1093),
+            ("W3C not-wf before 5th edition", 312),
+            ("W3C not-wf, external", 93),
             ("W3C valid", 812),
             ("built", 4),
             ("fontconfig", 44),
@@ -1190,7 +1201,7 @@ fn xml_corpus() {
             ("tomcat", 7),
         ],
         &[
-            ("W3C error", "desired", "refused: Syntax", 8),
+            ("W3C error", "desired", "refused: Syntax", 9),
             (
                 "W3C error",
                 "desired",
@@ -1201,12 +1212,12 @@ fn xml_corpus() {
                 "W3C error",
                 "desired",
                 "refused: unsupported an internal DTD subset",
-                21,
+                20,
             ),
             ("W3C error", "desired", "wrote", 2),
             ("W3C error", "edit", "wrote", 2),
             ("W3C error", "self", "unchanged", 2),
-            ("W3C error", "target", "refused: Syntax", 8),
+            ("W3C error", "target", "refused: Syntax", 9),
             (
                 "W3C error",
                 "target",
@@ -1217,7 +1228,7 @@ fn xml_corpus() {
                 "W3C error",
                 "target",
                 "refused: unsupported an internal DTD subset",
-                21,
+                20,
             ),
             ("W3C error", "target", "unchanged", 2),
             ("W3C invalid", "desired", "refused: Syntax", 7),
@@ -1258,60 +1269,110 @@ fn xml_corpus() {
                 128,
             ),
             ("W3C invalid", "target", "unchanged", 103),
-            ("W3C not-wf", "desired", "refused: Syntax", 330),
+            ("W3C not-wf", "desired", "refused: Syntax", 379),
             (
                 "W3C not-wf",
                 "desired",
                 "refused: unsupported a document declared in an encoding other than UTF-8",
-                26,
+                6,
             ),
             (
                 "W3C not-wf",
                 "desired",
                 "refused: unsupported a namespace prefix the document does not declare",
-                2,
+                3,
             ),
             (
                 "W3C not-wf",
                 "desired",
                 "refused: unsupported an internal DTD subset",
-                1087,
-            ),
-            (
-                "W3C not-wf",
-                "desired",
-                "refused: unsupported text beside child elements (mixed content)",
-                8,
+                703,
             ),
             ("W3C not-wf", "desired", "unchanged", 2),
-            ("W3C not-wf", "desired", "wrote", 43),
-            ("W3C not-wf", "target", "refused: RootMismatch", 43),
-            ("W3C not-wf", "target", "refused: Syntax", 330),
+            ("W3C not-wf", "target", "refused: Syntax", 379),
             (
                 "W3C not-wf",
                 "target",
                 "refused: unsupported a document declared in an encoding other than UTF-8",
-                26,
+                6,
             ),
             (
                 "W3C not-wf",
                 "target",
                 "refused: unsupported a namespace prefix the document does not declare",
-                2,
+                3,
             ),
             (
                 "W3C not-wf",
                 "target",
                 "refused: unsupported an internal DTD subset",
-                1087,
+                703,
+            ),
+            ("W3C not-wf", "target", "wrote", 2),
+            (
+                "W3C not-wf before 5th edition",
+                "desired",
+                "refused: unsupported a document declared in an encoding other than UTF-8",
+                1,
             ),
             (
-                "W3C not-wf",
+                "W3C not-wf before 5th edition",
+                "desired",
+                "refused: unsupported an internal DTD subset",
+                309,
+            ),
+            ("W3C not-wf before 5th edition", "desired", "wrote", 2),
+            ("W3C not-wf before 5th edition", "edit", "wrote", 2),
+            ("W3C not-wf before 5th edition", "self", "unchanged", 2),
+            (
+                "W3C not-wf before 5th edition",
+                "target",
+                "refused: unsupported a document declared in an encoding other than UTF-8",
+                1,
+            ),
+            (
+                "W3C not-wf before 5th edition",
+                "target",
+                "refused: unsupported an internal DTD subset",
+                309,
+            ),
+            ("W3C not-wf before 5th edition", "target", "unchanged", 2),
+            ("W3C not-wf, external", "desired", "refused: Syntax", 7),
+            (
+                "W3C not-wf, external",
+                "desired",
+                "refused: unsupported an internal DTD subset",
+                52,
+            ),
+            (
+                "W3C not-wf, external",
+                "desired",
+                "refused: unsupported text beside child elements (mixed content)",
+                8,
+            ),
+            ("W3C not-wf, external", "desired", "wrote", 26),
+            (
+                "W3C not-wf, external",
+                "edit",
+                "refused: unsupported text beside child elements (mixed content)",
+                2,
+            ),
+            ("W3C not-wf, external", "edit", "wrote", 24),
+            ("W3C not-wf, external", "self", "unchanged", 26),
+            ("W3C not-wf, external", "target", "refused: Syntax", 7),
+            (
+                "W3C not-wf, external",
+                "target",
+                "refused: unsupported an internal DTD subset",
+                52,
+            ),
+            (
+                "W3C not-wf, external",
                 "target",
                 "refused: unsupported text beside child elements (mixed content)",
                 8,
             ),
-            ("W3C not-wf", "target", "wrote", 2),
+            ("W3C not-wf, external", "target", "unchanged", 26),
             ("W3C valid", "desired", "refused: Syntax", 23),
             (
                 "W3C valid",
@@ -1427,10 +1488,6 @@ fn xml_corpus() {
             "lib/config/testdata/dupdevices.xml",
             "lib/config/testdata/dupfolders.xml"
         ]
-    );
-    assert_eq!(
-        files(&outcomes, "W3C not-wf", "desired", "wrote"),
-        files(&outcomes, "W3C not-wf", "target", "refused: RootMismatch"),
     );
     // The parser reads a reference to a surrogate as U+FFFD; the codec refuses it.
     assert!(
