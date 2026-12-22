@@ -79,7 +79,8 @@
       };
 
       # The reconciler without the modules (`reconciler/lib.nix`), for a
-      # `pkgs`: its builder (`mkBaseReconciler`).
+      # `pkgs`: its builders (`mkBaseReconciler`, `mkFileReconciler`,
+      # `mkCfprefsdReconciler`, `mkDirectoryReconciler`), and `mkReconciler`.
       lib.reconciler =
         pkgs:
         import ./reconciler/lib.nix {
@@ -95,6 +96,9 @@
             config-graft-base
             ;
         };
+
+      # A finished reconciler: `config-graft.lib.mkReconciler pkgs { ... }`.
+      lib.mkReconciler = pkgs: (self.lib.reconciler pkgs).mkReconciler;
 
       # All the tools needed to build, test, lint, and format the crate.
       devShells = forAllSystems (pkgs: {
@@ -157,7 +161,15 @@
             config-graft-start-path
             config-graft-start-path-seed
             ;
-          # The reconciler alone, without the modules: its snapshot.
+          # The reconciler alone, without the modules: its examples and
+          # evaluations, its phases under shellspec, and its snapshot.
+          reconciler = import ./reconciler/tests {
+            inherit pkgs;
+            inherit (pkgs) lib;
+            package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+            configGraftLib = self.lib;
+          };
+          reconciler-phases = import ./reconciler/tests/phases { inherit pkgs; };
           reconciler-snapshot = import ./reconciler/tests/reconciler-snapshot.nix {
             inherit pkgs;
             inherit (pkgs) lib;

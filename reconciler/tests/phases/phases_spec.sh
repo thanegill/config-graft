@@ -1,0 +1,502 @@
+Include reconciler/scripts/spec_helper.sh
+
+Describe 'reconciler phases'
+  # From the dev shell, at the repository root:
+  #   d=$PWD/reconciler/tests/phases
+  #   c=".#checks.$(nix config show system).reconciler-phases"
+  #   RECONCILER_PROBES=$(nix build --no-link --print-out-paths "$c.probes") \
+  #     shellspec --shell bash "$d/phases_spec.sh"
+  root="${RECONCILER_PROBES:?set by checks.<system>.reconciler-phases}"
+
+  # Writes a stub for the tool named `$1` into the example's own `bin`, which
+  # only that example's PATH holds, since a phase calls each tool by its real
+  # name. Its body is read from stdin as bash; every stub logs "<name> <argv>"
+  # to $CALLS, as `stub_tool`'s do.
+  tool() {
+    {
+      printf '#!%s\n' "$(command -v bash)"
+      printf 'printf "%%s %%s\\n" %s "$*" >> "$CALLS"\n' "$1"
+      cat
+    } >"$work/bin/$1"
+    chmod +x "$work/bin/$1"
+  }
+
+  # A stub config-graft logs its argv and appends the DESIRED it was given to the
+  # target, or fails for the DESIRED named by $STUB_FAILS. A stub defaults answers
+  # `read` with $STUB_READ, and `export` as $STUB_EXPORT says (fail, empty or
+  # good), and fails `import` when $STUB_IMPORT is `fail`. A stub guard exits
+  # $STUB_SKIP. pgrep is only ever named.
+  setup() {
+    work="$SHELLSPEC_TMPBASE/work"
+    rm -rf "$work"
+    mkdir -p "$work/bin"
+    cd "$work" || return
+    export CALLS=$work/calls.log
+    : >"$CALLS"
+    export PATH="$work/bin:$SPEC_BASE_PATH"
+    export STUB_READ=0 STUB_EXPORT=good STUB_IMPORT=ok
+    export STUB_SKIP=0
+    unset STUB_FAILS RECONCILER_PRE_GUARD
+    tool config-graft <<'STUB'
+if [ "$3" = "${STUB_FAILS:-}" ]; then
+  echo "stub: refused $2" >&2
+  exit 3
+fi
+if [ "$1" != directory ]; then echo "$3" >> "$2"; fi
+STUB
+    tool defaults <<'STUB'
+case $1:$STUB_EXPORT in
+  read:*) exit "$STUB_READ" ;;
+  export:fail) echo "stub: export failed" >&2; exit 1 ;;
+  export:empty) : > "$3" ;;
+  export:good) echo exported > "$3" ;;
+  import:*) [ "$STUB_IMPORT" = ok ] || { echo "stub: import failed" >&2; exit 1; } ;;
+esac
+STUB
+    tool config-graft-while-running <<'STUB'
+exit "$STUB_SKIP"
+STUB
+    tool config-graft-base </dev/null
+    tool pgrep </dev/null
+    format=json
+    target=app.json
+    desired=/desired.json
+    createIfMissing=1
+    removing=
+    baseRecord=
+    configGraftArgs=()
+    whileRunningSkip=()
+  }
+  BeforeEach 'setup'
+
+  # Whether the stub's log holds exactly `$1` as a line.
+  called_exactly() { grep -qxF -- "$1" "$CALLS"; }
+
+  # Makes `link`, a BASE link: its `base` is what an entry applied last, and its
+  # `target` what it applied it to, `$1` or the example's own.
+  applied() {
+    mkdir -p holder
+    echo last >holder/base
+    echo "${1-$target}" >holder/target
+    ln -s holder link
+  }
+
+  # Runs a probe's own `bin/reconcile` with `$@` (the BASE link, then `--dry-run`),
+  # its `preSetup` sourcing the attributes the example set.
+  reconcile() {
+    probe=$1
+    shift
+    declare -p format target desired createIfMissing removing \
+      baseRecord configGraftArgs \
+      whileRunningSkip >"$work/attrs.sh"
+    RECONCILER_ATTRS=$work/attrs.sh "$root/$probe" "$@"
+  }
+
+  Describe 'the driver'
+    It 'prints each command on a dry run instead of running it'
+      applied
+      baseRecord=/record
+      configGraftArgs=(--merge-key=name)
+      When run reconcile file link --dry-run
+      The status should be success
+      The line 1 of output should equal 'config-graft: Reconciling managed json file app.json'
+      The line 2 of output should equal "config-graft json app.json /desired.json link/base --merge-key=name"
+      The line 3 of output should equal 'config-graft-base record --link link --base /record'
+      The lines of output should equal 3
+      Assert test ! -s "$CALLS"
+    End
+
+    It 'refuses a hook that turns a dry run off'
+      export RECONCILER_PRE_GUARD='dryRun='
+      When run reconcile file link --dry-run
+      The status should be failure
+      The stderr should include 'dryRun: readonly variable'
+      Assert not_called 'config-graft '
+    End
+
+    It 'refuses a hook that sets an attribute no phase may change'
+      export RECONCILER_PRE_GUARD='target=elsewhere.json'
+      When run reconcile file
+      The status should be failure
+      The stderr should include 'target: readonly variable'
+      Assert not_called 'config-graft '
+    End
+
+    It 'lets a hook set BASE'
+      applied
+      export RECONCILER_PRE_GUARD='base=/other-base.json'
+      When run reconcile file link
+      The status should be success
+      The output should include 'Reconciling managed json file app.json'
+      Assert called 'config-graft json app.json /desired.json /other-base.json'
+    End
+  End
+
+  Describe 'guardPhase'
+    It 'looks for no process and quits nothing without whileRunning'
+      When run reconcile file
+      The status should be success
+      The output should include 'Reconciling'
+      Assert not_called config-graft-while-running
+    End
+
+    It 'reconciles while no listed process runs'
+      whileRunningSkip=('Other App' MeetingBar)
+      When run reconcile file
+      The status should be success
+      The output should include 'Reconciling'
+      Assert called "config-graft-while-running skip --entry app.json --pgrep $work/bin/pgrep -- Other App MeetingBar"
+      Assert called 'config-graft json'
+    End
+
+    It 'skips the entry, with success, while one runs'
+      whileRunningSkip=(MeetingBar)
+      export STUB_SKIP=1
+      When run reconcile file
+      The status should be success
+      Assert not_called 'config-graft '
+    End
+
+    It "fails the entry on the guard's own failure"
+      whileRunningSkip=(MeetingBar)
+      export STUB_SKIP=2
+      When run reconcile file
+      The status should equal 2
+      Assert not_called 'config-graft '
+    End
+  End
+
+  # Every probe holds its own copy of the guard, which kcov counts file by file.
+  Describe "another probe's guardPhase"
+    Parameters
+      domain
+      directory
+    End
+
+    It "runs the $1 entry's guard before the merge"
+      whileRunningSkip=(MeetingBar)
+      When run reconcile "$1"
+      The status should be success
+      The output should include 'Reconciling'
+      Assert called 'config-graft-while-running skip'
+    End
+
+    It "skips the $1 entry, with success, while a process runs"
+      whileRunningSkip=(MeetingBar)
+      export STUB_SKIP=1
+      When run reconcile "$1"
+      The status should be success
+      Assert not_called 'config-graft '
+    End
+
+    It "fails the $1 entry on the guard's own failure"
+      whileRunningSkip=(MeetingBar)
+      export STUB_SKIP=2
+      When run reconcile "$1"
+      The status should equal 2
+      Assert not_called 'config-graft '
+    End
+  End
+
+  # Every probe holds its own copy of the arguments' check too.
+  Describe 'an option in place of the BASE link'
+    Parameters
+      file --dry-run
+      domain --dry-run
+      directory --dry-run
+      file --help
+    End
+
+    It "is refused by the $1 entry before any phase, naming the order: $2"
+      When run reconcile "$1" "$2"
+      The status should equal 2
+      The stderr should end with '[<link> [--dry-run]]'
+      Assert test ! -s "$CALLS"
+    End
+  End
+
+  # Every probe holds its own copy of these two phases too.
+  Describe 'basePhase and recordPhase'
+    Parameters
+      file
+      domain
+      directory
+    End
+
+    It "take BASE from the $1 entry's link, and record what it applied"
+      applied
+      baseRecord=/record
+      When run reconcile "$1" link
+      The status should be success
+      The output should include 'Reconciling'
+      Assert called '/desired.json link/base'
+      Assert called_exactly "config-graft-base record --link link --base /record"
+    End
+
+    It "merge the $1 entry with no BASE before its first record"
+      baseRecord=/record
+      When run reconcile "$1" link
+      The status should be success
+      The output should include 'Reconciling'
+      Assert not_called link/base
+      Assert called 'config-graft-base record'
+    End
+
+    It "take no BASE from the $1 entry's link when it is another target's"
+      applied elsewhere.json
+      baseRecord=/record
+      When run reconcile "$1" link
+      The status should be success
+      The output should include 'config-graft: Starting fresh on app.json: this entry last applied to elsewhere.json'
+      Assert not_called link/base
+      Assert called 'config-graft-base record'
+    End
+
+    It "take no BASE from the $1 entry's link when it names no target"
+      applied
+      rm holder/target
+      When run reconcile "$1" link
+      The status should be success
+      The output should include 'config-graft: Starting fresh on app.json: this entry last applied to another target'
+      Assert not_called link/base
+    End
+
+    It "take BASE from the $1 entry's link when its target ends in a newline"
+      target=$'app.json\n'
+      applied
+      When run reconcile "$1" link
+      The status should be success
+      The output should not include 'Starting fresh'
+      Assert called link/base
+    End
+
+    It "warn when what the $1 entry's link points at is gone"
+      ln -s collected link
+      baseRecord=/record
+      When run reconcile "$1" link
+      The status should be success
+      The output should include 'Reconciling'
+      The stderr should equal 'config-graft: warning: Pruning nothing from app.json: what was last applied, link/base, is gone from the Nix store'
+      Assert not_called link/base
+      Assert called 'config-graft-base record'
+    End
+
+    It "record nothing for the $1 entry without a link, or a DESIRED in the store"
+      When run reconcile "$1"
+      The status should be success
+      The output should include 'Reconciling'
+      Assert not_called config-graft-base
+    End
+
+    It "record nothing for the $1 entry when it is skipped"
+      baseRecord=/record
+      whileRunningSkip=(MeetingBar)
+      export STUB_SKIP=1
+      When run reconcile "$1" link
+      The status should be success
+      Assert not_called config-graft-base
+    End
+
+    It "record nothing for the $1 entry when its graft fails"
+      baseRecord=/record
+      export STUB_FAILS=/desired.json
+      When run reconcile "$1" link
+      The status should be failure
+      The output should include 'Reconciling'
+      The stderr should include 'stub: refused'
+      Assert not_called config-graft-base
+    End
+  End
+
+  # Every probe holds its own copy of the driver's phase header, which kcov
+  # counts file by file.
+  Describe "the phase header under CONFIG_GRAFT_DEBUG"
+    Parameters
+      file
+      domain
+      directory
+    End
+
+    It "names each of the $1 entry's phases before it runs"
+      export CONFIG_GRAFT_DEBUG=1
+      When run reconcile "$1"
+      The status should be success
+      The line 1 of output should equal 'config-graft: running setup'
+      The line 2 of output should equal 'config-graft: running guard'
+      The output should include 'config-graft: running checkTarget'
+      The output should include 'config-graft: running graft'
+    End
+  End
+
+  It "writes a file entry's missing target as a first apply, with the flags"
+    configGraftArgs=(--follow-symlinks '--merge-key=my servers=name')
+    When run reconcile file
+    The status should be success
+    The output should equal 'config-graft: Reconciling managed json file app.json'
+    Assert called_exactly 'config-graft json app.json /desired.json  --follow-symlinks --merge-key=my servers=name'
+    The contents of file app.json should equal /desired.json
+  End
+
+  It "merges a file entry's target with content without createIfMissing"
+    echo app >app.json
+    createIfMissing=
+    When run reconcile file
+    The status should be success
+    The output should include 'Reconciling'
+    Assert called 'config-graft json app.json'
+  End
+
+  Describe "a file entry's missing or empty target"
+    Parameters
+      file missing
+      file empty
+    End
+
+    It "is left alone by the $1 entry without createIfMissing when $2"
+      [ "$2" = empty ] && : >app.json
+      createIfMissing=
+      When run reconcile "$1"
+      The status should be success
+      The output should equal "$(printf '%s\n' \
+        'config-graft: Reconciling managed json file app.json' \
+        'config-graft: Leaving app.json alone: it does not exist yet or is empty')"
+      Assert not_called 'config-graft '
+    End
+  End
+
+  # A `cfprefsdDomain` entry's attributes, over `setup`'s.
+  setup_domain() {
+    format=plist
+    target=com.example.app
+    desired=/desired.plist
+  }
+
+  Describe "a cfprefsdDomain entry's good export"
+    BeforeEach 'setup_domain'
+
+    It 'is grafted as binary and imported, and removed once it exits'
+      applied
+      configGraftArgs=(--merge-key=name)
+      When run reconcile domain link
+      The status should be success
+      The output should equal 'config-graft: Reconciling managed plist domain com.example.app'
+      Assert called "defaults export com.example.app "
+      Assert called '/desired.plist link/base --plist-format binary --merge-key=name'
+      Assert called 'defaults import com.example.app '
+      Assert test ! -e "$(grep -o 'defaults export com.example.app [^ ]*' "$CALLS" | cut -d' ' -f4)"
+    End
+  End
+
+  Describe "a cfprefsdDomain entry's unusable export"
+    BeforeEach 'setup_domain'
+
+    Parameters
+      'fails' fail 'defaults export failed'
+      'writes nothing' empty 'defaults export wrote nothing'
+    End
+
+    It "skips the domain, with success, when the export $1"
+      export STUB_EXPORT=$2
+      When run reconcile domain
+      The status should be success
+      The output should include 'Reconciling'
+      The stderr should include "warning: Skipping plist domain com.example.app: $3"
+      Assert not_called 'config-graft '
+      Assert not_called 'defaults import'
+    End
+  End
+
+  Describe "a cfprefsdDomain entry's failures and createIfMissing"
+    BeforeEach 'setup_domain'
+
+    It 'never imports after a failed graft, and fails'
+      export STUB_FAILS=/desired.plist
+      When run reconcile domain
+      The status should equal 1
+      The output should include 'Reconciling'
+      The stderr should include 'warning: Skipping plist domain com.example.app: config-graft failed'
+      Assert not_called 'defaults import'
+    End
+
+    It 'fails when the import fails'
+      export STUB_IMPORT=fail
+      When run reconcile domain
+      The status should equal 1
+      The output should include 'Reconciling'
+      The stderr should equal 'stub: import failed'
+    End
+
+    It 'leaves a domain that does not exist alone without createIfMissing'
+      createIfMissing=
+      export STUB_READ=1
+      When run reconcile domain
+      The status should be success
+      The output should include 'Leaving plist domain com.example.app alone: it does not exist'
+      Assert not_called 'defaults export'
+    End
+
+    It 'reconciles a domain that exists without createIfMissing'
+      createIfMissing=
+      When run reconcile domain
+      The status should be success
+      The output should include 'Reconciling'
+      Assert called 'defaults read com.example.app'
+      Assert called 'defaults import'
+    End
+
+    It 'exports on a dry run, and prints the graft and the import'
+      When run reconcile domain "" --dry-run
+      The status should be success
+      The line 2 of output should start with "config-graft plist "
+      The line 3 of output should start with "defaults import com.example.app "
+      Assert called 'defaults export'
+      Assert not_called 'config-graft '
+      Assert not_called 'defaults import'
+    End
+  End
+
+  Describe "a directory entry's phases"
+    setup_directory() {
+      format=directory
+      target=tree
+      desired=/desired-tree
+    }
+    BeforeEach 'setup_directory'
+
+    It 'reconciles the tree, flags first'
+      applied
+      configGraftArgs=(--manage-root --xattrs safe)
+      When run reconcile directory link
+      The status should be success
+      The output should equal 'config-graft: Reconciling managed directory tree tree'
+      Assert called 'config-graft directory --manage-root --xattrs safe tree /desired-tree link/base'
+    End
+
+    It 'removes what was applied from a directory when removing'
+      applied
+      mkdir tree
+      removing=1
+      When run reconcile directory link
+      The status should be success
+      The output should equal 'config-graft: Removing what was last applied to managed directory tree tree'
+      Assert called 'config-graft directory tree /desired-tree link/base'
+    End
+
+    It 'prints the graft on a dry run'
+      applied
+      When run reconcile directory link --dry-run
+      The status should be success
+      The line 2 of output should equal "config-graft directory tree /desired-tree link/base"
+      Assert not_called 'config-graft '
+    End
+
+    It 'leaves a target that is not a directory alone when removing'
+      echo file >tree
+      removing=1
+      When run reconcile directory link
+      The status should be success
+      The output should include 'Nothing to remove from tree: it is not a directory'
+      Assert not_called 'config-graft '
+    End
+  End
+End

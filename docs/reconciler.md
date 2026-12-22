@@ -2,13 +2,14 @@
 
 The binary reconciles one file or tree when it is run. The reconciler, in [`reconciler/`](../reconciler), is a program built for one target that runs the binary at the right moment: it checks the target, chooses BASE, grafts, cleans up and records what it applied, as shell phases of a derivation.
 
-Its attributes are its interface. The flake exports it as `config-graft.lib.reconciler pkgs` (its builder, below).
+Its attributes are its interface. The flake exports it as `config-graft.lib.reconciler pkgs` (its builders, below, and `mkReconciler`) and as `config-graft.lib.mkReconciler pkgs { ... }`.
 
 ## How it is built
 
 It is built as nixpkgs builds a Python package: by builders, each made with `lib.extendMkDerivation` over the one below, as `buildPythonPackage` is over `stdenv.mkDerivation`. Each adds what its level needs (its `extendDrvArgs`) to the arguments it is called with, and calls the one below:
 
-- `mkBaseReconciler`, built with `pkgs.callPackage`, holds only what every reconciler has.
+- `mkBaseReconciler`, built with `pkgs.callPackage`, holds only what every entry has;
+- a format's over it: `mkFileReconciler`, `mkCfprefsdReconciler`, `mkDirectoryReconciler`.
 
 A builder's arguments stay attributes, which the build reads back, so an `overrideAttrs` keeps the programs and the phases in step. A builder's own value for an attribute is a default the arguments replace, but for a list or set it adds to (`runtimeInputs`, the phase slots, `readonlyAttributes`, `safetyPhases`, `passthru`), where the builder below comes first. A list of phases names only phases an attribute defines: one without its `<name>Phase` fails the build.
 
@@ -16,13 +17,11 @@ A reconciler takes three overrides, as a Python package does:
 
 ```nix
 let
-  inherit (config-graft.lib.reconciler pkgs) mkBaseReconciler;
-  app = mkBaseReconciler {
+  inherit (config-graft.lib.reconciler pkgs) mkFileReconciler;
+  app = mkFileReconciler {
     format = "json";
     target = "/var/lib/app/settings.json";
     desired = pkgs.writeText "settings.json" ''{"theme": "dark"}'';
-    checkTargetPhase = ''info "Reconciling $target"'';
-    graftPhase = ''run config-graft "$format" "$target" "$desired" "$base"'';
   };
 in
 {
@@ -36,7 +35,7 @@ in
 }
 ```
 
-Each attribute, phase and tool is set by the latest builder that has what it needs. A reconciler for a service needs a `baseKey` and a `baseLinkPath`, which name its drop-in and BASE link: evaluation stops with an error naming the one it lacks.
+Each attribute, phase and tool is set by the latest builder that has what it needs.
 
 Its program, `bin/reconcile`, is a `writeShellApplication` built from its attributes, so an override reaches it. A phase calls its tools by name (`config-graft`, `config-graft-while-running`, `config-graft-base`, `defaults`, `pgrep`, ...). config-graft (the entry's `package`) and the two packaged scripts, the `whileRunning` guard and the BASE recorder, are the reconciler's callPackage inputs, which `.override` swaps. Any other tool, `pgrep` and `defaults` among them, goes on `runtimeInputs`.
 
@@ -51,16 +50,18 @@ The link points at `baseRecord`, a small store directory whose `base` links to D
 Its attributes:
 
 - `format`: `json`, `yaml`, `toml`, `plist`, `xml` or `directory`.
-- `target`: what it reconciles.
+- `target`: the file, the preference domain as `defaults` addresses it, or the directory.
 - `desired`: DESIRED's path, which the phases read as `$desired`.
 - `baseRecord`: what the BASE link points at once DESIRED has applied, [above](#base); computed from `desired`, and null for one outside the store.
-- `active`, `baseKey` and `baseLinkPath`: whether the entry does anything, its BASE key, and the path of its BASE link under the caller's BASE directory (`<format>/<key>`), for the caller to read back.
+- `active`, `baseKey` and `baseLinkPath`: whether the entry does anything, its BASE key, and the path of its BASE link under the caller's BASE directory (`<format>/<key>`), for the caller to read back; a `cfprefsdDomain` entry's also has `isDomain`.
 - `configGraftArgs`: the flags the graft passes. It is not named `args`, since a derivation's `args` are its builder's.
 - `runtimeInputs`: packages whose `bin` is put on `PATH` for every phase, after the inputs.
+- `createIfMissing` (a file or domain entry): whether a missing or empty target is created; on by default. A directory entry has `removing` instead, for one that removes what was applied.
 - `phases`, made of `prePhases`, `checkPhases`, `preGraftPhases`, `postGraftPhases` and `postPhases` around the fixed ones, `exitHooks` and `failureHooks`: the phases `bin/reconcile` and its exit trap run, below.
 - `dryRunPrefix`: what a dry run prints before each command it would run; empty by default.
 - `readonlyAttributes` and `safetyPhases`: the attributes no phase may change, and the phases that carry a safety rule, below.
 - `whileRunning`: `{ skip }`, the processes the entry is left alone for, which the phases see as `$whileRunningSkip`. `pgrepNameLimit` cuts each process name to the bytes the platform's pgrep matches: 15 on Linux, and empty, the default, which cuts none, on Darwin.
+- `cfprefsdDomain` (a `cfprefsdDomain` entry): the domain.
 
 ## Phases
 
@@ -74,11 +75,11 @@ The order comes from lists, as in stdenv's `genericBuild`. `phases` names what `
 4. `base`;
 5. `preGraftPhases`: empty;
 6. `graft`;
-7. `postGraftPhases`: empty;
+7. `postGraftPhases`: a domain's `import`, which imports the merge;
 8. `record`;
 9. `postPhases`: empty.
 
-`prePhases`, `preGraftPhases`, `postGraftPhases` and `postPhases` are slots: a builder over this one adds its own phases to one. `checkPhases` is one list, which a builder sets whole. The base has no `checkTargetPhase` or `graftPhase`, so a reconciler builds once a builder over it, or its own attributes, define them.
+`prePhases`, `preGraftPhases`, `postGraftPhases` and `postPhases` are slots: each builder adds its own phases to one. `checkPhases` is one list, which a builder sets whole.
 
 A phase named twice runs twice. To skip a phase, take it out of its list or of `phases`: there is no `dont<Phase>` flag. To add one, append it to a list and define it; its hooks run only with it. A name in any of these lists, `exitHooks` and `failureHooks` included, that no `<name>Phase` defines fails the build, so a misspelt phase can't be skipped in silence. The order is yours to keep, and nothing checks it: with `record` before `graft`, a failed graft is recorded as applied, and a `guard` after `graft` protects nothing.
 
@@ -91,9 +92,10 @@ With `CONFIG_GRAFT_DEBUG` set to anything but empty in its environment, `bin/rec
 One bash runs them all under errexit, nounset and pipefail, so a phase sees what an earlier one set, and the first failure ends the run and fails the entry. Every phase sees the attributes, `$base` (the BASE `basePhase` chose), `$dryRun` (set on [a dry run](#a-dry-run)), and the helpers `info`, `warn` and `run`. Once the `prePhases` have run, the attributes in `readonlyAttributes` (`target`, `format`, `desired`, `configGraftArgs`, `baseLink`, `baseRecord` and `whileRunningSkip`) are read-only, so a hook that sets one fails the run; `base` stays writable. A temporary file a phase adds to the `tempFiles` array is removed when the run ends. [The variables a phase reads](#the-variables-a-phase-reads) lists every variable.
 
 - `guardPhase`: `whileRunning.skip`: skip the entry while a listed process runs. `exit 0` from any phase skips the entry.
-- `checkTargetPhase`: whether to reconcile at all.
+- `checkTargetPhase`: whether to reconcile at all. A file entry leaves a missing or empty target alone without `createIfMissing`. A domain entry exports the domain here, and is skipped when the export fails or writes nothing; a directory entry that is `removing` is left alone when the target is not a directory.
 - `basePhase`: which BASE: the link's, when it was applied to this `target`. A `base` an earlier hook set stands.
-- `graftPhase`: the graft into the target.
+- `graftPhase`: the graft into the target (for a domain, into the export).
+- `importPhase`: a domain's `defaults import`, before `record`.
 - `recordPhase`: pointing the BASE link at what was applied.
 
 ## The variables a phase reads
@@ -103,7 +105,7 @@ Every phase runs in one bash under errexit, nounset and pipefail. These are the 
 | Variable | Set by | Read-only | What it holds |
 |---|---|---|---|
 | `format` | the base | yes | the config-graft subcommand: `json`, `yaml`, `toml`, `plist`, `xml` or `directory` |
-| `target` | the base | yes | what it reconciles |
+| `target` | the base | yes | the file, the preference domain as `defaults` addresses it, or the directory |
 | `desired` | the base | yes | DESIRED's path |
 | `configGraftArgs` | the base | yes | an array of the flags the graft passes |
 | `whileRunningSkip` | the base | yes | an array of `whileRunning.skip` |
@@ -114,20 +116,39 @@ Every phase runs in one bash under errexit, nounset and pipefail. These are the 
 | `dryRunPrefix` | the base | no | what `run` prints before a command on a dry run |
 | `tempFiles` | the run | no | an array of files removed when the run ends |
 | `CONFIG_GRAFT_DEBUG` | your environment | no | set to anything but empty, each program prints `config-graft: running <phase>` before each phase |
+| `createIfMissing` | `fileFormat`, `cfprefsdExportImport` | no | `1` when a missing or empty target (or a domain that does not exist) is created, empty when it is left alone |
+| `cfprefsdDomain` | `cfprefsdExportImport` | no | the entry's `cfprefsdDomain` |
+| `scratch` | `cfprefsdExportImport` | no | the export `checkTargetPhase` wrote, which the graft writes and `importPhase` imports |
+| `removing` | `directoryTree` | no | `1` when `source = null` removes what was applied |
 | `pgrepNameLimit` | the base | no | the bytes of a process name pgrep matches: empty for all of it, `15` for Linux's |
 
 ## What an override can break
 
-An override may change anything but a dry run, including what these rules rest on. `safetyPhases` names the phases that carry one: `guardPhase` and `recordPhase`. Keep the default in your own text (`old.graftPhase + ...`), or add a hook instead:
+An override may change anything but a dry run, including what these rules rest on. `safetyPhases` names the phases that carry one: `guardPhase`, `graftPhase`, a domain's `importPhase`, `recordPhase`, and `checkTargetPhase` where it does more than report (a domain's, a file's without `createIfMissing`, a directory's when it removes). Keep the default in your own text (`old.graftPhase + ...`), or add a hook instead:
 
 - `guardPhase` keeps the merge from running under an app that would overwrite it.
+- `checkTargetPhase` keeps a file only the app may create from being created, and a failed or empty `defaults export` from being imported over the whole domain ([#59](https://github.com/thanegill/config-graft/issues/59)).
 - `basePhase` decides what is pruned. A BASE that is not what was last applied to this target prunes keys the app owns, or never prunes.
-- `graftPhase` must fail when its graft fails: `recordPhase` then records the next BASE, which only a merge that succeeded may.
+- `graftPhase` must fail when its graft fails: what follows imports a domain and records the next BASE, which only a merge that succeeded may.
 
 `runtimeInputs` replaced as a whole, rather than added to with `old.runtimeInputs ++ [ ... ]`, takes the builder's own tools away with it.
 
 ## A dry run
 
-With `--dry-run` as its second argument, after the link, `bin/reconcile` prints each command it would run instead of running it, and writes, links and deletes nothing. Without a link, give an empty one: `bin/reconcile '' --dry-run`. An option in the link's place, a second argument other than `--dry-run`, or a third one is refused with exit status 2, before any phase runs. Every reconciler takes it: it is read before any phase runs, and `$dryRun` is read-only from then on, so no override can lose it.
+With `--dry-run` as its second argument, after the link, `bin/reconcile` prints each command it would run instead of running it, and writes, links and deletes nothing. Without a link, give an empty one: `bin/reconcile '' --dry-run`. An option in the link's place, a second argument other than `--dry-run`, or a third one is refused with exit status 2, before any phase runs. Every reconciler made with these builders takes it: it is read before any phase runs, and `$dryRun` is read-only from then on, so no override can lose it.
 
 It covers the commands a phase runs through `run`, as the built-in phases do for each one that changes something. A phase or hook of your own runs on a dry run too, so put `run` in front of each command that changes something: `run systemctl reload app.service`. A command with a redirection needs a test of `$dryRun` instead, since the shell opens the file before `run` sees the command. The checks still run, so a dry run says when an entry would be skipped.
+
+## Writing your own
+
+`config-graft.lib.reconciler pkgs` gives the builders. Call one (`mkFileReconciler { ... }`, say) with the attributes above (`format`, `target`, `desired`, `configGraftArgs`, ...), and run its `bin/reconcile`, handing it BASE's link as its first argument. Each runs this flake's config-graft, whatever an overlay of yours calls `config-graft`; `.override { config-graft = ...; }` swaps it. `config-graft.lib.mkReconciler pkgs { ... }` is the file builder. Like `stdenv.mkDerivation`, it takes a set or a function of the final attributes (`finalAttrs: { ... }`):
+
+```nix
+config-graft.lib.mkReconciler pkgs {
+  name = "app-settings";
+  format = "json";
+  target = "/var/lib/app/settings.json";
+  desired = pkgs.writeText "settings.json" ''{"theme": "dark"}'';
+  configGraftArgs = [ "--indent" "2" ];
+}
+```

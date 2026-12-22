@@ -2,13 +2,16 @@
 # builders, each made with `lib.extendMkDerivation` over the one below, as
 # nixpkgs' `buildPythonPackage` is over `stdenv.mkDerivation`:
 # - `mkBaseReconciler` (`default.nix`, through `pkgs.callPackage`, given the
-#   packaged scripts `config-graft-while-running` and `config-graft-base`).
+#   packaged scripts `config-graft-while-running` and `config-graft-base`);
+# - a format's over it (`formats/`): `mkFileReconciler`, `mkCfprefsdReconciler`,
+#   `mkDirectoryReconciler`.
 # A level's parameters are its builder's arguments. Each result is
 # `makeOverridableReconciler`'s: `.override` swaps the base's inputs (the
 # entry's config-graft), `.overrideReconcilerAttrs` the builder's arguments, and
-# `.overrideAttrs` its attributes. `config-graft` is what every reconciler runs
-# unless `.override` swaps it, and is always handed on by name, so that one an
-# overlay adds to `pkgs` is never taken instead.
+# `.overrideAttrs` its attributes. `mkReconciler` is the file builder.
+# `config-graft` is what every reconciler runs unless `.override` swaps it, and
+# is always handed on by name, so that one an overlay adds to `pkgs` is never
+# taken instead.
 {
   lib,
   pkgs,
@@ -75,7 +78,17 @@ let
     pkgs.callPackage ./. { inherit config-graft config-graft-while-running config-graft-base; }
   );
 
+  file = import ./formats/file.nix { inherit lib extendReconciler mkBaseReconciler; };
+  cfprefsd = import ./formats/cfprefsd.nix { inherit extendReconciler mkBaseReconciler; };
+  directory = import ./formats/directory.nix { inherit lib extendReconciler mkBaseReconciler; };
 in
 {
   inherit mkBaseReconciler;
+  inherit (file) mkFileReconciler;
+  inherit (cfprefsd) mkCfprefsdReconciler;
+  inherit (directory) mkDirectoryReconciler;
+
+  # A finished reconciler, from what `stdenv.mkDerivation` takes: attributes, or
+  # a function of the final ones.
+  mkReconciler = file.mkFileReconciler;
 }
