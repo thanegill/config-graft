@@ -56,9 +56,9 @@
         config-graft = self.packages.${final.stdenv.hostPlatform.system}.default;
       };
 
-      # Declarative wrappers exposing `managed{Json,Plist,Yaml,Toml}` -- one per
-      # byte format config-graft reconciles -- plus `managedDirectory` for the
-      # `directory` subcommand (reconcile a whole source tree). `home.*` for
+      # Declarative wrappers exposing `managed{Json,Plist,Yaml,Toml,Xml}` -- one
+      # per byte format config-graft reconciles -- plus `managedDirectory` for
+      # the `directory` subcommand (reconcile a whole source tree). `home.*` for
       # home-manager, `environment.*` for NixOS / nix-darwin. The three modules
       # take their shared pieces from modules/lib. Each is applied with `self`
       # so entries default to this flake's build (the activation script calls it

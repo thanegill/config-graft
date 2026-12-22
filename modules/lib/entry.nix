@@ -5,6 +5,8 @@
 # (`systemDomain`). Flags are kept as argv, one list element per argument, so a
 # renderer quotes them for whatever runs them: a shell, or a systemd `Exec` line.
 let
+  inherit (import ./xml.nix) xmlListPaths xmlAttributeValues;
+
   # The attribute *policy* flags of a directory entry, separate from `--manage-root`:
   # the policy says which attributes are reconciled at all, `--manage-root` says
   # whether the target's own attributes are among them. A reconcile wants both; a
@@ -35,6 +37,21 @@ let
   # A byte-format entry's `mergeKeys`, one flag per spec, for every graft it runs.
   # `=` keeps a spec that starts with `-` from reading as a flag of its own.
   mergeKeyFlags = { entry }: map (spec: "--merge-key=${spec}") entry.mergeKeys;
+
+  # An XML entry's `--list` paths, from both its `settings` and its
+  # `unprunedSettings`: the two grafts take one flags list, and a one-item list
+  # either declares must stay a list in both.
+  listFlags =
+    {
+      lib,
+      format,
+      entry,
+    }:
+    lib.optionals (format.name == "xml") (
+      map (path: "--list=${path}") (
+        lib.unique (xmlListPaths lib entry.settings ++ xmlListPaths lib (entry.unprunedSettings or { }))
+      )
+    );
 
   # Whether a byte-format entry does anything: one with `settings = {}` and no
   # `source` is inert. `settings = null` is active: it removes what was applied.
@@ -74,7 +91,8 @@ let
   # that same generator and converts its output to a binary plist with libplist's
   # `plistutil`, so the entry's `format` override still decides how `settings` is
   # serialized. `-s` sorts keys for byte-stable output; key order is irrelevant to
-  # reconcile.
+  # reconcile. An XML entry's `settings` reach its generator through
+  # `xmlAttributeValues`, so a `format` override gets that too.
   #
   # The intermediate is XML holding raw bytes that XML 1.0 forbids (the ESC 0x1B
   # separators in `NSUserKeyEquivalents`), which `plistutil` accepts. It exists only
@@ -90,7 +108,9 @@ let
     }:
     let
       storeName = lib.strings.sanitizeDerivationName "managed-${format.name}-${name}";
-      generated = entry.format.generate storeName entry.settings;
+      generated = entry.format.generate storeName (
+        if format.name == "xml" then xmlAttributeValues lib entry.settings else entry.settings
+      );
     in
     if entry.source != null then
       entry.source
@@ -167,7 +187,10 @@ in
           };
       # Every graft of a file takes these, the main one and the unpruned one, in
       # activation and in the start path alike.
-      flags = fileWriteFlags { inherit lib format entry; } ++ mergeKeyFlags { inherit entry; };
+      flags =
+        fileWriteFlags { inherit lib format entry; }
+        ++ mergeKeyFlags { inherit entry; }
+        ++ listFlags { inherit lib format entry; };
       # A domain's graft writes a scratch file of its own, so it takes only the
       # merge keys.
       domainFlags = mergeKeyFlags { inherit entry; };

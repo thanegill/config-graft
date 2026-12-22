@@ -179,6 +179,22 @@ in
                 inactive, and so does removing it: the module forgets it, and every
                 key it last applied stays in {option}`target` until removed by hand
                 or by setting `null` first.
+              ''
+              + lib.optionalString (format.name == "xml") ''
+
+                The document is `{ root = ...; }`. Below it, a `@name` key is an
+                attribute, `#text` is the text of an element that also has
+                attributes, and a list repeats its element. `null` writes an empty
+                element. Each list below the root element is passed as `--list`, so
+                it stays a list in the merge even while it holds one item, and the
+                app's own elements beside it are kept. An attribute's bool is
+                written `true`/`false` and its `null` as empty, as element text is,
+                where `pkgs.formats.xml` alone would write `True`, `False` and
+                `None`. Evaluation fails on what has no XML form: a list directly
+                inside a list; a list or attribute set as an attribute's value or as
+                `#text`, except `@xmlns` holding an attribute set of namespace
+                prefixes; a namespace prefix that is null or empty; and a list
+                whose path holds an empty name or a `/`.
               '';
             };
 
@@ -256,6 +272,9 @@ in
                 inside a matched record, from that record) with segments joined by
                 `${format.pathSeparator}`, each key written unquoted.${
                   lib.optionalString (format.name == "plist") " A `cfprefsdDomain` entry passes them too."
+                }${
+                  lib.optionalString (format.name == "xml")
+                    " The path starts at the root element, and a field is a child element's name or an `@attribute` (`configuration/folder=@id`)."
                 }
               '';
             };
