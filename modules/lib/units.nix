@@ -14,7 +14,7 @@
     }:
     [
       (lib.getExe
-        (import ../scripts {
+        (import ../../reconciler/scripts {
           inherit pkgs;
           runSpecs = false;
         }).config-graft-start-path

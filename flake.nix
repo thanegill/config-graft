@@ -123,10 +123,10 @@
             inherit pkgs;
             package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
           };
-          shfmt = import ./modules/scripts/shfmt.nix { inherit pkgs; };
-          shellspec-all = import ./modules/scripts/shellspec-all.nix { inherit pkgs; };
+          shfmt = import ./reconciler/scripts/shfmt.nix { inherit pkgs; };
+          shellspec-all = import ./reconciler/scripts/shellspec-all.nix { inherit pkgs; };
           # Each packaged script with its suite, which a module's build never runs.
-          inherit (import ./modules/scripts { inherit pkgs; })
+          inherit (import ./reconciler/scripts { inherit pkgs; })
             config-graft-while-running
             config-graft-activate-cfprefsd
             config-graft-activate-file

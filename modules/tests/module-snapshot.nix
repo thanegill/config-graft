@@ -1,5 +1,5 @@
 # What a fixed set of configurations makes the modules generate, diffed against
-# module-snapshot.json. See "Tests and examples" in CLAUDE.md for what it records and how
+# module-snapshot.json. See "Tests and examples" in modules/CLAUDE.md for what it records and how
 # to regenerate it.
 {
   lib,

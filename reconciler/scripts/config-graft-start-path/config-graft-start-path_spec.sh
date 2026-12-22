@@ -1,8 +1,8 @@
-Include modules/scripts/spec_helper.sh
+Include reconciler/scripts/spec_helper.sh
 
 Describe 'config-graft-start-path'
   # From the dev shell, at the repository root:
-  #   d=$PWD/modules/scripts/config-graft-start-path
+  #   d=$PWD/reconciler/scripts/config-graft-start-path
   #   CONFIG_GRAFT_START_PATH_SH=$d/config-graft-start-path.sh \
   #     shellspec --shell bash "$d/config-graft-start-path_spec.sh"
   sut="${CONFIG_GRAFT_START_PATH_SH:?set by the config-graft-start-path checkPhase}"

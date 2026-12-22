@@ -1,8 +1,8 @@
-Include modules/scripts/spec_helper.sh
+Include reconciler/scripts/spec_helper.sh
 
 Describe 'config-graft-while-running'
   # From the dev shell, at the repository root:
-  #   d=$PWD/modules/scripts/config-graft-while-running
+  #   d=$PWD/reconciler/scripts/config-graft-while-running
   #   CONFIG_GRAFT_WHILE_RUNNING_SH=$d/config-graft-while-running.sh \
   #     shellspec --shell bash "$d/config-graft-while-running_spec.sh"
   sut="${CONFIG_GRAFT_WHILE_RUNNING_SH:?set by the config-graft-while-running checkPhase}"
@@ -44,7 +44,7 @@ case "$script" in
       exit 1
     fi
     if [ "$mode" = notinstalled ]; then
-      # As macOS prints it, curly apostrophe (U+2019) and all.
+      # As Darwin prints it, curly apostrophe (U+2019) and all.
       printf 'syntax error: Can\342\200\231t get application id "%s". (-1728)\n' "$id" >&2
       exit 1
     fi
@@ -151,7 +151,7 @@ STUB
     while_running skip --entry app.json --pgrep "$(command -v stub-pgrep)" "$@" -- "${args[@]}"
   }
 
-  # What `lib.escapeRegex` makes of each name, whole (macOS) or cut to 15 bytes
+  # What `lib.escapeRegex` makes of each name, whole (Darwin) or cut to 15 bytes
   # (Linux), one per line as the stub pgrep logs them. The ASCII ones are mirrored
   # in while-running.nix's escapeRegex case, which holds nixpkgs to them; change
   # both together.

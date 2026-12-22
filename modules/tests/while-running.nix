@@ -1,7 +1,7 @@
 # `whileRunning.skip` and `whileRunning.restart` as the snippets wire them:
 # which arguments each entry hands `config-graft-while-running`, and what runs
 # around the reconcile, against stub `pgrep`, `osascript` and `open`. What the
-# guard itself decides is its spec's (modules/scripts/config-graft-while-running/).
+# guard itself decides is its spec's (reconciler/scripts/config-graft-while-running/).
 { t }:
 let
   inherit (t)

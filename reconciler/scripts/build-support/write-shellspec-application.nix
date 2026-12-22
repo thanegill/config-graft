@@ -16,7 +16,7 @@
 # is `<name>.sh` and `spec`, its suite, is `<name>_spec.sh`. The suite runs with
 # the repo layout reproduced under its root: the spec and every file in
 # `specHelpers` are placed at their own repo-relative paths, so a spec can
-# `Include` a helper (modules/scripts/spec_helper.sh) by its real path. It finds
+# `Include` a helper (reconciler/scripts/spec_helper.sh) by its real path. It finds
 # its subject in `$<NAME>_SH`, the name upper-cased with `-` -> `_`.
 #
 # By default that subject is the script file, not $out/bin: the wrapper puts its

@@ -6,7 +6,7 @@ let
   scriptExe =
     pkgs: name:
     pkgs.lib.getExe
-      (import ../scripts {
+      (import ../../reconciler/scripts {
         inherit pkgs;
         runSpecs = false;
       }).${name};

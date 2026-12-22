@@ -1,8 +1,8 @@
-Include modules/scripts/spec_helper.sh
+Include reconciler/scripts/spec_helper.sh
 
 Describe 'config-graft-activate-file'
   # From the dev shell, at the repository root:
-  #   d=$PWD/modules/scripts/config-graft-activate-file
+  #   d=$PWD/reconciler/scripts/config-graft-activate-file
   #   CONFIG_GRAFT_ACTIVATE_FILE_SH=$d/config-graft-activate-file.sh \
   #     shellspec --shell bash "$d/config-graft-activate-file_spec.sh"
   sut="${CONFIG_GRAFT_ACTIVATE_FILE_SH:?set by the config-graft-activate-file checkPhase}"

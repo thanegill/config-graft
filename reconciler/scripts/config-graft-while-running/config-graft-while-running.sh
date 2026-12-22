@@ -21,7 +21,7 @@
 # compared, stdout alone, so a warning on stderr cannot turn `true` into anything
 # else. An app that is not installed fails the question with -1728, which counts
 # as not running; any other failure is shown and blocks the entry. Error numbers
-# are matched, never the text, which macOS localizes. The quit is sent only after
+# are matched, never the text, which Darwin localizes. The quit is sent only after
 # a `true`, since telling an app that is not running to quit can launch it, and
 # under `with timeout`, since the reply waits on the app (a save sheet holds it
 # for AppleScript's default two minutes); one deadline covers the reply and the
@@ -102,7 +102,7 @@ isRunning() { asUser "$OSASCRIPT" -e "application id \"$1\" is running"; }
 
 # The ERE `pgrep -x` matches a process name by, in `_pattern`: the name cut to
 # --name-limit bytes when given (Linux's pgrep matches the kernel's 15-byte comm,
-# macOS's the whole basename of argv[0]), with each character `lib.escapeRegex`
+# Darwin's the whole basename of argv[0]), with each character `lib.escapeRegex`
 # escapes backslashed. Built byte by byte in the C locale, so a cut can split a
 # character as the kernel's does; the locale is local to the function, so pgrep
 # runs in the caller's. Built in place, not printed, so a trailing newline

@@ -30,10 +30,10 @@ pkgs.runCommand "config-graft-shellspec-all"
     touch .shellspec
     specs=()
     for name in $names; do
-      spec=modules/scripts/$name/''${name}_spec.sh
+      spec=reconciler/scripts/$name/''${name}_spec.sh
       [ -f "$spec" ] || { echo "$name has no spec at $spec"; exit 1; }
       var=$(printf '%s_SH' "$name" | tr 'a-z-' 'A-Z_')
-      export "$var=$PWD/modules/scripts/$name/$name.sh"
+      export "$var=$PWD/reconciler/scripts/$name/$name.sh"
       specs+=("$spec")
     done
     echo "running ''${#specs[@]} specs in one process: ''${specs[*]}"
