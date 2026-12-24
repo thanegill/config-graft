@@ -2286,6 +2286,8 @@ fn parse_failure_error_names_yaml() {
         err.contains("is not valid YAML (line 2, column 1: "),
         "got: {err}"
     );
+    // A quote the parser writes around what it expected prints as it is.
+    assert!(err.contains("expected ',' or ']'"), "got: {err}");
 }
 
 /// The stderr of a run with `text` as TARGET or as DESIRED, the other side a

@@ -18,6 +18,20 @@
             ""
           ],
           [
+            "home.managedXml.\"shape.xml\" has `settings` that config-graft cannot take as generated:",
+            "  - settings.\"!DOCTYPE\": a document type that is not a string, or holds an internal subset (`[`), which config-graft refuses",
+            "  - settings.r.\"\": a list whose path holds an empty name or a `/`, which `--list` cannot name",
+            "  - settings.r.\"@b\": a list or an attribute set as an attribute's value or as `#text`",
+            "  - settings.r.a: a list directly inside a list",
+            "  - settings.r.d.\"#text\": text beside child elements (mixed content), which config-graft refuses",
+            ""
+          ],
+          [
+            "home.managedXml.\"shape.xml\".lists has `r`, `r//a`: a path names an element below the root element, starting with the",
+            "root element's name (`r`) and joining names with `/`, none of them empty.",
+            ""
+          ],
+          [
             "home.managedJson.\"./shared.json\" and home.managedJson.\"shared.json\" share",
             "the BASE path `.local/state/config-graft/base/managed-json/shared.json`: they name the same path once `.`, `//` and a",
             "leading or trailing `/` are simplified. Rename one of them.",
@@ -220,6 +234,21 @@
             ""
           ]
         },
+        "managedXml": {
+          "after": [
+            "writeBoundary",
+            "linkGeneration"
+          ],
+          "data": [
+            "_prev=\"\"",
+            "if [[ -v oldGenPath && -e \"$oldGenPath/home-files\"/'.local/state/config-graft/base/managed-xml/\\x2econfig-app-config.xml' ]]; then",
+            "  _prev=\"$oldGenPath/home-files\"/'.local/state/config-graft/base/managed-xml/\\x2econfig-app-config.xml'",
+            "  verboseEcho \"Pruning against previous BASE $_prev\"",
+            "fi",
+            "/nix/store/<hash>-config-graft-activate-file/bin/config-graft-activate-file --format xml --target /home/golden/.config/app/config.xml --desired /nix/store/<hash>-managed-xml-.config-app-config.xml --config-graft /nix/store/<hash>-config-graft/bin/config-graft --base \"$_prev\" ${DRY_RUN+--dry-run} -- '--merge-key=configuration/folder=@id' '--list=configuration/folder' '--list=configuration/device'",
+            ""
+          ]
+        },
         "managedYaml": {
           "after": [
             "writeBoundary",
@@ -247,6 +276,7 @@
         "managed-plist/Library-Preferences-com.example.binary.plist": "/nix/store/<hash>-managed-plist-Library-Preferences-com.example.binary.plist",
         "managed-plist/Library-Preferences-com.example.format.plist": "/nix/store/<hash>-managed-plist-Library-Preferences-com.example.format.plist",
         "managed-plist/com.example.domain": "/nix/store/<hash>-managed-plist-com.example.domain",
+        "managed-xml/\\x2econfig-app-config.xml": "/nix/store/<hash>-managed-xml-.config-app-config.xml",
         "managed-yaml/\\x2econfig-app-config.yaml": "/nix/store/<hash>-managed-yaml-.config-app-config.yaml"
       },
       "failedAssertions": [],
@@ -282,7 +312,20 @@
       "home.managedJson.<name>.whileRunning: submodule = { }",
       "home.managedJson.<name>.whileRunning.quitTimeout: positive integer, meaning >0 = 10",
       "home.managedJson.<name>.whileRunning.restart: list of string matching the pattern [A-Za-z0-9.-]+ = [ ]",
-      "home.managedJson.<name>.whileRunning.skip: list of non-empty string = [ ]"
+      "home.managedJson.<name>.whileRunning.skip: list of non-empty string = [ ]",
+      "home.managedXml: attribute set of (submodule) = { }",
+      "home.managedXml.<name>.followSymlinks: boolean = false",
+      "home.managedXml.<name>.format: raw value = pkgs.formats.xml { }",
+      "home.managedXml.<name>.lists: list of non-empty string = [ ]",
+      "home.managedXml.<name>.mergeKeys: list of non-empty string = [ ]",
+      "home.managedXml.<name>.package: package = config.home.managed.package",
+      "home.managedXml.<name>.settings: null or XML value = { }",
+      "home.managedXml.<name>.source: null or path literal or path in the Nix store = null",
+      "home.managedXml.<name>.target: string",
+      "home.managedXml.<name>.whileRunning: submodule = { }",
+      "home.managedXml.<name>.whileRunning.quitTimeout: positive integer, meaning >0 = 10",
+      "home.managedXml.<name>.whileRunning.restart: list of string matching the pattern [A-Za-z0-9.-]+ = [ ]",
+      "home.managedXml.<name>.whileRunning.skip: list of non-empty string = [ ]"
     ],
     "linux": {
       "activation": {
@@ -766,7 +809,7 @@
         "  _prev=\"$_prevRoot\"/config-graft/managed-json/etc-app-unit.json",
         "fi",
         "/nix/store/<hash>-config-graft-activate-file/bin/config-graft-activate-file --format json --target /etc/app/unit.json --desired /nix/store/<hash>-managed-json--etc-app-unit.json --config-graft /nix/store/<hash>-config-graft/bin/config-graft --unpruned-settings /nix/store/<hash>-managed-json--etc-app-unit.json-unpruned --base-path /etc/app/.unit.json.config-graft-base --seed /run/config-graft/seeds/config-graft-json-420ed2162166a92b --no-create --skip-while-active app --systemctl /nix/store/<hash>-systemd-260.1/bin/systemctl --base \"$_prev\"",
-        "/nix/store/<hash>-config-graft-start-path-seed/bin/config-graft-start-path-seed clean --root /run/config-graft/seeds --keep /run/config-graft/seeds/config-graft-json-729ae5ec1ffb0500 --keep /run/config-graft/seeds/config-graft-json-fb30526ac7e20243 --keep /run/config-graft/seeds/config-graft-json-c10d6d0b4cc81d96 --keep /run/config-graft/seeds/config-graft-json-209c007cb2f18d60 --keep /run/config-graft/seeds/config-graft-plist-9a0cc977931dfe58",
+        "/nix/store/<hash>-config-graft-start-path-seed/bin/config-graft-start-path-seed clean --root /run/config-graft/seeds --keep /run/config-graft/seeds/config-graft-json-729ae5ec1ffb0500 --keep /run/config-graft/seeds/config-graft-json-fb30526ac7e20243 --keep /run/config-graft/seeds/config-graft-json-c10d6d0b4cc81d96 --keep /run/config-graft/seeds/config-graft-json-209c007cb2f18d60 --keep /run/config-graft/seeds/config-graft-plist-9a0cc977931dfe58 --keep /run/config-graft/seeds/config-graft-xml-a1beec272e299b64",
         "_prev=\"\"",
         "if [[ -n \"$_prevRoot\" && -e \"$_prevRoot\"/'config-graft/managed-json/etc-app-start\\x2dremoved.json' ]]; then",
         "  _prev=\"$_prevRoot\"/'config-graft/managed-json/etc-app-start\\x2dremoved.json'",
@@ -792,6 +835,11 @@
         "  _prev=\"$_prevRoot\"/config-graft/managed-plist/etc-app-start.plist",
         "fi",
         "/nix/store/<hash>-config-graft-start-path-seed/bin/config-graft-start-path-seed refresh --seed /run/config-graft/seeds/config-graft-plist-9a0cc977931dfe58 --base-path /etc/app/.start.plist.config-graft-base --target /etc/app/start.plist --base \"$_prev\"",
+        "_prev=\"\"",
+        "if [[ -n \"$_prevRoot\" && -e \"$_prevRoot\"/config-graft/managed-xml/etc-app-start.xml ]]; then",
+        "  _prev=\"$_prevRoot\"/config-graft/managed-xml/etc-app-start.xml",
+        "fi",
+        "/nix/store/<hash>-config-graft-start-path-seed/bin/config-graft-start-path-seed refresh --seed /run/config-graft/seeds/config-graft-xml-a1beec272e299b64 --base-path /etc/app/.start.xml.config-graft-base --target /etc/app/start.xml --base \"$_prev\"",
         "_prev=\"\"",
         "if [[ -n \"$_prevRoot\" && -e \"$_prevRoot\"/config-graft/managed-directory/etc-app-plugins ]]; then",
         "  _prev=\"$_prevRoot\"/config-graft/managed-directory/etc-app-plugins",
@@ -870,13 +918,14 @@
           "name": "config-graft-app-dropin",
           "text": [
             "[Unit]",
-            "X-ConfigGraft-Triggers=/nix/store/<hash>-managed-json--etc-app-start-removed.json /nix/store/<hash>-managed-json--etc-app-start-unpruned.json /nix/store/<hash>-managed-json--etc-app-start-unpruned.json-unpruned /nix/store/<hash>-managed-json--etc-app-start.json /nix/store/<hash>-managed-json--etc-app-unit.json /nix/store/<hash>-managed-json--etc-app-unit.json-unpruned /nix/store/<hash>-managed-plist--etc-app-start.plist",
+            "X-ConfigGraft-Triggers=/nix/store/<hash>-managed-json--etc-app-start-removed.json /nix/store/<hash>-managed-json--etc-app-start-unpruned.json /nix/store/<hash>-managed-json--etc-app-start-unpruned.json-unpruned /nix/store/<hash>-managed-json--etc-app-start.json /nix/store/<hash>-managed-json--etc-app-unit.json /nix/store/<hash>-managed-json--etc-app-unit.json-unpruned /nix/store/<hash>-managed-plist--etc-app-start.plist /nix/store/<hash>-managed-xml--etc-app-start.xml /nix/store/<hash>-managed-xml--etc-app-start.xml-unpruned",
             "",
             "[Service]",
             "ExecStartPre=\"/nix/store/<hash>-config-graft-start-path/bin/config-graft-start-path\" \"--format\" \"json\" \"--target\" \"/etc/app/start-removed.json\" \"--base-path\" \"/etc/app/.start-removed.json.config-graft-base\" \"--credential\" \"config-graft-json-729ae5ec1ffb0500\" \"--config-graft\" \"/nix/store/<hash>-config-graft/bin/config-graft\" \"--no-create\"",
             "ExecStartPre=\"/nix/store/<hash>-config-graft-start-path/bin/config-graft-start-path\" \"--format\" \"json\" \"--target\" \"/etc/app/start-unpruned.json\" \"--base-path\" \"/etc/app/.start-unpruned.json.config-graft-base\" \"--credential\" \"config-graft-json-fb30526ac7e20243\" \"--config-graft\" \"/nix/store/<hash>-config-graft/bin/config-graft\" \"--unpruned-settings\" \"/nix/store/<hash>-managed-json--etc-app-start-unpruned.json-unpruned\" \"--no-create\"",
             "ExecStartPre=\"/nix/store/<hash>-config-graft-start-path/bin/config-graft-start-path\" \"--format\" \"json\" \"--target\" \"/etc/app/start.json\" \"--base-path\" \"/etc/app/.start.json.config-graft-base\" \"--credential\" \"config-graft-json-c10d6d0b4cc81d96\" \"--config-graft\" \"/nix/store/<hash>-config-graft/bin/config-graft\" \"--no-create\" \"--\" \"--follow-symlinks\" \"--merge-key=plugins=name\"",
             "ExecStartPre=\"/nix/store/<hash>-config-graft-start-path/bin/config-graft-start-path\" \"--format\" \"plist\" \"--target\" \"/etc/app/start.plist\" \"--base-path\" \"/etc/app/.start.plist.config-graft-base\" \"--credential\" \"config-graft-plist-9a0cc977931dfe58\" \"--config-graft\" \"/nix/store/<hash>-config-graft/bin/config-graft\" \"--no-create\" \"--\" \"--plist-format\" \"binary\"",
+            "ExecStartPre=\"/nix/store/<hash>-config-graft-start-path/bin/config-graft-start-path\" \"--format\" \"xml\" \"--target\" \"/etc/app/start.xml\" \"--base-path\" \"/etc/app/.start.xml.config-graft-base\" \"--credential\" \"config-graft-xml-a1beec272e299b64\" \"--config-graft\" \"/nix/store/<hash>-config-graft/bin/config-graft\" \"--unpruned-settings\" \"/nix/store/<hash>-managed-xml--etc-app-start.xml-unpruned\" \"--no-create\" \"--\" \"--list=r/a\" \"--list=r/b\"",
             "LoadCredential=config-graft-json-729ae5ec1ffb0500:/nix/store/<hash>-managed-json--etc-app-start-removed.json",
             "LoadCredential=config-graft-json-729ae5ec1ffb0500-seed:/run/config-graft/seeds/config-graft-json-729ae5ec1ffb0500",
             "SetCredential=config-graft-json-729ae5ec1ffb0500-seed:none",
@@ -889,6 +938,9 @@
             "LoadCredential=config-graft-plist-9a0cc977931dfe58:/nix/store/<hash>-managed-plist--etc-app-start.plist",
             "LoadCredential=config-graft-plist-9a0cc977931dfe58-seed:/run/config-graft/seeds/config-graft-plist-9a0cc977931dfe58",
             "SetCredential=config-graft-plist-9a0cc977931dfe58-seed:none",
+            "LoadCredential=config-graft-xml-a1beec272e299b64:/nix/store/<hash>-managed-xml--etc-app-start.xml",
+            "LoadCredential=config-graft-xml-a1beec272e299b64-seed:/run/config-graft/seeds/config-graft-xml-a1beec272e299b64",
+            "SetCredential=config-graft-xml-a1beec272e299b64-seed:none",
             ""
           ]
         },

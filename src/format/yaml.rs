@@ -307,7 +307,7 @@ impl Format for Yaml {
         }
     }
 
-    fn session(_current: &[u8], _flags: ()) {}
+    fn session(_current: &[u8], _flags: &()) {}
 
     fn serialize(
         result: &Node<YamlLeaf>,
@@ -320,12 +320,12 @@ impl Format for Yaml {
 }
 
 impl EditsInPlace for Yaml {
-    fn write_canonical(result: &Node<YamlLeaf>) -> String {
+    fn write_canonical(result: &Node<YamlLeaf>) -> Result<String, Refusal> {
         let mut out = Yaml::emit(result);
         if !out.ends_with('\n') {
             out.push('\n');
         }
-        out
+        Ok(out)
     }
 
     fn edit(body: &str, target: &Node<YamlLeaf>, result: &Node<YamlLeaf>) -> Result<String, Error> {

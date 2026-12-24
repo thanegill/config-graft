@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 
 mod arrays;
 pub(crate) mod collapse;
+pub(crate) mod merged;
 
 /// What the engine can address, and so manage: a sequence of object keys. Arrays
 /// and scalars are atomic leaves, so nothing inside an array is separately managed
@@ -131,7 +132,7 @@ impl MergeKeys {
 
     /// The candidate key fields for an array at `path` (its full path from the
     /// reconcile root): the scoped rule whose path matches exactly, else `global`.
-    fn candidates(&self, path: &ManagedPath) -> &[String] {
+    pub(crate) fn candidates(&self, path: &ManagedPath) -> &[String] {
         self.scoped
             .get(path)
             .map_or(self.global.as_slice(), Vec::as_slice)
@@ -142,13 +143,30 @@ impl MergeKeys {
     /// `every_element_carries` one of those candidates. The one rule for when an
     /// array is keyed; which elements count is the caller's, and what carrying one
     /// means must follow [`arrays::key_of`], which takes the first one present.
-    fn keyed_by(
+    pub(crate) fn keyed_by(
         &self,
         scope: &ManagedPath,
         every_element_carries: impl FnOnce(&[String]) -> bool,
     ) -> Option<&[String]> {
         let keys = self.candidates(scope);
         (!keys.is_empty() && every_element_carries(keys)).then_some(keys)
+    }
+
+    /// Every candidate field, global and scoped, each as often as a spec names it.
+    pub(crate) fn fields(&self) -> impl Iterator<Item = &str> {
+        self.global
+            .iter()
+            .chain(self.scoped.values().flatten())
+            .map(String::as_str)
+    }
+
+    /// The `PATH` of the scoped spec for `scope`, as the user wrote it, or `None`
+    /// when no scoped spec names `scope`.
+    pub(crate) fn scope_as_given(&self, scope: &ManagedPath) -> Option<&str> {
+        self.scopes_as_given
+            .iter()
+            .find(|(path, _)| path == scope)
+            .map(|(_, given)| given.as_str())
     }
 
     /// A warning for each scoped `--merge-key` whose path names an array in none of

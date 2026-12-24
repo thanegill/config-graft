@@ -4,7 +4,7 @@
 # its own `options`/`config` linearly over them.
 #
 # Exported here, by name, as the one attribute set the modules import (`./lib`):
-# - `formats.nix`   per-format descriptors, keyed by name (JSON / YAML / TOML / plist)
+# - `formats.nix`   per-format descriptors, keyed by format name
 # - `options.nix`   the entry submodule types
 # - `entry.nix`     each entry's plan, DESIRED store path and BASE name
 # - `scripts.nix`   the activation renderers and their `whileRunning` guards
@@ -13,6 +13,7 @@
 #
 # Beside them, not exported:
 # - `escape-systemd-path.nix`  nixpkgs' `escapeSystemdPath`, which names each BASE
+# - `xml.nix`       an XML entry's `--list` paths, generator input and shape checks
 # - `system.nix`    the linear system module (imports `./lib`; nixos.nix /
 #                   darwin.nix are thin wrappers passing their activation wiring)
 #

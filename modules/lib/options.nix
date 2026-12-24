@@ -179,6 +179,26 @@ in
                 inactive, and so does removing it: the module forgets it, and every
                 key it last applied stays in {option}`target` until removed by hand
                 or by setting `null` first.
+              ''
+              + lib.optionalString (format.name == "xml") ''
+
+                The document is `{ root = ...; }`, with its document type, if any,
+                beside the root as `"!DOCTYPE" = "name SYSTEM \"sys\""`; it may not
+                hold an internal subset. Below the root, a `@name` key is an
+                attribute, `#text` is the text of an element that also has
+                attributes, and a list repeats its element. `null` writes an empty
+                element. Each list below the root element is passed as `--list`, so
+                it stays a list in the merge even while it holds one item, and the
+                app's own elements beside it are kept. An attribute's bool is
+                written `true`/`false` and its `null` as empty, as element text is,
+                where `pkgs.formats.xml` alone would write `True`, `False` and
+                `None`. Evaluation fails on what config-graft cannot take as
+                generated: a list directly inside a list; a list or attribute set
+                as an attribute's value or as `#text`, except `@xmlns` holding an
+                attribute set of namespace prefixes; a namespace prefix that is null
+                or empty; a list whose path holds an empty name or a `/`; and
+                `#text` beside child elements (mixed content, which config-graft
+                refuses) unless it is only whitespace.
               '';
             };
 
@@ -256,6 +276,9 @@ in
                 inside a matched record, from that record) with segments joined by
                 `${format.pathSeparator}`, each key written unquoted.${
                   lib.optionalString (format.name == "plist") " A `cfprefsdDomain` entry passes them too."
+                }${
+                  lib.optionalString (format.name == "xml")
+                    " The path starts at the root element, and a field is a child element's name or an `@attribute` (`configuration/folder=@id`)."
                 }
               '';
             };
@@ -372,6 +395,26 @@ in
                 appear in both; an assertion refuses one that does in
                 {option}`settings` (a runtime {option}`source` is not checked,
                 and there this value wins at every start).
+              '';
+            };
+          }
+          // lib.optionalAttrs (format.name == "xml") {
+            lists = mkOption {
+              type = types.listOf types.nonEmptyStr;
+              default = [ ];
+              example = [ "configuration/folder" ];
+              description = ''
+                Elements to treat as a list in every input, each passed as
+                `--list`, so a list holding one item keeps the app's own elements
+                beside it rather than being merged into one of them. A path starts
+                at the root element and joins element names with `/`, a list item
+                adding no segment (`configuration/folder/device`). Every Nix list
+                in {option}`settings` is passed already, so this is for a
+                {option}`source` entry, or for an element {option}`settings` holds
+                once that the app may repeat; the two add up. Evaluation fails on a
+                path that is the root element alone, holds an empty name, or starts
+                at another root than {option}`settings` (or `unprunedSettings`)
+                declares.
               '';
             };
           }

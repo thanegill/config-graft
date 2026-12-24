@@ -15,12 +15,14 @@ use std::path::Path;
 
 use crate::error::{Error, Outcome, Role};
 use crate::format::directory::{self, FsLeaf};
-use crate::format::{is_blank, parse_file, read_bytes, read_file, Format, Normalization};
+use crate::format::{
+    is_blank, parse_file, read_bytes, read_file, Format, InputPaths, Normalization,
+};
 use crate::reconcile::collapse::{self, Normalized, NormalizedInput};
 use crate::reconcile::{MergeKeys, Options};
 use crate::run::{deliver, run_passes, Disposition, Pass};
 use crate::value::{Leaf, Node};
-use crate::warning::{emit, DiagnosticPath, Warning, WarningKind};
+use crate::warning::{drop_superseded, emit, DiagnosticPath, Warning, WarningKind};
 use crate::write::WriteOutcome;
 use crate::{symlink, ByteFlags, DirFlags, RunArgs};
 
@@ -35,12 +37,13 @@ fn print_diff(listing: &str) -> Result<(), Error> {
 }
 
 /// A reconciled result prepared for the output phase: the backend's
-/// [`Backend::Output`] and whether applying it would change on-disk state.
-/// Produced by [`Backend::prepare`] in one step, from the same
-/// [`Backend::TargetBytes`] the reconcile read.
-pub(crate) struct Prepared<Output> {
+/// [`Backend::Output`], whether applying it would change on-disk state, and the
+/// warnings preparing it raised. Produced by [`Backend::prepare`] in one step,
+/// from the same [`Backend::TargetBytes`] the reconcile read.
+pub(crate) struct Prepared<Output, L: Leaf> {
     output: Output,
     changed: bool,
+    warnings: Vec<Warning<L>>,
 }
 
 /// The I/O boundary of a reconcile run. [`Backend::run`] owns the shared flow and
@@ -119,12 +122,41 @@ pub(crate) trait Backend {
         Ok(None)
     }
 
-    /// Prepare the reconciled `result` for the output phase: its [`Backend::Output`]
-    /// and whether applying it would change on-disk state. Both come from
+    /// Settle, across TARGET, DESIRED and BASE, a shape that one input alone leaves
+    /// open, before anything compares them, and return what it has to warn about.
+    /// Called once per pass, after [`Backend::normalize_for_run`]. Default: every
+    /// input's shape is its own.
+    fn unify(
+        _args: &RunArgs<Self::Flags>,
+        _target: &mut Node<Self::Leaf>,
+        _desired: &mut Node<Self::Leaf>,
+        _base: Option<&mut Node<Self::Leaf>>,
+    ) -> Result<Vec<Warning<Self::Leaf>>, Error> {
+        Ok(Vec::new())
+    }
+
+    /// Settle in the reconciled `result`, against `target` and `desired` as the
+    /// reconcile saw them, what only the writer can judge, before `--diff` and
+    /// [`Backend::prepare`] compare them, with a warning for what that removed.
+    /// Default: nothing.
+    fn settle_result(
+        _options: &Options,
+        _target: &Node<Self::Leaf>,
+        _desired: &Node<Self::Leaf>,
+        _result: &mut Node<Self::Leaf>,
+    ) -> Vec<Warning<Self::Leaf>> {
+        Vec::new()
+    }
+
+    /// Prepare the reconciled `result` for the output phase: its [`Backend::Output`],
+    /// whether applying it would change on-disk state, and the warnings for what
+    /// the write carries over, which the pass prints only once this succeeds.
+    /// The first two come from
     /// `target_bytes`, the bytes `target` was parsed from: serializing from a later
     /// read could apply the comment-preserving edit to a template the reconcile
-    /// never saw. `target` is as read, before [`Backend::normalize_for_run`], since
-    /// what decides a change is the value a write would replace. `base` is the
+    /// never saw. `target` is as read, before [`Backend::normalize_for_run`] but in
+    /// the shape [`Backend::unify`] settled, since what decides a change is the
+    /// value a write would replace. `base` is the
     /// reconcile ancestor; the tree backend uses it here to refuse deleting app
     /// content before anything is written. Under [`Disposition::Check`], whatever
     /// `apply` would refuse before touching TARGET is refused here too, so a
@@ -135,7 +167,7 @@ pub(crate) trait Backend {
         target: &Node<Self::Leaf>,
         result: &Node<Self::Leaf>,
         base: Option<&Node<Self::Leaf>>,
-    ) -> Result<Prepared<Self::Output>, Error>;
+    ) -> Result<Prepared<Self::Output, Self::Leaf>, Error>;
 
     /// Apply the reconciled `result` to the target, or report that TARGET no longer
     /// holds `target_bytes` and write nothing.
@@ -168,34 +200,47 @@ pub(crate) trait Backend {
     /// reconcile, then `--diff` / `--check` / `--stdout` / apply.
     fn pass(args: &RunArgs<Self::Flags>, target_bytes: Self::TargetBytes) -> Result<Pass, Error> {
         let Inputs {
-            target,
-            desired,
-            base,
+            mut target,
+            mut desired,
+            mut base,
         } = read_inputs::<Self>(args, &target_bytes)?;
 
         let opts = Options {
             prune: !args.no_prune,
             merge_keys: Self::merge_keys(args),
         };
+        let mut warnings = Self::unify(args, &mut target.node, &mut desired.node, base.as_mut())?;
         // Diagnostics only: none of these change the exit code.
-        let (result, warnings) = collapse::reconcile_and_judge(
+        let (mut result, reconciled) = collapse::reconcile_and_judge(
             target.for_audit(),
             desired.for_audit(),
             base.as_ref(),
             &opts,
         );
-        emit(&warnings, Self::PATH_SEP);
+        let settled = Self::settle_result(&opts, &target.node, &desired.node, &mut result);
+        warnings.extend(reconciled);
+        warnings.extend(settled);
+        drop_superseded(&mut warnings);
 
         let before = target.as_read();
-        // Before `prepare`, which serializes and can refuse: `--diff` is a preview,
-        // so it should still show what the run would do to a target the writer then
-        // turns out to be unable to represent.
+        // A warning says what the run does ("... is removed"), which a write
+        // `prepare` refuses never does.
+        let prepared = Self::prepare(args, &target_bytes, before, &result, base.as_ref()).map(
+            |mut prepared| {
+                warnings.append(&mut prepared.warnings);
+                emit(&warnings, Self::PATH_SEP);
+                prepared
+            },
+        );
+        // Before `prepare`'s refusal: `--diff` is a preview, so it should still
+        // show what the run would do to a target the writer then turns out to be
+        // unable to represent.
         if args.diff {
             print_diff(&before.diff(&result, Self::PATH_SEP))?;
         }
-
-        let Prepared { output, changed } =
-            Self::prepare(args, &target_bytes, before, &result, base.as_ref())?;
+        let Prepared {
+            output, changed, ..
+        } = prepared?;
 
         deliver(
             args.disposition,
@@ -231,8 +276,9 @@ impl<L: Leaf> ReadInput<L> {
         }
     }
 
-    /// The input as read, before any normalization: what a write would replace,
-    /// and what `--diff` and change detection compare the result against.
+    /// The input as read, before any normalization but in the shape unify
+    /// settled: what a write would replace, and what `--diff` and change
+    /// detection compare the result against.
     fn as_read(&self) -> &Node<L> {
         self.original.as_ref().unwrap_or(&self.node)
     }
@@ -332,13 +378,42 @@ impl<F: Format> Backend for ByteBackend<F> {
         args.flags.merge_keys.clone()
     }
 
+    fn unify(
+        args: &RunArgs<ByteFlags<F>>,
+        target: &mut Node<F::Leaf>,
+        desired: &mut Node<F::Leaf>,
+        base: Option<&mut Node<F::Leaf>>,
+    ) -> Result<Vec<Warning<F::Leaf>>, Error> {
+        let paths = InputPaths {
+            target: &args.target,
+            desired: &args.desired,
+        };
+        F::unify(
+            &args.flags.merge_keys,
+            &args.flags.format_flags,
+            &paths,
+            target,
+            desired,
+            base,
+        )
+    }
+
+    fn settle_result(
+        options: &Options,
+        target: &Node<F::Leaf>,
+        desired: &Node<F::Leaf>,
+        result: &mut Node<F::Leaf>,
+    ) -> Vec<Warning<F::Leaf>> {
+        F::settle_result(options, target, desired, result)
+    }
+
     /// Read through a symlinked TARGET, so under `--follow-symlinks` this is the
     /// file the write resolves to and re-reads before its rename.
     fn read_target_bytes(args: &RunArgs<ByteFlags<F>>) -> Result<TargetBytes<F>, Error> {
         let bytes = read_bytes(&args.target).map_err(|source| Error::read(&args.target, source))?;
         let session = F::session(
             bytes.as_deref().unwrap_or_default(),
-            args.flags.format_flags,
+            &args.flags.format_flags,
         );
         Ok(TargetBytes { bytes, session })
     }
@@ -384,17 +459,14 @@ impl<F: Format> Backend for ByteBackend<F> {
         target: &Node<F::Leaf>,
         result: &Node<F::Leaf>,
         _base: Option<&Node<F::Leaf>>,
-    ) -> Result<Prepared<Vec<u8>>, Error> {
+    ) -> Result<Prepared<Vec<u8>, F::Leaf>, Error> {
         let current = target_bytes.bytes.as_deref().unwrap_or_default();
         let session = &target_bytes.session;
         let vacant = Self::is_vacant(target_bytes);
         let value_changes = result != target || F::reencodes(session);
         let to_stdout = matches!(args.disposition, Disposition::Stdout { .. });
         let emits = to_stdout || vacant || value_changes;
-        emit(
-            &F::refuse_on_write(result, target, session, emits)?,
-            Self::PATH_SEP,
-        );
+        let warnings = F::refuse_on_write(result, target, session, emits)?;
         let output = F::serialize(result, target, current, session)?;
         // A file in another layout than this writer's (compact JSON, an Apple plist
         // that shares objects) is not a change while its value is the result's; a
@@ -404,12 +476,17 @@ impl<F: Format> Backend for ByteBackend<F> {
         } else {
             value_changes
         };
-        // `apply` refuses a symlinked TARGET without `--follow-symlinks` before it
-        // writes; a `--check` that writes nothing refuses it here instead.
-        if changed && matches!(args.disposition, Disposition::Check) {
+        // A symlinked TARGET without `--follow-symlinks` is refused here, before
+        // the pass prints its warnings, for a `--check` that writes nothing as for
+        // a write; `apply` looks again just before it writes.
+        if changed && matches!(args.disposition, Disposition::Check | Disposition::Apply) {
             symlink::write_path(&args.target, args.flags.symlinks)?;
         }
-        Ok(Prepared { changed, output })
+        Ok(Prepared {
+            changed,
+            output,
+            warnings,
+        })
     }
 
     fn apply(
@@ -507,7 +584,7 @@ impl Backend for Directory {
         target: &Node<FsLeaf>,
         result: &Node<FsLeaf>,
         base: Option<&Node<FsLeaf>>,
-    ) -> Result<Prepared<()>, Error> {
+    ) -> Result<Prepared<(), FsLeaf>, Error> {
         directory::refuse_aliased_names(&args.target, target, result)?;
         // `--no-prune` removes nothing on BASE's word, a type change included.
         let base = base.filter(|_| !args.no_prune);
@@ -516,6 +593,7 @@ impl Backend for Directory {
         Ok(Prepared {
             output: (),
             changed: target != result,
+            warnings: Vec::new(),
         })
     }
 
