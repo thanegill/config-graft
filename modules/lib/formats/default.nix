@@ -6,8 +6,9 @@
 # its own guards on an entry (`assertions`, given
 # `{ id, entry }`); its own entry options, as a
 # module the platform modules import (`optionsModule`, given the platform's
-# `parent` and what else its options need); and how it post-processes a
-# DESIRED generated from `settings` (`postProcessDesired`). A format whose
+# `parent` and what else its options need); how it rewrites `settings` before the
+# generator (`generatorSettings`); and how it post-processes a
+# DESIRED generated from them (`postProcessDesired`). A format whose
 # `settings` or `mergeKeys` mean something of its own says so in `settingsNote`
 # and `mergeKeysNote`, which end those options' descriptions.
 # plist's `cfprefsdDomain` record is `formats.plist.domain`, and a tree's is
@@ -35,7 +36,6 @@
 }:
 let
   inherit (import ../options.nix { inherit lib pkgs; }) entryOptionsModule;
-  inherit (import ../xml.nix) xmlAttributeValues doctypeKey;
   sharedLib = import ../../../lib { inherit lib; };
   inherit (sharedLib.strings) hasXmlIllegalChar;
 
@@ -43,8 +43,8 @@ let
   # the format's empty document when `settings` is null, otherwise generated from
   # `settings` by the entry's `pkgs.formats` generator, which the format record
   # may post-process (`postProcessDesired`: plist's into a binary plist, XML's to
-  # hold a document type). An XML entry's `settings` reach its generator through
-  # `xmlAttributeValues`, so a `format` override gets that too.
+  # hold a document type). What the generator is handed goes through the record's
+  # `generatorSettings` first, so a `format` override gets that too.
   mkDesired =
     {
       format,
@@ -53,12 +53,7 @@ let
     }:
     let
       storeName = lib.strings.sanitizeDerivationName "managed-${format.name}-${name}";
-      generated = entry.format.generate storeName (
-        if format.name == "xml" then
-          xmlAttributeValues lib (removeAttrs entry.settings [ doctypeKey ])
-        else
-          entry.settings
-      );
+      generated = entry.format.generate storeName (format.generatorSettings entry.settings);
     in
     if entry.source != null then
       entry.source

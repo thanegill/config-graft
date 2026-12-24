@@ -20,6 +20,7 @@ let
     attributes = byteAttributes record;
     assertions = _: [ ];
     optionsModule = _: { };
+    generatorSettings = settings: settings;
     postProcessDesired = { generated, ... }: generated;
   };
 in

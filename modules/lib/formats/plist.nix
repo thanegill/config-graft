@@ -85,6 +85,8 @@ let
         }
       );
 
+    generatorSettings = settings: settings;
+
     # A binary DESIRED runs the entry's own generator, then converts its output
     # with libplist's `plistutil`, so the entry's `format` override still
     # decides how `settings` is serialized. `-s` sorts keys for byte-stable
@@ -109,7 +111,12 @@ let
     # An entry with `cfprefsdDomain`: `cfprefsdDomain` drives Darwin-only
     # tooling, and its DESIRED is a plist's.
     domain = {
-      inherit (record) name emptyDocument postProcessDesired;
+      inherit (record)
+        name
+        emptyDocument
+        generatorSettings
+        postProcessDesired
+        ;
       builder = reconciler.mkCfprefsdReconciler;
       attributes =
         context:

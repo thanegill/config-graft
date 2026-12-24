@@ -9,7 +9,12 @@
   ...
 }:
 let
-  inherit (import ../xml.nix) xmlShape isListablePath doctypeKey;
+  inherit (import ../xml.nix)
+    xmlShape
+    xmlAttributeValues
+    isListablePath
+    doctypeKey
+    ;
 
   isNode = value: builtins.isAttrs value && !(lib.isStringLike value);
 
@@ -193,6 +198,10 @@ let
           '';
         };
       };
+
+    # An attribute's bool and null as element text has them, and no document type,
+    # which `postProcessDesired` writes.
+    generatorSettings = settings: xmlAttributeValues lib (removeAttrs settings [ doctypeKey ]);
 
     # The document type must come after the XML declaration, if there is one,
     # and before the root element.
