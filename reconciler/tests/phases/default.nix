@@ -72,7 +72,9 @@ let
       if pkgs.stdenv.hostPlatform.isDarwin then withDarwin builder else withLinux builder
     );
 
+  # Not `active`, so the drop-in, which is no program's, names no input.
   nixosFileArgs = {
+    active = false;
     systemd = null;
     escapeSystemdExecArgs = lib.escapeShellArgs;
     baseRoot = "/gcroots";
@@ -82,7 +84,6 @@ let
     dryRunPrefix = "config-graft: would run ";
     unit = "app";
     desired = "/unset.json";
-    basePath = null;
     credentialId = "config-graft-json-probe";
   };
 
@@ -94,7 +95,7 @@ let
     startPath = probe mkStartPathReconciler (
       nixosFileArgs
       // {
-        basePath = "/unset";
+        target = "/unset";
         dryRunPrefix = "";
       }
     );

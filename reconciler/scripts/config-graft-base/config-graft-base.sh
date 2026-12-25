@@ -6,17 +6,13 @@
 # link is a garbage collector root, so BASE outlives the generation that applied
 # it.
 #
-#   record --link <link> --base <store path>
-#          [--applied <marker> [--leftover <file>]] [--add-root]
+#   record --link <link> --base <store path> [--applied <marker>] [--add-root]
 #     Points --link at --base, creating its directory. The replacement is a
 #     rename, so a reader sees the old BASE or the new one. A link already
 #     pointing there is left alone.
 #     --applied is for a merge that ran in another process, a unit's
 #     `ExecStartPre=`, which leaves <marker> only when it applied: without it
 #     nothing is recorded, and with it <marker> is removed once the link is made.
-#     --leftover is a BASE kept in a file before the link took over. Once that
-#     merge applied and the link is made, it is deleted, whether or not the merge
-#     read it, unless it is no regular file. A symlink is never followed.
 #     --add-root registers a link outside Nix's own `gcroots` directory, through
 #     `nix-store` from PATH, which an unprivileged user can do. A link already
 #     pointing there is left alone only when Nix lists it too (`listedRoot`).
@@ -34,8 +30,7 @@ umask 022
 
 usage() {
   cat >&2 <<'USAGE'
-usage: config-graft-base record --link <link> --base <store path>
-         [--applied <marker> [--leftover <file>]] [--add-root]
+usage: config-graft-base record --link <link> --base <store path> [--applied <marker>] [--add-root]
        config-graft-base sweep --root <dir> [--keep <format>/<key>]... [--dry-run]
 USAGE
   exit 2
@@ -56,7 +51,7 @@ listedRoot() {
 }
 
 record() {
-  local link="" base="" applied="" leftover="" addRoot="" directory pointsThere=""
+  local link="" base="" applied="" addRoot="" directory pointsThere=""
   while (($# > 0)); do
     case $1 in
       --add-root)
@@ -67,12 +62,11 @@ record() {
       --link) link=${2-} ;;
       --base) base=${2-} ;;
       --applied) applied=${2-} ;;
-      --leftover) leftover=${2-} ;;
       *) usage ;;
     esac
     shift 2 || usage
   done
-  [[ $link == */* && -n $base && (-z $leftover || -n $applied) ]] || usage
+  [[ $link == */* && -n $base ]] || usage
 
   if [[ -n $applied && ! -e $applied ]]; then
     return 0
@@ -91,10 +85,6 @@ record() {
     # No key starts with a `.`, so this name is no other entry's link.
     ln -sfn -- "$base" "$directory/.${link##*/}.new"
     mv -fT -- "$directory/.${link##*/}.new" "$link"
-  fi
-  if [[ -f $leftover && ! -L $leftover ]]; then
-    rm -f -- "$leftover"
-    printf 'config-graft: Removed %s, the BASE left from before it was a link\n' "$leftover"
   fi
   if [[ -n $applied ]]; then
     rm -f -- "$applied"

@@ -12,8 +12,8 @@
 #      `mkCfprefsdReconciler`, `mkDirectoryReconciler`;
 #   2. a platform's over a format's (`platforms/`): `withLinux`, `withDarwin`;
 #      home-manager's over a platform's (`withHomeManager`); NixOS's
-#      `mkNixosFileReconciler` over Linux's file builder, `mkSystemdReconciler`
-#      over that and `mkStartPathReconciler` over that;
+#      `mkSystemdReconciler` over Linux's file builder and
+#      `mkStartPathReconciler` over that;
 #   3. in the modules, one call with the entry's arguments (`entryArgs`), then
 #      its `reconciler` option.
 #   Each attribute, phase and tool lives in the latest builder that has what it
@@ -106,16 +106,19 @@ let
   '';
 
   # The BASE link's `base`, when it was applied to this target. `read` keeps the
-  # newlines a target may end in, which `$(...)` would drop.
+  # newlines a target may end in, which `$(...)` would drop. One with no `base`
+  # is left by a DESIRED outside the store, whose BASE is not the link's to give.
   linkedBasePhase = ''
     if [[ -z $base && -L $baseLink ]]; then
       baseTarget=
       IFS= read -r -d ''' baseTarget 2>/dev/null <"$baseLink/target" || true
       baseTarget=''${baseTarget%$'\n'}
-      if [[ ! -e $baseLink/base ]]; then
+      if [[ ! -e $baseLink ]]; then
         warn "Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store"
       elif [[ $baseTarget != "$target" ]]; then
         info "Starting fresh on $target: this entry last applied to ''${baseTarget:-another target}"
+      elif [[ ! -e $baseLink/base ]]; then
+        info "Pruning nothing from $target: what was last applied came from outside the Nix store"
       else
         base=$baseLink/base
       fi
@@ -392,25 +395,28 @@ lib.extendMkDerivation {
       # and whose `target` holds the target as the entry spells it. One of its own,
       # since a program naming the reconciler that holds it would be a cycle, and a
       # whole store path, since `nix-store --add-root` drops what follows one, as in
-      # a `source` of "${pkg}/etc/app.json". Null for a DESIRED outside the store,
-      # whose contents nothing here can keep.
+      # a `source` of "${pkg}/etc/app.json". A DESIRED outside the store, whose
+      # contents nothing here can keep, leaves a `target` and no `base`, so that
+      # the link never says an older one was applied last.
       baseRecord =
         let
           applied = if finalAttrs.nextBase != null then finalAttrs.nextBase else finalAttrs.desired;
         in
-        if applied != null && lib.types.pathInStore.check "${applied}" then
+        if applied == null then
+          null
+        else
           runCommandLocal "${finalAttrs.name}-base"
             {
-              base = "${applied}";
+              base = lib.optionalString (lib.types.pathInStore.check "${applied}") "${applied}";
               inherit (finalAttrs) target;
             }
             ''
               mkdir "$out"
-              ln -s "$base" "$out/base"
+              if [[ -n $base ]]; then
+                ln -s "$base" "$out/base"
+              fi
               printf '%s\n' "$target" >"$out/target"
-            ''
-        else
-          null;
+            '';
       configGraftArgs = args.configGraftArgs or [ ];
       whileRunning = {
         skip = [ ];

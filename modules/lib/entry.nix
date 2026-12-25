@@ -65,6 +65,7 @@ in
         "startPath"
         "baseKey"
         "baseLinkPath"
+        "basePath"
       ];
     in
     lib.extendDerivation true {

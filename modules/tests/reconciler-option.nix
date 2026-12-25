@@ -320,7 +320,7 @@ in
         domain = "`target`";
         directory = "`baseLinkPath`";
         nixos = "`unit`";
-        activation = "`target`, `unit`, `startPath`, `baseKey`, `baseLinkPath`";
+        activation = "`target`, `unit`, `startPath`, `baseKey`, `baseLinkPath`, `basePath`";
         startPath = "`startPath`, `baseKey`";
         inactive = "`baseKey`";
         inactiveHome = "`baseLinkPath`";
@@ -361,6 +361,7 @@ in
             startPath = true;
             baseKey = "other";
             baseLinkPath = "json/other";
+            basePath = "/srv/.other";
           };
         in
         {
