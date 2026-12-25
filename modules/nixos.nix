@@ -165,6 +165,9 @@ let
             inherit (utils) escapeSystemdExecArgs;
             inherit (config.environment.managed) baseRoot;
             unit = entry.systemdService;
+            # As written, `_keep` markers included.
+            desiredFrom =
+              if entry.source != null then { inherit (entry) source; } else { inherit (entry) settings; };
             credentialId = "config-graft-${format.name}-${
               builtins.substring 0 16 (builtins.hashString "sha256" name)
             }";

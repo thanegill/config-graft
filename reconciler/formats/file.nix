@@ -111,12 +111,7 @@ rec {
       preEncode = args.preEncode or "";
       postEncode = args.postEncode or "";
       createIfMissing = args.createIfMissing or true;
-      decodeEncodeFlags = lib.concatLists (
-        lib.mapAttrsToList (program: drv: [
-          "--${program}"
-          (lib.getExe drv)
-        ]) programs
-      );
+      decodeEncodeFlags = finalAttrs.passthru.programFlags;
       checkTargetPhase =
         args.checkTargetPhase or ''
           info "Reconciling managed $format file $target"
@@ -137,6 +132,12 @@ rec {
         ''
         + args.buildCommand or "";
       passthru = args.passthru or { } // {
+        programFlags = lib.concatLists (
+          lib.mapAttrsToList (program: drv: [
+            "--${program}"
+            (lib.getExe drv)
+          ]) programs
+        );
         extraApps = programs // args.passthru.extraApps or { };
       };
     };

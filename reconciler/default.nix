@@ -392,15 +392,17 @@ lib.extendMkDerivation {
       # when null, or DESIRED less the keys no later run may prune.
       nextBase = args.nextBase or null;
       # What the link points at then: a store directory whose `base` links to it,
-      # and whose `target` holds the target as the entry spells it. One of its own,
-      # since a program naming the reconciler that holds it would be a cycle, and a
-      # whole store path, since `nix-store --add-root` drops what follows one, as in
-      # a `source` of "${pkg}/etc/app.json". A DESIRED outside the store, whose
-      # contents nothing here can keep, leaves a `target` and no `base`, so that
+      # whose `target` holds the target as the entry spells it, and whose `entry`,
+      # for a builder that sets `entryHash` (`platforms/systemd.nix`), holds that.
+      # One of its own, since a program naming the reconciler that holds it would be
+      # a cycle, and a whole store path, since `nix-store --add-root` drops what
+      # follows one, as in a `source` of "${pkg}/etc/app.json". A DESIRED outside
+      # the store, whose contents nothing here can keep, leaves no `base`, so that
       # the link never says an older one was applied last.
       baseRecord =
         let
           applied = if finalAttrs.nextBase != null then finalAttrs.nextBase else finalAttrs.desired;
+          entryHash = finalAttrs.passthru.entryHash or null;
         in
         if applied == null then
           null
@@ -409,6 +411,7 @@ lib.extendMkDerivation {
             {
               base = lib.optionalString (lib.types.pathInStore.check "${applied}") "${applied}";
               inherit (finalAttrs) target;
+              inherit entryHash;
             }
             ''
               mkdir "$out"
@@ -416,6 +419,7 @@ lib.extendMkDerivation {
                 ln -s "$base" "$out/base"
               fi
               printf '%s\n' "$target" >"$out/target"
+              ${lib.optionalString (entryHash != null) ''printf '%s\n' "$entryHash" >"$out/entry"''}
             '';
       configGraftArgs = args.configGraftArgs or [ ];
       whileRunning = {

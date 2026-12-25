@@ -13,9 +13,10 @@ rec {
   # A file entry tied to the systemd `unit`: its unit's drop-in, whose
   # arguments the NixOS module maps from the entry's options;
   # `credentialId` names the credential a start path reads DESIRED from, and
-  # `systemd` and `escapeSystemdExecArgs` are NixOS's. Those two, and `baseRoot`,
-  # which the BASE link the drop-in hands its programs is under, are the build's
-  # alone, so they are no attributes.
+  # `systemd` and `escapeSystemdExecArgs` are NixOS's. Those two, `baseRoot`,
+  # which the BASE link the drop-in hands its programs is under, and `desiredFrom`,
+  # the values DESIRED is made from (`{ settings }` or `{ source }`), are the
+  # build's alone, so they are no attributes.
   #
   # - `checkUnit` leaves an activation entry alone while `unit` runs:
   #   switch-to-configuration stops a unit whose DESIRED changed before
@@ -23,20 +24,20 @@ rec {
   #   running had no change. Its state is read from systemctl's output, never
   #   its status: the systemd initrd's chroot prints nothing and exits 0. An entry
   #   that failed when the switch did stop the unit is still not applied, which it
-  #   warns about. It compares what the link and `baseRecord` hold, not their
-  #   store paths, which an update of nixpkgs moves without restarting anything.
+  #   warns about: the link's `entry` is not this entry's hash (`entryHash`). A
+  #   link without one, a start path's, is compared by what it and `baseRecord`
+  #   hold.
   # - The drop-in, `<unit>.service.d/zz-config-graft-<format>-<BASE name>.conf`,
   #   holds the entry's trigger, a change to which restarts the unit as
   #   `restartTriggers` would, and, in the start path, its `ExecStartPre=` lines
   #   and credential. A start path's trigger is its `bin/reconcile` program, which
-  #   the unit runs. An activation entry's is a hash made at build time
-  #   (`entryTrigger`), which changes with the entry and not with an update of
-  #   the tools that merge it. An inactive entry's holds no key: an
-  #   empty value would clear the triggers an earlier drop-in set. systemd reads
-  #   a unit's drop-ins in file-name order after the unit file, so the `zz-` runs
-  #   the merge after NixOS's `overrides.conf` (which holds `preStart`), and a
-  #   unit's start-path entries merge in the order of their format, then their
-  #   escaped name.
+  #   the unit runs. An activation entry's is its `entryHash`, which changes with
+  #   the entry and not with an update of the tools that merge it. An inactive
+  #   entry's holds no key: an empty value would clear the triggers an earlier
+  #   drop-in set. systemd reads a unit's drop-ins in file-name order after the unit
+  #   file, so the `zz-` runs the merge after NixOS's `overrides.conf` (which holds
+  #   `preStart`), and a unit's start-path entries merge in the order of their
+  #   format, then their escaped name.
   # - A start path's merge runs as the unit's user, who cannot write the link, so
   #   a second `ExecStartPre=`, `+` for root, records what it applied. A merge that
   #   skipped itself exits 0 too, so the step goes by the marker the merge leaves
@@ -48,51 +49,60 @@ rec {
       systemd,
       escapeSystemdExecArgs,
       baseRoot,
+      desiredFrom,
       unit ? null,
       credentialId,
       ...
     }:
     let
-      inStore = file: file != null && lib.types.pathInStore.check "${file}";
       withSkip = drv: drv // { whileRunningSkip = drv.whileRunning.skip; };
-      # What an activation entry's trigger hashes beside the contents of DESIRED
-      # and the next BASE (a DESIRED outside the store counts by its path): each
-      # attribute and phase the entry sets, whose value differs from the builder's
-      # own, and its tools beyond the platform's. A store path among them counts as
-      # it is, so an update of a tool the entry itself names restarts the unit too.
-      entryTrigger = pkgs.writeText "config-graft-entry.json" (
+      # What an activation entry is, as one hash made during evaluation: what its
+      # DESIRED comes from (`desiredFrom`), or the DESIRED and next BASE an override
+      # put in place of the arguments', and each attribute and phase the entry sets,
+      # whose value differs from the builder's own, and its tools beyond the
+      # platform's. A hash of values, so an update of what generates DESIRED or
+      # merges it changes nothing. A store path among them counts as it is, so an
+      # update of a tool the entry itself names does. `decodeEncodeFlags` counts
+      # only once an override changed it, less the programs it was built with,
+      # whose store paths move with such an update.
+      entryHash = builtins.hashString "sha256" (
         builtins.toJSON (
           lib.filterAttrs (name: value: value != (withSkip defaultReconciler).${name} or null) (
             builtins.intersectAttrs (lib.genAttrs (
-              lib.subtractLists (
-                [
-                  "baseRecord"
-                  "decodeEncodeFlags"
-                  "dryRunPrefix"
-                ]
-                ++ lib.optional (inStore finalAttrs.desired) "desired"
-              ) finalAttrs.passthru.exportedAttributes
+              lib.subtractLists [
+                "baseRecord"
+                "decodeEncodeFlags"
+                "desired"
+                "dryRunPrefix"
+              ] finalAttrs.passthru.exportedAttributes
               ++ finalAttrs.passthru.phaseLists
               ++ finalAttrs.passthru.phaseAttrsOf finalAttrs
             ) (_: null)) (withSkip finalAttrs)
           )
           // {
-            # A next BASE that is an empty file hashes as none does.
-            hasNextBase = finalAttrs.nextBase != null;
+            decodeEncodeFlags =
+              if finalAttrs.decodeEncodeFlags == finalAttrs.passthru.programFlags then
+                null
+              else
+                lib.subtractLists finalAttrs.passthru.programFlags finalAttrs.decodeEncodeFlags;
+            desired =
+              if finalAttrs.desired == args.desired or null && finalAttrs.nextBase == args.nextBase or null then
+                desiredFrom
+              else
+                { inherit (finalAttrs) desired nextBase; };
             runtimeInputs = lib.subtractLists (
               [ systemd ] ++ defaultReconciler.runtimeInputs
             ) finalAttrs.runtimeInputs;
           }
         )
       );
-      contentsOf = file: if inStore file then "${file}" else "/dev/null";
       reconcile = lib.getExe finalAttrs.passthru.apps.reconcile;
       baseLink = "${baseRoot}/${finalAttrs.baseLinkPath}";
       systemdUnitDropInPath = "lib/systemd/system/${finalAttrs.unit}.service.d/zz-config-graft-${finalAttrs.format}-${finalAttrs.baseKey}.conf";
       systemdUnitDropInFile = pkgs.writeText "zz-config-graft-${finalAttrs.format}.conf" (
         "[Unit]\n"
         + lib.optionalString finalAttrs.active "X-ConfigGraft-Triggers=${
-          if finalAttrs.startPath then finalAttrs.passthru.apps.reconcile else "@entry@"
+          if finalAttrs.startPath then finalAttrs.passthru.apps.reconcile else entryHash
         }\n"
         + lib.optionalString (finalAttrs.active && finalAttrs.startPath) ''
 
@@ -136,7 +146,13 @@ rec {
           unitState=$(systemctl is-active "$unit.service" 2>/dev/null) || true
           case $unitState in
             active | activating | deactivating | reloading | refreshing)
-              recordOf() { cat -- "$1/target" "$1/base" 2>/dev/null | sha256sum || true; }
+              recordOf() {
+                if [[ -e $baseLink/entry ]]; then
+                  cat -- "$1/entry"
+                else
+                  cat -- "$1/target" "$1/base" 2>/dev/null | sha256sum || true
+                fi
+              }
               notApplied=
               if [[ -n $baseLink && -n $baseRecord && (-n $createIfMissing || -s $target) ]]; then
                 recorded=$(recordOf "$baseLink")
@@ -158,24 +174,11 @@ rec {
           esac
         '';
       buildCommand =
-        lib.optionalString (finalAttrs.unit != null) (
-          ''
-            dropIn=$out/${lib.escapeShellArg systemdUnitDropInPath}
-            mkdir -p "$(dirname "$dropIn")"
-          ''
-          + (
-            if finalAttrs.active && !finalAttrs.startPath then
-              ''
-                entry=$(sha256sum ${entryTrigger} ${contentsOf finalAttrs.desired} ${contentsOf finalAttrs.nextBase} \
-                  | cut -c 1-64 | sha256sum | cut -c 1-64)
-                substitute ${systemdUnitDropInFile} "$dropIn" --subst-var entry
-              ''
-            else
-              ''
-                ln -s ${systemdUnitDropInFile} "$dropIn"
-              ''
-          )
-        )
+        lib.optionalString (finalAttrs.unit != null) ''
+          dropIn=$out/${lib.escapeShellArg systemdUnitDropInPath}
+          mkdir -p "$(dirname "$dropIn")"
+          ln -s ${systemdUnitDropInFile} "$dropIn"
+        ''
         + args.buildCommand or "";
       passthru = args.passthru or { } // {
         systemdUnitDropIn =
@@ -187,6 +190,7 @@ rec {
               file = baseNameOf systemdUnitDropInPath;
               text = systemdUnitDropInFile.text;
             };
+        entryHash = if finalAttrs.unit == null || finalAttrs.startPath then null else entryHash;
       };
     };
 
@@ -196,6 +200,7 @@ rec {
     systemd = null;
     escapeSystemdExecArgs = null;
     baseRoot = null;
+    desiredFrom = null;
     unit = "";
     credentialId = null;
   };
@@ -273,6 +278,7 @@ rec {
       "systemd"
       "escapeSystemdExecArgs"
       "baseRoot"
+      "desiredFrom"
     ];
     extendDrvArgs = systemdActivation;
   };
