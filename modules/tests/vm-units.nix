@@ -66,7 +66,7 @@
             mem[$f]='{"theme": "light", "app": {"own": 1}}'
           fi
         done
-        trap 'save; exit 0' TERM
+        trap 'trap "" TERM; save; exit 0' TERM
         save
         while true; do
           sleep 1 &
