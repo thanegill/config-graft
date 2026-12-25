@@ -11,7 +11,7 @@ It is built as nixpkgs builds a Python package: by builders, each made with `lib
 - `mkBaseReconciler`, built with `pkgs.callPackage`, holds only what every entry has;
 - a format's over it: `mkFileReconciler`, `mkCfprefsdReconciler`, `mkDirectoryReconciler`;
 - a platform's over a format's: `withLinux` (the 15-byte process name cut) and `withDarwin` (Apple's `/usr/bin/pgrep` and `/usr/bin/defaults` on PATH, and `whileRunning.restart`, acting as `asUser`) each take a format's builder and return one, and `withHomeManager` (a BASE link registered with Nix) takes a platform's;
-- on NixOS, `mkNixosFileReconciler`, over Linux's file builder (`basePath`), `mkSystemdReconciler` over that, for an entry tied to a service, and `mkStartPathReconciler` over that, for a `"startPath"` entry.
+- on NixOS, `mkSystemdReconciler`, over Linux's file builder, for an entry tied to a service, and `mkStartPathReconciler` over that, for a `"startPath"` entry.
 
 A level's parameters are its builder's arguments (`asUser`, `unit`, `basePath`, ...), and they stay attributes, which the build reads back, so an `overrideAttrs` keeps the drop-in, the programs and the phases in step. Only the arguments no phase reads are not attributes: NixOS's `systemd`, `escapeSystemdExecArgs` and `baseRoot`. A builder's own value for an attribute is a default the arguments replace, but for a list or set it adds to (`runtimeInputs`, the phase slots, `readonlyAttributes`, `passthru`), where the builder below comes first. A list of phases names only phases an attribute defines: one without its `<name>Phase` fails the build. The modules build an entry's reconciler with one call of its builder, then apply your `reconciler`.
 
@@ -31,9 +31,9 @@ Its programs, `bin/reconcile` and, when their phases are set, `bin/decode` and `
 
 ## BASE
 
-`bin/reconcile`'s first argument is the path of a link: `bin/reconcile /nix/var/nix/gcroots/my-app/settings`. (Its second may be `--dry-run`, [below](#a-dry-run).) The link holds BASE, what was last applied, as `<link>/base`, and what it was applied to as `<link>/target`. `basePhase` reads them, and `recordPhase`, which runs once the graft and what follows it have succeeded, points it at what this run applied, so a run that skips, fails or is dry leaves it as it was. The first run, with no link yet, prunes nothing. Neither does one whose `target` is not, letter for letter, the one in the link, or whose link names none: what was applied to another target says nothing about this one, so the run says it starts fresh. A link whose `base` is gone from the store gives a warning, and no BASE. Without the argument there is no BASE and nothing is recorded.
+`bin/reconcile`'s first argument is the path of a link: `bin/reconcile /nix/var/nix/gcroots/my-app/settings`. (Its second may be `--dry-run`, [below](#a-dry-run).) The link holds BASE, what was last applied, as `<link>/base`, and what it was applied to as `<link>/target`. `basePhase` reads them, and `recordPhase`, which runs once the graft and what follows it have succeeded, points it at what this run applied, so a run that skips, fails or is dry leaves it as it was. The first run, with no link yet, prunes nothing. Neither does one whose `target` is not, letter for letter, the one in the link, or whose link names none: what was applied to another target says nothing about this one, so the run says it starts fresh. A link that points at nothing, since what it named is gone from the store, gives a warning, and no BASE. Without the argument there is no BASE and nothing is recorded.
 
-The link points at `baseRecord`, a small store directory whose `base` links to DESIRED (or to `nextBase`, when that is set) and whose `target` is a file holding the reconciler's `target` and a newline, rather than at the reconciler (whose own programs could then not name it) or at the document itself (which may be a file inside a store path, and a garbage collector root registered through Nix is always a whole one). Under `/nix/var/nix/gcroots` the link is a garbage collector root as it is; under home-manager, which keeps its links in the user's state directory, `recordPhase` registers it with `nix-store`, or a garbage collection would take BASE away. It leaves a link alone that already points there and that Nix lists as a root (in `gcroots/auto`), so a run that changes nothing calls no Nix command. A DESIRED outside the store has no `baseRecord`, so nothing is recorded for it.
+The link points at `baseRecord`, a small store directory whose `base` links to DESIRED (or to `nextBase`, when that is set) and whose `target` is a file holding the reconciler's `target` and a newline, rather than at the reconciler (whose own programs could then not name it) or at the document itself (which may be a file inside a store path, and a garbage collector root registered through Nix is always a whole one). Under `/nix/var/nix/gcroots` the link is a garbage collector root as it is; under home-manager, which keeps its links in the user's state directory, `recordPhase` registers it with `nix-store`, or a garbage collection would take BASE away. It leaves a link alone that already points there and that Nix lists as a root (in `gcroots/auto`), so a run that changes nothing calls no Nix command. A DESIRED outside the store has no path to link, so its `baseRecord` holds `target` alone: the link then says that such a DESIRED was applied last, never that an older one was. Its BASE is the copy a start path keeps at `basePath`; any other run finds no BASE, says so and prunes nothing.
 
 ## Attributes
 
@@ -43,7 +43,7 @@ Its attributes:
 - `target`: the file, the preference domain as `defaults` addresses it, or the directory.
 - `desired`: DESIRED's path, which the phases read as `$desired`. A start-path run reads it from the service's credential `credentialId`.
 - `nextBase`: what the next run takes as BASE, when that is not DESIRED: the module's holds `settings` without the keys marked `_keep` ([Keys config-graft never removes](nix-modules.md#keys-config-graft-never-removes-_keep)), so no run prunes one. Null, the default, records `desired`.
-- `baseRecord`: what the BASE link points at once DESIRED has applied, [above](#base); computed from `nextBase` or `desired`, and null for one outside the store.
+- `baseRecord`: what the BASE link points at once DESIRED has applied, [above](#base); computed from `nextBase` or `desired`, with no `base` for one outside the store.
 - `active`, `baseKey` and `baseLinkPath`: whether the entry does anything, its BASE key, and the path of its BASE link under the module's BASE directory (`<format>/<key>`), which the module reads back; a `cfprefsdDomain` entry's also has `isDomain`.
 - `configGraftArgs`: the flags the graft passes: the entry's `args` ([Flags: `args`](nix-modules.md#flags-args)), and a `--keep` for each key `settings` hands to the app. It is the one attribute not named after its option, since a derivation's `args` are its builder's.
 - `runtimeInputs`: packages whose `bin` is put on `PATH` for every phase, after the inputs: the platform's `pgrep`, `systemctl` and `defaults`, and whatever an override adds.
@@ -54,7 +54,7 @@ Its attributes:
 - `readonlyAttributes`: the attributes no phase may change, below.
 - `whileRunning`: the option itself, `{ skip, restart, quitTimeout }` (`restart` and `quitTimeout` only matter on Darwin). The phases see `skip` as `$whileRunningSkip`; on Darwin also `restart` as `$whileRunningRestart` and `$quitTimeout`, with nix-darwin's `asUser`, who a restart acts as. `pgrepNameLimit` cuts each process name to the bytes the platform's pgrep matches: 15 on Linux, and empty, which cuts none, elsewhere.
 - `cfprefsdDomain` (a `cfprefsdDomain` entry): the domain.
-- `basePath` (a NixOS file entry): where a start-path entry whose DESIRED is outside the store keeps its BASE, and which any file entry takes as BASE once if it finds it.
+- `basePath` (a NixOS start-path entry): `.<name>.config-graft-base` beside `target`, where an entry whose DESIRED is outside the store keeps its BASE; null for any other.
 - For a NixOS file entry with `systemdService`: `unit`, the service, which `checkUnitPhase` asks about for an `"activation"` entry; `credentialId`; `startPath`, set on a `"startPath"` entry; and its `appliedMarker`, the file its merge leaves for the step that records it.
 
 ## Phases
@@ -69,8 +69,7 @@ Its phases, each a string of shell between its `pre*` and `post*` hook (`preGuar
 4. `base`;
 5. `graft`;
 6. `import`, for a domain, which imports the merge;
-7. `record`;
-8. `cleanup`, for a NixOS file entry, which deletes a leftover `basePath`, only now that BASE is recorded. A start path has none, since its BASE is recorded after it ends.
+7. `record`.
 
 The lists that hold this order (`phases`, `checkPhases`, `preGraftPhases`, ...) are the builders', for the phases only some entries have.
 
@@ -89,11 +88,10 @@ One bash runs them all under errexit, nounset and pipefail, so a phase sees what
 - `quitPhase` (Darwin): `whileRunning.restart`: quit the listed apps, and skip the entry when one does not exit.
 - `checkUnitPhase` (NixOS, an `"activation"` entry with `systemdService`): leave the entry alone while its service runs. It fails the entry when `systemctl` is not on `PATH`, rather than take the service for stopped.
 - `checkTargetPhase`: whether to reconcile at all. A file entry leaves a missing or empty target alone without `createIfMissing`. A domain entry exports the domain here, and is skipped when the export fails or writes nothing; a directory entry that is `removing` is left alone when the target is not a directory.
-- `basePhase`: which BASE: the link's, when it was applied to this `target`. For a NixOS file entry, `basePath` instead when it is a regular file and not a symlink. A `base` an earlier hook set stands.
+- `basePhase`: which BASE: the link's, when it was applied to this `target`. For a start-path entry, `basePath` when the link says that a DESIRED outside the store was applied last to this `target`, and `basePath` is a regular file, not a symlink. A `base` an earlier hook set stands.
 - `graftPhase`: the graft into the target (for a domain, into the export).
 - `importPhase`: a domain's `defaults import`, before `record`.
-- `recordPhase`: pointing the BASE link at what was applied. A start-path entry runs as its service's user, who cannot, so it leaves `appliedMarker` for a second `ExecStartPre=`, run as root, that does; for a DESIRED outside the store, it replaces `basePath` with a copy.
-- `cleanupPhase`: for a NixOS file entry whose DESIRED is in the store, deleting the `basePath` it took as BASE, after `record`, so that a failed record loses nothing. A start path has none: its second `ExecStartPre=` deletes the file, once it has made the link. A run killed between the two leaves the file, and the next run takes it as BASE again, over the newer link; a run whose DESIRED has not changed since comes out the same, but a key added in the killed run and dropped before the next is kept.
+- `recordPhase`: pointing the BASE link at what was applied. A start-path entry runs as its service's user, who cannot, so it leaves `appliedMarker` for a second `ExecStartPre=`, run as root, that does; for a DESIRED outside the store, it first replaces `basePath` with a copy.
 - `releasePhase` (Darwin): relaunching the apps `quitPhase` quit, from `exitHooks` and `failureHooks`, so when the run ends, after a failure too.
 
 A start-path entry has a `setupPhase` that reads DESIRED from the service's credential under umask 0077, so the files it creates are private, and a `recordPhase` of its own. On NixOS a reconciler tied to a service also holds that service's drop-in, `<service>.service.d/zz-config-graft-<format>-<BASE key>.conf`, whose `X-ConfigGraft-Triggers` [restarts the service](#what-restarts-a-service), and for a `"startPath"` entry adds its `ExecStartPre=` lines and credential. systemd reads a service's drop-ins in file-name order, so its `"startPath"` entries merge in the order of their format, then their name.
@@ -110,7 +108,7 @@ Every phase runs in one bash under errexit, nounset and pipefail. These are the 
 | `configGraftArgs` | the base | yes | an array of the flags the graft passes: the entry's `args`, and a `--keep` for each key handed to the app |
 | `whileRunningSkip` | the base | yes | an array of `whileRunning.skip` |
 | `baseLink` | the run | yes | the link `bin/reconcile` was given, or empty |
-| `baseRecord` | the base | yes | the store directory the link points at once DESIRED has applied, or empty for a DESIRED outside the store |
+| `baseRecord` | the base | yes | the store directory the link points at once DESIRED has applied, or empty when nothing is applied |
 | `base` | the run | no | the BASE `basePhase` chose; empty before it, unless a hook sets one |
 | `dryRun` | the run | yes, from the start | `1` on a dry run, when `run` reports each command instead of running it |
 | `dryRunPrefix` | the base | no | what `run` prints before a command on a dry run |
@@ -127,9 +125,9 @@ Every phase runs in one bash under errexit, nounset and pipefail. These are the 
 | `asUser` | `whileRunningRestart` (nix-darwin) | no | the user a restart quits and relaunches an app as |
 | `quitList` | `whileRunningRestart` (Darwin) | no | the file listing the apps `quitPhase` quit |
 | `unit` | `systemdActivation` (NixOS) | no | the entry's `systemdService` |
-| `basePath` | `nixosBasePath` (NixOS) | no | the entry's `basePath` |
+| `basePath` | `systemdStartPath` (NixOS) | no | `.<name>.config-graft-base` beside the target, where a DESIRED outside the store keeps its BASE; empty for one in the store |
 | `credentialId` | `systemdActivation` (NixOS) | no | the id of the credential a start path reads DESIRED from |
-| `appliedMarker` | `systemdStartPath` (NixOS) | no | the file a start path's `recordPhase` leaves once it has applied, beside `basePath` |
+| `appliedMarker` | `systemdStartPath` (NixOS) | no | the file a start path's `recordPhase` leaves once it has applied, `.<name>.config-graft-applied` beside the target |
 | `startPath` | `systemdActivation`, `systemdStartPath` (NixOS) | no | `1` for a `"startPath"` entry |
 | `in` | decode and encode | no | the phase's input file, also `$1`: the target's bytes as read, or the encoded bytes a second decode checks (decode), or the merged document (encode) |
 | `original` | decode and encode | no | the target's bytes as read, also `$2`; an empty file on a first apply; the encoded bytes when decode checks them |
@@ -139,16 +137,15 @@ Every phase runs in one bash under errexit, nounset and pipefail. These are the 
 
 ## What an override can break
 
-An override may change anything but a dry run, including what the module's own rules rest on. It may not move the entry: `target`, `unit`, `startPath`, `baseKey` and `baseLinkPath` say where the entry lives, and a function that changes one fails the build. Change the entry's own options (`target`, `systemdService`, `mode`) instead. One that replaces a phase, or takes it out of a list, can turn a safety step off, and nothing warns. Keep the default in your own text (`old.graftPhase + ...`), or use a hook, to keep the step. What each protects:
+An override may change anything but a dry run, including what the module's own rules rest on. It may not move the entry: `target`, `unit`, `startPath`, `baseKey`, `baseLinkPath` and `basePath` say where the entry lives, and a function that changes one fails the build. Change the entry's own options (`target`, `systemdService`, `mode`) instead. One that replaces a phase, or takes it out of a list, can turn a safety step off, and nothing warns. Keep the default in your own text (`old.graftPhase + ...`), or use a hook, to keep the step. What each protects:
 
 - `guardPhase` and `quitPhase` keep the merge from running under an app that would overwrite it.
 - `checkTargetPhase` keeps a file only the app may create from being created, and a failed or empty `defaults export` from being imported over the whole domain ([#59](https://github.com/thanegill/config-graft/issues/59)).
 - `checkUnitPhase` keeps an `"activation"` merge from running under the live service. It reads the service's state from what `systemctl is-active` prints, never from its exit status: in the systemd initrd's chroot, systemctl prints nothing and exits 0.
 - `basePhase` decides what is pruned. A BASE that is not what was last applied to this target prunes keys the app owns, or never prunes.
-- `graftPhase` must fail when its graft fails: what follows imports a domain, records the next BASE and deletes a leftover one, which only a merge that succeeded may.
+- `graftPhase` must fail when its graft fails: what follows imports a domain and records the next BASE, which only a merge that succeeded may.
 - `releasePhase` is the only thing that relaunches an app `quitPhase` quit.
 - Under home-manager, `recordPhase` registers BASE's link with Nix. A link Nix does not know loses its BASE to a garbage collection, and what you drop from the entry afterwards is no longer pruned.
-- On NixOS, `cleanupPhase` deletes a leftover `basePath`, which would otherwise stay BASE for good. That only matters for an entry that once had a runtime `source`.
 
 `runtimeInputs` replaced as a whole, rather than added to with `old.runtimeInputs ++ [ ... ]`, takes the platform's own tools away with it.
 

@@ -1,12 +1,13 @@
 # The reconciler builders of a NixOS entry tied to a unit, which NixOS's module
-# builds: over NixOS's file builder (`mkSystemdReconciler`), and a start-path
+# builds: over Linux's file builder (`mkSystemdReconciler`), and a start-path
 # entry's over that (`mkStartPathReconciler`), and what each adds
 # (`systemdActivation`, `systemdStartPath`, their `extendDrvArgs`).
 {
   lib,
   pkgs,
   extendReconciler,
-  mkNixosFileReconciler,
+  mkFileReconciler,
+  withLinux,
 }:
 rec {
   # A file entry tied to the systemd `unit`: its unit's drop-in, whose
@@ -37,9 +38,9 @@ rec {
   #   unit's start-path entries merge in the order of their format, then their
   #   escaped name.
   # - A start path's merge runs as the unit's user, who cannot write the link, so
-  #   a second `ExecStartPre=`, `+` for root, records what it applied, and once the
-  #   link is made deletes a leftover `basePath`. A merge that skipped itself exits
-  #   0 too, so the step goes by the marker the merge leaves (`appliedMarker`).
+  #   a second `ExecStartPre=`, `+` for root, records what it applied. A merge that
+  #   skipped itself exits 0 too, so the step goes by the marker the merge leaves
+  #   (`appliedMarker`).
 
   systemdActivation =
     finalAttrs:
@@ -103,8 +104,6 @@ rec {
             ]
           }
           LoadCredential=${finalAttrs.credentialId}:${finalAttrs.desired}
-        ''
-        + lib.optionalString (finalAttrs.active && finalAttrs.startPath && finalAttrs.baseRecord != null) ''
           ExecStartPre=+${
             escapeSystemdExecArgs [
               (lib.getExe finalAttrs.passthru.config-graft-base)
@@ -115,8 +114,6 @@ rec {
               finalAttrs.baseRecord
               "--applied"
               finalAttrs.appliedMarker
-              "--leftover"
-              finalAttrs.basePath
             ]
           }
         ''
@@ -204,22 +201,29 @@ rec {
   };
 
   # A NixOS start-path entry, over `systemdActivation`: it runs as its unit's user
-  # with the app stopped, so there is nothing to check first (no `checkPhases`),
-  # and a leftover `basePath` is not its own to delete, since BASE is not recorded
-  # yet when it ends (no `postPhases`). DESIRED is the unit's credential, read
-  # under umask 0077, since it may hold secrets.
+  # with the app stopped, so there is nothing to check first (no `checkPhases`).
+  # DESIRED is the unit's credential, read under umask 0077, since it may hold
+  # secrets. Once it has applied, it leaves `appliedMarker` beside the target,
+  # where the unit's user can write, for the unit's next step, which records it.
   #
-  # Which record it leaves goes by DESIRED: one in the store is the link's, which
-  # the unit's next step makes once this leaves `appliedMarker`, beside `basePath`,
-  # where the unit's user can write; one outside it has no store path to link, so
-  # its contents are kept at `basePath`, replaced only once the graft succeeds, so
-  # a failed start retries against the old BASE.
+  # A DESIRED outside the store has no store path to link, so its contents are kept
+  # at `basePath`, beside the target, replaced only once the graft succeeds, so a
+  # failed start retries against the old BASE. The link still says what was applied
+  # last: `basePath` is BASE only when that is this target from outside the store
+  # (no `base`), so one an entry left behind before its DESIRED moved is never
+  # taken. A symlink is not followed, since a unit's user owns it.
   systemdStartPath = finalAttrs: args: {
     startPath = true;
-    appliedMarker = args.appliedMarker or "${finalAttrs.basePath}.applied";
+    basePath =
+      args.basePath or (
+        if finalAttrs.desired == null || lib.types.pathInStore.check "${finalAttrs.desired}" then
+          null
+        else
+          besideTarget finalAttrs "base"
+      );
+    appliedMarker = args.appliedMarker or (besideTarget finalAttrs "applied");
     prePhases = [ "setup" ] ++ args.prePhases or [ ];
     checkPhases = args.checkPhases or [ ];
-    postPhases = args.postPhases or [ ];
     preSetup = args.preSetup or "";
     postSetup = args.postSetup or "";
     setupPhase =
@@ -232,23 +236,39 @@ rec {
         desired=$CREDENTIALS_DIRECTORY/$credentialId
         run rm -f -- "$appliedMarker"
       '';
+    basePhase =
+      args.basePhase or (
+        ''
+          if [[ -z $base && -f $basePath && ! -L $basePath && -L $baseLink && ! -e $baseLink/base ]]; then
+            if [[ "$(cat -- "$baseLink/target" 2>/dev/null)" == "$target" ]]; then
+              base=$basePath
+            fi
+          fi
+        ''
+        + finalAttrs.passthru.linkedBasePhase
+      );
     recordPhase =
       args.recordPhase or ''
-        if [[ -z $dryRun && -n $baseRecord ]]; then
-          : >"$appliedMarker"
-        elif [[ -z $dryRun ]]; then
-          baseCopy=$(mktemp "$basePath.XXXXXX")
-          if ! { cat -- "$desired" >"$baseCopy" && mv -fT -- "$baseCopy" "$basePath"; }; then
-            rm -f -- "$baseCopy"
-            exit 1
+        if [[ -z $dryRun ]]; then
+          if [[ -n $basePath ]]; then
+            baseCopy=$(mktemp "$basePath.XXXXXX")
+            if ! { cat -- "$desired" >"$baseCopy" && mv -fT -- "$baseCopy" "$basePath"; }; then
+              rm -f -- "$baseCopy"
+              exit 1
+            fi
           fi
+          : >"$appliedMarker"
         fi
       '';
   };
 
-  # A unit entry's reconciler builder: NixOS's file builder with
+  # A file of the start path's own beside its target, `.<name>.config-graft-<kind>`.
+  besideTarget =
+    attrs: kind: "${dirOf attrs.target}/.${baseNameOf attrs.target}.config-graft-${kind}";
+
+  # A unit entry's reconciler builder: Linux's file builder with
   # `systemdActivation`.
-  mkSystemdReconciler = extendReconciler mkNixosFileReconciler {
+  mkSystemdReconciler = extendReconciler (withLinux mkFileReconciler) {
     excludeDrvArgNames = [
       "systemd"
       "escapeSystemdExecArgs"

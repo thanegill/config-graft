@@ -108,62 +108,6 @@ Describe 'config-graft-base'
       Assert test ! -e applied
     End
 
-    It 'deletes the leftover BASE of a merge that applied, once the link is made'
-      : >applied
-      echo old >leftover
-      # shellcheck disable=SC2016
-      stand_in rm <<STUB
-readlink "$link" >>order.log
-echo "\${*: -1}" >>order.log
-exec $(command -v rm) "\$@"
-STUB
-      When call record --base /nix/store/a-base --applied applied --leftover leftover
-      The status should be success
-      The output should equal 'config-graft: Removed leftover, the BASE left from before it was a link'
-      The contents of file order.log should equal "$(printf '%s\n' \
-        /nix/store/a-base leftover /nix/store/a-base applied)"
-      Assert test ! -e leftover
-      Assert test ! -e applied
-    End
-
-    It 'keeps the leftover BASE of a merge that skipped itself'
-      echo old >leftover
-      When call record --base /nix/store/a-base --applied applied --leftover leftover
-      The status should be success
-      Assert test -e leftover
-      Assert test ! -e roots
-    End
-
-    It 'keeps the leftover BASE when the link cannot be made'
-      : >applied
-      echo old >leftover
-      stand_in mv <<<'echo "mv: Read-only file system" >&2; exit 1'
-      When call record --base /nix/store/a-base --applied applied --leftover leftover
-      The status should be failure
-      The stderr should include 'Read-only file system'
-      Assert test -e leftover
-      Assert test -e applied
-    End
-
-    It 'never deletes a leftover that is a symlink or a directory, or misses one'
-      echo mine >elsewhere
-      ln -s elsewhere symlink
-      mkdir directory
-      record_each() {
-        local leftover
-        for leftover in symlink directory missing; do
-          : >applied
-          record --base /nix/store/a-base --applied applied --leftover "$leftover" || return
-        done
-      }
-      When call record_each
-      The status should be success
-      Assert test -L symlink
-      Assert test -e elsewhere
-      Assert test -d directory
-      Assert test ! -e applied
-    End
-
     Describe 'with --add-root'
       # Nix's `gcroots/auto`: a symlink of its own name for each registered link.
       registered() {
@@ -374,7 +318,6 @@ STUB
       'record with a bare link name' record --link a --base /nix/store/a
       'record with an unknown option' record --other x
       'record with a missing value' record --link
-      'record of a leftover without a marker' record --link roots/json/a --base /nix/store/a --leftover x
       'sweep without a root' sweep
       'sweep with an unknown option' sweep --other x
       'sweep with a missing value' sweep --root

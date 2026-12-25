@@ -1814,16 +1814,6 @@
           ""
         ],
         [
-          "environment.managedJson.\"/etc/app/relative-base.json\".basePath is `relative-base`, which is",
-          "not an absolute path.",
-          ""
-        ],
-        [
-          "environment.managedJson.\"relative.json\".basePath is `./.relative.json.config-graft-base`, which is",
-          "not an absolute path.",
-          ""
-        ],
-        [
           "environment.managedJson.\"/etc/confined/config.json\" is merged in the start path of",
           "`confined`, which sets confinement.enable: its chroot holds only",
           "what the unit's own options name, so the merge could not run. Set",
@@ -1837,23 +1827,6 @@
           "from the entry would ever be pruned. Drop that setting, set",
           "`mode = \"activation\"`, or, for a mount over it, bind it back with",
           "`BindPaths = [ \"/nix/var/nix/gcroots/config-graft\" ]`.",
-          ""
-        ],
-        [
-          "environment.managedJson.\"/etc/app/shared.json\" and environment.managedYaml.\"/etc/app/shared.json\"",
-          "share the basePath `/etc/app/.shared.json.config-graft-base`, so each would prune against the",
-          "other's DESIRED. Give each its own.",
-          ""
-        ],
-        [
-          "environment.managedJson.\"/etc/app/first.json\" and environment.managedJson.\"/etc/app/second.json\"",
-          "share the basePath `/etc/app/shared-base`, so each would prune against the",
-          "other's DESIRED. Give each its own.",
-          ""
-        ],
-        [
-          "environment.managedJson.\"/etc/app/base-is-target.json\".basePath is `/etc/app/config.json`, the target of",
-          "a managed entry. Give it a path of its own.",
           ""
         ]
       ],
@@ -1944,7 +1917,6 @@
       "environment.managedDirectory.<name>.xattrs: one of \"all\", \"safe\", \"none\" = \"all\"",
       "environment.managedPlist: attribute set of (submodule) = { }",
       "environment.managedPlist.<name>.args: list of string = [ ]",
-      "environment.managedPlist.<name>.basePath: string = \"${dirOf target}/.${baseNameOf target}.config-graft-base\"",
       "environment.managedPlist.<name>.binary: boolean = config.cfprefsdDomain != null",
       "environment.managedPlist.<name>.cfprefsdDomain: null or string = null",
       "environment.managedPlist.<name>.createIfMissing: boolean = systemdService == null",
@@ -2061,7 +2033,6 @@
             "attributes": {
               "baseKey": "etc-app-config.json",
               "baseLinkPath": "json/etc-app-config.json",
-              "basePath": "/etc/app/.config.json.config-graft-base",
               "baseRecord": "/nix/store/<hash>-config-graft-reconciler--etc-app-config.json-base",
               "configGraftArgs": [
                 "--follow-symlinks"
@@ -2073,17 +2044,6 @@
               "format": "json",
               "name": "config-graft-reconciler--etc-app-config.json",
               "pgrepNameLimit": "15",
-              "phases": [
-                "guard",
-                "checkTarget",
-                "base",
-                "graft",
-                "record",
-                "cleanup"
-              ],
-              "postPhases": [
-                "cleanup"
-              ],
               "runtimeInputs": [
                 "/nix/store/<hash>-procps-4.0.6"
               ],
@@ -2094,7 +2054,7 @@
                 "skip": []
               }
             },
-            "phases": "3e260e5d7bc1",
+            "phases": "3af0e3b8096c",
             "tools": [
               "coreutils",
               "config-graft",
@@ -2104,10 +2064,9 @@
           },
           "/etc/app/packed.json.gz": {
             "attributes": {
-              "appliedMarker": "/etc/app/.packed.json.gz.config-graft-base.applied",
+              "appliedMarker": "/etc/app/.packed.json.gz.config-graft-applied",
               "baseKey": "etc-app-packed.json.gz",
               "baseLinkPath": "json/etc-app-packed.json.gz",
-              "basePath": "/etc/app/.packed.json.gz.config-graft-base",
               "baseRecord": "/nix/store/<hash>-config-graft-reconciler--etc-app-packed.json.gz-base",
               "checkPhases": [],
               "createIfMissing": false,
@@ -2146,7 +2105,7 @@
                 "skip": []
               }
             },
-            "phases": "be7d10a2d0e9",
+            "phases": "32fae65e2c89",
             "tools": [
               "coreutils",
               "config-graft",
@@ -2156,10 +2115,9 @@
           },
           "/etc/app/start-keep.json": {
             "attributes": {
-              "appliedMarker": "/etc/app/.start-keep.json.config-graft-base.applied",
+              "appliedMarker": "/etc/app/.start-keep.json.config-graft-applied",
               "baseKey": "etc-app-start\\x2dkeep.json",
               "baseLinkPath": "json/etc-app-start\\x2dkeep.json",
-              "basePath": "/etc/app/.start-keep.json.config-graft-base",
               "baseRecord": "/nix/store/<hash>-config-graft-reconciler--etc-app-start-keep.json-base",
               "checkPhases": [],
               "configGraftArgs": [
@@ -2196,7 +2154,7 @@
                 "skip": []
               }
             },
-            "phases": "77390810b883",
+            "phases": "f757019b451e",
             "tools": [
               "coreutils",
               "config-graft",
@@ -2206,10 +2164,9 @@
           },
           "/etc/app/start-removed.json": {
             "attributes": {
-              "appliedMarker": "/etc/app/.start-removed.json.config-graft-base.applied",
+              "appliedMarker": "/etc/app/.start-removed.json.config-graft-applied",
               "baseKey": "etc-app-start\\x2dremoved.json",
               "baseLinkPath": "json/etc-app-start\\x2dremoved.json",
-              "basePath": "/etc/app/.start-removed.json.config-graft-base",
               "baseRecord": "/nix/store/<hash>-config-graft-reconciler--etc-app-start-removed.json-base",
               "checkPhases": [],
               "createIfMissing": false,
@@ -2243,7 +2200,7 @@
                 "skip": []
               }
             },
-            "phases": "77390810b883",
+            "phases": "f757019b451e",
             "tools": [
               "coreutils",
               "config-graft",
@@ -2253,10 +2210,9 @@
           },
           "/etc/app/start.json": {
             "attributes": {
-              "appliedMarker": "/etc/app/.start.json.config-graft-base.applied",
+              "appliedMarker": "/etc/app/.start.json.config-graft-applied",
               "baseKey": "etc-app-start.json",
               "baseLinkPath": "json/etc-app-start.json",
-              "basePath": "/etc/app/.start.json.config-graft-base",
               "baseRecord": "/nix/store/<hash>-config-graft-reconciler--etc-app-start.json-base",
               "checkPhases": [],
               "configGraftArgs": [
@@ -2294,7 +2250,7 @@
                 "skip": []
               }
             },
-            "phases": "77390810b883",
+            "phases": "f757019b451e",
             "tools": [
               "coreutils",
               "config-graft",
@@ -2306,7 +2262,6 @@
             "attributes": {
               "baseKey": "etc-app-unit.json",
               "baseLinkPath": "json/etc-app-unit.json",
-              "basePath": "/etc/app/.unit.json.config-graft-base",
               "baseRecord": "/nix/store/<hash>-config-graft-reconciler--etc-app-unit.json-base",
               "checkPhases": [
                 "guard",
@@ -2330,11 +2285,7 @@
                 "checkTarget",
                 "base",
                 "graft",
-                "record",
-                "cleanup"
-              ],
-              "postPhases": [
-                "cleanup"
+                "record"
               ],
               "runtimeInputs": [
                 "/nix/store/<hash>-procps-4.0.6",
@@ -2349,7 +2300,7 @@
                 "skip": []
               }
             },
-            "phases": "3ab0ed426e31",
+            "phases": "995ac5f61973",
             "tools": [
               "coreutils",
               "config-graft",
@@ -2359,10 +2310,11 @@
           },
           "/var/lib/worker/config.json": {
             "attributes": {
-              "appliedMarker": "/var/lib/worker/base.json.applied",
+              "appliedMarker": "/var/lib/worker/.config.json.config-graft-applied",
               "baseKey": "var-lib-worker-config.json",
               "baseLinkPath": "json/var-lib-worker-config.json",
-              "basePath": "/var/lib/worker/base.json",
+              "basePath": "/var/lib/worker/.config.json.config-graft-base",
+              "baseRecord": "/nix/store/<hash>-config-graft-reconciler--var-lib-worker-config.json-base",
               "checkPhases": [],
               "createIfMissing": true,
               "credentialId": "config-graft-json-209c007cb2f18d60",
@@ -2395,7 +2347,7 @@
                 "skip": []
               }
             },
-            "phases": "77390810b883",
+            "phases": "f757019b451e",
             "tools": [
               "coreutils",
               "config-graft",
@@ -2407,10 +2359,9 @@
         "managedPlist": {
           "/etc/app/start.plist": {
             "attributes": {
-              "appliedMarker": "/etc/app/.start.plist.config-graft-base.applied",
+              "appliedMarker": "/etc/app/.start.plist.config-graft-applied",
               "baseKey": "etc-app-start.plist",
               "baseLinkPath": "plist/etc-app-start.plist",
-              "basePath": "/etc/app/.start.plist.config-graft-base",
               "baseRecord": "/nix/store/<hash>-config-graft-reconciler--etc-app-start.plist-base",
               "checkPhases": [],
               "configGraftArgs": [
@@ -2448,7 +2399,7 @@
                 "skip": []
               }
             },
-            "phases": "77390810b883",
+            "phases": "f757019b451e",
             "tools": [
               "coreutils",
               "config-graft",
@@ -2461,10 +2412,9 @@
         "managedXml": {
           "/etc/app/start.xml": {
             "attributes": {
-              "appliedMarker": "/etc/app/.start.xml.config-graft-base.applied",
+              "appliedMarker": "/etc/app/.start.xml.config-graft-applied",
               "baseKey": "etc-app-start.xml",
               "baseLinkPath": "xml/etc-app-start.xml",
-              "basePath": "/etc/app/.start.xml.config-graft-base",
               "baseRecord": "/nix/store/<hash>-config-graft-reconciler--etc-app-start.xml-base",
               "checkPhases": [],
               "configGraftArgs": [
@@ -2501,7 +2451,7 @@
                 "skip": []
               }
             },
-            "phases": "77390810b883",
+            "phases": "f757019b451e",
             "tools": [
               "coreutils",
               "config-graft",
@@ -2522,7 +2472,7 @@
             "[Service]",
             "ExecStartPre=\"/nix/store/<hash>-config-graft-reconciler--etc-app-packed.json.gz-reconcile/bin/config-graft-reconciler--etc-app-packed.json.gz-reconcile\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-packed.json.gz\"",
             "LoadCredential=config-graft-json-94bfb7587ad750bd:/nix/store/<hash>-managed-json--etc-app-packed.json.gz",
-            "ExecStartPre=+\"/nix/store/<hash>-config-graft-base/bin/config-graft-base\" \"record\" \"--link\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-packed.json.gz\" \"--base\" \"/nix/store/<hash>-config-graft-reconciler--etc-app-packed.json.gz-base\" \"--applied\" \"/etc/app/.packed.json.gz.config-graft-base.applied\" \"--leftover\" \"/etc/app/.packed.json.gz.config-graft-base\"",
+            "ExecStartPre=+\"/nix/store/<hash>-config-graft-base/bin/config-graft-base\" \"record\" \"--link\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-packed.json.gz\" \"--base\" \"/nix/store/<hash>-config-graft-reconciler--etc-app-packed.json.gz-base\" \"--applied\" \"/etc/app/.packed.json.gz.config-graft-applied\"",
             ""
           ],
           "unit": "app"
@@ -2536,7 +2486,7 @@
             "[Service]",
             "ExecStartPre=\"/nix/store/<hash>-config-graft-reconciler--etc-app-start-keep.json-reconcile/bin/config-graft-reconciler--etc-app-start-keep.json-reconcile\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-start\\\\x2dkeep.json\"",
             "LoadCredential=config-graft-json-a20431e547c602c8:/nix/store/<hash>-managed-json--etc-app-start-keep.json",
-            "ExecStartPre=+\"/nix/store/<hash>-config-graft-base/bin/config-graft-base\" \"record\" \"--link\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-start\\\\x2dkeep.json\" \"--base\" \"/nix/store/<hash>-config-graft-reconciler--etc-app-start-keep.json-base\" \"--applied\" \"/etc/app/.start-keep.json.config-graft-base.applied\" \"--leftover\" \"/etc/app/.start-keep.json.config-graft-base\"",
+            "ExecStartPre=+\"/nix/store/<hash>-config-graft-base/bin/config-graft-base\" \"record\" \"--link\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-start\\\\x2dkeep.json\" \"--base\" \"/nix/store/<hash>-config-graft-reconciler--etc-app-start-keep.json-base\" \"--applied\" \"/etc/app/.start-keep.json.config-graft-applied\"",
             ""
           ],
           "unit": "app"
@@ -2550,7 +2500,7 @@
             "[Service]",
             "ExecStartPre=\"/nix/store/<hash>-config-graft-reconciler--etc-app-start-removed.json-reconcile/bin/config-graft-reconciler--etc-app-start-removed.json-reconcile\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-start\\\\x2dremoved.json\"",
             "LoadCredential=config-graft-json-729ae5ec1ffb0500:/nix/store/<hash>-managed-json--etc-app-start-removed.json",
-            "ExecStartPre=+\"/nix/store/<hash>-config-graft-base/bin/config-graft-base\" \"record\" \"--link\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-start\\\\x2dremoved.json\" \"--base\" \"/nix/store/<hash>-config-graft-reconciler--etc-app-start-removed.json-base\" \"--applied\" \"/etc/app/.start-removed.json.config-graft-base.applied\" \"--leftover\" \"/etc/app/.start-removed.json.config-graft-base\"",
+            "ExecStartPre=+\"/nix/store/<hash>-config-graft-base/bin/config-graft-base\" \"record\" \"--link\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-start\\\\x2dremoved.json\" \"--base\" \"/nix/store/<hash>-config-graft-reconciler--etc-app-start-removed.json-base\" \"--applied\" \"/etc/app/.start-removed.json.config-graft-applied\"",
             ""
           ],
           "unit": "app"
@@ -2564,7 +2514,7 @@
             "[Service]",
             "ExecStartPre=\"/nix/store/<hash>-config-graft-reconciler--etc-app-start.json-reconcile/bin/config-graft-reconciler--etc-app-start.json-reconcile\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-start.json\"",
             "LoadCredential=config-graft-json-c10d6d0b4cc81d96:/nix/store/<hash>-managed-json--etc-app-start.json",
-            "ExecStartPre=+\"/nix/store/<hash>-config-graft-base/bin/config-graft-base\" \"record\" \"--link\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-start.json\" \"--base\" \"/nix/store/<hash>-config-graft-reconciler--etc-app-start.json-base\" \"--applied\" \"/etc/app/.start.json.config-graft-base.applied\" \"--leftover\" \"/etc/app/.start.json.config-graft-base\"",
+            "ExecStartPre=+\"/nix/store/<hash>-config-graft-base/bin/config-graft-base\" \"record\" \"--link\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-start.json\" \"--base\" \"/nix/store/<hash>-config-graft-reconciler--etc-app-start.json-base\" \"--applied\" \"/etc/app/.start.json.config-graft-applied\"",
             ""
           ],
           "unit": "app"
@@ -2587,6 +2537,7 @@
             "[Service]",
             "ExecStartPre=\"/nix/store/<hash>-config-graft-reconciler--var-lib-worker-config.json-reconcile/bin/config-graft-reconciler--var-lib-worker-config.json-reconcile\" \"/nix/var/nix/gcroots/config-graft/json/var-lib-worker-config.json\"",
             "LoadCredential=config-graft-json-209c007cb2f18d60:/run/secrets/worker.json",
+            "ExecStartPre=+\"/nix/store/<hash>-config-graft-base/bin/config-graft-base\" \"record\" \"--link\" \"/nix/var/nix/gcroots/config-graft/json/var-lib-worker-config.json\" \"--base\" \"/nix/store/<hash>-config-graft-reconciler--var-lib-worker-config.json-base\" \"--applied\" \"/var/lib/worker/.config.json.config-graft-applied\"",
             ""
           ],
           "unit": "worker"
@@ -2600,7 +2551,7 @@
             "[Service]",
             "ExecStartPre=\"/nix/store/<hash>-config-graft-reconciler--etc-app-start.plist-reconcile/bin/config-graft-reconciler--etc-app-start.plist-reconcile\" \"/nix/var/nix/gcroots/config-graft/plist/etc-app-start.plist\"",
             "LoadCredential=config-graft-plist-9a0cc977931dfe58:/nix/store/<hash>-managed-plist--etc-app-start.plist",
-            "ExecStartPre=+\"/nix/store/<hash>-config-graft-base/bin/config-graft-base\" \"record\" \"--link\" \"/nix/var/nix/gcroots/config-graft/plist/etc-app-start.plist\" \"--base\" \"/nix/store/<hash>-config-graft-reconciler--etc-app-start.plist-base\" \"--applied\" \"/etc/app/.start.plist.config-graft-base.applied\" \"--leftover\" \"/etc/app/.start.plist.config-graft-base\"",
+            "ExecStartPre=+\"/nix/store/<hash>-config-graft-base/bin/config-graft-base\" \"record\" \"--link\" \"/nix/var/nix/gcroots/config-graft/plist/etc-app-start.plist\" \"--base\" \"/nix/store/<hash>-config-graft-reconciler--etc-app-start.plist-base\" \"--applied\" \"/etc/app/.start.plist.config-graft-applied\"",
             ""
           ],
           "unit": "app"
@@ -2614,7 +2565,7 @@
             "[Service]",
             "ExecStartPre=\"/nix/store/<hash>-config-graft-reconciler--etc-app-start.xml-reconcile/bin/config-graft-reconciler--etc-app-start.xml-reconcile\" \"/nix/var/nix/gcroots/config-graft/xml/etc-app-start.xml\"",
             "LoadCredential=config-graft-xml-a1beec272e299b64:/nix/store/<hash>-managed-xml--etc-app-start.xml",
-            "ExecStartPre=+\"/nix/store/<hash>-config-graft-base/bin/config-graft-base\" \"record\" \"--link\" \"/nix/var/nix/gcroots/config-graft/xml/etc-app-start.xml\" \"--base\" \"/nix/store/<hash>-config-graft-reconciler--etc-app-start.xml-base\" \"--applied\" \"/etc/app/.start.xml.config-graft-base.applied\" \"--leftover\" \"/etc/app/.start.xml.config-graft-base\"",
+            "ExecStartPre=+\"/nix/store/<hash>-config-graft-base/bin/config-graft-base\" \"record\" \"--link\" \"/nix/var/nix/gcroots/config-graft/xml/etc-app-start.xml\" \"--base\" \"/nix/store/<hash>-config-graft-reconciler--etc-app-start.xml-base\" \"--applied\" \"/etc/app/.start.xml.config-graft-applied\"",
             ""
           ],
           "unit": "app"
@@ -2624,19 +2575,23 @@
     }
   },
   "reconcilerPhases": {
-    "3ab0ed426e31": {
+    "32fae65e2c89": {
       "basePhase": [
-        "if [[ -z $base && -f $basePath && ! -L $basePath ]]; then",
-        "  base=$basePath",
+        "if [[ -z $base && -f $basePath && ! -L $basePath && -L $baseLink && ! -e $baseLink/base ]]; then",
+        "  if [[ \"$(cat -- \"$baseLink/target\" 2>/dev/null)\" == \"$target\" ]]; then",
+        "    base=$basePath",
+        "  fi",
         "fi",
         "if [[ -z $base && -L $baseLink ]]; then",
         "  baseTarget=",
         "  IFS= read -r -d '' baseTarget 2>/dev/null <\"$baseLink/target\" || true",
         "  baseTarget=${baseTarget%$'\\n'}",
-        "  if [[ ! -e $baseLink/base ]]; then",
+        "  if [[ ! -e $baseLink ]]; then",
         "    warn \"Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store\"",
         "  elif [[ $baseTarget != \"$target\" ]]; then",
         "    info \"Starting fresh on $target: this entry last applied to ${baseTarget:-another target}\"",
+        "  elif [[ ! -e $baseLink/base ]]; then",
+        "    info \"Pruning nothing from $target: what was last applied came from outside the Nix store\"",
         "  else",
         "    base=$baseLink/base",
         "  fi",
@@ -2681,49 +2636,51 @@
         "esac",
         ""
       ],
-      "cleanupPhase": [
-        "if [[ -n $basePath && $base == \"$basePath\" && -n $baseRecord ]]; then",
-        "  run rm -f -- \"$basePath\"",
-        "  if [[ -z $dryRun ]]; then",
-        "    info \"Removed $basePath, the BASE left from its start path\"",
-        "  fi",
-        "fi",
+      "decodePhase": [
+        "/nix/store/<hash>-gzip-1.14/bin/gzip -dc \"$in\" >\"$out\"",
         ""
       ],
-      "decodePhase": "",
-      "encodePhase": "",
+      "encodePhase": [
+        "/nix/store/<hash>-gzip-1.14/bin/gzip -cn \"$in\" >\"$out\"",
+        ""
+      ],
       "graftPhase": [
         "run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
         ""
       ],
       "postCheckUnit": "",
-      "postCleanup": "",
       "postDecode": "",
       "postEncode": "",
+      "postSetup": "",
       "preCheckUnit": "",
-      "preCleanup": "",
       "preDecode": "",
-      "preEncode": ""
-    },
-    "3e260e5d7bc1": {
-      "basePhase": [
-        "if [[ -z $base && -f $basePath && ! -L $basePath ]]; then",
-        "  base=$basePath",
-        "fi",
-        "if [[ -z $base && -L $baseLink ]]; then",
-        "  baseTarget=",
-        "  IFS= read -r -d '' baseTarget 2>/dev/null <\"$baseLink/target\" || true",
-        "  baseTarget=${baseTarget%$'\\n'}",
-        "  if [[ ! -e $baseLink/base ]]; then",
-        "    warn \"Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store\"",
-        "  elif [[ $baseTarget != \"$target\" ]]; then",
-        "    info \"Starting fresh on $target: this entry last applied to ${baseTarget:-another target}\"",
-        "  else",
-        "    base=$baseLink/base",
+      "preEncode": "",
+      "preSetup": "",
+      "recordPhase": [
+        "if [[ -z $dryRun ]]; then",
+        "  if [[ -n $basePath ]]; then",
+        "    baseCopy=$(mktemp \"$basePath.XXXXXX\")",
+        "    if ! { cat -- \"$desired\" >\"$baseCopy\" && mv -fT -- \"$baseCopy\" \"$basePath\"; }; then",
+        "      rm -f -- \"$baseCopy\"",
+        "      exit 1",
+        "    fi",
         "  fi",
+        "  : >\"$appliedMarker\"",
         "fi",
         ""
       ],
+      "setupPhase": [
+        "if [[ -z ${CREDENTIALS_DIRECTORY:-} ]]; then",
+        "  echo \"config-graft: CREDENTIALS_DIRECTORY is not set; this runs as its unit's ExecStartPre\" >&2",
+        "  exit 2",
+        "fi",
+        "umask 077",
+        "desired=$CREDENTIALS_DIRECTORY/$credentialId",
+        "run rm -f -- \"$appliedMarker\"",
+        ""
+      ]
+    },
+    "3af0e3b8096c": {
       "checkTargetPhase": [
         "info \"Reconciling managed $format file $target\"",
         "if [[ -z $createIfMissing && ! -s $target ]]; then",
@@ -2732,25 +2689,14 @@
         "fi",
         ""
       ],
-      "cleanupPhase": [
-        "if [[ -n $basePath && $base == \"$basePath\" && -n $baseRecord ]]; then",
-        "  run rm -f -- \"$basePath\"",
-        "  if [[ -z $dryRun ]]; then",
-        "    info \"Removed $basePath, the BASE left from its start path\"",
-        "  fi",
-        "fi",
-        ""
-      ],
       "decodePhase": "",
       "encodePhase": "",
       "graftPhase": [
         "run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
         ""
       ],
-      "postCleanup": "",
       "postDecode": "",
       "postEncode": "",
-      "preCleanup": "",
       "preDecode": "",
       "preEncode": ""
     },
@@ -2815,111 +2761,6 @@
       ],
       "graftPhase": [
         "run config-graft directory \"${configGraftArgs[@]}\" \"$target\" \"$desired\" \"$base\"",
-        ""
-      ]
-    },
-    "77390810b883": {
-      "basePhase": [
-        "if [[ -z $base && -f $basePath && ! -L $basePath ]]; then",
-        "  base=$basePath",
-        "fi",
-        "if [[ -z $base && -L $baseLink ]]; then",
-        "  baseTarget=",
-        "  IFS= read -r -d '' baseTarget 2>/dev/null <\"$baseLink/target\" || true",
-        "  baseTarget=${baseTarget%$'\\n'}",
-        "  if [[ ! -e $baseLink/base ]]; then",
-        "    warn \"Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store\"",
-        "  elif [[ $baseTarget != \"$target\" ]]; then",
-        "    info \"Starting fresh on $target: this entry last applied to ${baseTarget:-another target}\"",
-        "  else",
-        "    base=$baseLink/base",
-        "  fi",
-        "fi",
-        ""
-      ],
-      "checkTargetPhase": [
-        "info \"Reconciling managed $format file $target\"",
-        "if [[ -z $createIfMissing && ! -s $target ]]; then",
-        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
-        "  exit 0",
-        "fi",
-        ""
-      ],
-      "checkUnitPhase": [
-        "if ! command -v systemctl >/dev/null; then",
-        "  warn \"Leaving $target alone: systemctl is not on PATH, so whether $unit is running is unknown\"",
-        "  exit 1",
-        "fi",
-        "unitState=$(systemctl is-active \"$unit.service\" 2>/dev/null) || true",
-        "case $unitState in",
-        "  active | activating | deactivating | reloading | refreshing)",
-        "    recordOf() { cat -- \"$1/target\" \"$1/base\" 2>/dev/null | sha256sum || true; }",
-        "    notApplied=",
-        "    if [[ -n $baseLink && -n $baseRecord && (-n $createIfMissing || -s $target) ]]; then",
-        "      recorded=$(recordOf \"$baseLink\")",
-        "      if [[ $recorded != \"$(recordOf \"$baseRecord\")\" ]]; then",
-        "        notApplied=1",
-        "      fi",
-        "    fi",
-        "    if [[ -n $notApplied && -n $dryRun ]]; then",
-        "      info \"Leaving $target alone: $unit is running, and this entry is not applied yet. A switch stops $unit first if the entry changed; otherwise stop it before you switch.\"",
-        "    elif [[ -n $notApplied ]]; then",
-        "      warn \"Leaving $target alone: $unit is running, so this entry is still not applied. Stop $unit and switch again to apply it.\"",
-        "    elif [[ -n $dryRun ]]; then",
-        "      info \"Leaving $target alone: $unit is running; a switch stops it first if this entry changed\"",
-        "    else",
-        "      info \"Leaving $target alone: $unit is running, and this entry did not change\"",
-        "    fi",
-        "    exit 0",
-        "    ;;",
-        "esac",
-        ""
-      ],
-      "cleanupPhase": [
-        "if [[ -n $basePath && $base == \"$basePath\" && -n $baseRecord ]]; then",
-        "  run rm -f -- \"$basePath\"",
-        "  if [[ -z $dryRun ]]; then",
-        "    info \"Removed $basePath, the BASE left from its start path\"",
-        "  fi",
-        "fi",
-        ""
-      ],
-      "decodePhase": "",
-      "encodePhase": "",
-      "graftPhase": [
-        "run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
-        ""
-      ],
-      "postCheckUnit": "",
-      "postCleanup": "",
-      "postDecode": "",
-      "postEncode": "",
-      "postSetup": "",
-      "preCheckUnit": "",
-      "preCleanup": "",
-      "preDecode": "",
-      "preEncode": "",
-      "preSetup": "",
-      "recordPhase": [
-        "if [[ -z $dryRun && -n $baseRecord ]]; then",
-        "  : >\"$appliedMarker\"",
-        "elif [[ -z $dryRun ]]; then",
-        "  baseCopy=$(mktemp \"$basePath.XXXXXX\")",
-        "  if ! { cat -- \"$desired\" >\"$baseCopy\" && mv -fT -- \"$baseCopy\" \"$basePath\"; }; then",
-        "    rm -f -- \"$baseCopy\"",
-        "    exit 1",
-        "  fi",
-        "fi",
-        ""
-      ],
-      "setupPhase": [
-        "if [[ -z ${CREDENTIALS_DIRECTORY:-} ]]; then",
-        "  echo \"config-graft: CREDENTIALS_DIRECTORY is not set; this runs as its unit's ExecStartPre\" >&2",
-        "  exit 2",
-        "fi",
-        "umask 077",
-        "desired=$CREDENTIALS_DIRECTORY/$credentialId",
-        "run rm -f -- \"$appliedMarker\"",
         ""
       ]
     },
@@ -3013,6 +2854,58 @@
         "fi",
         ""
       ]
+    },
+    "995ac5f61973": {
+      "checkTargetPhase": [
+        "info \"Reconciling managed $format file $target\"",
+        "if [[ -z $createIfMissing && ! -s $target ]]; then",
+        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
+        "  exit 0",
+        "fi",
+        ""
+      ],
+      "checkUnitPhase": [
+        "if ! command -v systemctl >/dev/null; then",
+        "  warn \"Leaving $target alone: systemctl is not on PATH, so whether $unit is running is unknown\"",
+        "  exit 1",
+        "fi",
+        "unitState=$(systemctl is-active \"$unit.service\" 2>/dev/null) || true",
+        "case $unitState in",
+        "  active | activating | deactivating | reloading | refreshing)",
+        "    recordOf() { cat -- \"$1/target\" \"$1/base\" 2>/dev/null | sha256sum || true; }",
+        "    notApplied=",
+        "    if [[ -n $baseLink && -n $baseRecord && (-n $createIfMissing || -s $target) ]]; then",
+        "      recorded=$(recordOf \"$baseLink\")",
+        "      if [[ $recorded != \"$(recordOf \"$baseRecord\")\" ]]; then",
+        "        notApplied=1",
+        "      fi",
+        "    fi",
+        "    if [[ -n $notApplied && -n $dryRun ]]; then",
+        "      info \"Leaving $target alone: $unit is running, and this entry is not applied yet. A switch stops $unit first if the entry changed; otherwise stop it before you switch.\"",
+        "    elif [[ -n $notApplied ]]; then",
+        "      warn \"Leaving $target alone: $unit is running, so this entry is still not applied. Stop $unit and switch again to apply it.\"",
+        "    elif [[ -n $dryRun ]]; then",
+        "      info \"Leaving $target alone: $unit is running; a switch stops it first if this entry changed\"",
+        "    else",
+        "      info \"Leaving $target alone: $unit is running, and this entry did not change\"",
+        "    fi",
+        "    exit 0",
+        "    ;;",
+        "esac",
+        ""
+      ],
+      "decodePhase": "",
+      "encodePhase": "",
+      "graftPhase": [
+        "run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
+        ""
+      ],
+      "postCheckUnit": "",
+      "postDecode": "",
+      "postEncode": "",
+      "preCheckUnit": "",
+      "preDecode": "",
+      "preEncode": ""
     },
     "9b6fdb2f3535": {
       "checkTargetPhase": [
@@ -3238,117 +3131,6 @@
         ""
       ]
     },
-    "be7d10a2d0e9": {
-      "basePhase": [
-        "if [[ -z $base && -f $basePath && ! -L $basePath ]]; then",
-        "  base=$basePath",
-        "fi",
-        "if [[ -z $base && -L $baseLink ]]; then",
-        "  baseTarget=",
-        "  IFS= read -r -d '' baseTarget 2>/dev/null <\"$baseLink/target\" || true",
-        "  baseTarget=${baseTarget%$'\\n'}",
-        "  if [[ ! -e $baseLink/base ]]; then",
-        "    warn \"Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store\"",
-        "  elif [[ $baseTarget != \"$target\" ]]; then",
-        "    info \"Starting fresh on $target: this entry last applied to ${baseTarget:-another target}\"",
-        "  else",
-        "    base=$baseLink/base",
-        "  fi",
-        "fi",
-        ""
-      ],
-      "checkTargetPhase": [
-        "info \"Reconciling managed $format file $target\"",
-        "if [[ -z $createIfMissing && ! -s $target ]]; then",
-        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
-        "  exit 0",
-        "fi",
-        ""
-      ],
-      "checkUnitPhase": [
-        "if ! command -v systemctl >/dev/null; then",
-        "  warn \"Leaving $target alone: systemctl is not on PATH, so whether $unit is running is unknown\"",
-        "  exit 1",
-        "fi",
-        "unitState=$(systemctl is-active \"$unit.service\" 2>/dev/null) || true",
-        "case $unitState in",
-        "  active | activating | deactivating | reloading | refreshing)",
-        "    recordOf() { cat -- \"$1/target\" \"$1/base\" 2>/dev/null | sha256sum || true; }",
-        "    notApplied=",
-        "    if [[ -n $baseLink && -n $baseRecord && (-n $createIfMissing || -s $target) ]]; then",
-        "      recorded=$(recordOf \"$baseLink\")",
-        "      if [[ $recorded != \"$(recordOf \"$baseRecord\")\" ]]; then",
-        "        notApplied=1",
-        "      fi",
-        "    fi",
-        "    if [[ -n $notApplied && -n $dryRun ]]; then",
-        "      info \"Leaving $target alone: $unit is running, and this entry is not applied yet. A switch stops $unit first if the entry changed; otherwise stop it before you switch.\"",
-        "    elif [[ -n $notApplied ]]; then",
-        "      warn \"Leaving $target alone: $unit is running, so this entry is still not applied. Stop $unit and switch again to apply it.\"",
-        "    elif [[ -n $dryRun ]]; then",
-        "      info \"Leaving $target alone: $unit is running; a switch stops it first if this entry changed\"",
-        "    else",
-        "      info \"Leaving $target alone: $unit is running, and this entry did not change\"",
-        "    fi",
-        "    exit 0",
-        "    ;;",
-        "esac",
-        ""
-      ],
-      "cleanupPhase": [
-        "if [[ -n $basePath && $base == \"$basePath\" && -n $baseRecord ]]; then",
-        "  run rm -f -- \"$basePath\"",
-        "  if [[ -z $dryRun ]]; then",
-        "    info \"Removed $basePath, the BASE left from its start path\"",
-        "  fi",
-        "fi",
-        ""
-      ],
-      "decodePhase": [
-        "/nix/store/<hash>-gzip-1.14/bin/gzip -dc \"$in\" >\"$out\"",
-        ""
-      ],
-      "encodePhase": [
-        "/nix/store/<hash>-gzip-1.14/bin/gzip -cn \"$in\" >\"$out\"",
-        ""
-      ],
-      "graftPhase": [
-        "run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
-        ""
-      ],
-      "postCheckUnit": "",
-      "postCleanup": "",
-      "postDecode": "",
-      "postEncode": "",
-      "postSetup": "",
-      "preCheckUnit": "",
-      "preCleanup": "",
-      "preDecode": "",
-      "preEncode": "",
-      "preSetup": "",
-      "recordPhase": [
-        "if [[ -z $dryRun && -n $baseRecord ]]; then",
-        "  : >\"$appliedMarker\"",
-        "elif [[ -z $dryRun ]]; then",
-        "  baseCopy=$(mktemp \"$basePath.XXXXXX\")",
-        "  if ! { cat -- \"$desired\" >\"$baseCopy\" && mv -fT -- \"$baseCopy\" \"$basePath\"; }; then",
-        "    rm -f -- \"$baseCopy\"",
-        "    exit 1",
-        "  fi",
-        "fi",
-        ""
-      ],
-      "setupPhase": [
-        "if [[ -z ${CREDENTIALS_DIRECTORY:-} ]]; then",
-        "  echo \"config-graft: CREDENTIALS_DIRECTORY is not set; this runs as its unit's ExecStartPre\" >&2",
-        "  exit 2",
-        "fi",
-        "umask 077",
-        "desired=$CREDENTIALS_DIRECTORY/$credentialId",
-        "run rm -f -- \"$appliedMarker\"",
-        ""
-      ]
-    },
     "e6dca1ebf2e9": {
       "checkTargetPhase": [
         "info \"Reconciling managed plist domain $target\"",
@@ -3405,6 +3187,105 @@
         "if [[ -n ${quitList:-} ]]; then",
         "  config-graft-while-running relaunch --entry \"$target\" ${asUser:+--as-user \"$asUser\"} --quit-list \"$quitList\"",
         "fi",
+        ""
+      ]
+    },
+    "f757019b451e": {
+      "basePhase": [
+        "if [[ -z $base && -f $basePath && ! -L $basePath && -L $baseLink && ! -e $baseLink/base ]]; then",
+        "  if [[ \"$(cat -- \"$baseLink/target\" 2>/dev/null)\" == \"$target\" ]]; then",
+        "    base=$basePath",
+        "  fi",
+        "fi",
+        "if [[ -z $base && -L $baseLink ]]; then",
+        "  baseTarget=",
+        "  IFS= read -r -d '' baseTarget 2>/dev/null <\"$baseLink/target\" || true",
+        "  baseTarget=${baseTarget%$'\\n'}",
+        "  if [[ ! -e $baseLink ]]; then",
+        "    warn \"Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store\"",
+        "  elif [[ $baseTarget != \"$target\" ]]; then",
+        "    info \"Starting fresh on $target: this entry last applied to ${baseTarget:-another target}\"",
+        "  elif [[ ! -e $baseLink/base ]]; then",
+        "    info \"Pruning nothing from $target: what was last applied came from outside the Nix store\"",
+        "  else",
+        "    base=$baseLink/base",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "checkTargetPhase": [
+        "info \"Reconciling managed $format file $target\"",
+        "if [[ -z $createIfMissing && ! -s $target ]]; then",
+        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
+        "  exit 0",
+        "fi",
+        ""
+      ],
+      "checkUnitPhase": [
+        "if ! command -v systemctl >/dev/null; then",
+        "  warn \"Leaving $target alone: systemctl is not on PATH, so whether $unit is running is unknown\"",
+        "  exit 1",
+        "fi",
+        "unitState=$(systemctl is-active \"$unit.service\" 2>/dev/null) || true",
+        "case $unitState in",
+        "  active | activating | deactivating | reloading | refreshing)",
+        "    recordOf() { cat -- \"$1/target\" \"$1/base\" 2>/dev/null | sha256sum || true; }",
+        "    notApplied=",
+        "    if [[ -n $baseLink && -n $baseRecord && (-n $createIfMissing || -s $target) ]]; then",
+        "      recorded=$(recordOf \"$baseLink\")",
+        "      if [[ $recorded != \"$(recordOf \"$baseRecord\")\" ]]; then",
+        "        notApplied=1",
+        "      fi",
+        "    fi",
+        "    if [[ -n $notApplied && -n $dryRun ]]; then",
+        "      info \"Leaving $target alone: $unit is running, and this entry is not applied yet. A switch stops $unit first if the entry changed; otherwise stop it before you switch.\"",
+        "    elif [[ -n $notApplied ]]; then",
+        "      warn \"Leaving $target alone: $unit is running, so this entry is still not applied. Stop $unit and switch again to apply it.\"",
+        "    elif [[ -n $dryRun ]]; then",
+        "      info \"Leaving $target alone: $unit is running; a switch stops it first if this entry changed\"",
+        "    else",
+        "      info \"Leaving $target alone: $unit is running, and this entry did not change\"",
+        "    fi",
+        "    exit 0",
+        "    ;;",
+        "esac",
+        ""
+      ],
+      "decodePhase": "",
+      "encodePhase": "",
+      "graftPhase": [
+        "run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
+        ""
+      ],
+      "postCheckUnit": "",
+      "postDecode": "",
+      "postEncode": "",
+      "postSetup": "",
+      "preCheckUnit": "",
+      "preDecode": "",
+      "preEncode": "",
+      "preSetup": "",
+      "recordPhase": [
+        "if [[ -z $dryRun ]]; then",
+        "  if [[ -n $basePath ]]; then",
+        "    baseCopy=$(mktemp \"$basePath.XXXXXX\")",
+        "    if ! { cat -- \"$desired\" >\"$baseCopy\" && mv -fT -- \"$baseCopy\" \"$basePath\"; }; then",
+        "      rm -f -- \"$baseCopy\"",
+        "      exit 1",
+        "    fi",
+        "  fi",
+        "  : >\"$appliedMarker\"",
+        "fi",
+        ""
+      ],
+      "setupPhase": [
+        "if [[ -z ${CREDENTIALS_DIRECTORY:-} ]]; then",
+        "  echo \"config-graft: CREDENTIALS_DIRECTORY is not set; this runs as its unit's ExecStartPre\" >&2",
+        "  exit 2",
+        "fi",
+        "umask 077",
+        "desired=$CREDENTIALS_DIRECTORY/$credentialId",
+        "run rm -f -- \"$appliedMarker\"",
         ""
       ]
     }

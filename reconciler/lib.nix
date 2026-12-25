@@ -7,8 +7,8 @@
 #   `mkDirectoryReconciler`;
 # - a platform's over a format's (`platforms/`): `withLinux` and `withDarwin`
 #   take a format's builder and return one, and `withHomeManager` a platform's;
-#   NixOS's `mkNixosFileReconciler` is over Linux's file builder,
-#   `mkSystemdReconciler` over that, and `mkStartPathReconciler` over that.
+#   NixOS's `mkSystemdReconciler` is over Linux's file builder, and
+#   `mkStartPathReconciler` over that.
 # A level's parameters are its builder's arguments. A builder's `.override`
 # swaps the base's inputs (the entry's config-graft), and `.overrideAttrs` a
 # result's attributes. `mkReconciler`, which only this flake's checks use, is the
@@ -50,14 +50,10 @@ let
   darwin = import ./platforms/darwin.nix { inherit lib pkgs extendReconciler; };
   linux = import ./platforms/linux.nix { inherit pkgs extendReconciler; };
   homeManager = import ./platforms/home-manager.nix { inherit extendReconciler; };
-  nixos = import ./platforms/nixos.nix {
-    inherit extendReconciler;
-    inherit (file) mkFileReconciler;
-    inherit (linux) withLinux;
-  };
   systemd = import ./platforms/systemd.nix {
     inherit lib pkgs extendReconciler;
-    inherit (nixos) mkNixosFileReconciler;
+    inherit (file) mkFileReconciler;
+    inherit (linux) withLinux;
   };
 in
 {
@@ -68,7 +64,6 @@ in
   inherit (linux) withLinux;
   inherit (darwin) withDarwin;
   inherit (homeManager) withHomeManager;
-  inherit (nixos) mkNixosFileReconciler;
   inherit (systemd) mkSystemdReconciler mkStartPathReconciler;
 
   mkReconciler =

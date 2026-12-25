@@ -32,7 +32,6 @@ let
     withLinux
     withDarwin
     withHomeManager
-    mkNixosFileReconciler
     mkSystemdReconciler
     mkStartPathReconciler
     ;
@@ -94,8 +93,8 @@ let
     escapeSystemdExecArgs = lib.escapeShellArgs;
     baseRoot = "/gcroots";
     baseLinkPath = "json/app.json";
+    target = "/srv/app.json";
     unit = "app";
-    basePath = "/srv/.app.json.config-graft-base";
     credentialId = "config-graft-json-app";
     createIfMissing = false;
   };
@@ -108,7 +107,6 @@ let
     directory = mkDirectoryReconciler { };
     homeManager = withHomeManager (withLinux mkFileReconciler) { };
     darwin = withDarwin mkFileReconciler { asUser = "alice"; };
-    nixosFile = mkNixosFileReconciler { inherit (nixosArgs) basePath; };
     nixosActivation = mkSystemdReconciler nixosArgs;
     nixosStartPath = mkStartPathReconciler nixosArgs;
   };

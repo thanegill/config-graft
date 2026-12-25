@@ -7,10 +7,12 @@
         "  baseTarget=",
         "  IFS= read -r -d '' baseTarget 2>/dev/null <\"$baseLink/target\" || true",
         "  baseTarget=${baseTarget%$'\\n'}",
-        "  if [[ ! -e $baseLink/base ]]; then",
+        "  if [[ ! -e $baseLink ]]; then",
         "    warn \"Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store\"",
         "  elif [[ $baseTarget != \"$target\" ]]; then",
         "    info \"Starting fresh on $target: this entry last applied to ${baseTarget:-another target}\"",
+        "  elif [[ ! -e $baseLink/base ]]; then",
+        "    info \"Pruning nothing from $target: what was last applied came from outside the Nix store\"",
         "  else",
         "    base=$baseLink/base",
         "  fi",
@@ -105,10 +107,12 @@
         "  baseTarget=",
         "  IFS= read -r -d '' baseTarget 2>/dev/null <\"$baseLink/target\" || true",
         "  baseTarget=${baseTarget%$'\\n'}",
-        "  if [[ ! -e $baseLink/base ]]; then",
+        "  if [[ ! -e $baseLink ]]; then",
         "    warn \"Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store\"",
         "  elif [[ $baseTarget != \"$target\" ]]; then",
         "    info \"Starting fresh on $target: this entry last applied to ${baseTarget:-another target}\"",
+        "  elif [[ ! -e $baseLink/base ]]; then",
+        "    info \"Pruning nothing from $target: what was last applied came from outside the Nix store\"",
         "  else",
         "    base=$baseLink/base",
         "  fi",
@@ -202,10 +206,12 @@
         "  baseTarget=",
         "  IFS= read -r -d '' baseTarget 2>/dev/null <\"$baseLink/target\" || true",
         "  baseTarget=${baseTarget%$'\\n'}",
-        "  if [[ ! -e $baseLink/base ]]; then",
+        "  if [[ ! -e $baseLink ]]; then",
         "    warn \"Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store\"",
         "  elif [[ $baseTarget != \"$target\" ]]; then",
         "    info \"Starting fresh on $target: this entry last applied to ${baseTarget:-another target}\"",
+        "  elif [[ ! -e $baseLink/base ]]; then",
+        "    info \"Pruning nothing from $target: what was last applied came from outside the Nix store\"",
         "  else",
         "    base=$baseLink/base",
         "  fi",
@@ -288,10 +294,12 @@
         "  baseTarget=",
         "  IFS= read -r -d '' baseTarget 2>/dev/null <\"$baseLink/target\" || true",
         "  baseTarget=${baseTarget%$'\\n'}",
-        "  if [[ ! -e $baseLink/base ]]; then",
+        "  if [[ ! -e $baseLink ]]; then",
         "    warn \"Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store\"",
         "  elif [[ $baseTarget != \"$target\" ]]; then",
         "    info \"Starting fresh on $target: this entry last applied to ${baseTarget:-another target}\"",
+        "  elif [[ ! -e $baseLink/base ]]; then",
+        "    info \"Pruning nothing from $target: what was last applied came from outside the Nix store\"",
         "  else",
         "    base=$baseLink/base",
         "  fi",
@@ -376,10 +384,12 @@
         "  baseTarget=",
         "  IFS= read -r -d '' baseTarget 2>/dev/null <\"$baseLink/target\" || true",
         "  baseTarget=${baseTarget%$'\\n'}",
-        "  if [[ ! -e $baseLink/base ]]; then",
+        "  if [[ ! -e $baseLink ]]; then",
         "    warn \"Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store\"",
         "  elif [[ $baseTarget != \"$target\" ]]; then",
         "    info \"Starting fresh on $target: this entry last applied to ${baseTarget:-another target}\"",
+        "  elif [[ ! -e $baseLink/base ]]; then",
+        "    info \"Pruning nothing from $target: what was last applied came from outside the Nix store\"",
         "  else",
         "    base=$baseLink/base",
         "  fi",
@@ -450,10 +460,12 @@
         "  baseTarget=",
         "  IFS= read -r -d '' baseTarget 2>/dev/null <\"$baseLink/target\" || true",
         "  baseTarget=${baseTarget%$'\\n'}",
-        "  if [[ ! -e $baseLink/base ]]; then",
+        "  if [[ ! -e $baseLink ]]; then",
         "    warn \"Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store\"",
         "  elif [[ $baseTarget != \"$target\" ]]; then",
         "    info \"Starting fresh on $target: this entry last applied to ${baseTarget:-another target}\"",
+        "  elif [[ ! -e $baseLink/base ]]; then",
+        "    info \"Pruning nothing from $target: what was last applied came from outside the Nix store\"",
         "  else",
         "    base=$baseLink/base",
         "  fi",
@@ -512,7 +524,6 @@
   "nixosActivation": {
     "attributes": {
       "baseLinkPath": "json/app.json",
-      "basePath": "/srv/.app.json.config-graft-base",
       "checkPhases": [
         "guard",
         "checkUnit"
@@ -527,32 +538,28 @@
         "checkTarget",
         "base",
         "graft",
-        "record",
-        "cleanup"
-      ],
-      "postPhases": [
-        "cleanup"
+        "record"
       ],
       "runtimeInputs": [
         "/nix/store/<hash>-procps-4.0.6",
         "/systemd"
       ],
       "startPath": false,
+      "target": "/srv/app.json",
       "unit": "app"
     },
     "phases": {
       "basePhase": [
-        "if [[ -z $base && -f $basePath && ! -L $basePath ]]; then",
-        "  base=$basePath",
-        "fi",
         "if [[ -z $base && -L $baseLink ]]; then",
         "  baseTarget=",
         "  IFS= read -r -d '' baseTarget 2>/dev/null <\"$baseLink/target\" || true",
         "  baseTarget=${baseTarget%$'\\n'}",
-        "  if [[ ! -e $baseLink/base ]]; then",
+        "  if [[ ! -e $baseLink ]]; then",
         "    warn \"Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store\"",
         "  elif [[ $baseTarget != \"$target\" ]]; then",
         "    info \"Starting fresh on $target: this entry last applied to ${baseTarget:-another target}\"",
+        "  elif [[ ! -e $baseLink/base ]]; then",
+        "    info \"Pruning nothing from $target: what was last applied came from outside the Nix store\"",
         "  else",
         "    base=$baseLink/base",
         "  fi",
@@ -597,15 +604,6 @@
         "esac",
         ""
       ],
-      "cleanupPhase": [
-        "if [[ -n $basePath && $base == \"$basePath\" && -n $baseRecord ]]; then",
-        "  run rm -f -- \"$basePath\"",
-        "  if [[ -z $dryRun ]]; then",
-        "    info \"Removed $basePath, the BASE left from its start path\"",
-        "  fi",
-        "fi",
-        ""
-      ],
       "graftPhase": [
         "run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
         ""
@@ -639,107 +637,7 @@
         "checkTarget",
         "base",
         "graft",
-        "record",
-        "cleanup"
-      ]
-    },
-    "tools": [
-      "coreutils",
-      "config-graft-while-running",
-      "config-graft-base"
-    ]
-  },
-  "nixosFile": {
-    "attributes": {
-      "basePath": "/srv/.app.json.config-graft-base",
-      "createIfMissing": true,
-      "decodeEncodeFlags": [],
-      "pgrepNameLimit": "15",
-      "phases": [
-        "guard",
-        "checkTarget",
-        "base",
-        "graft",
-        "record",
-        "cleanup"
-      ],
-      "postPhases": [
-        "cleanup"
-      ],
-      "runtimeInputs": [
-        "/nix/store/<hash>-procps-4.0.6"
-      ]
-    },
-    "phases": {
-      "basePhase": [
-        "if [[ -z $base && -f $basePath && ! -L $basePath ]]; then",
-        "  base=$basePath",
-        "fi",
-        "if [[ -z $base && -L $baseLink ]]; then",
-        "  baseTarget=",
-        "  IFS= read -r -d '' baseTarget 2>/dev/null <\"$baseLink/target\" || true",
-        "  baseTarget=${baseTarget%$'\\n'}",
-        "  if [[ ! -e $baseLink/base ]]; then",
-        "    warn \"Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store\"",
-        "  elif [[ $baseTarget != \"$target\" ]]; then",
-        "    info \"Starting fresh on $target: this entry last applied to ${baseTarget:-another target}\"",
-        "  else",
-        "    base=$baseLink/base",
-        "  fi",
-        "fi",
-        ""
-      ],
-      "checkTargetPhase": [
-        "info \"Reconciling managed $format file $target\"",
-        "if [[ -z $createIfMissing && ! -s $target ]]; then",
-        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
-        "  exit 0",
-        "fi",
-        ""
-      ],
-      "cleanupPhase": [
-        "if [[ -n $basePath && $base == \"$basePath\" && -n $baseRecord ]]; then",
-        "  run rm -f -- \"$basePath\"",
-        "  if [[ -z $dryRun ]]; then",
-        "    info \"Removed $basePath, the BASE left from its start path\"",
-        "  fi",
-        "fi",
-        ""
-      ],
-      "graftPhase": [
-        "run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
-        ""
-      ],
-      "guardPhase": [
-        "if ((${#whileRunningSkip[@]} > 0)); then",
-        "  skipStatus=0",
-        "  config-graft-while-running skip --entry \"$target\" --pgrep \"$(command -v pgrep)\" \\",
-        "    ${pgrepNameLimit:+--name-limit \"$pgrepNameLimit\"} -- \"${whileRunningSkip[@]}\" || skipStatus=$?",
-        "  if ((skipStatus == 1)); then",
-        "    exit 0",
-        "  elif ((skipStatus != 0)); then",
-        "    exit \"$skipStatus\"",
-        "  fi",
-        "fi",
-        ""
-      ],
-      "recordPhase": [
-        "if [[ -n $baseLink && -n $baseRecord ]]; then",
-        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\"",
-        "fi",
-        ""
-      ]
-    },
-    "runs": {
-      "exitHooks": [],
-      "failureHooks": [],
-      "reconcile": [
-        "guard",
-        "checkTarget",
-        "base",
-        "graft",
-        "record",
-        "cleanup"
+        "record"
       ]
     },
     "tools": [
@@ -750,9 +648,8 @@
   },
   "nixosStartPath": {
     "attributes": {
-      "appliedMarker": "/srv/.app.json.config-graft-base.applied",
+      "appliedMarker": "/srv/.app.json.config-graft-applied",
       "baseLinkPath": "json/app.json",
-      "basePath": "/srv/.app.json.config-graft-base",
       "checkPhases": [],
       "createIfMissing": false,
       "credentialId": "config-graft-json-app",
@@ -773,21 +670,26 @@
         "/systemd"
       ],
       "startPath": true,
+      "target": "/srv/app.json",
       "unit": "app"
     },
     "phases": {
       "basePhase": [
-        "if [[ -z $base && -f $basePath && ! -L $basePath ]]; then",
-        "  base=$basePath",
+        "if [[ -z $base && -f $basePath && ! -L $basePath && -L $baseLink && ! -e $baseLink/base ]]; then",
+        "  if [[ \"$(cat -- \"$baseLink/target\" 2>/dev/null)\" == \"$target\" ]]; then",
+        "    base=$basePath",
+        "  fi",
         "fi",
         "if [[ -z $base && -L $baseLink ]]; then",
         "  baseTarget=",
         "  IFS= read -r -d '' baseTarget 2>/dev/null <\"$baseLink/target\" || true",
         "  baseTarget=${baseTarget%$'\\n'}",
-        "  if [[ ! -e $baseLink/base ]]; then",
+        "  if [[ ! -e $baseLink ]]; then",
         "    warn \"Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store\"",
         "  elif [[ $baseTarget != \"$target\" ]]; then",
         "    info \"Starting fresh on $target: this entry last applied to ${baseTarget:-another target}\"",
+        "  elif [[ ! -e $baseLink/base ]]; then",
+        "    info \"Pruning nothing from $target: what was last applied came from outside the Nix store\"",
         "  else",
         "    base=$baseLink/base",
         "  fi",
@@ -832,15 +734,6 @@
         "esac",
         ""
       ],
-      "cleanupPhase": [
-        "if [[ -n $basePath && $base == \"$basePath\" && -n $baseRecord ]]; then",
-        "  run rm -f -- \"$basePath\"",
-        "  if [[ -z $dryRun ]]; then",
-        "    info \"Removed $basePath, the BASE left from its start path\"",
-        "  fi",
-        "fi",
-        ""
-      ],
       "graftPhase": [
         "run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
         ""
@@ -859,14 +752,15 @@
         ""
       ],
       "recordPhase": [
-        "if [[ -z $dryRun && -n $baseRecord ]]; then",
-        "  : >\"$appliedMarker\"",
-        "elif [[ -z $dryRun ]]; then",
-        "  baseCopy=$(mktemp \"$basePath.XXXXXX\")",
-        "  if ! { cat -- \"$desired\" >\"$baseCopy\" && mv -fT -- \"$baseCopy\" \"$basePath\"; }; then",
-        "    rm -f -- \"$baseCopy\"",
-        "    exit 1",
+        "if [[ -z $dryRun ]]; then",
+        "  if [[ -n $basePath ]]; then",
+        "    baseCopy=$(mktemp \"$basePath.XXXXXX\")",
+        "    if ! { cat -- \"$desired\" >\"$baseCopy\" && mv -fT -- \"$baseCopy\" \"$basePath\"; }; then",
+        "      rm -f -- \"$baseCopy\"",
+        "      exit 1",
+        "    fi",
         "  fi",
+        "  : >\"$appliedMarker\"",
         "fi",
         ""
       ],

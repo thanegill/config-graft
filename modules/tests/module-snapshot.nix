@@ -401,7 +401,6 @@ let
         mode = "startPath";
         source = "/run/secrets/worker.json";
         createIfMissing = true;
-        basePath = "/var/lib/worker/base.json";
       };
       "/etc/app/start.json" = {
         systemdService = "app";
@@ -657,30 +656,12 @@ let
             systemdService = "worker";
             settings.a = 1;
           };
-          "/etc/app/first.json" = {
-            systemdService = "app";
-            mode = "startPath";
-            settings.a = 1;
-            basePath = "/etc/app/shared-base";
-          };
-          "/etc/app/second.json" = {
-            systemdService = "app";
-            mode = "startPath";
-            settings.a = 1;
-            basePath = "/etc/app/shared-base";
-          };
-          "/etc/app/relative-base.json" = {
-            systemdService = "app";
-            mode = "startPath";
-            settings.a = 1;
-            basePath = "relative-base";
-          };
           "/etc/app/base-is-target.json" = {
             systemdService = "app";
             mode = "startPath";
             settings.a = 1;
-            basePath = "/etc/app/config.json";
           };
+          "/etc/app/.base-is-target.json.config-graft-base".settings.a = 1;
           "/etc/app/config.json".settings.a = 1;
           "/etc/confined/config.json" = {
             systemdService = "confined";

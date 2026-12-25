@@ -321,9 +321,6 @@ let
       };
       activation = reconciler.mkSystemdReconciler;
       startPath = reconciler.mkStartPathReconciler;
-      startPathArgs = args // {
-        basePath = "/srv/.app.json.config-graft-base";
-      };
       updated = {
         coreutils = pkgs.hello;
         config-graft = pkgs.hello;
@@ -353,13 +350,13 @@ let
           graftPhase = old.graftPhase + "info merged";
         });
         argument = activation (args // { postGraft = "info merged"; });
-        phases = (activation args).overrideAttrs { postPhases = [ ]; };
+        phases = (activation args).overrideAttrs { checkPhases = [ "guard" ]; };
         encode = (activation args).overrideAttrs { encodePhase = "cat \"$in\" >\"$out\""; };
         attribute = (activation args).overrideAttrs { mine = "x"; };
         tool = (activation args).overrideAttrs (old: {
           runtimeInputs = old.runtimeInputs ++ [ pkgs.gzip ];
         });
-        startPathTools = startPath.override updated startPathArgs;
+        startPathTools = startPath.override updated args;
       };
       # Nothing kept, and every key kept: BASE goes from DESIRED to an empty
       # document, which in TOML is an empty file.
@@ -373,7 +370,7 @@ let
         fail() { echo "$1"; exit 1; }
         entry=${triggerOf (activation args)}
         echo "$entry" | grep -qxE 'X-ConfigGraft-Triggers=[0-9a-f]{64}' || fail "not a hash: $entry"
-        startPath=${triggerOf (startPath startPathArgs)}
+        startPath=${triggerOf (startPath args)}
         [ "${triggerOf unkept}" != "${triggerOf allKept}" ] || fail "an empty next BASE does not restart the unit"
         # An entry that changes no phase list holds none, so that a release which
         # orders them otherwise restarts nothing.
