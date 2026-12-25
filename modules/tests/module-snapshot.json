@@ -2105,7 +2105,7 @@
                 "skip": []
               }
             },
-            "phases": "32fae65e2c89",
+            "phases": "9f7df109e830",
             "tools": [
               "coreutils",
               "config-graft",
@@ -2154,7 +2154,7 @@
                 "skip": []
               }
             },
-            "phases": "f757019b451e",
+            "phases": "7e1c5674ff17",
             "tools": [
               "coreutils",
               "config-graft",
@@ -2200,7 +2200,7 @@
                 "skip": []
               }
             },
-            "phases": "f757019b451e",
+            "phases": "7e1c5674ff17",
             "tools": [
               "coreutils",
               "config-graft",
@@ -2250,7 +2250,7 @@
                 "skip": []
               }
             },
-            "phases": "f757019b451e",
+            "phases": "7e1c5674ff17",
             "tools": [
               "coreutils",
               "config-graft",
@@ -2300,7 +2300,7 @@
                 "skip": []
               }
             },
-            "phases": "995ac5f61973",
+            "phases": "dde21e225ed3",
             "tools": [
               "coreutils",
               "config-graft",
@@ -2347,7 +2347,7 @@
                 "skip": []
               }
             },
-            "phases": "f757019b451e",
+            "phases": "7e1c5674ff17",
             "tools": [
               "coreutils",
               "config-graft",
@@ -2399,7 +2399,7 @@
                 "skip": []
               }
             },
-            "phases": "f757019b451e",
+            "phases": "7e1c5674ff17",
             "tools": [
               "coreutils",
               "config-graft",
@@ -2451,7 +2451,7 @@
                 "skip": []
               }
             },
-            "phases": "f757019b451e",
+            "phases": "7e1c5674ff17",
             "tools": [
               "coreutils",
               "config-graft",
@@ -2523,7 +2523,7 @@
           "file": "zz-config-graft-json-etc-app-unit.json.conf",
           "text": [
             "[Unit]",
-            "X-ConfigGraft-Triggers=@entry@",
+            "X-ConfigGraft-Triggers=ffb68a154158f7213de2a0c92da6a6f091b0a36a41c3e1a70c840c82b96c0b2d",
             ""
           ],
           "unit": "app"
@@ -2575,111 +2575,6 @@
     }
   },
   "reconcilerPhases": {
-    "32fae65e2c89": {
-      "basePhase": [
-        "if [[ -z $base && -f $basePath && ! -L $basePath && -L $baseLink && ! -e $baseLink/base ]]; then",
-        "  if [[ \"$(cat -- \"$baseLink/target\" 2>/dev/null)\" == \"$target\" ]]; then",
-        "    base=$basePath",
-        "  fi",
-        "fi",
-        "if [[ -z $base && -L $baseLink ]]; then",
-        "  baseTarget=",
-        "  IFS= read -r -d '' baseTarget 2>/dev/null <\"$baseLink/target\" || true",
-        "  baseTarget=${baseTarget%$'\\n'}",
-        "  if [[ ! -e $baseLink ]]; then",
-        "    warn \"Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store\"",
-        "  elif [[ $baseTarget != \"$target\" ]]; then",
-        "    info \"Starting fresh on $target: this entry last applied to ${baseTarget:-another target}\"",
-        "  elif [[ ! -e $baseLink/base ]]; then",
-        "    info \"Pruning nothing from $target: what was last applied came from outside the Nix store\"",
-        "  else",
-        "    base=$baseLink/base",
-        "  fi",
-        "fi",
-        ""
-      ],
-      "checkTargetPhase": [
-        "info \"Reconciling managed $format file $target\"",
-        "if [[ -z $createIfMissing && ! -s $target ]]; then",
-        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
-        "  exit 0",
-        "fi",
-        ""
-      ],
-      "checkUnitPhase": [
-        "if ! command -v systemctl >/dev/null; then",
-        "  warn \"Leaving $target alone: systemctl is not on PATH, so whether $unit is running is unknown\"",
-        "  exit 1",
-        "fi",
-        "unitState=$(systemctl is-active \"$unit.service\" 2>/dev/null) || true",
-        "case $unitState in",
-        "  active | activating | deactivating | reloading | refreshing)",
-        "    recordOf() { cat -- \"$1/target\" \"$1/base\" 2>/dev/null | sha256sum || true; }",
-        "    notApplied=",
-        "    if [[ -n $baseLink && -n $baseRecord && (-n $createIfMissing || -s $target) ]]; then",
-        "      recorded=$(recordOf \"$baseLink\")",
-        "      if [[ $recorded != \"$(recordOf \"$baseRecord\")\" ]]; then",
-        "        notApplied=1",
-        "      fi",
-        "    fi",
-        "    if [[ -n $notApplied && -n $dryRun ]]; then",
-        "      info \"Leaving $target alone: $unit is running, and this entry is not applied yet. A switch stops $unit first if the entry changed; otherwise stop it before you switch.\"",
-        "    elif [[ -n $notApplied ]]; then",
-        "      warn \"Leaving $target alone: $unit is running, so this entry is still not applied. Stop $unit and switch again to apply it.\"",
-        "    elif [[ -n $dryRun ]]; then",
-        "      info \"Leaving $target alone: $unit is running; a switch stops it first if this entry changed\"",
-        "    else",
-        "      info \"Leaving $target alone: $unit is running, and this entry did not change\"",
-        "    fi",
-        "    exit 0",
-        "    ;;",
-        "esac",
-        ""
-      ],
-      "decodePhase": [
-        "/nix/store/<hash>-gzip-1.14/bin/gzip -dc \"$in\" >\"$out\"",
-        ""
-      ],
-      "encodePhase": [
-        "/nix/store/<hash>-gzip-1.14/bin/gzip -cn \"$in\" >\"$out\"",
-        ""
-      ],
-      "graftPhase": [
-        "run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
-        ""
-      ],
-      "postCheckUnit": "",
-      "postDecode": "",
-      "postEncode": "",
-      "postSetup": "",
-      "preCheckUnit": "",
-      "preDecode": "",
-      "preEncode": "",
-      "preSetup": "",
-      "recordPhase": [
-        "if [[ -z $dryRun ]]; then",
-        "  if [[ -n $basePath ]]; then",
-        "    baseCopy=$(mktemp \"$basePath.XXXXXX\")",
-        "    if ! { cat -- \"$desired\" >\"$baseCopy\" && mv -fT -- \"$baseCopy\" \"$basePath\"; }; then",
-        "      rm -f -- \"$baseCopy\"",
-        "      exit 1",
-        "    fi",
-        "  fi",
-        "  : >\"$appliedMarker\"",
-        "fi",
-        ""
-      ],
-      "setupPhase": [
-        "if [[ -z ${CREDENTIALS_DIRECTORY:-} ]]; then",
-        "  echo \"config-graft: CREDENTIALS_DIRECTORY is not set; this runs as its unit's ExecStartPre\" >&2",
-        "  exit 2",
-        "fi",
-        "umask 077",
-        "desired=$CREDENTIALS_DIRECTORY/$credentialId",
-        "run rm -f -- \"$appliedMarker\"",
-        ""
-      ]
-    },
     "3af0e3b8096c": {
       "checkTargetPhase": [
         "info \"Reconciling managed $format file $target\"",
@@ -2761,6 +2656,111 @@
       ],
       "graftPhase": [
         "run config-graft directory \"${configGraftArgs[@]}\" \"$target\" \"$desired\" \"$base\"",
+        ""
+      ]
+    },
+    "7e1c5674ff17": {
+      "basePhase": [
+        "if [[ -z $base && -f $basePath && ! -L $basePath && -L $baseLink && ! -e $baseLink/base ]]; then",
+        "  if [[ \"$(cat -- \"$baseLink/target\" 2>/dev/null)\" == \"$target\" ]]; then",
+        "    base=$basePath",
+        "  fi",
+        "fi",
+        "if [[ -z $base && -L $baseLink ]]; then",
+        "  baseTarget=",
+        "  IFS= read -r -d '' baseTarget 2>/dev/null <\"$baseLink/target\" || true",
+        "  baseTarget=${baseTarget%$'\\n'}",
+        "  if [[ ! -e $baseLink ]]; then",
+        "    warn \"Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store\"",
+        "  elif [[ $baseTarget != \"$target\" ]]; then",
+        "    info \"Starting fresh on $target: this entry last applied to ${baseTarget:-another target}\"",
+        "  elif [[ ! -e $baseLink/base ]]; then",
+        "    info \"Pruning nothing from $target: what was last applied came from outside the Nix store\"",
+        "  else",
+        "    base=$baseLink/base",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "checkTargetPhase": [
+        "info \"Reconciling managed $format file $target\"",
+        "if [[ -z $createIfMissing && ! -s $target ]]; then",
+        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
+        "  exit 0",
+        "fi",
+        ""
+      ],
+      "checkUnitPhase": [
+        "if ! command -v systemctl >/dev/null; then",
+        "  warn \"Leaving $target alone: systemctl is not on PATH, so whether $unit is running is unknown\"",
+        "  exit 1",
+        "fi",
+        "unitState=$(systemctl is-active \"$unit.service\" 2>/dev/null) || true",
+        "case $unitState in",
+        "  active | activating | deactivating | reloading | refreshing)",
+        "    recordOf() {",
+        "      if [[ -e $baseLink/entry ]]; then",
+        "        cat -- \"$1/entry\"",
+        "      else",
+        "        cat -- \"$1/target\" \"$1/base\" 2>/dev/null | sha256sum || true",
+        "      fi",
+        "    }",
+        "    notApplied=",
+        "    if [[ -n $baseLink && -n $baseRecord && (-n $createIfMissing || -s $target) ]]; then",
+        "      recorded=$(recordOf \"$baseLink\")",
+        "      if [[ $recorded != \"$(recordOf \"$baseRecord\")\" ]]; then",
+        "        notApplied=1",
+        "      fi",
+        "    fi",
+        "    if [[ -n $notApplied && -n $dryRun ]]; then",
+        "      info \"Leaving $target alone: $unit is running, and this entry is not applied yet. A switch stops $unit first if the entry changed; otherwise stop it before you switch.\"",
+        "    elif [[ -n $notApplied ]]; then",
+        "      warn \"Leaving $target alone: $unit is running, so this entry is still not applied. Stop $unit and switch again to apply it.\"",
+        "    elif [[ -n $dryRun ]]; then",
+        "      info \"Leaving $target alone: $unit is running; a switch stops it first if this entry changed\"",
+        "    else",
+        "      info \"Leaving $target alone: $unit is running, and this entry did not change\"",
+        "    fi",
+        "    exit 0",
+        "    ;;",
+        "esac",
+        ""
+      ],
+      "decodePhase": "",
+      "encodePhase": "",
+      "graftPhase": [
+        "run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
+        ""
+      ],
+      "postCheckUnit": "",
+      "postDecode": "",
+      "postEncode": "",
+      "postSetup": "",
+      "preCheckUnit": "",
+      "preDecode": "",
+      "preEncode": "",
+      "preSetup": "",
+      "recordPhase": [
+        "if [[ -z $dryRun ]]; then",
+        "  if [[ -n $basePath ]]; then",
+        "    baseCopy=$(mktemp \"$basePath.XXXXXX\")",
+        "    if ! { cat -- \"$desired\" >\"$baseCopy\" && mv -fT -- \"$baseCopy\" \"$basePath\"; }; then",
+        "      rm -f -- \"$baseCopy\"",
+        "      exit 1",
+        "    fi",
+        "  fi",
+        "  : >\"$appliedMarker\"",
+        "fi",
+        ""
+      ],
+      "setupPhase": [
+        "if [[ -z ${CREDENTIALS_DIRECTORY:-} ]]; then",
+        "  echo \"config-graft: CREDENTIALS_DIRECTORY is not set; this runs as its unit's ExecStartPre\" >&2",
+        "  exit 2",
+        "fi",
+        "umask 077",
+        "desired=$CREDENTIALS_DIRECTORY/$credentialId",
+        "run rm -f -- \"$appliedMarker\"",
         ""
       ]
     },
@@ -2854,58 +2854,6 @@
         "fi",
         ""
       ]
-    },
-    "995ac5f61973": {
-      "checkTargetPhase": [
-        "info \"Reconciling managed $format file $target\"",
-        "if [[ -z $createIfMissing && ! -s $target ]]; then",
-        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
-        "  exit 0",
-        "fi",
-        ""
-      ],
-      "checkUnitPhase": [
-        "if ! command -v systemctl >/dev/null; then",
-        "  warn \"Leaving $target alone: systemctl is not on PATH, so whether $unit is running is unknown\"",
-        "  exit 1",
-        "fi",
-        "unitState=$(systemctl is-active \"$unit.service\" 2>/dev/null) || true",
-        "case $unitState in",
-        "  active | activating | deactivating | reloading | refreshing)",
-        "    recordOf() { cat -- \"$1/target\" \"$1/base\" 2>/dev/null | sha256sum || true; }",
-        "    notApplied=",
-        "    if [[ -n $baseLink && -n $baseRecord && (-n $createIfMissing || -s $target) ]]; then",
-        "      recorded=$(recordOf \"$baseLink\")",
-        "      if [[ $recorded != \"$(recordOf \"$baseRecord\")\" ]]; then",
-        "        notApplied=1",
-        "      fi",
-        "    fi",
-        "    if [[ -n $notApplied && -n $dryRun ]]; then",
-        "      info \"Leaving $target alone: $unit is running, and this entry is not applied yet. A switch stops $unit first if the entry changed; otherwise stop it before you switch.\"",
-        "    elif [[ -n $notApplied ]]; then",
-        "      warn \"Leaving $target alone: $unit is running, so this entry is still not applied. Stop $unit and switch again to apply it.\"",
-        "    elif [[ -n $dryRun ]]; then",
-        "      info \"Leaving $target alone: $unit is running; a switch stops it first if this entry changed\"",
-        "    else",
-        "      info \"Leaving $target alone: $unit is running, and this entry did not change\"",
-        "    fi",
-        "    exit 0",
-        "    ;;",
-        "esac",
-        ""
-      ],
-      "decodePhase": "",
-      "encodePhase": "",
-      "graftPhase": [
-        "run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
-        ""
-      ],
-      "postCheckUnit": "",
-      "postDecode": "",
-      "postEncode": "",
-      "preCheckUnit": "",
-      "preDecode": "",
-      "preEncode": ""
     },
     "9b6fdb2f3535": {
       "checkTargetPhase": [
@@ -3010,6 +2958,117 @@
         "if [[ -n ${quitList:-} ]]; then",
         "  config-graft-while-running relaunch --entry \"$target\" --quit-list \"$quitList\"",
         "fi",
+        ""
+      ]
+    },
+    "9f7df109e830": {
+      "basePhase": [
+        "if [[ -z $base && -f $basePath && ! -L $basePath && -L $baseLink && ! -e $baseLink/base ]]; then",
+        "  if [[ \"$(cat -- \"$baseLink/target\" 2>/dev/null)\" == \"$target\" ]]; then",
+        "    base=$basePath",
+        "  fi",
+        "fi",
+        "if [[ -z $base && -L $baseLink ]]; then",
+        "  baseTarget=",
+        "  IFS= read -r -d '' baseTarget 2>/dev/null <\"$baseLink/target\" || true",
+        "  baseTarget=${baseTarget%$'\\n'}",
+        "  if [[ ! -e $baseLink ]]; then",
+        "    warn \"Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store\"",
+        "  elif [[ $baseTarget != \"$target\" ]]; then",
+        "    info \"Starting fresh on $target: this entry last applied to ${baseTarget:-another target}\"",
+        "  elif [[ ! -e $baseLink/base ]]; then",
+        "    info \"Pruning nothing from $target: what was last applied came from outside the Nix store\"",
+        "  else",
+        "    base=$baseLink/base",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "checkTargetPhase": [
+        "info \"Reconciling managed $format file $target\"",
+        "if [[ -z $createIfMissing && ! -s $target ]]; then",
+        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
+        "  exit 0",
+        "fi",
+        ""
+      ],
+      "checkUnitPhase": [
+        "if ! command -v systemctl >/dev/null; then",
+        "  warn \"Leaving $target alone: systemctl is not on PATH, so whether $unit is running is unknown\"",
+        "  exit 1",
+        "fi",
+        "unitState=$(systemctl is-active \"$unit.service\" 2>/dev/null) || true",
+        "case $unitState in",
+        "  active | activating | deactivating | reloading | refreshing)",
+        "    recordOf() {",
+        "      if [[ -e $baseLink/entry ]]; then",
+        "        cat -- \"$1/entry\"",
+        "      else",
+        "        cat -- \"$1/target\" \"$1/base\" 2>/dev/null | sha256sum || true",
+        "      fi",
+        "    }",
+        "    notApplied=",
+        "    if [[ -n $baseLink && -n $baseRecord && (-n $createIfMissing || -s $target) ]]; then",
+        "      recorded=$(recordOf \"$baseLink\")",
+        "      if [[ $recorded != \"$(recordOf \"$baseRecord\")\" ]]; then",
+        "        notApplied=1",
+        "      fi",
+        "    fi",
+        "    if [[ -n $notApplied && -n $dryRun ]]; then",
+        "      info \"Leaving $target alone: $unit is running, and this entry is not applied yet. A switch stops $unit first if the entry changed; otherwise stop it before you switch.\"",
+        "    elif [[ -n $notApplied ]]; then",
+        "      warn \"Leaving $target alone: $unit is running, so this entry is still not applied. Stop $unit and switch again to apply it.\"",
+        "    elif [[ -n $dryRun ]]; then",
+        "      info \"Leaving $target alone: $unit is running; a switch stops it first if this entry changed\"",
+        "    else",
+        "      info \"Leaving $target alone: $unit is running, and this entry did not change\"",
+        "    fi",
+        "    exit 0",
+        "    ;;",
+        "esac",
+        ""
+      ],
+      "decodePhase": [
+        "/nix/store/<hash>-gzip-1.14/bin/gzip -dc \"$in\" >\"$out\"",
+        ""
+      ],
+      "encodePhase": [
+        "/nix/store/<hash>-gzip-1.14/bin/gzip -cn \"$in\" >\"$out\"",
+        ""
+      ],
+      "graftPhase": [
+        "run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
+        ""
+      ],
+      "postCheckUnit": "",
+      "postDecode": "",
+      "postEncode": "",
+      "postSetup": "",
+      "preCheckUnit": "",
+      "preDecode": "",
+      "preEncode": "",
+      "preSetup": "",
+      "recordPhase": [
+        "if [[ -z $dryRun ]]; then",
+        "  if [[ -n $basePath ]]; then",
+        "    baseCopy=$(mktemp \"$basePath.XXXXXX\")",
+        "    if ! { cat -- \"$desired\" >\"$baseCopy\" && mv -fT -- \"$baseCopy\" \"$basePath\"; }; then",
+        "      rm -f -- \"$baseCopy\"",
+        "      exit 1",
+        "    fi",
+        "  fi",
+        "  : >\"$appliedMarker\"",
+        "fi",
+        ""
+      ],
+      "setupPhase": [
+        "if [[ -z ${CREDENTIALS_DIRECTORY:-} ]]; then",
+        "  echo \"config-graft: CREDENTIALS_DIRECTORY is not set; this runs as its unit's ExecStartPre\" >&2",
+        "  exit 2",
+        "fi",
+        "umask 077",
+        "desired=$CREDENTIALS_DIRECTORY/$credentialId",
+        "run rm -f -- \"$appliedMarker\"",
         ""
       ]
     },
@@ -3131,6 +3190,64 @@
         ""
       ]
     },
+    "dde21e225ed3": {
+      "checkTargetPhase": [
+        "info \"Reconciling managed $format file $target\"",
+        "if [[ -z $createIfMissing && ! -s $target ]]; then",
+        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
+        "  exit 0",
+        "fi",
+        ""
+      ],
+      "checkUnitPhase": [
+        "if ! command -v systemctl >/dev/null; then",
+        "  warn \"Leaving $target alone: systemctl is not on PATH, so whether $unit is running is unknown\"",
+        "  exit 1",
+        "fi",
+        "unitState=$(systemctl is-active \"$unit.service\" 2>/dev/null) || true",
+        "case $unitState in",
+        "  active | activating | deactivating | reloading | refreshing)",
+        "    recordOf() {",
+        "      if [[ -e $baseLink/entry ]]; then",
+        "        cat -- \"$1/entry\"",
+        "      else",
+        "        cat -- \"$1/target\" \"$1/base\" 2>/dev/null | sha256sum || true",
+        "      fi",
+        "    }",
+        "    notApplied=",
+        "    if [[ -n $baseLink && -n $baseRecord && (-n $createIfMissing || -s $target) ]]; then",
+        "      recorded=$(recordOf \"$baseLink\")",
+        "      if [[ $recorded != \"$(recordOf \"$baseRecord\")\" ]]; then",
+        "        notApplied=1",
+        "      fi",
+        "    fi",
+        "    if [[ -n $notApplied && -n $dryRun ]]; then",
+        "      info \"Leaving $target alone: $unit is running, and this entry is not applied yet. A switch stops $unit first if the entry changed; otherwise stop it before you switch.\"",
+        "    elif [[ -n $notApplied ]]; then",
+        "      warn \"Leaving $target alone: $unit is running, so this entry is still not applied. Stop $unit and switch again to apply it.\"",
+        "    elif [[ -n $dryRun ]]; then",
+        "      info \"Leaving $target alone: $unit is running; a switch stops it first if this entry changed\"",
+        "    else",
+        "      info \"Leaving $target alone: $unit is running, and this entry did not change\"",
+        "    fi",
+        "    exit 0",
+        "    ;;",
+        "esac",
+        ""
+      ],
+      "decodePhase": "",
+      "encodePhase": "",
+      "graftPhase": [
+        "run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
+        ""
+      ],
+      "postCheckUnit": "",
+      "postDecode": "",
+      "postEncode": "",
+      "preCheckUnit": "",
+      "preDecode": "",
+      "preEncode": ""
+    },
     "e6dca1ebf2e9": {
       "checkTargetPhase": [
         "info \"Reconciling managed plist domain $target\"",
@@ -3187,105 +3304,6 @@
         "if [[ -n ${quitList:-} ]]; then",
         "  config-graft-while-running relaunch --entry \"$target\" ${asUser:+--as-user \"$asUser\"} --quit-list \"$quitList\"",
         "fi",
-        ""
-      ]
-    },
-    "f757019b451e": {
-      "basePhase": [
-        "if [[ -z $base && -f $basePath && ! -L $basePath && -L $baseLink && ! -e $baseLink/base ]]; then",
-        "  if [[ \"$(cat -- \"$baseLink/target\" 2>/dev/null)\" == \"$target\" ]]; then",
-        "    base=$basePath",
-        "  fi",
-        "fi",
-        "if [[ -z $base && -L $baseLink ]]; then",
-        "  baseTarget=",
-        "  IFS= read -r -d '' baseTarget 2>/dev/null <\"$baseLink/target\" || true",
-        "  baseTarget=${baseTarget%$'\\n'}",
-        "  if [[ ! -e $baseLink ]]; then",
-        "    warn \"Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store\"",
-        "  elif [[ $baseTarget != \"$target\" ]]; then",
-        "    info \"Starting fresh on $target: this entry last applied to ${baseTarget:-another target}\"",
-        "  elif [[ ! -e $baseLink/base ]]; then",
-        "    info \"Pruning nothing from $target: what was last applied came from outside the Nix store\"",
-        "  else",
-        "    base=$baseLink/base",
-        "  fi",
-        "fi",
-        ""
-      ],
-      "checkTargetPhase": [
-        "info \"Reconciling managed $format file $target\"",
-        "if [[ -z $createIfMissing && ! -s $target ]]; then",
-        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
-        "  exit 0",
-        "fi",
-        ""
-      ],
-      "checkUnitPhase": [
-        "if ! command -v systemctl >/dev/null; then",
-        "  warn \"Leaving $target alone: systemctl is not on PATH, so whether $unit is running is unknown\"",
-        "  exit 1",
-        "fi",
-        "unitState=$(systemctl is-active \"$unit.service\" 2>/dev/null) || true",
-        "case $unitState in",
-        "  active | activating | deactivating | reloading | refreshing)",
-        "    recordOf() { cat -- \"$1/target\" \"$1/base\" 2>/dev/null | sha256sum || true; }",
-        "    notApplied=",
-        "    if [[ -n $baseLink && -n $baseRecord && (-n $createIfMissing || -s $target) ]]; then",
-        "      recorded=$(recordOf \"$baseLink\")",
-        "      if [[ $recorded != \"$(recordOf \"$baseRecord\")\" ]]; then",
-        "        notApplied=1",
-        "      fi",
-        "    fi",
-        "    if [[ -n $notApplied && -n $dryRun ]]; then",
-        "      info \"Leaving $target alone: $unit is running, and this entry is not applied yet. A switch stops $unit first if the entry changed; otherwise stop it before you switch.\"",
-        "    elif [[ -n $notApplied ]]; then",
-        "      warn \"Leaving $target alone: $unit is running, so this entry is still not applied. Stop $unit and switch again to apply it.\"",
-        "    elif [[ -n $dryRun ]]; then",
-        "      info \"Leaving $target alone: $unit is running; a switch stops it first if this entry changed\"",
-        "    else",
-        "      info \"Leaving $target alone: $unit is running, and this entry did not change\"",
-        "    fi",
-        "    exit 0",
-        "    ;;",
-        "esac",
-        ""
-      ],
-      "decodePhase": "",
-      "encodePhase": "",
-      "graftPhase": [
-        "run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
-        ""
-      ],
-      "postCheckUnit": "",
-      "postDecode": "",
-      "postEncode": "",
-      "postSetup": "",
-      "preCheckUnit": "",
-      "preDecode": "",
-      "preEncode": "",
-      "preSetup": "",
-      "recordPhase": [
-        "if [[ -z $dryRun ]]; then",
-        "  if [[ -n $basePath ]]; then",
-        "    baseCopy=$(mktemp \"$basePath.XXXXXX\")",
-        "    if ! { cat -- \"$desired\" >\"$baseCopy\" && mv -fT -- \"$baseCopy\" \"$basePath\"; }; then",
-        "      rm -f -- \"$baseCopy\"",
-        "      exit 1",
-        "    fi",
-        "  fi",
-        "  : >\"$appliedMarker\"",
-        "fi",
-        ""
-      ],
-      "setupPhase": [
-        "if [[ -z ${CREDENTIALS_DIRECTORY:-} ]]; then",
-        "  echo \"config-graft: CREDENTIALS_DIRECTORY is not set; this runs as its unit's ExecStartPre\" >&2",
-        "  exit 2",
-        "fi",
-        "umask 077",
-        "desired=$CREDENTIALS_DIRECTORY/$credentialId",
-        "run rm -f -- \"$appliedMarker\"",
         ""
       ]
     }

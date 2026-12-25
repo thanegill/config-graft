@@ -249,6 +249,30 @@ let
     changed inactive 3 || fail "the merge failed"
     changed active 0 || fail "an applied entry failed the activation"
     grep -q "and this entry did not change" out || fail "an entry applied since was reported as not applied"
+
+    # A change BASE does not show: only the entry's flags.
+    flagged() {
+      FAKE_STATE=$1 FAKE_STATUS=$2 ${
+        guardScript (
+          unitEntry
+          // {
+            settings.theme = "light";
+            args = [
+              "--indent"
+              "4"
+            ];
+          }
+        )
+      } > out 2>&1
+    }
+    echo 'not json' > app.json
+    ! flagged inactive 3 || fail "a refused target did not fail the activation"
+    echo '{"app": 1}' > app.json
+    flagged active 0 || fail "an entry whose flags are not applied failed the activation"
+    grep -q "app is running, so this entry is still not applied" out || fail "flags not applied went unreported"
+    flagged inactive 3 || fail "the merge with other flags failed"
+    flagged active 0 || fail "an entry applied with other flags failed the activation"
+    grep -q "and this entry did not change" out || fail "applied flags were reported as not applied"
     echo "unit activation guard ok" > $out
   '';
 
@@ -581,6 +605,97 @@ in
           inActivation = lib.hasInfix "/bin/reconcile gcroots/json/srv-a.json" (activationText config);
           inherit (systemdUnitDropIns) preStarts triggers;
           credentials = builtins.length systemdUnitDropIns.credentials;
+        };
+    }
+    {
+      # What the reconciler hashes is `triggerRun`'s (reconciler/tests/). This is
+      # what the module hands it: the entry as written, never what it builds.
+      name = "an activation-mode unit entry restarts its unit when what it says changes";
+      expected = {
+        merged = false;
+        generator = false;
+        package = false;
+        unsetHooks = false;
+        settings = true;
+        decode = true;
+        encode = true;
+        preGraft = true;
+        postGraft = true;
+        args = true;
+        phase = true;
+        handedOver = true;
+        keptValue = true;
+        source = true;
+        builtSource = true;
+      };
+      actual =
+        let
+          triggerOf =
+            entry:
+            map (reconciler: reconciler.systemdUnitDropIn.text)
+              (unitConfig {
+                "/srv/a.json" = entry // {
+                  systemdService = "app";
+                };
+              }).systemd.packages;
+          restarts = before: after: triggerOf before != triggerOf after;
+          written.settings = {
+            a = 1;
+            b.c = [ 2 ];
+          };
+          keptAs = value: {
+            settings.a = {
+              _keep = true;
+              inherit value;
+            };
+          };
+          json = pkgs.formats.json { };
+        in
+        {
+          merged = restarts written {
+            settings = lib.mkMerge [
+              { b.c = [ 2 ]; }
+              { a = 1; }
+            ];
+          };
+          generator = restarts written (
+            written
+            // {
+              format = json // {
+                generate = name: value: pkgs.writeText name (builtins.toJSON value + "\n");
+              };
+            }
+          );
+          package = restarts written (written // { package = pkgs.hello; });
+          unsetHooks = restarts written (
+            written
+            // {
+              decode = null;
+              encode = null;
+              preGraft = "";
+              postGraft = "";
+            }
+          );
+          settings = restarts written { settings.a = 1; };
+          decode = restarts (written // { inherit (gzipPrograms) encode; }) (written // gzipPrograms);
+          encode = restarts (written // gzipPrograms) (
+            written // gzipPrograms // { encode = gzipPrograms.encode + " # -9"; }
+          );
+          preGraft = restarts written (written // { preGraft = "info merging"; });
+          postGraft = restarts written (written // { postGraft = "info merged"; });
+          args = restarts written (written // { args = [ "--indent=4" ]; });
+          phase = restarts written (written // { reconciler = _: { postGraft = "info merged"; }; });
+          handedOver = restarts written {
+            settings = written.settings // {
+              a._keep = true;
+            };
+          };
+          keptValue = restarts (keptAs 1) (keptAs 2);
+          source = restarts written { source = ./units.nix; };
+          # A `source` built by a derivation counts by its store path.
+          builtSource = restarts { source = json.generate "a.json" written.settings; } {
+            source = json.generate "b.json" written.settings;
+          };
         };
     }
     {

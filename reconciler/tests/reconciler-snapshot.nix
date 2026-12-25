@@ -92,6 +92,7 @@ let
     systemd = "/systemd";
     escapeSystemdExecArgs = lib.escapeShellArgs;
     baseRoot = "/gcroots";
+    desiredFrom = null;
     baseLinkPath = "json/app.json";
     target = "/srv/app.json";
     unit = "app";

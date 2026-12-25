@@ -608,6 +608,17 @@ STUB
       The stderr should equal "$not_applied"
     End
 
+    # BASE cannot show a change to only the entry's flags, phases or markers.
+    It 'warns when the link was recorded for the entry as it was'
+      applied
+      echo old >link/entry
+      recording last
+      echo new >record/entry
+      When run reconcile unitFile link
+      The status should be success
+      The stderr should equal "$not_applied"
+    End
+
     It 'warns when there is no link'
       recording new
       When run reconcile unitFile link
@@ -630,6 +641,26 @@ STUB
     It 'has the same contents recorded, under another store path'
       applied
       recording last
+      When run reconcile unitFile link
+      The status should be success
+      The output should equal "$unchanged"
+    End
+
+    It 'has the same entry recorded, whose generator writes it otherwise'
+      applied
+      echo same >link/entry
+      recording new
+      echo same >record/entry
+      When run reconcile unitFile link
+      The status should be success
+      The output should equal "$unchanged"
+    End
+
+    # Recorded in a start path, or before the link held an entry.
+    It 'has the same contents in a link that names no entry'
+      applied
+      recording last
+      echo new >record/entry
       When run reconcile unitFile link
       The status should be success
       The output should equal "$unchanged"

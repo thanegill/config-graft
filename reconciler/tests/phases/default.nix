@@ -78,6 +78,7 @@ let
     systemd = null;
     escapeSystemdExecArgs = lib.escapeShellArgs;
     baseRoot = "/gcroots";
+    desiredFrom = null;
     baseLinkPath = "json/probe";
     baseKey = "probe";
     format = "json";

@@ -310,14 +310,14 @@ let
   # changes with that.
   triggerRun =
     let
-      # The same document from another derivation, as an update of its generator
-      # makes it.
-      desired = pkgs.writeText "a.json" "{}";
       args = unitArgs // {
         format = "json";
         target = "/srv/app.json";
-        inherit desired;
-        nextBase = desired;
+        desired = pkgs.writeText "a.json" "{}";
+        desiredFrom.settings = {
+          a = 1;
+          b.c = true;
+        };
       };
       activation = reconciler.mkSystemdReconciler;
       startPath = reconciler.mkStartPathReconciler;
@@ -329,18 +329,42 @@ let
         tools = activation.override updated args;
         # How a dry run words its report is no part of the entry.
         dryRunPrefix = activation (args // { dryRunPrefix = "would run "; });
+        # An update of what generates DESIRED moves its store path, and may write
+        # the same values otherwise.
         generator = activation (
           args
           // {
-            desired = pkgs.writeText "b.json" "{}";
-            nextBase = pkgs.writeText "c.json" "{}";
+            desired = pkgs.writeText "b.json" "{ }";
+            nextBase = pkgs.writeText "c.json" "{ }";
+          }
+        );
+        # The builder's own phase order, written out.
+        checkPhases = activation (
+          args
+          // {
+            checkPhases = [
+              "guard"
+              "checkUnit"
+            ];
           }
         );
       };
       different = {
-        desired = activation (args // { desired = pkgs.writeText "a.json" "{ }"; });
-        nextBase = activation (args // { nextBase = pkgs.writeText "a.json" "{ }"; });
-        runtime = activation (args // { desired = "/run/app.json"; });
+        settings = activation (args // { desiredFrom.settings.a = 1; });
+        kept = activation (
+          args
+          // {
+            desiredFrom.settings = args.desiredFrom.settings // {
+              a = {
+                _keep = true;
+                value = 1;
+              };
+            };
+          }
+        );
+        source = activation (args // { desiredFrom.source = "/nix/store/a.json"; });
+        desired = (activation args).overrideAttrs { desired = pkgs.writeText "a.json" "{ }"; };
+        nextBase = (activation args).overrideAttrs { nextBase = pkgs.writeText "a.json" "{ }"; };
         flags = activation (args // { configGraftArgs = [ "--keep=a" ]; });
         target = activation (args // { target = "/srv/other.json"; });
         format = activation (args // { format = "yaml"; });
@@ -353,30 +377,26 @@ let
         phases = (activation args).overrideAttrs { checkPhases = [ "guard" ]; };
         encode = (activation args).overrideAttrs { encodePhase = "cat \"$in\" >\"$out\""; };
         attribute = (activation args).overrideAttrs { mine = "x"; };
+        decodeEncodeFlags = (activation args).overrideAttrs (old: {
+          decodeEncodeFlags = old.decodeEncodeFlags ++ [ "--no-encode-check" ];
+        });
         tool = (activation args).overrideAttrs (old: {
           runtimeInputs = old.runtimeInputs ++ [ pkgs.gzip ];
         });
         startPathTools = startPath.override updated args;
       };
-      # Nothing kept, and every key kept: BASE goes from DESIRED to an empty
-      # document, which in TOML is an empty file.
-      unkept = activation (args // { nextBase = null; });
-      allKept = activation (args // { nextBase = pkgs.writeText "empty.toml" ""; });
       triggerOf =
         drv: "$(grep -h ^X-ConfigGraft-Triggers= ${drv}/lib/systemd/system/app.service.d/*.conf)";
     in
-    pkgs.runCommand "config-graft-reconciler-trigger" { nativeBuildInputs = [ pkgs.jq ]; } (
+    pkgs.runCommand "config-graft-reconciler-trigger" { } (
       ''
         fail() { echo "$1"; exit 1; }
         entry=${triggerOf (activation args)}
         echo "$entry" | grep -qxE 'X-ConfigGraft-Triggers=[0-9a-f]{64}' || fail "not a hash: $entry"
         startPath=${triggerOf (startPath args)}
-        [ "${triggerOf unkept}" != "${triggerOf allKept}" ] || fail "an empty next BASE does not restart the unit"
-        # An entry that changes no phase list holds none, so that a release which
-        # orders them otherwise restarts nothing.
-        entryJson=$(grep -o '/nix/store/[^ ]*-config-graft-entry.json' ${pkgs.writeText "build-command" (activation args).buildCommand})
-        jq -e 'has("target") and ([.phases, .checkPhases, .dryRunPrefix] | all(. == null))' "$entryJson" >/dev/null \
-          || fail "the trigger holds what the entry did not set: $(cat "$entryJson")"
+        [ "X-ConfigGraft-Triggers=$(cat ${(activation args).baseRecord}/entry)" = "$entry" ] \
+          || fail "the record holds another hash than the trigger"
+        [ ! -e ${(startPath args).baseRecord}/entry ] || fail "a start path records a hash it does not go by"
       ''
       + lib.concatStrings (
         lib.mapAttrsToList (name: drv: ''
@@ -403,6 +423,7 @@ let
     systemd = "/systemd";
     escapeSystemdExecArgs = lib.escapeShellArgs;
     baseRoot = "/gcroots";
+    desiredFrom = null;
     baseLinkPath = "json/app.json";
     baseKey = "app.json";
     unit = "app";
@@ -450,6 +471,33 @@ let
         encodeOnly = encodeOnly.decodeEncodeFlags;
         none = (reconciler.mkReconciler { }).decodeEncodeFlags;
       };
+    }
+    {
+      name = "a unit entry's hash tells what an override did to `decodeEncodeFlags`, not where its programs are";
+      expected = {
+        updated = true;
+        updatedOverride = true;
+        dropped = false;
+      };
+      actual =
+        let
+          inherit (reconciler) mkSystemdReconciler;
+          args = unitArgs // {
+            encodePhase = "cat \"$in\" >\"$out\"";
+          };
+          updated = mkSystemdReconciler.override { coreutils = pkgs.hello; } args;
+          unchecked =
+            drv:
+            drv.overrideAttrs (old: {
+              decodeEncodeFlags = old.decodeEncodeFlags ++ [ "--no-encode-check" ];
+            });
+          entry = mkSystemdReconciler args;
+        in
+        {
+          updated = updated.entryHash == entry.entryHash;
+          updatedOverride = (unchecked updated).entryHash == (unchecked entry).entryHash;
+          dropped = (entry.overrideAttrs { decodeEncodeFlags = [ ]; }).entryHash == entry.entryHash;
+        };
     }
     {
       name = "a phase named in any list without an attribute that defines it fails the build";
