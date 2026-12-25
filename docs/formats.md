@@ -19,6 +19,40 @@ If the app writes TARGET while a run is working, the run notices. Just before th
 
 On a retry, a later pass that finds TARGET missing or empty, after an earlier pass saw it hold something, is an app caught between truncating and refilling its file, so that pass writes nothing and counts as another change; in practice the run then refuses rather than waits. A first read that itself catches such a save empty is still a first apply, and can write DESIRED alone.
 
+## Handing a key to the app: --keep
+
+A key you drop from DESIRED is pruned while TARGET still holds the value applied last. To stop managing a key and leave it as it is, drop it from DESIRED and name it:
+
+```sh
+config-graft json --keep ui.theme config.json desired.json base.json
+```
+
+`ui.theme` keeps the value it has, along with anything under it, and every other key DESIRED dropped is pruned as usual. `--keep` protects a key from being removed, not from being overwritten: a value DESIRED still holds for it is written on every run. The flag is needed only while BASE still holds the key. The path runs from the document root with its keys joined by `.` (`:` for plist, `/` for XML), each exactly as written, so it can't name a key that is empty or holds the separator. It can't name anything inside an array either: a path that runs into one keeps the whole array, elements and keyed records alike, and prints a warning naming both when that keeps something the run would have pruned. An XML element becomes an array when the app repeats it. In XML the path starts at the root element and can end in an attribute (`configuration/gui/@theme`) or in the text of an element that also has attributes (`configuration/name/#text`; a text-only element is the value at its own path). One that names no key is no error; an empty path, or one with an empty key in it, is a usage error (exit 2). It can be repeated.
+
+## A file in a wrapper: --decode and --encode
+
+Some apps wrap a document that is otherwise plain JSON, plist, YAML, TOML or XML in something the format's parser can't read: compression, a comment banner, a version header. `--decode` and `--encode` name two programs that unwrap and rewrap it, so the reconcile works on the document inside. Both are optional, but `--decode` needs `--encode` (a usage error otherwise, with `--check` or `--stdout` too): without it, a write would replace the wrapped file with the bare document. If that is what you want, pass `--encode cat`. Each is run directly, not through a shell, with no arguments, with config-graft's environment and working directory, and with no timeout.
+
+- `--decode PROG` gets TARGET's bytes on stdin and prints the document on stdout. It runs once per pass, right after TARGET is read, and not at all when TARGET is missing or holds only whitespace, which is a first apply. Everything else in the run works on what it printed: parsing, the reconcile, `--diff`, the change check, and the in-place edit of YAML, TOML and XML, which edits the decoded text.
+- `--encode PROG` gets the reconciled document on stdin and prints the bytes to write. It runs only for bytes that are written, or printed by `--stdout`: never under `--check` alone, and never for a run with nothing to change, so a run that changes nothing calls decode alone.
+
+Both programs find the run in their environment:
+
+- `CONFIG_GRAFT_HOOK` is `decode` or `encode`, and `CONFIG_GRAFT_FORMAT` the subcommand, such as `json`.
+- `CONFIG_GRAFT_TARGET` is TARGET as given, and `CONFIG_GRAFT_TARGET_RESOLVED` the file the write lands on: the same path, or under `--follow-symlinks` the file a symlinked TARGET points to.
+- `CONFIG_GRAFT_FIRST_APPLY` is `1` when TARGET is missing or holds only whitespace, which the run reconciles as a first apply, and `0` otherwise.
+- `CONFIG_GRAFT_ORIGINAL` names a private copy of TARGET's bytes as read, so encode can put back what decode set aside. On a first apply it is empty, or holds TARGET's whitespace.
+
+DESIRED and BASE are plain documents; only TARGET goes through the programs. The write itself is unchanged: just before the rename, config-graft compares the file with the bytes it read, before decoding, and if the app wrote it meanwhile, the next pass reads and decodes it again.
+
+A program that exits non-zero, or that prints nothing (or only whitespace) for input that holds something, refuses the run (exit 1) and leaves the file untouched. The message names the program and its exit status, and quotes what it printed on stderr; a program that succeeds has its stderr passed on. Encode may print nothing only for an empty document. Nothing checks that decode and encode undo each other, so a pair that loses something loses it from the file: they should split and rejoin the file's own bytes, not re-serialize them.
+
+A gzipped JSON file, with two scripts holding `gzip -dc` and `gzip -cn`:
+
+```
+config-graft json --decode ./gunzip.sh --encode ./gzip.sh config.json.gz desired.json base.json
+```
+
 ## JSON
 
 - Numbers keep their spelling: `1e1`, `1E2`, `2.50` and `1e400` reach disk exactly as the file wrote them. A high-precision decimal, an integer larger than `u64`, or an exponent past `f64`'s range round-trips unchanged instead of being shortened, turned into `1.2345e29`, or making the file unreadable.

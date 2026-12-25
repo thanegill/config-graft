@@ -8,11 +8,12 @@ let
     entry
     escSettings
     fileReconcile
+    fileReconciler
     lib
     package
     pkgs
+    reconcilerOf
     resolvedEntry
-    script
     ;
 
   resolvedBinary = overrides: (resolvedEntry "home" overrides).binary;
@@ -21,14 +22,15 @@ let
   # building either.
   desiredDrv =
     overrides:
-    (configGraftLib.mkDesired {
+    (fileReconciler {
       inherit lib pkgs;
       format = {
         name = "plist";
       };
       name = "com.example.app.plist";
       entry = entry overrides;
-    }).drvPath;
+      target = "/target.plist";
+    }).desired.drvPath;
 
   # The entry submodule shape a plain `managedPlist` file entry resolves to, with
   # this flake's own build so the script can actually be run.
@@ -38,7 +40,7 @@ let
   };
 
   # A case pure evaluation cannot answer: what the module's own decisions do to a
-  # *binary* plist on disk. macOS stores Preferences as binary, and an entry at its
+  # *binary* plist on disk. Darwin stores Preferences as binary, and an entry at its
   # defaults must leave the app's own XML-illegal bytes intact (issue #43) -- which
   # holds only while the script omits `--plist-format`, the engine follows the
   # target's encoding, and the two agree about what "follow" means. A flag mapping
@@ -52,7 +54,7 @@ let
         ];
       }
       ''
-        # Raw ESC 0x1B, as macOS writes into `NSUserKeyEquivalents`. Built by printf
+        # Raw ESC 0x1B, as Darwin writes into `NSUserKeyEquivalents`. Built by printf
         # rather than spelled here so nothing along the way has to carry the byte.
         printf '%s' \
           '<?xml version="1.0" encoding="UTF-8"?>' \
@@ -62,21 +64,12 @@ let
         plistutil -f bin -i target.xml -o target.plist
 
         run() { "$@"; }
-        _prev=""
         ${fileReconcile {
           inherit lib pkgs;
           format = {
             name = "plist";
           };
           entry = fileEntry;
-          desired = configGraftLib.mkDesired {
-            inherit lib pkgs;
-            format = {
-              name = "plist";
-            };
-            name = "com.example.app.plist";
-            entry = fileEntry;
-          };
           target = "target.plist";
         }}
 
@@ -165,20 +158,20 @@ in
       });
     }
     {
-      name = "file path honours `binary = true`";
-      expected = true;
-      actual = lib.hasInfix " --plist-format binary" (script {
-        binary = true;
-      });
-    }
-    {
       # Without the flag the run follows the target's own encoding, which is what
       # keeps a binary Preferences file binary (issue #43).
-      name = "file path omits the flag when `binary` is false";
-      expected = false;
-      actual = lib.hasInfix " --plist-format" (script {
-        binary = false;
-      });
+      name = "file path honours `binary = true`, and omits the flag when it is false";
+      expected = {
+        binary = [
+          "--plist-format"
+          "binary"
+        ];
+        xml = [ ];
+      };
+      actual = {
+        binary = (reconcilerOf { binary = true; }).configGraftArgs;
+        xml = (reconcilerOf { binary = false; }).configGraftArgs;
+      };
     }
     {
       name = "a binary DESIRED runs the entry's own `format` generator";

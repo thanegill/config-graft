@@ -1,11 +1,12 @@
-# Where each platform runs the entries and takes BASE from: home-manager's
-# ordering and BASE tree, NixOS's /etc/static and boot, and a failing entry.
+# Where each platform runs the entries, and the BASE link each entry keeps: read,
+# replaced only once the entry has applied, and removed with the entry.
 { t }:
 let
   inherit (t)
     fileReconcile
     entry
     hmConfig
+    homeActivationContext
     lib
     nixosConfig
     package
@@ -15,17 +16,23 @@ let
     stubDefaults
     stubPgrep
     systemConfig
+    systemSinkEval
+    darwinSinks
+    testBaseRoot
     ;
 
-  hmActivation =
-    (hmConfig {
-      managedJson.probe = {
-        settings.a = 1;
-        followSymlinks = true;
-        mergeKeys = [ "name" ];
-      };
-      managedDirectory.tree.source = pkgs.emptyDirectory;
-    }).home.activation;
+  hmProbe = hmConfig {
+    managedJson.probe = {
+      settings.a = 1;
+      followSymlinks = true;
+      mergeKeys = [ "name" ];
+    };
+    managedDirectory.tree.source = pkgs.emptyDirectory;
+  };
+
+  hmActivation = hmProbe.home.activation;
+
+  hmReconcilers = hmProbe.home.managed.reconcilers;
 
   # An entry moved from `home.file` to `managedJson`: until home-manager's
   # `linkGeneration` removes it, the target is still the old generation's link into
@@ -50,7 +57,6 @@ let
     in
     pkgs.runCommand "config-graft-module-home-file-migration" { } ''
       run() { "$@"; }
-      _prev=""
       ln -s ${oldHomeFile} target.json
 
       if ( ${reconcile} ) 2> refused.log; then
@@ -70,130 +76,338 @@ let
       echo ok > $out
     '';
 
-  # Which BASE a home-manager switch reads, through the module's own activation:
-  # the previous generation's BASE tree, laid out as home-manager lays out
-  # `home-files`, a link per `home.file`, so the tree is the module's own build.
-  # It applied `{a, b}` and this one declares `{a}`, so only a BASE read from it
-  # prunes `b`; `user`, the app's own key, always stays. The name holds a space,
-  # which the BASE path carries escaped.
+  # The two generations both platforms' BASE runs switch between. `first` applied
+  # `plugins = [a b]`, `next` declares `[a c]`. Only BASE = first turns [a b] into
+  # [a c]: BASE = next keeps b and reads the missing c as the user's deletion
+  # ([a b]), and no BASE keeps b and adds c ([a b c]).
+  baseGenerations =
+    evaluate:
+    lib.mapAttrs (_: evaluate) {
+      first."my app.json".settings.plugins = [
+        "a"
+        "b"
+      ];
+      next."my app.json".settings.plugins = [
+        "a"
+        "c"
+      ];
+      emptied."my app.json" = { };
+      removed = { };
+    };
+
+  # What both platforms' BASE runs check, over `activate GENERATION`, which must
+  # leave its output in `out`: `$1` is the entry's target, `$2` its link.
+  baseChecks = ''
+    fail() { echo "$1"; cat out; exit 1; }
+    expect() {
+      [ "$(jq -c .plugins "$target")" = "$2" ] || fail "$1: plugins are $(jq -c .plugins "$target"), expected $2"
+    }
+    recorded() {
+      [ "$(jq -c .plugins "$link/base")" = "$2" ] || fail "$1: BASE is $(cat "$link/base"), expected $2"
+    }
+    app() { echo '{"plugins": ["a", "b"], "app": 1}' > "$target"; }
+
+    app
+    activate next || fail "a first switch failed"
+    expect "a first switch, with no BASE" '["a","b","c"]'
+    recorded "a first switch" '["a","c"]'
+
+    activate first || fail "a switch back failed"
+    app
+    activate next || fail "a switch failed"
+    expect "a switch" '["a","c"]'
+    recorded "a switch" '["a","c"]'
+
+    activate first || fail "a switch back failed"
+    echo 'not json' > "$target"
+    ! activate next || fail "a refused target did not fail the activation"
+    recorded "a failed entry" '["a","b"]'
+    app
+    activate next || fail "the retry failed"
+    expect "the switch after a failed one" '["a","c"]'
+
+    activate first || fail "a switch back failed"
+    app
+    activate emptied || fail "a switch to an emptied entry failed"
+    recorded "an emptied entry" '["a","b"]'
+    activate next || fail "a switch failed"
+    expect "an entry declared again" '["a","c"]'
+  '';
+
+  # Home-manager's activation, each of its snippets in turn, with a stub
+  # `nix-store`. A dry run changes nothing. The home directory is relative, so the
+  # target lands in the build directory.
   homeBaseRun =
     let
-      previous = hmConfig {
-        managedJson."my app.json".settings = {
-          a = 1;
-          b = 2;
-        };
-        managedDirectory.plugins.source = pkgs.emptyDirectory;
-      };
-      treeOf = config: config.home.file.".local/state/config-graft/base".source;
-      activation =
-        (hmConfig { managedJson."my app.json".settings.a = 1; }).home.activation.managedJson.data;
+      generations = baseGenerations (
+        managedJson:
+        let
+          inherit
+            ((hmConfig (_: {
+              home = {
+                homeDirectory = "home";
+                inherit managedJson;
+              };
+            })).home
+            )
+            activation
+            ;
+        in
+        pkgs.writeShellScript "home-base-activation" ''
+          set -euo pipefail
+          ${homeActivationContext}
+          ${activation.managedBaseSweep.data}
+          ${activation.managedJson.data or ""}
+        ''
+      );
     in
     pkgs.runCommand "config-graft-module-home-base" { nativeBuildInputs = [ pkgs.jq ]; } ''
-      sed "s|/home/probe|$PWD/home|g" ${pkgs.writeText "home-base-activation" activation} > activation
-      [ -d ${treeOf previous}/managed-directory/plugins ] \
-        || { echo "the BASE tree has no directory entry"; ls -R ${treeOf previous}; exit 1; }
-      tree=old-generation/home-files/.local/state/config-graft/base
+      ${lib.concatStrings (lib.mapAttrsToList (name: script: "${name}=${script}\n") generations)}
+      activate() { "''${!1}" > out 2>&1; }
+      mkdir home
+      target="home/my app.json"
+      link='state/config-graft/base/json/my\x20app.json'
+      ${baseChecks}
 
-      # expect LABEL WANT [PREVIOUS-TREE]
-      expect() {
-        rm -rf home old-generation
-        mkdir -p home "$(dirname "$tree")"
-        if [[ -n ''${3-} ]]; then ln -s "$3" "$tree"; fi
-        printf '%s' '{"a":1,"b":2,"user":3}' > "home/my app.json"
-        (
-          set -euo pipefail
-          run() { "$@"; }
-          verboseEcho() { :; }
-          if [[ -n ''${3-} ]]; then oldGenPath=$PWD/old-generation; fi
-          source ./activation
-        ) || { echo "$1: the activation failed"; exit 1; }
-        [ "$(jq -c keys "home/my app.json")" = "$2" ] \
-          || { echo "$1: kept $(jq -c keys "home/my app.json"), expected $2"; exit 1; }
-      }
-
-      expect "BASE from the previous generation's tree" '["a","user"]' ${treeOf previous}
-      expect "an entry the previous generation did not have" '["a","b","user"]' ${treeOf (hmConfig { })}
-      expect "a first switch" '["a","b","user"]'
+      activate first || fail "a switch back failed"
+      app
+      cp "$target" before
+      calls=$(wc -l < nix-store.log)
+      for generation in next removed; do
+        DRY_RUN=1 activate "$generation" || fail "a dry run failed"
+        recorded "a dry run" '["a","b"]'
+      done
+      cmp -s "$target" before || fail "a dry run changed the target"
+      [ "$(wc -l < nix-store.log)" = "$calls" ] || fail "a dry run registered a garbage collector root"
+      activate removed || fail "a switch without the entry failed"
+      [ ! -L "$link" ] || fail "a removed entry kept its BASE"
       echo "home-manager BASE ok" > $out
     '';
 
-  # Which BASE a NixOS activation reads, with every root it can come from faked in
-  # the build directory: /etc/static (as the capture snippet records it before
-  # `etc`), /run/current-system and the system profile. Generation `last` was the
-  # last activated and wrote `plugins = [a b]`; generation `next`, the one being
-  # activated, declares `[a c]`. Only BASE = last turns [a b] into [a c]: BASE =
-  # next keeps b and reads the missing c as the user's deletion ([a b]), and no
-  # BASE keeps b and adds c ([a b c]).
-  bootGeneration = plugins: nixosConfig { managedJson."/etc/app.json".settings.plugins = plugins; };
-
-  bootLast = bootGeneration [
-    "a"
-    "b"
-  ];
-
-  bootNext = bootGeneration [
-    "a"
-    "c"
-  ];
-
-  bootBaseRun =
+  # The system script, NixOS's and nix-darwin's own. It sweeps before the entries,
+  # and an entry beside a failed one records what it applied.
+  systemBaseRun =
     let
-      scripts = bootNext.system.activationScripts;
-      inherit (scripts.config-graft) text;
-      script = builtins.head (lib.splitString " " text);
-      generation = config: name: ''
-        (
-          out=$PWD/${name}
-          mkdir -p "$out"
-          ${config.system.systemBuilderCommands}
-        )
-        mkdir ${name}-etc
-        ln -s ${config.environment.etc.config-graft.source} ${name}-etc/config-graft
-      '';
+      runs =
+        platform: evaluate:
+        let
+          generations = baseGenerations (
+            entries:
+            (evaluate {
+              managedJson = lib.mapAttrs (name: entry: entry // { target = "${platform}.json"; }) entries;
+            }).environment.managed.activationScript
+          );
+          beside =
+            (evaluate {
+              managedJson = {
+                "bad.json".settings.a = 1;
+                "good.json".settings.a = 1;
+              };
+            }).environment.managed.activationScript;
+        in
+        ''
+          ${lib.concatStrings (lib.mapAttrsToList (name: script: "${name}=${script}\n") generations)}
+          target=${platform}.json
+          link='gcroots/json/my\x20app.json'
+          ${baseChecks}
+
+          echo 'not json' > bad.json
+          rm -f good.json
+          ! ${beside} > out 2>&1 || fail "a refused target did not fail the activation"
+          [ -L gcroots/json/good.json ] || fail "the entry beside a failed one was not recorded"
+          [ ! -L gcroots/json/bad.json ] || fail "a failed entry was recorded"
+          [ ! -L "$link" ] || fail "a removed entry kept its BASE"
+          activate removed || fail "an activation with no entry failed"
+          [ -z "$(find gcroots -type l)" ] || fail "an activation with no entry kept a BASE"
+        '';
     in
-    pkgs.runCommand "config-graft-module-boot-base" { nativeBuildInputs = [ pkgs.jq ]; } ''
-      ${generation bootLast "last"}
-      ${generation bootNext "next"}
-      mkdir pre-upgrade-etc
-      mkdir -p no-entry-etc/config-graft
-      sed -e "s|/run/current-system|$PWD/current-system|g" \
-        -e "s|/nix/var/nix/profiles/system|$PWD/profile|g" \
-        -e "s|/etc/app.json|$PWD/app.json|g" ${script} > reconcile
-      chmod +x reconcile
-      {
-        printf '%s\n' ${lib.escapeShellArg scripts.config-graft-etc-static.text} \
-          | sed "s|/etc/static|$PWD/etc-static|g"
-        printf '%s\n' ${lib.escapeShellArg (lib.replaceStrings [ script ] [ "./reconcile" ] text)}
-      } > activate
-      export systemConfig=$PWD/next
-
-      # expect LABEL WANT ETC-STATIC CURRENT-SYSTEM PROFILE [COMMAND]
-      expect() {
-        rm -f etc-static current-system profile
-        if [ -n "$3" ]; then ln -s "$PWD/$3" etc-static; fi
-        if [ -n "$4" ]; then ln -s "$PWD/$4" current-system; fi
-        if [ -n "$5" ]; then ln -s "$PWD/$5" profile; fi
-        echo '{"plugins": ["a", "b"], "app": 1}' > app.json
-        ''${6:-bash ./activate} > out 2>&1 || { echo "$1: the activation failed"; cat out; exit 1; }
-        [ "$(jq -c .plugins app.json)" = "$2" ] \
-          || { echo "$1: plugins are $(jq -c .plugins app.json), expected $2"; exit 1; }
-      }
-
-      expect "a boot after nixos-rebuild boot" '["a","c"]' last-etc "" next
-      expect "a switch" '["a","c"]' last-etc last next
-      expect "the first switch after upgrading" '["a","c"]' pre-upgrade-etc last next
-      expect "a switch on an overlay /etc" '["a","c"]' "" last next
-      expect "a bootloader rollback on an overlay /etc" '["a","c"]' "" "" last
-      expect "a new entry, under a root without its BASE" '["a","b","c"]' no-entry-etc last next
-      expect "the first boot after upgrading" '["a","b"]' pre-upgrade-etc "" next
-      expect "an activation with nothing to read" '["a","b"]' "" "" ""
-      expect "nix-darwin's call, with no arguments" '["a","b","c"]' "" "" next ./reconcile
-      echo "boot BASE ok" > $out
+    pkgs.runCommand "config-graft-module-system-base" { nativeBuildInputs = [ pkgs.jq ]; } ''
+      activate() { "''${!1}" > out 2>&1; }
+      ${runs "nixos" nixosConfig}
+      ${runs "darwin" darwinConfig}
+      echo "system BASE ok" > $out
     '';
 
-  # The activate script with a classic and an overlay /etc: it records
-  # /etc/static before `etc` repoints it, and reconciles after.
+  # Entries that keep their names while their targets change to files the app
+  # already has. BASE says nothing about those: a key and a tree entry the app
+  # holds there stay, a declared element it lacks is added, and the run after
+  # prunes as usual. A file and a tree on each platform, and home-manager's domain,
+  # through the stub `defaults`.
+  movedTargetRun =
+    let
+      files =
+        names:
+        pkgs.runCommand "moved-tree" { } "mkdir $out; for f in ${names}; do echo same > $out/$f; done";
+      generations =
+        evaluate:
+        lib.mapAttrs (_: evaluate) (
+          let
+            entries = place: settings: names: {
+              managedJson.app = {
+                target = "${place}.json";
+                inherit settings;
+              };
+              managedDirectory.tree = {
+                target = place;
+                source = files names;
+                noOwner = true;
+              };
+              managedPlist.domain = {
+                cfprefsdDomain = "com.example.${place}";
+                inherit settings;
+                reconciler = old: {
+                  runtimeInputs = [ stubDefaults ] ++ old.runtimeInputs;
+                };
+              };
+            };
+          in
+          {
+            before = entries "a" {
+              plugins = [
+                "x"
+                "y"
+              ];
+              k = 1;
+            } "kept gone";
+            moved = entries "b" {
+              plugins = [
+                "x"
+                "y"
+              ];
+            } "kept";
+            after = entries "b" { plugins = [ "x" ]; } "kept";
+          }
+        );
+      system =
+        evaluate:
+        generations (
+          entries: (evaluate (removeAttrs entries [ "managedPlist" ])).environment.managed.activationScript
+        );
+      home = generations (
+        entries:
+        let
+          inherit
+            ((hmConfig (_: {
+              home = entries // {
+                homeDirectory = "home";
+              };
+            })).home
+            )
+            activation
+            ;
+        in
+        pkgs.writeShellScript "moved-target-activation" ''
+          set -euo pipefail
+          ${homeActivationContext}
+          ${activation.managedBaseSweep.data}
+          ${lib.concatMapStringsSep "\n" (snippet: snippet.data) (
+            lib.attrValues (removeAttrs activation [ "managedBaseSweep" ])
+          )}
+        ''
+      );
+      run =
+        {
+          platform,
+          scripts,
+          dir,
+          checkMoved ? "",
+        }:
+        ''
+          mkdir ${platform}
+          cd ${platform}
+          mkdir -p ${dir}/b
+          ${scripts.before} > out 2>&1 || fail "${platform}: the first switch failed"
+          echo '{"plugins": ["z"], "k": 1}' > ${dir}/b.json
+          echo same > ${dir}/b/gone
+          ${scripts.moved} > out 2>&1 || fail "${platform}: the switch to other targets failed"
+          is ${dir}/b.json '{"k":1,"plugins":["z","x","y"]}'
+          [ -e ${dir}/b/gone ] || fail "${platform}: a file the app has in the new tree was pruned"
+          ${checkMoved}
+          ${scripts.after} > out 2>&1 || fail "${platform}: the switch after failed"
+          is ${dir}/b.json '{"k":1,"plugins":["z","x"]}'
+          cd ..
+        '';
+    in
+    pkgs.runCommand "config-graft-module-moved-target"
+      {
+        nativeBuildInputs = [
+          pkgs.jq
+          pkgs.libplist
+        ];
+      }
+      ''
+        fail() { echo "$1"; cat out; exit 1; }
+        is() { [ "$(jq -cS . "$1")" = "$2" ] || fail "$1 is $(jq -cS . "$1"), expected $2"; }
+        export STUB_DIR=$PWD/seed STUB_LOG=$PWD/log STUB_EXPORT=existing
+        mkdir seed
+        echo '<plist version="1.0"><dict><key>k</key><integer>1</integer><key>plugins</key><array><string>z</string></array></dict></plist>' > seed/existing.xml
+        plistutil -f bin -i seed/existing.xml -o seed/existing.plist
+        ${run {
+          platform = "nixos";
+          scripts = system nixosConfig;
+          dir = ".";
+        }}
+        ${run {
+          platform = "darwin";
+          scripts = system darwinConfig;
+          dir = ".";
+        }}
+        ${run {
+          platform = "home-manager";
+          scripts = home;
+          dir = "home";
+          checkMoved = ''
+            plistutil -f json -i $STUB_DIR/imported.plist -o domain.json
+            is domain.json '{"k":1,"plugins":["z","x","y"]}'
+          '';
+        }}
+        echo "moved targets ok" > $out
+      '';
+
+  # An entry renamed to a name that differs only in case, whose links are one file
+  # where file names ignore case: the switch that renames it keeps the link it just
+  # recorded, so the next one prunes.
+  caseRenameRun =
+    let
+      scriptOf =
+        name: settings:
+        (darwinConfig {
+          managedJson.${name} = {
+            target = "app.json";
+            inherit settings;
+          };
+        }).environment.managed.activationScript;
+      settings = {
+        a = 1;
+        b = 2;
+      };
+    in
+    pkgs.runCommand "config-graft-module-case-rename" { nativeBuildInputs = [ pkgs.jq ]; } ''
+      for script in ${scriptOf "Foo.json" settings} ${scriptOf "foo.json" settings} ${scriptOf "foo.json" { a = 1; }}; do
+        "$script" > out 2>&1 || { cat out; exit 1; }
+      done
+      [ "$(jq -cS . app.json)" = '{"a":1}' ] \
+        || { echo "the renamed entry lost its BASE: $(cat app.json)"; exit 1; }
+      echo "renamed entry ok" > $out
+    '';
+
+  # nix-darwin's module, wired into activation as darwin.nix wires it.
+  darwinConfig =
+    managed:
+    (systemSinkEval {
+      inherit pkgs;
+      platformSinks = darwinSinks;
+      modules = [
+        (import ../darwin.nix {
+          self.packages.${pkgs.stdenv.hostPlatform.system}.default = package;
+        })
+        testBaseRoot
+        { environment = managed; }
+      ];
+    }).config;
+
+  # The activate script with a classic and an overlay /etc, which reconciles after
+  # `etc`.
   nixosActivateScript =
     overlay:
     (realNixosConfig {
@@ -203,12 +417,12 @@ let
       systemd.sysusers.enable = lib.mkIf overlay true;
     }).system.activationScripts.script;
 
-  systemActivation = managed: (systemConfig managed).system.activationScripts.config-graft;
+  systemActivation = managed: (systemConfig managed).environment.managed.activationScript;
 
   # A failing entry fails the system activation without stopping the entries after
   # it: NixOS reports the snippet and fails the switch, nix-darwin aborts at the
-  # end. The script is the module's own, copied with `pgrep` pointed at the stub,
-  # and reaches the stub `defaults` through `CONFIG_GRAFT_DEFAULTS`. `bad.json`
+  # end. The script is the module's own, its domain entry's reconciler pointed at
+  # the stub `pgrep` and `defaults` through its `reconciler` option. `bad.json`
   # sorts first and holds no JSON, so config-graft refuses it; a failed cfprefsd
   # graft counts as a failure, while a skip and an empty pgrep probe do not.
   systemScenario = systemActivation {
@@ -220,6 +434,13 @@ let
       cfprefsdDomain = "com.example.app";
       settings.a = 1;
       whileRunning.skip = [ "MeetingBar" ];
+      reconciler = old: {
+        runtimeInputs = [
+          stubPgrep
+          stubDefaults
+        ]
+        ++ old.runtimeInputs;
+      };
     };
   };
 
@@ -229,14 +450,12 @@ let
         nativeBuildInputs = [ pkgs.libplist ];
       }
       ''
-        export STUB_DIR=$PWD STUB_LOG=$PWD/log STUB_FIRST=1 CONFIG_GRAFT_DEFAULTS=${stubDefaults}
+        export STUB_DIR=$PWD STUB_LOG=$PWD/log STUB_FIRST=1
         printf '<plist version="1.0"><dict/></plist>' > empty.xml
         plistutil -f bin -i empty.xml -o empty.plist
         printf '<plist version="1.0"><dict><key>appOwned</key><string>x</string></dict></plist>' > existing.xml
         plistutil -f bin -i existing.xml -o existing.plist
-        sed -e 's|[^ ]*/bin/pgrep |${stubPgrep} |g' ${systemScenario} > activate
-        chmod +x activate
-        grep -q -- '--pgrep ${stubPgrep} ' activate || { echo "pgrep was not stubbed"; exit 1; }
+        cp ${systemScenario} activate
 
         fail() { echo "$1"; cat out; exit 1; }
         expect() {
@@ -276,13 +495,17 @@ in
 {
   inherit
     systemActivation
+    hmProbe
     hmActivation
+    hmReconcilers
     homeFileMigrationRun
+    baseGenerations
+    baseChecks
     homeBaseRun
-    bootGeneration
-    bootLast
-    bootNext
-    bootBaseRun
+    systemBaseRun
+    movedTargetRun
+    caseRenameRun
+    darwinConfig
     nixosActivateScript
     systemScenario
     failingSystemRun
@@ -290,13 +513,19 @@ in
 
   cases = [
     {
-      name = "home-manager runs byte-format and directory entries after linkGeneration";
+      name = "home-manager runs byte-format and directory entries after linkGeneration and the sweep";
       expected = {
         managedJson = [
           "writeBoundary"
           "linkGeneration"
+          "managedBaseSweep"
         ];
         managedDirectory = [
+          "writeBoundary"
+          "linkGeneration"
+          "managedBaseSweep"
+        ];
+        managedBaseSweep = [
           "writeBoundary"
           "linkGeneration"
         ];
@@ -304,59 +533,41 @@ in
       actual = lib.mapAttrs (_: activation: activation.after) hmActivation;
     }
     {
-      name = "NixOS records /etc/static before the etc step and reconciles after it, classic or overlay";
+      name = "NixOS reconciles after the etc step, classic or overlay, and so with it on nixos-rebuild dry-activate";
       expected = {
-        classic = {
-          count = 2;
-          recordedBefore = true;
-          recordedAfter = false;
-          reconciledAfter = true;
-        };
-        overlay = {
-          count = 2;
-          recordedBefore = true;
-          recordedAfter = false;
-          reconciledAfter = true;
-        };
+        classic = true;
+        overlay = true;
+        dryActivate = true;
       };
       actual =
         let
-          check =
+          reconcilesAfter =
             overlay:
             let
               parts = splitAtEtc (nixosActivateScript overlay);
-              recorded = "_configGraftEtcStatic=$(readlink -f /etc/static)";
+              inherit (parts) count before after;
             in
-            {
-              inherit (parts) count;
-              recordedBefore = lib.hasInfix recorded parts.before;
-              recordedAfter = lib.hasInfix recorded parts.after;
-              reconciledAfter = lib.hasInfix "\"$systemConfig\" \"$_configGraftEtcStatic\"" parts.after;
-            };
+            count == 2
+            && !lib.hasInfix "config-graft-activation" before
+            && lib.hasInfix "config-graft-activation" after;
         in
         {
-          classic = check false;
-          overlay = check true;
+          classic = reconcilesAfter false;
+          overlay = reconcilesAfter true;
+          dryActivate = (nixosConfig { }).system.activationScripts.config-graft.supportsDryActivation;
         };
     }
     {
-      # An empty /etc/config-graft marks a generation activated with no entries, so
-      # the next generation's new entries start from an empty BASE.
-      # NixOS activates with no entries too, to clean out the seeds of entries that
-      # left the start path.
-      name = "NixOS links /etc/config-graft and activates even with no entries, and nix-darwin never does";
+      name = "every platform activates with no entries, to forget the removed ones";
       expected = {
+        home = [ "managedBaseSweep" ];
         nixos = true;
-        darwin = false;
-        nixosActivates = true;
-        darwinActivates = false;
+        darwin = true;
       };
       actual = {
-        nixos = (nixosConfig { }).environment.etc ? config-graft;
-        darwin =
-          (systemConfig { managedJson."/srv/app.json".settings.a = 1; }).environment.etc ? config-graft;
-        nixosActivates = (nixosConfig { }).system.activationScripts ? config-graft;
-        darwinActivates = (systemConfig { }).system.activationScripts ? config-graft;
+        home = builtins.attrNames (hmConfig { }).home.activation;
+        nixos = (nixosConfig { }).system.activationScripts ? config-graft;
+        darwin = (darwinConfig { }).system.activationScripts ? postActivation;
       };
     }
   ];

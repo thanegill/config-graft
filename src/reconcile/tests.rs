@@ -1374,3 +1374,268 @@ mod paths {
         assert_eq!(order(v.get_path(&keys(&["a"])).unwrap()), ["y", "x"]);
     }
 }
+
+mod kept_keys {
+    use super::*;
+
+    fn parse(paths: &[&str], sep: &str) -> Result<KeptKeys, String> {
+        let paths: Vec<String> = paths.iter().map(ToString::to_string).collect();
+        KeptKeys::parse(&paths, sep)
+    }
+
+    /// The JSON result of reconciling with `kept` as `--keep` paths.
+    fn keeping(kept: &[&str], target: Value, desired: Value, base: Value) -> Value {
+        let opts = Options {
+            kept_keys: parse(kept, ".").unwrap(),
+            ..options(&["name"])
+        };
+        reconciled_with(target, desired, Some(base), &opts).0
+    }
+
+    #[test]
+    fn a_kept_key_stays_and_its_siblings_are_pruned() {
+        assert_eq!(
+            keeping(
+                &["ui.theme"],
+                json!({"ui": {"theme": "dark", "font": 2}, "port": 1, "app": true}),
+                json!({}),
+                json!({"ui": {"theme": "dark", "font": 2}, "port": 1}),
+            ),
+            json!({"ui": {"theme": "dark"}, "app": true})
+        );
+    }
+
+    #[test]
+    fn a_kept_object_keeps_its_whole_subtree() {
+        let held =
+            json!({"users": {"admin": {"role": "owner", "tags": ["a"], "empty": {}}, "guest": 1}});
+        assert_eq!(
+            keeping(&["users.admin"], held.clone(), json!({}), held),
+            json!({"users": {"admin": {"role": "owner", "tags": ["a"], "empty": {}}}})
+        );
+    }
+
+    #[test]
+    fn a_kept_object_the_app_emptied_holds_its_parent() {
+        assert_eq!(
+            keeping(
+                &["users.admin"],
+                json!({"users": {"admin": {}, "guest": 1}}),
+                json!({}),
+                json!({"users": {"admin": {"role": 1}, "guest": 1}}),
+            ),
+            json!({"users": {"admin": {}}})
+        );
+    }
+
+    /// A key that only starts with a kept one's name is another key.
+    #[test]
+    fn a_kept_key_covers_whole_keys_only() {
+        assert_eq!(
+            keeping(
+                &["ui.theme"],
+                json!({"ui": {"theme2": 1}, "ui.theme": 2}),
+                json!({}),
+                json!({"ui": {"theme2": 1}, "ui.theme": 2}),
+            ),
+            json!({})
+        );
+    }
+
+    /// [`keeping`]'s result, and the array each warning is about.
+    fn keeping_warned(
+        kept: &[&str],
+        target: Value,
+        desired: Value,
+        base: Value,
+    ) -> (Value, Vec<String>) {
+        let opts = Options {
+            kept_keys: parse(kept, ".").unwrap(),
+            ..options(&["name"])
+        };
+        let (result, warnings) = reconciled_with(target, desired, Some(base), &opts);
+        (result, warnings.iter().map(|w| w.render(".")).collect())
+    }
+
+    /// An array's elements have no key to tell the kept one by, so none is pruned,
+    /// whether DESIRED still holds the array, by value or by merge key, or dropped it.
+    #[test]
+    fn a_path_running_into_an_array_keeps_all_of_it_and_warns() {
+        let warning = "--keep `m.list.x` runs into the array `m.list`, whose elements a \
+                       PATH cannot name, so nothing in that array is pruned";
+        for (held, desired, merged) in [
+            (
+                json!([{"x": 1, "y": 1}, 2]),
+                json!([2]),
+                json!([{"x": 1, "y": 1}, 2]),
+            ),
+            (
+                json!([{"name": "a", "x": 1, "y": 1}, {"name": "b"}]),
+                json!([{"name": "a", "y": 1}]),
+                json!([{"name": "a", "x": 1, "y": 1}, {"name": "b"}]),
+            ),
+        ] {
+            let held = json!({"m": {"list": held, "other": [1]}});
+            assert_eq!(
+                keeping_warned(
+                    &["m.list.x"],
+                    held.clone(),
+                    json!({"m": {"list": desired}}),
+                    held.clone()
+                ),
+                (json!({"m": {"list": merged}}), vec![warning.to_string()])
+            );
+            assert_eq!(
+                keeping_warned(&["m.list.x"], held.clone(), json!({}), held.clone()),
+                (
+                    json!({"m": {"list": held["m"]["list"]}}),
+                    vec![warning.to_string()]
+                )
+            );
+        }
+    }
+
+    /// Nothing there was going to be pruned: the array is the app's alone, or BASE's,
+    /// DESIRED still holds all of it or replaces it, the user changed it, a path names
+    /// the array itself, or the run prunes nothing.
+    #[test]
+    fn a_path_is_warned_about_only_where_it_stops_a_prune() {
+        let held = json!({"list": [{"x": 1}], "a": 1});
+        let kept = json!({"list": [{"x": 1}]});
+        for (paths, target, desired, base, result) in [
+            (&["list.x"][..], &held, json!({}), &json!({"a": 1}), &kept),
+            (
+                &["list.x"],
+                &json!({"list": {"x": 1}}),
+                json!({}),
+                &held,
+                &json!({"list": {"x": 1}}),
+            ),
+            (&["list.x"], &held, held.clone(), &held, &held),
+            (
+                &["list.x"],
+                &kept,
+                json!({"list": {"y": 1}}),
+                &kept,
+                &json!({"list": {"y": 1}}),
+            ),
+            (
+                &["list.x"],
+                &json!({"list": [{"x": 2}]}),
+                json!({}),
+                &kept,
+                &json!({"list": [{"x": 2}]}),
+            ),
+            (&["list"], &held, json!({}), &held, &kept),
+            (&["list", "list.x"], &held, json!({}), &held, &kept),
+        ] {
+            assert_eq!(
+                keeping_warned(paths, target.clone(), desired.clone(), base.clone()),
+                (result.clone(), vec![]),
+                "{paths:?} of {target} with {desired} and {base}"
+            );
+        }
+        let opts = Options {
+            prune: false,
+            kept_keys: parse(&["list.x"], ".").unwrap(),
+            ..options(&[])
+        };
+        let (_, warnings) = reconciled_with(held.clone(), json!({}), Some(held), &opts);
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn each_path_that_stops_a_prune_is_warned_about_once() {
+        let held = json!({"a": [1], "b": [1], "c": [1]});
+        let (result, warnings) = keeping_warned(
+            &["a.x", "b.x", "a.x", "a.y", "c.x"],
+            held.clone(),
+            json!({"c": [1]}),
+            held.clone(),
+        );
+        assert_eq!(result, held);
+        let named: Vec<&str> = warnings
+            .iter()
+            .filter_map(|warning| warning.split('`').nth(1))
+            .collect();
+        assert_eq!(named, ["a.x", "b.x", "a.y"]);
+    }
+
+    /// The path names nothing in BASE, and the leaf above it is pruned as ever.
+    #[test]
+    fn a_path_below_a_leaf_keeps_nothing() {
+        assert_eq!(
+            keeping(&["a.b"], json!({"a": 1}), json!({}), json!({"a": 1})),
+            json!({})
+        );
+    }
+
+    #[test]
+    fn a_kept_key_desired_still_sets_is_set() {
+        assert_eq!(
+            keeping(&["a"], json!({"a": 1}), json!({"a": 2}), json!({"a": 1})),
+            json!({"a": 2})
+        );
+    }
+
+    #[test]
+    fn a_kept_array_loses_no_element_or_record() {
+        let held = json!({
+            "kept": [1, 2],
+            "pruned": [1, 2],
+            "records": [{"name": "a", "x": 1, "y": 2}, {"name": "b"}],
+        });
+        assert_eq!(
+            keeping(
+                &["kept", "records"],
+                held.clone(),
+                json!({"kept": [1], "pruned": [1], "records": [{"name": "a", "x": 1}]}),
+                held,
+            ),
+            json!({
+                "kept": [1, 2],
+                "pruned": [1],
+                "records": [{"name": "a", "x": 1, "y": 2}, {"name": "b"}],
+            })
+        );
+    }
+
+    /// A record's own fields are not paths from the document root.
+    #[test]
+    fn a_kept_key_is_not_looked_for_inside_a_record() {
+        assert_eq!(
+            keeping(
+                &["port"],
+                json!({"port": 1, "servers": [{"name": "a", "port": 1}]}),
+                json!({"servers": [{"name": "a"}]}),
+                json!({"port": 1, "servers": [{"name": "a", "port": 1}]}),
+            ),
+            json!({"port": 1, "servers": [{"name": "a"}]})
+        );
+    }
+
+    #[test]
+    fn paths_split_at_the_separator_and_keep_each_key_as_written() {
+        assert_eq!(
+            parse(&["a.b", " x .y=1"], "."),
+            Ok(KeptKeys(vec![keys(&["a", "b"]), keys(&[" x ", "y=1"])]))
+        );
+        assert_eq!(
+            parse(&["a.b:c"], ":"),
+            Ok(KeptKeys(vec![keys(&["a.b", "c"])]))
+        );
+        assert_eq!(parse(&[], "."), Ok(KeptKeys::default()));
+    }
+
+    #[test]
+    fn a_path_that_names_no_key_is_refused() {
+        assert!(parse(&["a", ""], ".")
+            .unwrap_err()
+            .contains("PATH is empty"));
+        for path in [".", ".a", "a.", "a..b"] {
+            let error = parse(&["a", path], ".").unwrap_err();
+            assert!(error.contains(&format!("{path:?}")), "{error}");
+            assert!(error.contains("empty key"), "{error}");
+        }
+    }
+}

@@ -66,6 +66,85 @@ fn an_edit_keeps_comments_layout_and_the_apps_own_elements() {
     );
 }
 
+/// Handing an attribute, an element's text and a whole element to the app: DESIRED
+/// drops them all, BASE still holds them, and only what is not named is pruned.
+#[test]
+fn a_kept_attribute_text_or_element_stays_while_the_rest_is_pruned() {
+    let held = "<r>\n  <a>1</a>\n  <gui theme=\"dark\" size=\"2\"/>\n  \
+                <name lang=\"en\">mine</name>\n  <dirs><dir>x</dir></dirs>\n  \
+                <drop>1</drop>\n</r>\n";
+    assert_eq!(
+        reconciled(
+            held,
+            "<r><a>1</a></r>",
+            Some(held),
+            &[
+                "--keep",
+                "r/gui/@theme",
+                "--keep",
+                "r/name/#text",
+                "--keep",
+                "r/dirs",
+                "--keep",
+                "r/missing",
+            ],
+        ),
+        "<r>\n  <a>1</a>\n  <gui theme=\"dark\"/>\n  <name>mine</name>\n  \
+         <dirs><dir>x</dir></dirs>\n</r>\n"
+    );
+}
+
+/// A kept list loses none of its elements, one-item lists and keyed records
+/// included, though DESIRED still holds the list.
+#[test]
+fn a_kept_list_keeps_the_elements_desired_dropped() {
+    let held = "<r>\n  <d id=\"a\"/>\n  <d id=\"b\"/>\n  <e id=\"a\"/>\n  <e id=\"b\"/>\n</r>\n";
+    let desired = "<r><d id=\"a\"/><e id=\"a\"/></r>";
+    for flags in [
+        ["--list", "r/d", "--list", "r/e"],
+        ["--merge-key", "r/d=@id", "--merge-key", "r/e=@id"],
+    ] {
+        let flags = [&flags[..], &["--keep", "r/d"]].concat();
+        assert_eq!(
+            reconciled(held, desired, Some(held), &flags),
+            "<r>\n  <d id=\"a\"/>\n  <d id=\"b\"/>\n  <e id=\"a\"/>\n</r>\n",
+            "{flags:?}"
+        );
+    }
+}
+
+/// The app repeats the element that holds a kept key, so it is a list now. Where
+/// DESIRED holds the list, the element BASE held would be pruned whole, the kept key
+/// with it; a list DESIRED dropped stays anyway, since the app changed it.
+#[test]
+fn a_kept_key_survives_the_app_repeating_its_element() {
+    let base = "<r><a><k>1</k><x>1</x></a></r>";
+    let target = "<r>\n  <a><k>1</k><x>1</x></a>\n  <a><x>9</x></a>\n</r>\n";
+    let desired = "<r><b>1</b></r>";
+    let kept = "<r>\n  <a><k>1</k><x>1</x></a>\n  <a><x>9</x></a>\n  <b>1</b>\n</r>\n";
+    for (desired, stopped) in [(desired, false), ("<r><a><x>9</x></a><b>1</b></r>", true)] {
+        let (code, _, stderr, written) = nil_run(target, desired, Some(base), &["--keep", "r/a/k"]);
+        assert_eq!((code, written.as_str()), (Some(0), kept), "{desired:?}");
+        assert_eq!(
+            stderr.contains("--keep `r/a/k` runs into the array `r/a`"),
+            stopped,
+            "{stderr}"
+        );
+    }
+}
+
+/// `--keep` protects a key from the prune, not from what DESIRED writes: DESIRED's
+/// content still clears TARGET's nil.
+#[test]
+fn a_kept_nil_is_still_settled_against_desireds_content() {
+    let nil = "<r xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">\n  \
+               <a xsi:nil=\"true\"/>\n</r>\n";
+    assert_eq!(
+        reconciled(nil, "<r><a>1</a></r>", None, &["--keep", "r/a/@xsi:nil"]),
+        nil.replace("<a xsi:nil=\"true\"/>", "<a>1</a>")
+    );
+}
+
 #[test]
 fn first_apply_writes_a_declared_document_and_settles() {
     let written = applies_then_settles(

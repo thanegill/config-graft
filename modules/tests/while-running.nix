@@ -1,78 +1,93 @@
-# `whileRunning.skip` and `whileRunning.restart` as the snippets wire them:
-# which arguments each entry hands `config-graft-while-running`, and what runs
-# around the reconcile, against stub `pgrep`, `osascript` and `open`. What the
-# guard itself decides is its spec's (modules/scripts/config-graft-while-running/).
+# `whileRunning.skip` and `whileRunning.restart` as the reconcilers wire them:
+# what each entry's reconciler is given, and what runs around the reconcile,
+# against stub `pgrep`, `osascript` and `open`. What the guard itself decides is
+# its spec's (reconciler/scripts/config-graft-while-running/), and what the guard
+# and release phases do with its statuses is theirs (reconciler/tests/phases/).
 { t }:
 let
   inherit (t)
     configGraftLib
-    directoryFlags
+    darwinSinks
+    directoryReconciler
     directoryReconcile
     domainEntry
     domainScript
     entry
-    filePlan
+    filledEntry
+    fileReconciler
     fileReconcile
     formatsByName
     hostPkgs
     lib
     package
     pkgs
+    reconcilerOf
+    reconcilerOn
     scenario
-    script
-    scriptOn
+    stubDefaults
     stubPgrep
+    systemSinkEval
+    testBaseLink
+    testBaseRoot
     whileRunning
     ;
 
-  # A file entry's script with `whileRunning.restart` set, as `user` would run it
-  # (null for home-manager).
-  restartScript =
+  # A file entry's reconciler with `whileRunning.restart` set, as `user` would run
+  # it (null for home-manager), on Darwin, whose extension holds the restart.
+  restartReconciler =
     user:
-    fileReconcile {
-      inherit lib pkgs;
+    fileReconciler {
+      inherit lib;
+      pkgs = hostPkgs true;
       format = {
         name = "plist";
       };
       entry = entry { whileRunning.restart = [ "com.example.First" ]; };
-      desired = "/desired.plist";
       target = "/target.plist";
       restartUser = user;
-      honourDryRun = user == null;
     };
 
   # The messages of the `whileRunning.restart` assertions that fail for one entry
-  # that sets it.
+  # that sets it: its reconciler's own, and under `needsUser` those of darwin.nix,
+  # with `system.primaryUser` set to `restartUser`.
   restartFailures =
     {
       darwin ? true,
       needsUser ? false,
       restartUser ? null,
     }:
-    map (a: a.message) (
-      builtins.filter (a: !a.assertion) (
-        configGraftLib.mkEntryAssertions {
-          inherit lib needsUser restartUser;
-          pkgs = hostPkgs darwin;
-          fileGroups = [
+    let
+      hostPackages = hostPkgs darwin;
+      restart = [ "com.example.First" ];
+      systemAssertions =
+        (systemSinkEval {
+          pkgs = hostPackages;
+          platformSinks = darwinSinks;
+          modules = [
+            (import ../darwin.nix {
+              self.packages.${hostPackages.stdenv.hostPlatform.system}.default = package;
+            })
             {
-              format = formatsByName.plist;
-              plans = [
-                (filePlan {
-                  inherit lib;
-                  pkgs = hostPkgs darwin;
-                  format = formatsByName.plist;
-                  entry = entry { whileRunning.restart = [ "com.example.First" ]; };
-                  name = "probe";
-                  option = "environment.managedPlist";
-                })
-              ];
+              environment.managedPlist.probe = {
+                target = "/target.plist";
+                settings.a = 1;
+                whileRunning = { inherit restart; };
+              };
+              system.primaryUser = restartUser;
             }
           ];
-          directoryPlans = [ ];
-          basePlans = [ ];
-        }
-      )
+        }).config.assertions;
+      entryAssertions =
+        (fileReconciler {
+          inherit lib;
+          pkgs = hostPackages;
+          format = formatsByName.plist;
+          entry = entry { whileRunning = { inherit restart; }; };
+          target = "/target.plist";
+        }).assertions;
+    in
+    map (a: a.message) (
+      builtins.filter (a: !a.assertion) (if needsUser then systemAssertions else entryAssertions)
     );
 
   # `whileRunning.skip` on each kind of entry, against the stub `pgrep`: 0 (a
@@ -190,8 +205,10 @@ let
     echo true > "$STUB_DIR/app.''${*: -1}"
   '';
 
+  # On Darwin, whose extension holds the restart, whatever the host.
   restartScenario = scenario "restart-scenario" (fileReconcile {
-    inherit lib pkgs;
+    inherit lib;
+    pkgs = hostPkgs true;
     format = {
       name = "json";
     };
@@ -276,12 +293,90 @@ let
         CASES
         echo "whileRunning.restart ok" > $out
       '';
+  # darwin.nix's system script for the MeetingBar entry docs/nix-modules.md and
+  # examples/nix-darwin show, its reconciler given the stub `defaults` and
+  # `pgrep` ahead of the tools on PATH by its `reconciler` option.
+  meetingBarScript =
+    (systemSinkEval {
+      inherit pkgs;
+      platformSinks = darwinSinks;
+      modules = [
+        (import ../darwin.nix {
+          self.packages.${pkgs.stdenv.hostPlatform.system}.default = package;
+        })
+        testBaseRoot
+        {
+          system.primaryUser = "alice";
+          environment.managedPlist."/Library/Preferences/leits.MeetingBar.plist" = {
+            cfprefsdDomain = "leits.MeetingBar";
+            settings = {
+              showEventDetails = true;
+              menuEventTitleLength = 60;
+            };
+            whileRunning.restart = [ "leits.MeetingBar" ];
+            reconciler = old: {
+              runtimeInputs = [
+                stubDefaults
+                stubPgrep
+              ]
+              ++ old.runtimeInputs;
+            };
+          };
+        }
+      ];
+    }).config.environment.managed.activationScript;
+
+  # The MeetingBar example through the system script: the app is quit as
+  # `system.primaryUser` (stub `launchctl`, `sudo` and `id`), its system-wide
+  # domain exported, merged with the app's own key kept, and imported, and the
+  # app relaunched.
+  meetingBarRun =
+    pkgs.runCommand "config-graft-module-meetingbar"
+      {
+        nativeBuildInputs = [ pkgs.libplist ];
+      }
+      ''
+        export STUB_DIR=$PWD STUB_LOG=$PWD/defaults.log STUB_EXPORT=existing STUB_QUIT_SECOND=ok
+        export CONFIG_GRAFT_OSASCRIPT=${stubOsascript} CONFIG_GRAFT_OPEN=${stubOpen}
+        export CONFIG_GRAFT_SLEEP=${pkgs.writeShellScript "stub-sleep" ":"}
+        export CONFIG_GRAFT_ID=${pkgs.writeShellScript "stub-id" "echo 501"}
+        export CONFIG_GRAFT_LAUNCHCTL=${pkgs.writeShellScript "stub-launchctl" ''
+          echo "$*" >> "$STUB_DIR/launchctl.log"
+          shift 2
+          exec "$@"
+        ''}
+        export CONFIG_GRAFT_SUDO=${pkgs.writeShellScript "stub-sudo" ''
+          echo "$*" >> "$STUB_DIR/sudo.log"
+          while [ "$1" != -- ]; do shift; done
+          shift
+          exec "$@"
+        ''}
+        fail() { echo "$1"; cat out; exit 1; }
+        printf '<plist version="1.0"><dict><key>appOwned</key><string>x</string></dict></plist>' > existing.xml
+        plistutil -f bin -i existing.xml -o existing.plist
+        echo true > app.leits.MeetingBar
+
+        ${meetingBarScript} > out 2>&1 || fail "the activation failed"
+        grep -qx 'export /Library/Preferences/leits.MeetingBar .*' defaults.log \
+          || fail "the system-wide MeetingBar domain was not exported: $(cat defaults.log)"
+        plistutil -f xml -i imported.plist -o imported.xml
+        grep -A1 '<key>showEventDetails</key>' imported.xml | grep -q '<true/>' || fail "showEventDetails was not merged"
+        grep -A1 '<key>menuEventTitleLength</key>' imported.xml | grep -q '<integer>60</integer>' || fail "menuEventTitleLength was not merged"
+        grep -q '<key>appOwned</key>' imported.xml || fail "the app's own key was dropped"
+        grep -q 'application id "leits.MeetingBar" to quit' osascript.log || fail "MeetingBar was not asked to quit"
+        grep -q '^asuser 501 ' launchctl.log && grep -q -- '--user=alice' sudo.log \
+          || fail "MeetingBar was not quit as system.primaryUser"
+        [ "$(cat open.log)" = '-g -b leits.MeetingBar' ] || fail "MeetingBar was not relaunched: $(cat open.log)"
+        echo "MeetingBar ok" > $out
+      '';
 in
 {
   inherit
+    meetingBarScript
+    meetingBarRun
     stubOpen
     stubOsascript
-    restartScript
+    restartReconciler
     restartFailures
     watched
     fileScenario
@@ -294,47 +389,71 @@ in
 
   cases = [
     {
-      name = "an entry without whileRunning.skip looks for no process";
-      expected = false;
-      actual =
-        lib.hasInfix "pgrep" (script { })
-        || lib.hasInfix "pgrep" (script {
-          cfprefsdDomain = "com.example.app";
-        })
-        || lib.hasInfix "pgrep" (directoryFlags { });
+      name = "an entry without whileRunning looks for no process and quits nothing";
+      expected = {
+        file = [ ];
+        domain = [ ];
+        directory = [ ];
+      };
+      actual = lib.mapAttrs (_: drv: drv.whileRunning.skip ++ drv.whileRunning.restart) {
+        file = reconcilerOf { };
+        domain = reconcilerOf { cfprefsdDomain = "com.example.app"; };
+        directory = directoryReconciler {
+          inherit lib pkgs;
+          entry = {
+            package = pkgs.hello;
+            source = "/source";
+            manageRoot = false;
+            noOwner = false;
+            xattrs = "all";
+            whileRunning = whileRunning { };
+          };
+          target = "/target";
+        };
+      };
     }
     {
-      name = "an entry without whileRunning.restart quits nothing";
-      expected = false;
-      actual =
-        lib.hasInfix "config-graft-while-running quit" (script { })
-        || lib.hasInfix "config-graft-while-running quit" (script {
-          cfprefsdDomain = "com.example.app";
-        })
-        || lib.hasInfix "config-graft-while-running quit" (directoryFlags { });
-    }
-    {
-      # nix-darwin's own pattern for acting as `system.primaryUser`.
-      name = "a system restart quits and relaunches as system.primaryUser";
-      expected = true;
+      # nix-darwin's own pattern for acting as `system.primaryUser`; home-manager
+      # runs osascript and open as the activating user, and alone hands the guard
+      # `DRY_RUN`.
+      name = "a system restart acts as system.primaryUser, a home-manager one as the user";
+      expected = {
+        system = {
+          restart = [ "com.example.First" ];
+          asUser = "alice";
+          quitTimeout = 10;
+          dryRun = false;
+        };
+        home = {
+          restart = [ "com.example.First" ];
+          asUser = null;
+          quitTimeout = 10;
+          dryRun = true;
+        };
+      };
       actual =
         let
-          systemScript = restartScript "alice";
+          facts =
+            user:
+            let
+              reconciler = restartReconciler user;
+            in
+            {
+              inherit (reconciler.whileRunning) restart quitTimeout;
+              asUser = reconciler.asUser or null;
+              dryRun = lib.hasInfix "DRY_RUN" (
+                configGraftLib.activationLine {
+                  inherit reconciler;
+                  baseLink = testBaseLink;
+                  honourDryRun = user == null;
+                }
+              );
+            };
         in
-        lib.hasInfix "config-graft-while-running quit --entry /target.plist --as-user alice --quit-timeout 10 --quit-list \"$_quitList\" -- com.example.First" systemScript
-        && lib.hasInfix "config-graft-while-running relaunch --entry /target.plist --as-user alice --quit-list" systemScript
-        && !(lib.hasInfix "DRY_RUN" systemScript);
-    }
-    {
-      name = "a home-manager restart runs osascript and open as the activating user";
-      expected = true;
-      actual =
-        let
-          homeScript = restartScript null;
-        in
-        !(lib.hasInfix "--as-user" homeScript)
-        && lib.hasInfix "--quit-list \"$_quitList\" \${DRY_RUN+--dry-run} -- com.example.First" homeScript
-        && lib.hasInfix "config-graft-while-running relaunch --entry /target.plist --quit-list" homeScript;
+        {
+          system = facts "alice";
+          home = facts null;
+        };
     }
     {
       # Once, for the platform: NixOS has no system.primaryUser to point at.
@@ -387,15 +506,40 @@ in
     {
       # What each pattern holds is the while-running spec's to check; this is which
       # pgrep, and the 15-byte cut on Linux alone.
-      name = "macOS runs /usr/bin/pgrep on whole names and Linux procps' pgrep on 15 bytes";
-      expected = true;
+      name = "Darwin runs /usr/bin/pgrep on whole names and Linux procps' pgrep on 15 bytes";
+      expected = {
+        darwin = {
+          pgrep = "pgrep";
+          pgrepNameLimit = "";
+          skip = [ "App" ];
+        };
+        linux = {
+          pgrep = "procps";
+          pgrepNameLimit = "15";
+          skip = [ "App" ];
+        };
+      };
       actual =
-        let
-          linuxScript = scriptOn false { whileRunning.skip = [ "App" ]; };
-        in
-        lib.hasInfix "--pgrep /usr/bin/pgrep -- App ||" (scriptOn true { whileRunning.skip = [ "App" ]; })
-        && lib.hasInfix (builtins.unsafeDiscardStringContext "--pgrep ${pkgs.procps}/bin/pgrep --name-limit 15 -- App ||") linuxScript
-        && !(lib.hasInfix "/usr/bin/pgrep" linuxScript);
+        lib.mapAttrs
+          (_: drv: {
+            pgrepNameLimit = drv.pgrepNameLimit or null;
+            inherit (drv.whileRunning) skip;
+            # The package on PATH that provides pgrep: Darwin's is a wrapper of that
+            # name around /usr/bin/pgrep.
+            pgrep = lib.getName (
+              lib.findFirst (
+                input:
+                builtins.elem (lib.getName input) [
+                  "pgrep"
+                  "procps"
+                ]
+              ) null drv.runtimeInputs
+            );
+          })
+          {
+            darwin = reconcilerOn true { whileRunning.skip = [ "App" ]; };
+            linux = reconcilerOn false { whileRunning.skip = [ "App" ]; };
+          };
     }
   ];
 }

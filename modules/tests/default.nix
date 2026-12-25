@@ -1,22 +1,26 @@
-# Nix-side tests for the module layer, exposed as flake `checks` so `nix flake
+# Nix-side tests for the modules, exposed as flake `checks` so `nix flake
 # check` runs them. `cargo test` covers the engine; nothing there exercises the
 # module's own decisions, so a wrong `binary` default or a re-gated
 # `--plist-format binary` would reintroduce issue #33 with the Rust suite fully
 # green (the engine's floor never runs on a binary write).
 #
-# Almost everything here is a pure evaluation of `lib/`, so the assertions read as
-# plain expected/actual. `binaryTargetRun`, `homeFileMigrationRun`, `homeBaseRun`,
-# `mergeKeyRun`, `xmlCommentRun`, `xmlRun`, `xmlSourceRun`, `xmlDoctypeRun`,
-# `domainRuns`, `runningRuns`, `restartRuns`, `failingSystemRun`, `bootBaseRun`,
-# `spacedSourceRun`, `removeRuns`, `unitRun`, `createRuns`, `guardRun`,
-# `leftoverRun` and `seedRun` are the exceptions: they run the generated script
-# (for `unitRun`, the drop-in's `ExecStartPre=` lines), with the real binary,
-# against files the builder makes. `yamlDefaultRun` runs the real binary itself,
-# on the DESIRED the module generates, and `spacedNameRun` only runs the system
-# builder's commands. A `systemdService` entry inside systemd is vm-units.nix's, a
-# VM test. `hmActivation` evaluates the home-manager module itself, with
-# home-manager's own pieces stubbed, `homeBaseRun` runs its activation,
-# `failingSystemRun` the system module itself, `bootBaseRun` the NixOS module, and
+# Almost everything here is a pure evaluation of `lib/`, so the assertions read
+# as plain expected/actual. `binaryTargetRun`, `homeFileMigrationRun`,
+# `homeBaseRun`, `mergeKeyRun`, `argsRun`, `xmlCommentRun`, `xmlRun`,
+# `xmlSourceRun`, `xmlDoctypeRun`, `domainRuns`, `runningRuns`, `restartRuns`,
+# `meetingBarRun`, `failingSystemRun`, `systemBaseRun`, `movedTargetRun`,
+# `caseRenameRun`, `movedBasePathRun`, `spacedSourceRun`,
+# `removeRuns`, `unitRun`, `createRuns`, `guardRun`, `leftoverRun`, `enterRun`,
+# `unrecordedRun`, `dryActivateRun`, `keepRun`, `keepSkippedRun`,
+# `keepSourceRun`, `keepStartRun`, `keepDomainRun`, `spacedNameRun` and
+# `reconcilerOptionRun` are the exceptions: they run the generated script (for
+# `unitRun`, `unrecordedRun`, `keepSourceRun` and `keepStartRun`, the drop-in's
+# `ExecStartPre=` lines), with the real binary, against files the builder makes. `yamlDefaultRun` runs the real binary
+# itself, on the DESIRED the module generates. A `systemdService` entry inside
+# systemd is vm-units.nix's, a VM test. `hmActivation` evaluates the
+# home-manager module itself, with home-manager's own pieces stubbed,
+# `homeBaseRun` runs its activation, `failingSystemRun` the system module
+# itself, `systemBaseRun` and `meetingBarRun` the NixOS and nix-darwin modules, and
 # `realNixosConfig` the NixOS module in a real NixOS evaluation.
 #
 # harness.nix holds the shared helpers; each other file is one area and returns
@@ -28,6 +32,7 @@
   lib,
   pkgs,
   package,
+  mkReconciler,
 }:
 let
   harness = import ./harness.nix { inherit t; };
@@ -39,9 +44,11 @@ let
     ./cfprefsd.nix
     ./while-running.nix
     ./removal.nix
+    ./keep.nix
     ./activation.nix
     ./units.nix
     ./xml.nix
+    ./reconciler-option.nix
   ];
 
   inputs = {
@@ -49,6 +56,7 @@ let
       lib
       pkgs
       package
+      mkReconciler
       ;
   };
 
@@ -82,13 +90,17 @@ pkgs.runCommand "config-graft-module-tests" { } ''
   cat ${t.runningRuns} >> $out
   cat ${t.homeFileMigrationRun} >> $out
   cat ${t.mergeKeyRun} >> $out
+  cat ${t.argsRun} >> $out
   cat ${t.xmlCommentRun} >> $out
   cat ${t.xmlRun} >> $out
   cat ${t.xmlSourceRun} >> $out
   cat ${t.xmlDoctypeRun} >> $out
   cat ${t.restartRuns} >> $out
+  cat ${t.meetingBarRun} >> $out
   cat ${t.failingSystemRun} >> $out
-  cat ${t.bootBaseRun} >> $out
+  cat ${t.systemBaseRun} >> $out
+  cat ${t.movedTargetRun} >> $out
+  cat ${t.caseRenameRun} >> $out
   cat ${t.spacedNameRun} >> $out
   cat ${t.spacedSourceRun} >> $out
   cat ${t.yamlDefaultRun} >> $out
@@ -98,6 +110,14 @@ pkgs.runCommand "config-graft-module-tests" { } ''
   cat ${t.guardRun} >> $out
   cat ${t.homeBaseRun} >> $out
   cat ${t.leftoverRun} >> $out
-  cat ${t.seedRun} >> $out
-  cat ${t.unprunedBinaryRun} >> $out
+  cat ${t.enterRun} >> $out
+  cat ${t.unrecordedRun} >> $out
+  cat ${t.movedBasePathRun} >> $out
+  cat ${t.dryActivateRun} >> $out
+  cat ${t.keepRun} >> $out
+  cat ${t.keepSkippedRun} >> $out
+  cat ${t.keepSourceRun} >> $out
+  cat ${t.keepStartRun} >> $out
+  cat ${t.keepDomainRun} >> $out
+  cat ${t.reconcilerOptionRun} >> $out
 ''

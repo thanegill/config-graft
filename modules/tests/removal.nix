@@ -4,25 +4,40 @@
 let
   inherit (t)
     configGraftLib
-    directoryReconcile
+    directoryReconciler
     entry
-    fileReconcile
+    fileReconciler
     formatsByName
     hmConfig
-    homeBaseLinks
     lib
     package
     pkgs
-    stubDefaults
+    scenario
+    setBase
     systemConfig
+    testBaseLink
     whileRunning
     ;
 
+  removalScript =
+    name: reconciler:
+    scenario "removal-${name}" ''
+      _base=
+      ${setBase}
+      if [[ -n $PREV ]]; then
+        set_base "$PREV" ${lib.escapeShellArg reconciler.target}
+      fi
+      ${configGraftLib.activationLine {
+        inherit reconciler;
+        baseLink = testBaseLink;
+      }}
+    '';
+
   # An entry with `settings = null` (or a directory entry with `source = null`),
   # through the live reconcile script, against files the builder makes. BASE is
-  # `PREV`, the previous generation's BASE; each case runs under both shells,
-  # then again with BASE set to the empty DESIRED this generation records, as the
-  # next generation would, which must change nothing.
+  # `PREV`, what was applied last; each case runs under both shells, then again
+  # with BASE set to the empty DESIRED the first run records, which must change
+  # nothing.
   removal =
     name: formatName: overrides:
     let
@@ -34,42 +49,21 @@ let
         // overrides
       );
       format = formatsByName.${formatName};
-      desired = configGraftLib.mkDesired {
+      reconciler = fileReconciler {
         inherit lib pkgs format;
-        name = "removal-${name}";
         entry = removingEntry;
+        target = "${name}.${format.fileExtension}";
       };
     in
     {
-      inherit desired;
-      script = pkgs.writeShellScript "removal-${name}" ''
-        if [[ $STRICT == 1 ]]; then set -euo pipefail; fi
-        run() { "$@"; }
-        _prev=''${PREV-}
-        ${fileReconcile {
-          inherit
-            lib
-            pkgs
-            format
-            desired
-            ;
-          entry = removingEntry;
-          target = "${name}.${format.fileExtension}";
-        }}
-        echo "reached the next entry"
-      '';
+      # The empty DESIRED the run records.
+      desired = "${reconciler.baseRecord}/base";
+      script = removalScript name reconciler;
     };
 
-  directoryRemoval = {
-    desired = configGraftLib.directoryDesired {
-      inherit pkgs;
-      entry.source = null;
-    };
-    script = pkgs.writeShellScript "removal-tree" ''
-      if [[ $STRICT == 1 ]]; then set -euo pipefail; fi
-      run() { "$@"; }
-      _prev=''${PREV-}
-      ${directoryReconcile {
+  directoryRemoval =
+    let
+      reconciler = directoryReconciler {
         inherit lib pkgs;
         entry = {
           inherit package;
@@ -80,10 +74,12 @@ let
           whileRunning = whileRunning { };
         };
         target = "tree";
-      }}
-      echo "reached the next entry"
-    '';
-  };
+      };
+    in
+    {
+      desired = "${reconciler.baseRecord}/base";
+      script = removalScript "tree" reconciler;
+    };
 
   removals = {
     json = removal "removed" "json" { };
@@ -109,7 +105,7 @@ let
         ];
       }
       ''
-        export STUB_DIR=$PWD STUB_LOG=$PWD/log CONFIG_GRAFT_DEFAULTS=${stubDefaults}
+        export STUB_DIR=$PWD STUB_LOG=$PWD/log
         plist() { printf '<plist version="1.0"><dict>%s</dict></plist>' "$2" > "$1.xml"; plistutil -f bin -i "$1.xml" -o "$1"; }
         plist empty.plist ""
         plist existing.plist '<key>managed</key><integer>1</integer><key>appOwned</key><string>x</string>'
@@ -151,7 +147,7 @@ let
 
           apply ${removals.json.script} "" 0
           [ "$(json removed.json)" = '{"app":2,"edited":9,"managed":1}' ] \
-            || fail "a first generation with no BASE removed something"
+            || fail "a run with no BASE removed something"
 
           apply ${removals.json.script} prev/removed.json 0
           grep -q "reached the next entry" out || fail "the json removal stopped short"
@@ -188,7 +184,7 @@ let
           [ -L followed.json ] && [ "$(json dotfiles/followed.json)" = '{"app":5}' ] \
             || fail "followSymlinks did not prune through the link"
 
-          # A domain that does not exist is config-graft-activate-cfprefsd's spec's.
+          # A domain that does not exist is the domain phases' spec's.
           export STUB_EXPORT=existing
           rm -f "$STUB_DIR/imported.plist" "$STUB_LOG"
           apply ${removals.domain.script} prev/removed.plist 0
@@ -208,7 +204,7 @@ let
           [ "$(cat tree)" = 'a file now' ] || fail "a file where the tree was is not left alone"
           rm tree && mkdir tree && echo app > tree/app.txt
 
-          checksums() { find . -path ./prev -prune -o \( -type f -o -type l \) ! -name out ! -name '*.sums' -print | sort | xargs sha256sum > "$1"; }
+          checksums() { find . \( -path ./prev -o -path ./applied -o -path ./base \) -prune -o \( -type f -o -type l \) ! -name out ! -name '*.sums' -print | sort | xargs sha256sum > "$1"; }
           checksums before.sums
           apply ${removals.json.script} ${removals.json.desired} 0
           apply ${removals.yaml.script} ${removals.yaml.desired} 0
@@ -219,7 +215,7 @@ let
           apply ${removals.followed.script} ${removals.followed.desired} 0
           apply ${removals.tree.script} ${removals.tree.desired} 0
           checksums after.sums
-          diff before.sums after.sums || fail "the next generation changed something"
+          diff before.sums after.sums || fail "the next run changed something"
           cd ..
         done
         echo "settings = null ok" > $out
@@ -235,7 +231,7 @@ in
 
   cases = [
     {
-      name = "a null entry stays active and keeps its empty DESIRED as its BASE";
+      name = "a null entry stays active and records its empty DESIRED";
       expected = {
         json = "{}";
         tree = "empty-directory";
@@ -253,39 +249,42 @@ in
             managedDirectory."/srv/tree".source = null;
             managedJson."/etc/gone.json".settings = null;
           };
-          emptyJson = configGraftLib.mkDesired {
-            inherit lib pkgs;
-            format = formatsByName.json;
-            name = "/etc/gone.json";
-            entry = entry { settings = null; };
-          };
+          homeReconcilers = home.home.managed.reconcilers;
+          systemReconcilers = system.environment.managed.reconcilers;
+          records = drv: drv.active && drv.baseRecord.base == "${drv.desired}";
         in
         {
-          json = (homeBaseLinks home)."managed-json/gone.json".text;
-          tree = (homeBaseLinks home)."managed-directory/tree".name;
+          json = homeReconcilers.managedJson."gone.json".desired.text;
+          tree = homeReconcilers.managedDirectory.tree.desired.name;
           active = home.home.activation ? managedJson;
-          system = lib.hasInfix (builtins.unsafeDiscardStringContext "${pkgs.emptyDirectory} \"$out\"/config-graft/managed-directory/") system.system.systemBuilderCommands;
-          systemJson = lib.hasInfix (builtins.unsafeDiscardStringContext "${emptyJson} \"$out\"/config-graft/managed-json/") system.system.systemBuilderCommands;
+          system =
+            systemReconcilers.managedDirectory."/srv/tree".desired == pkgs.emptyDirectory
+            && records systemReconcilers.managedDirectory."/srv/tree";
+          systemJson =
+            systemReconcilers.managedJson."/etc/gone.json".desired.text == "{}"
+            && records systemReconcilers.managedJson."/etc/gone.json";
         };
     }
     {
-      name = "an entry with empty settings and no source does nothing, on both platforms";
+      name = "an entry with empty settings and no source does nothing but keep its BASE, on both platforms";
       expected = {
         activation = false;
-        homeFiles = { };
-        systemBase = false;
-        systemScript = false;
+        homeKeeps = true;
+        systemReconciles = false;
+        systemKeeps = true;
       };
       actual =
         let
           home = hmConfig { managedJson."idle.json".settings = { }; };
-          system = systemConfig { managedJson."/etc/idle.json".settings = { }; };
+          script =
+            (systemConfig { managedJson."/etc/idle.json".settings = { }; })
+            .environment.managed.activationScript.text;
         in
         {
           activation = home.home.activation ? managedJson;
-          homeFiles = homeBaseLinks home;
-          systemBase = system.system.systemBuilderCommands != "";
-          systemScript = system.system.activationScripts ? config-graft;
+          homeKeeps = lib.hasInfix "--keep json/idle.json" home.home.activation.managedBaseSweep.data;
+          systemReconciles = lib.hasInfix "/bin/reconcile" script;
+          systemKeeps = lib.hasInfix "--keep json/etc-idle.json" script;
         };
     }
   ];

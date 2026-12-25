@@ -406,6 +406,28 @@ fn no_prune_keeps_a_key_dropped_from_desired() {
     );
 }
 
+/// Handing keys to the app: DESIRED drops them, BASE still holds them, and only the
+/// one not named is pruned. A later run without the flag prunes nothing, once BASE
+/// no longer holds them.
+#[test]
+fn a_kept_key_stays_while_other_dropped_keys_are_pruned() {
+    let held = json!({"a": 1, "drop": 1, "ui": {"font": {"size": 2}, "theme": "dark"}});
+    let released = json!({"a": 1, "ui": {"font": {"size": 2}}});
+    for format in FORMATS {
+        let case = Case::new(format, Some(&held), &json!({"a": 1}), Some(&held));
+        let nested = format!("ui{}font", format.sep());
+        case.applies(&["--keep", &nested, "--keep", "missing"]);
+        assert_eq!(case.written(), released, "{format:?}");
+    }
+    writes(
+        &released,
+        &json!({"a": 1}),
+        Some(&json!({"a": 1})),
+        &[],
+        &released,
+    );
+}
+
 #[test]
 fn no_prune_keeps_array_elements_and_records_dropped_from_desired() {
     let target = json!({"l": [1, 2, 3], "s": [{"n": "a", "v": 1}, {"n": "b", "v": 2}]});
@@ -1032,9 +1054,13 @@ fn usage_errors_exit_two_and_write_nothing() {
             vec![name, "--merge-key", "xs=", target, desired],
             vec![name, "--merge-key", ",", target, desired],
             vec![name, "--merge-key", "=id", target, desired],
+            vec![name, "--keep", "", target, desired],
+            vec![name, "--keep", format.sep(), target, desired],
         ];
         let empty_key = format!("{}=id", format.sep());
         refused.push(vec![name, "--merge-key", &empty_key, target, desired]);
+        let empty_last_key = format!("a{}", format.sep());
+        refused.push(vec![name, "--keep", &empty_last_key, target, desired]);
         if !matches!(format, Format::Json) {
             refused.push([&[name][..], &indent, &[target, desired]].concat());
         }

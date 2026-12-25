@@ -11,15 +11,16 @@
 
 use std::io::Write;
 use std::marker::PhantomData;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Outcome, Role};
 use crate::format::directory::{self, FsLeaf};
 use crate::format::{
     is_blank, parse_file, read_bytes, read_file, Format, InputPaths, Normalization,
 };
+use crate::hook::{self, Hook, HookEnv, HookFailure};
 use crate::reconcile::collapse::{self, Normalized, NormalizedInput};
-use crate::reconcile::{MergeKeys, Options};
+use crate::reconcile::{KeptKeys, MergeKeys, Options};
 use crate::run::{deliver, run_passes, Disposition, Pass};
 use crate::value::{Leaf, Node};
 use crate::warning::{drop_superseded, emit, DiagnosticPath, Warning, WarningKind};
@@ -51,9 +52,10 @@ pub(crate) struct Prepared<Output, L: Leaf> {
 pub(crate) trait Backend {
     type Leaf: Leaf;
     /// What a pass read of TARGET, once: for a byte format, its bytes (`None`: no
-    /// file) and the session the format settled from them; nothing for a tree.
-    /// Every step of the pass works from it, and for a byte format the write lands
-    /// only while TARGET still holds those bytes.
+    /// file), the document `--decode` made of them, and the session the format
+    /// settled from that document; nothing for a tree. Every step of the pass works
+    /// from it, and for a byte format the write lands only while TARGET still holds
+    /// those bytes.
     type TargetBytes;
     /// What [`Backend::prepare`] hands the write: the serialized bytes for a byte
     /// format, nothing for a tree, which is written from the result itself.
@@ -71,6 +73,12 @@ pub(crate) trait Backend {
     fn merge_keys(_args: &RunArgs<Self::Flags>) -> MergeKeys {
         MergeKeys::default()
     }
+
+    /// The parsed `--keep` paths, which only the byte formats take.
+    fn kept_keys(_args: &RunArgs<Self::Flags>) -> KeptKeys {
+        KeptKeys::default()
+    }
+
     /// DESIRED, which must exist and be this backend's mapping: one absent (or, for
     /// a file, empty), unreadable or of another shape is refused in DESIRED's words.
     fn read_desired(args: &RunArgs<Self::Flags>) -> Result<Node<Self::Leaf>, Error>;
@@ -207,6 +215,7 @@ pub(crate) trait Backend {
 
         let opts = Options {
             prune: !args.no_prune,
+            kept_keys: Self::kept_keys(args),
             merge_keys: Self::merge_keys(args),
         };
         let mut warnings = Self::unify(args, &mut target.node, &mut desired.node, base.as_mut())?;
@@ -360,11 +369,65 @@ fn read_inputs<B: Backend + ?Sized>(
 /// coherence.
 pub(crate) struct ByteBackend<F>(PhantomData<F>);
 
-/// A byte format's [`Backend::TargetBytes`]: TARGET's bytes (`None`: no file), and
-/// the session `F` settled from them and the flags.
+/// A byte format's [`Backend::TargetBytes`]: TARGET's bytes, the document
+/// `--decode` made of them, and the session `F` settled from that document and the
+/// flags.
 pub(crate) struct TargetBytes<F: Format> {
-    bytes: Option<Vec<u8>>,
+    /// TARGET as read (`None`: no file): what vacancy is judged on, what `--encode`
+    /// gets as the original, and what the write expects to find still there before
+    /// it renames.
+    raw: Option<Vec<u8>>,
+    /// What `--decode` printed for `raw`; `None` when it did not run, which it does
+    /// not for a vacant TARGET.
+    decoded: Option<Vec<u8>>,
     session: F::Session,
+}
+
+impl<F: Format> TargetBytes<F> {
+    /// The document the pass parses and serializes against: the decoded one, or
+    /// TARGET's bytes when nothing decoded them.
+    fn bytes(&self) -> Option<&[u8]> {
+        self.decoded.as_deref().or(self.raw.as_deref())
+    }
+}
+
+/// What `--decode` and `--encode` are told about a run whose pass read `original`
+/// from TARGET, and run with `resolved`, the file the write lands on.
+fn hook_env<'a, F: Format>(
+    args: &'a RunArgs<ByteFlags<F>>,
+    resolved: &'a Path,
+    original: Option<&'a [u8]>,
+) -> HookEnv<'a> {
+    HookEnv {
+        format: F::KIND.subcommand(),
+        target: &args.target,
+        target_resolved: resolved,
+        original,
+    }
+}
+
+/// The file the write lands on, for the hooks to be told: TARGET, unless
+/// `--follow-symlinks` follows it through a link. A link the write would refuse is
+/// TARGET too, since the refusal comes only when there is something to write.
+fn hook_target<F: Format>(args: &RunArgs<ByteFlags<F>>) -> PathBuf {
+    symlink::write_path(&args.target, args.flags.symlinks)
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| args.target.clone())
+}
+
+/// The refusal of `hook`'s `program` for TARGET at `target`.
+fn hook_refusal<'a>(
+    hook: Hook,
+    program: &'a Path,
+    target: &'a Path,
+) -> impl FnOnce(HookFailure) -> Error + 'a {
+    move |failure| Error::Hook {
+        hook,
+        program: program.to_path_buf(),
+        target: target.to_path_buf(),
+        failure,
+    }
 }
 
 impl<F: Format> Backend for ByteBackend<F> {
@@ -376,6 +439,10 @@ impl<F: Format> Backend for ByteBackend<F> {
 
     fn merge_keys(args: &RunArgs<ByteFlags<F>>) -> MergeKeys {
         args.flags.merge_keys.clone()
+    }
+
+    fn kept_keys(args: &RunArgs<ByteFlags<F>>) -> KeptKeys {
+        args.flags.kept_keys.clone()
     }
 
     fn unify(
@@ -408,18 +475,35 @@ impl<F: Format> Backend for ByteBackend<F> {
     }
 
     /// Read through a symlinked TARGET, so under `--follow-symlinks` this is the
-    /// file the write resolves to and re-reads before its rename.
+    /// file the write resolves to and re-reads before its rename. `--decode` runs
+    /// here, once per pass, so a pass that finds TARGET changed under its write
+    /// decodes the new bytes; it is not run on a vacant TARGET, which is a first
+    /// apply, or an app's file caught empty mid-save, which `run_passes` refuses.
     fn read_target_bytes(args: &RunArgs<ByteFlags<F>>) -> Result<TargetBytes<F>, Error> {
-        let bytes = read_bytes(&args.target).map_err(|source| Error::read(&args.target, source))?;
-        let session = F::session(
-            bytes.as_deref().unwrap_or_default(),
-            &args.flags.format_flags,
-        );
-        Ok(TargetBytes { bytes, session })
+        let raw = read_bytes(&args.target).map_err(|source| Error::read(&args.target, source))?;
+        let decoded = match (&args.flags.hooks.decode, raw.as_deref()) {
+            (Some(program), Some(raw)) if !is_blank(raw) => {
+                let resolved = hook_target(args);
+                let env = hook_env(args, &resolved, Some(raw));
+                Some(hook::decode(program, &env).map_err(hook_refusal(
+                    Hook::Decode,
+                    program,
+                    &args.target,
+                ))?)
+            }
+            _ => None,
+        };
+        let document = decoded.as_deref().or(raw.as_deref());
+        let session = F::session(document.unwrap_or_default(), &args.flags.format_flags);
+        Ok(TargetBytes {
+            raw,
+            decoded,
+            session,
+        })
     }
 
     fn is_vacant(target_bytes: &TargetBytes<F>) -> bool {
-        target_bytes.bytes.as_deref().is_none_or(is_blank)
+        target_bytes.raw.as_deref().is_none_or(is_blank)
     }
 
     fn read_target(
@@ -428,7 +512,7 @@ impl<F: Format> Backend for ByteBackend<F> {
         _desired: &Node<F::Leaf>,
         _base: Option<&Node<F::Leaf>>,
     ) -> Result<Option<Node<F::Leaf>>, Error> {
-        parse_file::<F>(Role::Target, &args.target, target_bytes.bytes.as_deref())
+        parse_file::<F>(Role::Target, &args.target, target_bytes.bytes())
     }
 
     fn read_desired(args: &RunArgs<ByteFlags<F>>) -> Result<Node<F::Leaf>, Error> {
@@ -460,7 +544,7 @@ impl<F: Format> Backend for ByteBackend<F> {
         result: &Node<F::Leaf>,
         _base: Option<&Node<F::Leaf>>,
     ) -> Result<Prepared<Vec<u8>, F::Leaf>, Error> {
-        let current = target_bytes.bytes.as_deref().unwrap_or_default();
+        let current = target_bytes.bytes().unwrap_or_default();
         let session = &target_bytes.session;
         let vacant = Self::is_vacant(target_bytes);
         let value_changes = result != target || F::reencodes(session);
@@ -482,6 +566,19 @@ impl<F: Format> Backend for ByteBackend<F> {
         if changed && matches!(args.disposition, Disposition::Check | Disposition::Apply) {
             symlink::write_path(&args.target, args.flags.symlinks)?;
         }
+        let writes = changed && matches!(args.disposition, Disposition::Apply);
+        let output = match &args.flags.hooks.encode {
+            Some(program) if to_stdout || writes => {
+                let resolved = hook_target(args);
+                let env = hook_env(args, &resolved, target_bytes.raw.as_deref());
+                hook::encode(program, &output, &env).map_err(hook_refusal(
+                    Hook::Encode,
+                    program,
+                    &args.target,
+                ))?
+            }
+            _ => output,
+        };
         Ok(Prepared {
             changed,
             output,
@@ -498,7 +595,7 @@ impl<F: Format> Backend for ByteBackend<F> {
     ) -> Result<WriteOutcome, Error> {
         let resolved = symlink::write_path(&args.target, args.flags.symlinks)?;
         let written = resolved.as_deref().unwrap_or(&args.target);
-        let expected = target_bytes.bytes.as_deref();
+        let expected = target_bytes.raw.as_deref();
         let outcome =
             crate::write::write_atomic(written, output, expected).map_err(
                 |source| match &resolved {
@@ -624,7 +721,8 @@ mod tests {
     fn a_vacant_target_is_one_a_pass_would_reconcile_as_a_first_apply() {
         let vacant = |bytes: Option<&[u8]>| {
             ByteBackend::<Json>::is_vacant(&TargetBytes {
-                bytes: bytes.map(<[u8]>::to_vec),
+                raw: bytes.map(<[u8]>::to_vec),
+                decoded: None,
                 session: Indent::default(),
             })
         };

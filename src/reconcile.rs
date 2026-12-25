@@ -7,6 +7,7 @@
 
 use crate::value::{Leaf, Node};
 use crate::warning::{Step, Warning, WarningKind};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 mod arrays;
@@ -224,11 +225,79 @@ impl MergeKeys {
     }
 }
 
+/// The keys `--keep` names, which the prune leaves alone with everything under them,
+/// whatever BASE holds: a caller hands one to the app by dropping it from DESIRED and
+/// naming it here. It protects a key from being removed, not from being overwritten.
+/// Each is a full path from the document root. One that runs into an array names no
+/// element there, so the prune leaves that whole array alone, and a warning says so.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct KeptKeys(Vec<ManagedPath>);
+
+impl KeptKeys {
+    /// Parse `--keep` values: each is a `PATH` as a `--merge-key` scope writes one,
+    /// its keys joined by `sep`, but taken exactly as written. A scope's keys are
+    /// trimmed, which here would name another key without a word, and let the prune
+    /// delete the one meant.
+    ///
+    /// An empty path or an empty key in one is refused with the reason, for the
+    /// caller to report as a usage error.
+    pub(crate) fn parse(paths: &[String], sep: &str) -> Result<KeptKeys, String> {
+        paths
+            .iter()
+            .map(|given| {
+                if given.is_empty() {
+                    return Err("the PATH is empty; --no-prune keeps every key".to_string());
+                }
+                let path: ManagedPath = given.split(sep).map(String::from).collect();
+                if path.iter().any(String::is_empty) {
+                    return Err(format!(
+                        "{given:?} has an empty key, which a PATH cannot name"
+                    ));
+                }
+                Ok(path)
+            })
+            .collect::<Result<_, _>>()
+            .map(KeptKeys)
+    }
+
+    /// Whether `path` is one of these keys or lies under one.
+    fn covers(&self, path: &ManagedPath) -> bool {
+        self.0.iter().any(|kept| path.starts_with(kept))
+    }
+
+    /// Whether one of these keys lies below `path`, so that an array there stops it.
+    fn run_into(&self, path: &ManagedPath) -> bool {
+        self.0
+            .iter()
+            .any(|kept| kept.len() > path.len() && kept.starts_with(path))
+    }
+
+    /// Each of these keys that runs into an array of BASE's, once, with the path of
+    /// that array.
+    fn stopped_at_arrays<L: Leaf>(&self, base: &Node<L>) -> Vec<(ManagedPath, ManagedPath)> {
+        let mut stopped = Vec::new();
+        for kept in &self.0 {
+            let array = (1..kept.len())
+                .map(|n| kept.prefix(n))
+                .find(|path| matches!(base.get_path(path), Some(Node::Array(_))));
+            if let Some(array) = array {
+                if !stopped.iter().any(|(known, _)| known == kept) {
+                    stopped.push((kept.clone(), array));
+                }
+            }
+        }
+        stopped
+    }
+}
+
 /// Options controlling reconciliation.
+#[derive(Clone)]
 pub struct Options {
     /// Prune keys, array elements and keyed records dropped from DESIRED (requires
     /// BASE). When false, only merge.
     pub prune: bool,
+    /// Keys the prune leaves alone.
+    pub kept_keys: KeptKeys,
     /// Fields that identify object-array elements for keyed matching.
     pub merge_keys: MergeKeys,
 }
@@ -238,8 +307,26 @@ impl Default for Options {
     fn default() -> Self {
         Options {
             prune: true,
+            kept_keys: KeptKeys::default(),
             merge_keys: MergeKeys::default(),
         }
+    }
+}
+
+impl Options {
+    /// These options for the array at `path` and all it holds. A kept array loses no
+    /// element, nor does one a kept key runs into, and no kept key reaches inside
+    /// one: a record's keys are paths of its own, so one that spells a kept key is
+    /// another key.
+    fn within_array(&self, path: &ManagedPath) -> Cow<'_, Options> {
+        if self.kept_keys.0.is_empty() {
+            return Cow::Borrowed(self);
+        }
+        Cow::Owned(Options {
+            prune: self.prune && !self.kept_keys.covers(path) && !self.kept_keys.run_into(path),
+            kept_keys: KeptKeys::default(),
+            merge_keys: self.merge_keys.clone(),
+        })
     }
 }
 
@@ -262,7 +349,8 @@ pub fn reconcile<L: Leaf>(
 
     // 1-3: prune leaves we managed before (present in BASE) but no longer do
     // (gone from DESIRED) -- but only where TARGET still holds the BASE value, so
-    // a value the user/app changed by hand is left alone.
+    // a value the user/app changed by hand is left alone, as is a key `--keep`
+    // names, or an array one runs into.
     let pruned: Vec<ManagedPath> = match base {
         Some(base) if opts.prune => {
             let desired_leaves: HashSet<ManagedPath> = desired.leaf_paths().into_iter().collect();
@@ -270,7 +358,12 @@ pub fn reconcile<L: Leaf>(
             // deleting one cannot change what `get_path` finds for the next.
             base.leaf_paths()
                 .into_iter()
-                .filter(|p| !desired_leaves.contains(p) && result.get_path(p) == base.get_path(p))
+                .filter(|p| !desired_leaves.contains(p) && !opts.kept_keys.covers(p))
+                .filter(|p| match base.get_path(p) {
+                    Some(Node::Array(_)) => !opts.kept_keys.run_into(p),
+                    _ => true,
+                })
+                .filter(|p| result.get_path(p) == base.get_path(p))
                 .collect()
         }
         _ => Vec::new(),
@@ -281,7 +374,7 @@ pub fn reconcile<L: Leaf>(
     // alongside so the three-way array merge can see it. Array warnings bubble up
     // as `deep_merge`'s return, gaining a path segment at each level, so a location
     // is built only for the (rare) warnings.
-    let warnings = deep_merge(
+    let array_warnings = deep_merge(
         &mut result,
         target,
         desired,
@@ -313,7 +406,50 @@ pub fn reconcile<L: Leaf>(
         }
     }
 
+    let mut warnings = match base {
+        Some(base) if opts.prune => kept_path_warnings(&result, target, desired, base, opts),
+        _ => Vec::new(),
+    };
+    warnings.extend(array_warnings);
     (result, warnings)
+}
+
+/// A warning for each `--keep` path that ran into an array and so kept something in
+/// it from the prune: where `result` differs from what the same run gives without
+/// those paths.
+fn kept_path_warnings<L: Leaf>(
+    result: &Node<L>,
+    target: &Node<L>,
+    desired: &Node<L>,
+    base: &Node<L>,
+    opts: &Options,
+) -> Vec<Warning<L>> {
+    let stopped = opts.kept_keys.stopped_at_arrays(base);
+    if stopped.is_empty() {
+        return Vec::new();
+    }
+    let unstopped = Options {
+        kept_keys: KeptKeys(
+            opts.kept_keys
+                .0
+                .iter()
+                .filter(|kept| !stopped.iter().any(|(path, _)| path == *kept))
+                .cloned()
+                .collect(),
+        ),
+        ..opts.clone()
+    };
+    let (pruned, _) = reconcile(target, desired, Some(base), &unstopped);
+    stopped
+        .into_iter()
+        .filter(|(_, array)| result.get_path(array) != pruned.get_path(array))
+        .map(|(kept, array)| Warning {
+            path: array.iter().cloned().map(Step::Key).collect(),
+            kind: WarningKind::KeptPathStopped {
+                kept: kept.to_vec(),
+            },
+        })
+        .collect()
 }
 
 impl<L: Leaf> Node<L> {
@@ -445,7 +581,8 @@ fn deep_merge<L: Leaf>(
         }
         Node::Array(d) => {
             if let (Node::Array(_), Node::Array(t)) = (&*result, target) {
-                let (combined, warnings) = arrays::combine(t, d, base, opts, path);
+                let (combined, warnings) =
+                    arrays::combine(t, d, base, &opts.within_array(path), path);
                 *result = Node::Array(combined);
                 // Warnings arrive with paths relative to this array (empty for the
                 // array itself, a `[field=value]` selector + subpath for one nested

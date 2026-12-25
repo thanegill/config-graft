@@ -1,29 +1,22 @@
-# Linear system module for the NixOS and nix-darwin wrappers, which differ only in
-# `activationWiring` (how the reconcile script is placed into activation) and pass
-# their own. Declares `environment.managed{Json,Plist,Yaml,Toml,Xml}` and reconciles
-# all managed system files from a single `config-graft-activation` script, so the
-# whole system module reads top to bottom.
+# What the NixOS and nix-darwin modules share: each calls this with its
+# reconcilers' `platformBuilder`, imports the `module` it returns, and adds
+# its own options and config beside it, reading the entries and the
+# `activationScript` it returns, which each places into activation its own way.
+# The module declares `environment.managed{Json,Plist,Yaml,Toml,Xml}`
+# and `managedDirectory` and reconciles all managed system files from a single
+# `config-graft-activation` script.
 #
-# Where BASE is kept: each generation embeds its DESIRED into the toplevel
-# closure (via `system.systemBuilderCommands`); during activation
-# `/run/current-system` still points at the previous generation (the symlink swap
-# is activation's last step on both platforms), so the prior BASE is reachable at
-# `/run/current-system/<base>`. Absent on the first switch (or for a newly added
-# entry) -> no pruning.
-#
-# NixOS also activates at every boot, before `/run/current-system` exists, and need
-# not boot the generation last activated, so there (`baseInEtc`) BASE also goes
-# into the etc tree, which /etc/static names for the last activated generation
-# until this activation's `etc` step repoints it; see `activationScript` and
-# nixos.nix. nix-darwin's boot does not run this script.
+# Where BASE is kept: a link per entry under `environment.managed.baseRoot`, in
+# Nix's `gcroots` directory, which each reconciler points at the DESIRED it
+# applied (`config-graft-base`). A direct root needs no Nix to make, so NixOS's
+# boot activation, in the systemd initrd too, and a system without a Nix daemon
+# record as a switch does. The script ends by removing the links of entries no
+# longer declared, so it runs even with no entry left.
 #
 # Plist entries may set `cfprefsdDomain` to reconcile through `cfprefsd` instead of
 # editing the file, addressed by path as the system-wide domain under
 # /Library/Preferences (`systemDomain`); a build-time assertion requires Darwin.
 let
-  configGraftLib = import ./.;
-  inherit (configGraftLib) formats;
-
   systemTargetExample = {
     json = "/etc/app/config.json";
     yaml = "/etc/app/config.yaml";
@@ -37,14 +30,15 @@ in
   lib,
   pkgs,
   defaultPackage,
-  activationWiring,
-  restartUser ? null,
-  baseInEtc ? false,
-  unitScoped ? false,
-  # NixOS's module argument, for `escapeSystemdExecArgs`; read under `unitScoped`.
-  utils ? null,
+  # The wrapper's reconciler builder for one entry, `{ name, entry, format }`
+  # (`format` its format record): `{ builder, args }`, the platform's builder
+  # over the format record's, and the arguments it adds.
+  platformBuilder,
 }:
 let
+  configGraftLib = import ./. { inherit lib pkgs; };
+  formats = lib.attrValues configGraftLib.formats;
+
   managedOption =
     format:
     lib.mkOption {
@@ -57,45 +51,9 @@ let
         that aren't managed here and pruning keys dropped from Nix. Removing an
         entry forgets it and leaves its keys in place; set its {option}`settings` to
         `null` for an activation first to remove them.
-      ''
-      + lib.optionalString unitScoped ''
-
-        An entry with {option}`systemdService` set is merged only while that
-        systemd unit is stopped, and a change to it restarts the unit.
       '';
-      type = configGraftLib.entryType {
-        inherit
-          lib
-          pkgs
-          format
-          ;
-        parent = "environment";
-        defaultPackage = config.environment.managed.package;
-        inherit unitScoped;
-        targetOption = lib.mkOption {
-          type = lib.types.str;
-          example = systemTargetExample.${format.name};
-          description = "Absolute path of the managed ${format.name} file. Defaults to the attribute name.";
-        };
-        cfprefsdDescription = ''
-          macOS preference domain backing this system plist (e.g. `com.example.app`
-          for {file}`/Library/Preferences/com.example.app.plist`). When set,
-          {option}`settings` are reconciled through `cfprefsd` during system
-          activation instead of by editing {option}`target` in place:
-          {command}`defaults export` reads the live domain, {command}`config-graft`
-          deep-merges and prunes, and {command}`defaults import` writes it back, so
-          the change isn't lost to cfprefsd's in-memory cache. A domain id is
-          reconciled as the system-wide (any-user) domain: `com.example.app` as
-          {file}`/Library/Preferences/com.example.app`, and `NSGlobalDomain` as
-          {file}`/Library/Preferences/.GlobalPreferences`. Anything holding a `/`
-          must be an absolute path, and is used as given. A user's own value for
-          a key still overrides it for that user. Name an app that writes the
-          domain in {option}`whileRunning.restart` to quit and relaunch it around
-          the reconcile (as {option}`system.primaryUser`), or its process in
-          {option}`whileRunning.skip` to leave the domain alone while it runs.
-          {option}`target` is ignored in this mode.
-        '';
-      };
+      # Each entry's options come from the modules the module `imports`.
+      type = lib.types.attrsOf (lib.types.submodule { });
     };
 
   # The `directory` subcommand option: reconcile a whole `source` tree into an
@@ -111,379 +69,133 @@ let
       are reconciled. Removing an entry forgets it and leaves its files in place;
       set its {option}`source` to `null` for an activation first to remove them.
     '';
-    type = configGraftLib.directoryEntryType {
-      inherit lib pkgs;
-      parent = "environment";
-      defaultPackage = config.environment.managed.package;
-      noOwnerDefault = false;
-      targetOption = lib.mkOption {
-        type = lib.types.str;
-        example = "/etc/app";
-        description = "Absolute path of the managed directory. Defaults to the attribute name.";
-      };
-      sourceDescription = ''
-        The directory tree reconciled into {option}`target` (a path, or a derivation
-        that builds one). Its files' modes/owner become the desired attributes; system
-        activation runs as root, so a store-owned (root) tree applies as-is.
-      '';
-    };
+    type = lib.types.attrsOf (lib.types.submodule { });
   };
 
-  # Directory entries (all active -- `source` is required), each as its plan, with
-  # its BASE path and reconcile script. `entry.target` is absolute.
-  directoryPlans = lib.mapAttrsToList (
-    name: entry:
-    let
-      option = "environment.managedDirectory";
-      plan =
-        configGraftLib.planDirectoryEntry {
-          inherit
-            lib
-            pkgs
-            option
-            name
-            entry
-            ;
-        }
-        // rec {
-          inherit (entry) target;
-          baseRel = "config-graft/managed-directory/${configGraftLib.baseName { inherit lib name option; }}";
-          base = baseRel;
-        };
-    in
-    plan
-    // {
-      script = configGraftLib.mkDirectoryReconcileScript {
-        inherit
-          lib
-          pkgs
-          plan
-          restartUser
-          ;
-      };
-    }
-  ) config.environment.managedDirectory;
-
-  # Every format's declared entries, each as its plan with what the system adds:
-  # its target and BASE path, and a domain addressed by path. Values only; never
-  # used to build config *keys*.
-  byFormat = map (
+  # Each option's entries and their reconcilers, by name: one group per format,
+  # then the directories. Values only; never used to build config *keys*. A
+  # domain is addressed by path (`systemDomain`): as root, a bare id would be
+  # root's own user domain.
+  fileGroups = map (
     format:
     let
       option = "environment.${format.optionName}";
+      entries = config.environment.${format.optionName};
     in
     {
-      inherit format;
-      plans = lib.mapAttrs (
+      inherit format option entries;
+      reconcilers = lib.mapAttrs (
         name: entry:
         let
-          plan = configGraftLib.planFileEntry {
-            inherit
-              lib
-              pkgs
-              format
-              option
-              name
-              entry
-              ;
-          };
+          domain = format.name == "plist" && entry.cfprefsdDomain != null;
+          entryFormat = if domain then format.domain else format;
         in
-        plan
-        // rec {
-          inherit (entry) target;
-          domain = if plan.kind == "domain" then configGraftLib.systemDomain entry.cfprefsdDomain else null;
-          baseRel = "config-graft/managed-${format.name}/${
-            configGraftLib.baseName { inherit lib name option; }
-          }";
-          base = baseRel;
-          # The credential a start-path entry's DESIRED is loaded as (NixOS).
-          credential = "config-graft-${format.name}-${
-            builtins.substring 0 16 (builtins.hashString "sha256" name)
-          }";
-          # Where activation leaves the BASE kept in the previous generation for
-          # an entry that has just entered the start path (NixOS). Named by the
-          # credential, never by `baseName`: systemd did not load a
-          # `LoadCredential=` path holding an escape's `\xNN` (the VM test's
-          # `enter-path.json`), and the seed silently fell back to `none`.
-          seed = "${seedRoot}/${credential}";
-          # A NixOS file entry's `basePath`, which a start-path merge leaves
-          # behind.
-          leftoverBase = if unitScoped && plan.kind == "file" then plan.basePath else null;
+        configGraftLib.entryReconciler {
+          inherit option name entry;
+          format = entryFormat;
+          target = if domain then configGraftLib.systemDomain entry.cfprefsdDomain else entry.target;
+          platform = platformBuilder {
+            inherit name entry;
+            format = entryFormat;
+          };
         }
-      ) config.environment.${format.optionName};
+      ) entries;
     }
   ) formats;
 
-  declaredPlans = lib.concatMap (set: lib.attrValues set.plans) byFormat;
+  directories = rec {
+    option = "environment.managedDirectory";
+    entries = config.environment.managedDirectory;
+    reconcilers = lib.mapAttrs (
+      name: entry:
+      configGraftLib.entryReconciler {
+        inherit option name entry;
+        format = configGraftLib.directoryFormat;
+        inherit (entry) target;
+        platform = platformBuilder {
+          inherit name entry;
+          format = configGraftLib.directoryFormat;
+        };
+      }
+    ) entries;
+  };
 
-  # `activePlans` are the active ones: `activationPlans` are reconciled in
-  # activation, `unitPlans` (NixOS `mode = "startPath"`) in their unit.
-  activePlans = builtins.filter (e: e.active) declaredPlans;
+  # One option's entries as `{ option, name, entry, drv }`, `drv` the entry's
+  # reconciler, for iterating over them.
+  entriesOf =
+    group:
+    lib.mapAttrsToList (name: drv: {
+      inherit (group) option;
+      inherit name drv;
+      entry = group.entries.${name};
+    }) group.reconcilers;
 
-  seedRoot = "/run/config-graft/seeds";
+  declaredEntries = lib.concatMap entriesOf fileGroups;
 
-  startPathSeedExe =
-    lib.getExe
-      (import ../scripts {
-        inherit pkgs;
-        runSpecs = false;
-      }).config-graft-start-path-seed;
+  # `activeEntries` are the active ones: `activationEntries` are reconciled in
+  # activation, `unitEntries` (NixOS `mode = "startPath"`) in their unit.
+  activeEntries = builtins.filter (e: e.drv.active) declaredEntries;
 
-  # The active plans, every directory's included, split by what each reconciles:
-  # its `target`, or a `cfprefsdDomain`, which ignores the target.
-  targetPlans = builtins.filter (e: e.kind != "domain") (activePlans ++ directoryPlans);
-  domainPlans = builtins.filter (e: e.kind == "domain") activePlans;
+  directoryEntries = entriesOf directories;
 
-  # Every entry whose `basePath` is read: a start-path entry's, and the one
-  # activation takes as BASE once an entry has left the start path.
-  basePathPlans = builtins.filter (e: e.leftoverBase != null) activePlans;
+  # The active entries, every directory included, split by what each reconciles:
+  # its `target`, or a `cfprefsdDomain` (which its extension records), whose
+  # reconciler's target is the domain.
+  targetEntries = builtins.filter (e: !(e.drv.isDomain or false)) (activeEntries ++ directoryEntries);
+  domainEntries = builtins.filter (e: e.drv.isDomain or false) activeEntries;
 
-  serviceOf = unit: config.systemd.services.${unit} or { };
+  # Whether an entry is merged somewhere other than activation (a NixOS
+  # `"startPath"` entry, as its extension records).
+  inStartPath = e: e.drv.startPath or false;
 
-  # The directories systemd sets up for a unit at its start (and, for
-  # `RuntimeDirectory`, removes at its stop), each under its fixed root; a
-  # `DynamicUser` unit's state, cache and logs live under `private/` behind a link.
-  unitDirectories =
-    serviceConfig:
-    lib.concatMap
-      (
-        { key, root }:
-        map (dir: "${root}/${dir}") (
-          builtins.filter (dir: dir != "") (
-            map (spec: builtins.head (lib.splitString ":" spec)) (
-              lib.concatMap (lib.splitString " ") (lib.toList (serviceConfig.${key} or [ ]))
-            )
-          )
-        )
-      )
-      [
-        {
-          key = "StateDirectory";
-          root = "/var/lib";
-        }
-        {
-          key = "StateDirectory";
-          root = "/var/lib/private";
-        }
-        {
-          key = "RuntimeDirectory";
-          root = "/run";
-        }
-        {
-          key = "CacheDirectory";
-          root = "/var/cache";
-        }
-        {
-          key = "CacheDirectory";
-          root = "/var/cache/private";
-        }
-        {
-          key = "LogsDirectory";
-          root = "/var/log";
-        }
-        {
-          key = "LogsDirectory";
-          root = "/var/log/private";
-        }
-      ];
+  activationEntries = builtins.filter (e: !(inStartPath e)) activeEntries;
 
-  # Whether a unit setting is a systemd boolean that is on.
-  isOn =
-    value:
-    builtins.elem value [
-      true
-      "yes"
-      "true"
-      "on"
-      "1"
-    ];
+  unitEntries = builtins.filter inStartPath activeEntries;
 
-  # Whether a `systemdService` entry is merged in the unit's start path rather
-  # than in activation: the entry's own `mode`, never worked out from the unit's
-  # options, which only assertions and warnings read.
-  inStartPath = e: e.unit != null && e.mode == "startPath";
+  inherit (config.environment.managed) baseRoot;
 
-  activationPlans = builtins.filter (e: !(inStartPath e)) activePlans;
+  # Whether the wrapper's activation has a dry run (`managed.dryRunCondition`).
+  systemDryRun = config.environment.managed.dryRunCondition != null;
 
-  unitPlans = builtins.filter inStartPath activePlans;
-
-  # The units named by any declared entry's `systemdService`, active or not, so
-  # a unit whose entries all went inactive keeps a drop-in, now without
-  # triggers, whose change restarts it.
-  declaredUnits = lib.unique (builtins.filter (unit: unit != null) (map (e: e.unit) declaredPlans));
-
-  # One systemd drop-in per declared unit,
-  # `<unit>.service.d/zz-config-graft.conf`, holding all the module adds to the
-  # unit. Nothing goes into `systemd.services`, so an entry's `settings` may
-  # read any of it, its own unit's included. switch-to-configuration compares a
-  # unit together with its drop-ins, so a change here stops or restarts the unit
-  # as its own `stopIfChanged`, `restartIfChanged` and `reloadIfChanged` say, as
-  # `restartTriggers` would.
-  #
-  # Every store DESIRED is in `X-ConfigGraft-Triggers`, so a settings change
-  # restarts the unit: a start-path entry merges as it starts, and an activation
-  # entry merges while switch-to-configuration has it stopped. A runtime one is
-  # not watched; its producer restarts the unit. systemd reads drop-ins after
-  # the unit file, in file-name order, and NixOS puts a unit that a package also
-  # ships in `overrides.conf`, so the `zz-` keeps the merge's `ExecStartPre`
-  # after the unit's own `preStart`, and after any `ExecStartPre=` reset there.
-  # Each start-path entry is an `ExecStartPre=` line of its own; systemd runs them
-  # in turn, and the first that fails fails the start without running the rest.
-  unitDropins = map (
-    unit:
-    let
-      ofUnit = builtins.filter (e: e.unit == unit) activePlans;
-      startPathPlans = builtins.filter (e: e.unit == unit) unitPlans;
-      triggers = lib.concatMap (
-        e: lib.optional e.desiredInStore e.desired ++ lib.optional (e.unpruned != null) e.unpruned
-      ) ofUnit;
-    in
-    pkgs.writeTextFile {
-      name = "config-graft-${lib.strings.sanitizeDerivationName unit}-dropin";
-      destination = "/etc/systemd/system/${unit}.service.d/zz-config-graft.conf";
-      text = ''
-        [Unit]
-        X-ConfigGraft-Triggers=${lib.concatMapStringsSep " " (trigger: "${trigger}") triggers}
-      ''
-      + lib.optionalString (startPathPlans != [ ]) (
-        ''
-
-          [Service]
-        ''
-        + lib.concatMapStrings (
-          plan:
-          "ExecStartPre=${
-            utils.escapeSystemdExecArgs (configGraftLib.mkStartPathArgs { inherit lib pkgs plan; })
-          }\n"
-        ) startPathPlans
-        + lib.concatMapStrings (
-          e:
-          "LoadCredential=${e.credential}:${e.desired}\n"
-          + "LoadCredential=${e.credential}-seed:${e.seed}\n"
-          + "SetCredential=${e.credential}-seed:none\n"
-        ) startPathPlans
-      );
-    }
-  ) declaredUnits;
-
-  # Links one DESIRED into `$out` at its BASE path.
-  linkBase = desired: baseRel: ''
-    mkdir -p "$(dirname "$out"/${lib.escapeShellArg baseRel})"
-    ln -s ${lib.escapeShellArg "${desired}"} "$out"/${lib.escapeShellArg baseRel}
-  '';
-
-  # Every BASE, linked under `$out/config-graft`: into the toplevel, and on
-  # NixOS into the etc tree as well.
-  baseLinks = lib.concatMapStrings (e: linkBase e.desired e.baseRel) (
-    activationPlans ++ directoryPlans
-  );
-
-  # Always holds `config-graft`, even with no entries: an empty one still marks a
-  # generation activated with no entries, so the next one's new entries start from
-  # an empty BASE rather than falling through to the BASE in the generation being
-  # activated.
-  baseTree = pkgs.runCommand "config-graft-base" { } ''
-    mkdir -p "$out"/config-graft
-    ${baseLinks}
-  '';
-
-  # Sets `_prev` to an entry's BASE under `_prevRoot`, or empty when that root
-  # keeps none for it.
-  prevBase = baseRel: ''
-    _prev=""
-    if [[ -n "$_prevRoot" && -e "$_prevRoot"/${lib.escapeShellArg baseRel} ]]; then
-      _prev="$_prevRoot"/${lib.escapeShellArg baseRel}
-    fi
-  '';
-
-  # A single activation script for all managed system files. The system activation
-  # environment has none of home-manager's helpers, so define a pass-through `run`
-  # (the directory body, shared with home-manager, calls it).
+  # A single activation script for all managed system files, running each entry's
+  # reconciler.
   #
   # A failing entry must not stop the ones after it, yet the activation has to see
   # the failure: the ERR trap records it, every entry still runs, and the script
   # exits non-zero at the end. A failure the body handles in a condition (a skipped
   # entry, a `||`-guarded probe) never trips the trap.
   #
-  # BASE comes from the first root that applies: the last activated generation's
-  # etc tree (`$2`, when it holds `config-graft`), the previous toplevel at
-  # `/run/current-system`, the system profile, then the generation being activated
-  # (`$1`). nix-darwin passes neither argument, so it reads `/run/current-system`
-  # alone: its `etc` step repoints /etc/static before this script runs, and a failed
-  # switch must leave BASE where it was for the retry.
+  # First, the links of entries no longer declared are removed, so a removed entry
+  # is forgotten; a start-path entry's is its unit's, and a declared entry with
+  # nothing to apply keeps its own.
+  #
+  # Under the wrapper's `managed.dryRunCondition` (NixOS's dry-activate), every
+  # program takes `--dry-run`.
   activationScript = pkgs.writeShellScript "config-graft-activation" (
-    ''
-      _activatedRoot=''${1-}
-      _etcStatic=''${2-}
-      if [[ -n "$_etcStatic" && -e "$_etcStatic"/config-graft ]]; then
-        _prevRoot=$_etcStatic
-      elif [[ -e /run/current-system ]]; then
-        _prevRoot=/run/current-system
-      elif [[ -n "$_activatedRoot" && -e /nix/var/nix/profiles/system ]]; then
-        _prevRoot=/nix/var/nix/profiles/system
-      else
-        _prevRoot=$_activatedRoot
+    lib.optionalString systemDryRun ''
+      _dryRun=
+      if ${config.environment.managed.dryRunCondition}; then
+        _dryRun=1
       fi
+    ''
+    + ''
       _failed=0
       trap '_failed=1' ERR
-
-      # The directory body (shared with home-manager) runs config-graft through
-      # `run`, which home-manager defines in its activation context to honour
-      # `DRY_RUN`; here it just runs it.
-      run() { "$@"; }
     ''
-    + lib.concatMapStringsSep "\n" (
+    + configGraftLib.sweepCommand {
+      root = lib.escapeShellArg baseRoot;
+      baseLinkPaths = map (e: e.drv.baseLinkPath) (declaredEntries ++ directoryEntries);
+      inherit systemDryRun;
+    }
+    + "\n"
+    + lib.concatMapStrings (
       e:
-      let
-        reconcile = configGraftLib.mkEntryReconcileScript {
-          inherit lib pkgs restartUser;
-          plan = e;
-          systemctl = if unitScoped then "${config.systemd.package}/bin/systemctl" else null;
-        };
-      in
-      prevBase e.baseRel + reconcile
-    ) activationPlans
-    # A start-path entry with no `basePath` takes the BASE kept in the previous
-    # generation, through a seed (`config-graft-start-path-seed refresh`): the entry
-    # has just entered the start path, and its `ExecStartPre` can no longer reach
-    # that generation. Seeds of entries no longer in the start path are cleaned
-    # first (`clean`), so a seed never outlives the move it was made for; a reboot
-    # clears the rest, and so does the first activation that finds `basePath`.
-    + lib.optionalString unitScoped (
-      ''
-        ${startPathSeedExe} ${
-          lib.escapeShellArgs (
-            [
-              "clean"
-              "--root"
-              seedRoot
-            ]
-            ++ lib.concatMap (e: [
-              "--keep"
-              e.seed
-            ]) unitPlans
-          )
-        }
-      ''
-      + lib.concatMapStrings (
-        e:
-        prevBase e.baseRel
-        + ''
-          ${startPathSeedExe} ${
-            lib.escapeShellArgs [
-              "refresh"
-              "--seed"
-              e.seed
-              "--base-path"
-              e.basePath
-              "--target"
-              e.target
-            ]
-          } --base "$_prev"
-        ''
-      ) unitPlans
-    )
-    + lib.concatMapStringsSep "\n" (e: prevBase e.baseRel + e.script) directoryPlans
+      configGraftLib.activationLine {
+        reconciler = e.drv;
+        baseLink = lib.escapeShellArg "${baseRoot}/${e.drv.baseLinkPath}";
+        inherit systemDryRun;
+      }
+    ) (activationEntries ++ directoryEntries)
     + ''
       if (( _failed )); then
         printf "config-graft: a managed entry failed (see above); the others still ran\n" >&2
@@ -493,66 +205,193 @@ let
   );
 in
 {
-  options.environment =
-    builtins.listToAttrs (
-      map (format: {
-        name = format.optionName;
-        value = managedOption format;
-      }) formats
-    )
-    // {
-      managedDirectory = directoryOption;
+  # What the wrappers read beside the module: the entries, each as
+  # `{ option, name, entry, drv }`, and the activation script, which each places
+  # into activation.
+  inherit
+    declaredEntries
+    activeEntries
+    activationEntries
+    unitEntries
+    directoryEntries
+    activationScript
+    ;
 
-      managed.package = lib.mkOption {
-        type = lib.types.package;
-        default = defaultPackage;
-        defaultText = lib.literalExpression "config-graft.packages.\${system}.default";
-        description = ''
-          Default config-graft package for every `environment.managed*` entry. Defaults
-          to this flake's own build; override a single entry with its `package` option.
-        '';
-      };
-    };
+  module = {
+    imports =
+      map (
+        format:
+        configGraftLib.entryOptions {
+          parent = "environment";
+          inherit format;
+          defaultPackage = config.environment.managed.package;
+          targetOption = lib.mkOption {
+            type = lib.types.str;
+            example = systemTargetExample.${format.name};
+            description = ''
+              Absolute path of the managed ${format.name} file. Defaults to the
+              attribute name. An entry pointed at another target starts fresh there:
+              nothing the app holds in it is pruned.
+            '';
+          };
+        }
+      ) formats
+      ++ map (
+        format:
+        format.optionsModule {
+          parent = "environment";
+          cfprefsdDescription = ''
+            Darwin preference domain backing this system plist (e.g. `com.example.app`
+            for {file}`/Library/Preferences/com.example.app.plist`). When set,
+            {option}`settings` are reconciled through `cfprefsd` during system
+            activation instead of by editing {option}`target` in place:
+            {command}`defaults export` reads the live domain, {command}`config-graft`
+            deep-merges and prunes, and {command}`defaults import` writes it back, so
+            the change isn't lost to cfprefsd's in-memory cache. A domain id is
+            reconciled as the system-wide (any-user) domain: `com.example.app` as
+            {file}`/Library/Preferences/com.example.app`, and `NSGlobalDomain` as
+            {file}`/Library/Preferences/.GlobalPreferences`. Anything holding a `/`
+            must be an absolute path, and is used as given. A user's own value for
+            a key still overrides it for that user. Name an app that writes the
+            domain in {option}`whileRunning.restart` to quit and relaunch it around
+            the reconcile (as {option}`system.primaryUser`), or its process in
+            {option}`whileRunning.skip` to leave the domain alone while it runs.
+            {option}`target` is ignored in this mode.
+          '';
+        }
+      ) formats
+      ++ [
+        (configGraftLib.directoryOptions {
+          parent = "environment";
+          defaultPackage = config.environment.managed.package;
+          targetOption = lib.mkOption {
+            type = lib.types.str;
+            example = "/etc/app";
+            description = ''
+              Absolute path of the managed directory. Defaults to the attribute name.
+              An entry pointed at another target starts fresh there: nothing in it is
+              pruned.
+            '';
+          };
+          sourceDescription = ''
+            The directory tree reconciled into {option}`target` (a path, or a derivation
+            that builds one). Its files' modes/owner become the desired attributes; system
+            activation runs as root, so a store-owned (root) tree applies as-is.
+          '';
+        })
+        (configGraftLib.directoryFormat.optionsModule {
+          parent = "environment";
+          noOwnerDefault = false;
+        })
+      ];
 
-  config = lib.mkMerge (
-    [
-      # Outside the condition below, which reads every plan's `active`: an entry
-      # whose `source` or `settings` reads `environment.etc` would otherwise recurse
-      # into itself while `environment.etc`'s names are worked out.
-      {
-        environment.etc = lib.mkIf baseInEtc {
-          config-graft.source = "${baseTree}/config-graft";
+    options.environment =
+      builtins.listToAttrs (
+        map (format: {
+          name = format.optionName;
+          value = managedOption format;
+        }) formats
+      )
+      // {
+        managedDirectory = directoryOption;
+
+        managed.package = lib.mkOption {
+          type = lib.types.package;
+          default = defaultPackage;
+          defaultText = lib.literalExpression "config-graft.packages.\${system}.default";
+          description = ''
+            Default config-graft package for every `environment.managed*` entry. Defaults
+            to this flake's own build; override a single entry with its `package` option.
+          '';
         };
-      }
-      # Always on NixOS, so a generation with no start-path entry left still
-      # cleans out the seeds of entries that were.
-      (lib.mkIf (unitScoped || activationPlans != [ ] || directoryPlans != [ ]) {
-        # Embed each DESIRED into the toplevel closure at its BASE path (a
-        # directory DESIRED is a symlink to its store tree, followed as BASE).
-        system.systemBuilderCommands = baseLinks;
 
-        # Each wrapper places the activation script its own way (`activationWiring`).
-        system.activationScripts = activationWiring activationScript;
-      })
-      (lib.mkIf (activePlans != [ ] || directoryPlans != [ ]) {
+        managed.reconcilers = lib.mkOption {
+          type = lib.types.attrsOf (lib.types.attrsOf lib.types.package);
+          readOnly = true;
+          internal = true;
+          description = ''
+            Each active entry's reconciler, by option name and entry name: the
+            derivation whose `bin/reconcile` reconciles it.
+          '';
+        };
+
+        managed.baseRoot = lib.mkOption {
+          type = lib.types.str;
+          default = "/nix/var/nix/gcroots/config-graft";
+          internal = true;
+          description = ''
+            The directory that holds each entry's BASE link, under Nix's
+            `gcroots` so garbage collection keeps what it points at. An option
+            only so that this flake's tests can keep theirs elsewhere.
+          '';
+        };
+
+        managed.dryRunCondition = lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
+          default = null;
+          internal = true;
+          description = ''
+            A shell condition under which every entry's programs run with
+            `--dry-run`, or null where the platform's activation has no dry run
+            (nix-darwin).
+          '';
+        };
+
+        managed.activationScript = lib.mkOption {
+          type = lib.types.package;
+          readOnly = true;
+          internal = true;
+          description = ''
+            The script activation runs, which the wrapper hands its activation as a
+            store path.
+          '';
+        };
+      };
+
+    config = lib.mkMerge ([
+      {
+        environment.managed.reconcilers =
+          builtins.listToAttrs (
+            map (
+              group:
+              lib.nameValuePair group.format.optionName (lib.filterAttrs (_: drv: drv.active) group.reconcilers)
+            ) fileGroups
+          )
+          // {
+            managedDirectory = directories.reconcilers;
+          };
+        environment.managed.activationScript = activationScript;
+      }
+      (lib.mkIf (activeEntries != [ ] || directoryEntries != [ ]) {
+        warnings = lib.concatMap (e: e.drv.warnings) (activeEntries ++ directoryEntries);
+
         assertions =
-          configGraftLib.mkEntryAssertions {
-            inherit lib pkgs restartUser;
-            fileGroups = map (set: {
-              inherit (set) format;
-              plans = builtins.filter (plan: plan.active) (lib.attrValues set.plans);
-            }) byFormat;
-            inherit directoryPlans;
-            basePlans = activationPlans ++ directoryPlans;
-            needsUser = true;
+          lib.concatMap (e: e.drv.assertions) (activeEntries ++ directoryEntries)
+          # A system entry acts as `system.primaryUser`, which must be set.
+          ++ map (e: {
+            assertion =
+              e.entry.whileRunning.restart == [ ]
+              || !pkgs.stdenv.hostPlatform.isDarwin
+              || (e.drv.asUser or null) != null;
+            message = ''
+              ${e.option}."${e.name}".whileRunning.restart is set, but
+              system.primaryUser is not: a system entry quits and relaunches the
+              app as that user. Set system.primaryUser.
+            '';
+          }) (activeEntries ++ directoryEntries)
+          ++ configGraftLib.mkSharedBaseAssertions {
+            entries = map (e: {
+              inherit (e) option name;
+              base = e.drv.baseLinkPath;
+            }) (activeEntries ++ directoryEntries);
           }
           ++ map (e: {
-            assertion = lib.hasPrefix "/" e.target;
+            assertion = lib.hasPrefix "/" e.drv.target;
             message = ''
-              ${e.option}."${e.name}".target is `${e.target}`, which is not an
+              ${e.option}."${e.name}".target is `${e.drv.target}`, which is not an
               absolute path. A system entry's target is used as given; start it with `/`.
             '';
-          }) targetPlans
+          }) targetEntries
           ++ map (e: {
             assertion = !(lib.hasInfix "/" e.entry.cfprefsdDomain) || lib.hasPrefix "/" e.entry.cfprefsdDomain;
             message = ''
@@ -560,16 +399,20 @@ in
               that is not absolute. A system domain holding a `/` is used as a path, as
               given; start it with `/`, or give a bare id such as `com.example.app`.
             '';
-          }) domainPlans
+          }) domainEntries
           ++ configGraftLib.mkSharedTargetAssertions {
-            inherit lib;
             what = "target";
-            entries = targetPlans;
+            entries = map (e: {
+              inherit (e) option name;
+              inherit (e.drv) target;
+            }) targetEntries;
           }
           ++ configGraftLib.mkSharedTargetAssertions {
-            inherit lib;
             what = "cfprefsd domain";
-            entries = map (e: e // { target = e.domain; }) domainPlans;
+            entries = map (e: {
+              inherit (e) option name;
+              inherit (e.drv) target;
+            }) domainEntries;
           }
           ++ (
             # config-graft reconciles a mutable file/tree in place; `environment.etc`
@@ -577,7 +420,7 @@ in
             # also an etc entry (byte formats and directories alike).
             let
               etcTargets = map (e: "/etc/${e.target}") (lib.attrValues config.environment.etc);
-              managedTargets = map (e: e.target) (activePlans ++ directoryPlans);
+              managedTargets = map (e: e.drv.target) (activeEntries ++ directoryEntries);
             in
             map (target: {
               assertion = !(lib.elem target etcTargets);
@@ -590,175 +433,21 @@ in
             }) managedTargets
           )
           ++ map (e: {
-            assertion = e.desiredInStore;
+            # As `sourceType` requires: a path literal, or a path in the store.
+            assertion =
+              e.entry.source == null
+              || builtins.isPath e.entry.source
+              || lib.types.pathInStore.check e.entry.source;
             message = ''
               ${e.option}."${e.name}".source is `${toString e.entry.source}`, a path outside
-              the Nix store. An entry reconciled in activation keeps BASE in the
-              generation, where BASE would be a link to the live file, so nothing
+              the Nix store. An entry reconciled in activation keeps BASE as a link
+              into the store, and this one would link the live file, so nothing
               dropped from it would ever be pruned. Use a path literal or a store
-              path, or set `systemdService` and `mode = "startPath"` to merge it
-              in that unit's start path.
+              path (on NixOS, or set `systemdService` and `mode = "startPath"` to
+              merge it in that unit's start path).
             '';
-          }) activationPlans
-          ++ lib.concatMap (e: [
-            {
-              assertion = e.unpruned == null;
-              message = ''
-                ${e.option}."${e.name}".unprunedSettings is set without
-                `systemdService`. Set `systemdService`, or move the keys to
-                `settings`.
-              '';
-            }
-            {
-              assertion = e.mode == "activation";
-              message = ''
-                ${e.option}."${e.name}".mode is "startPath" without
-                `systemdService`. Set `systemdService` to the service whose start
-                path merges it.
-              '';
-            }
-          ]) (builtins.filter (e: e.unit == null) activePlans)
-          ++ lib.concatMap (
-            e:
-            let
-              overlap = configGraftLib.overlappingKeys lib e.entry.settings e.entry.unprunedSettings;
-            in
-            [
-              {
-                assertion = !(lib.hasSuffix ".service" e.unit);
-                message = ''
-                  ${e.option}."${e.name}".systemdService is
-                  `${e.unit}`; name the service without `.service`.
-                '';
-              }
-              {
-                assertion = e.skip == [ ];
-                message = ''
-                  ${e.option}."${e.name}" sets both `systemdService` and
-                  `whileRunning.skip`; such an entry is merged while its app is
-                  stopped. Drop `whileRunning.skip`.
-                '';
-              }
-              {
-                assertion = overlap == [ ];
-                message = ''
-                  ${e.option}."${e.name}" sets ${lib.concatStringsSep ", " overlap} in both
-                  `settings` and `unprunedSettings`. A key in `settings` is recorded
-                  in BASE and pruned when dropped, one in `unprunedSettings` never
-                  is; set each key in one of them.
-                '';
-              }
-            ]
-          ) (builtins.filter (e: e.unit != null) activePlans)
-          # An activation entry is merged while switch-to-configuration has the
-          # unit stopped, which takes all three flags and a unit it may stop; a
-          # reload or a restart after activation would let the app's save on stop
-          # overwrite the merge. These read the unit's options, which is safe only
-          # in an assertion: nothing in `systemd.services` depends on `assertions`.
-          ++ lib.concatMap (
-            e:
-            let
-              unit = e.unit;
-              service = serviceOf unit;
-              unitDirectory = lib.findFirst (dir: lib.hasPrefix "${dir}/" e.target) null (
-                unitDirectories (service.serviceConfig or { })
-              );
-            in
-            [
-              {
-                assertion =
-                  (service.stopIfChanged or true)
-                  && (service.restartIfChanged or true)
-                  && !(service.reloadIfChanged or false);
-                message = ''
-                  ${e.option}."${e.name}" is merged during activation, while
-                  switch-to-configuration has `${unit}` stopped, which needs
-                  systemd.services."${unit}" to keep stopIfChanged and
-                  restartIfChanged true and reloadIfChanged false. Otherwise the
-                  unit is restarted after activation, or reloaded, and the app's
-                  own save overwrites the merge. Keep them, or set
-                  `mode = "startPath"`.
-                '';
-              }
-              {
-                assertion =
-                  !(isOn (service.unitConfig.RefuseManualStop or false))
-                  && !(isOn (service.unitConfig.X-OnlyManualStart or false));
-                message = ''
-                  ${e.option}."${e.name}" is merged during activation, while
-                  switch-to-configuration has `${unit}` stopped, but `${unit}`
-                  sets RefuseManualStop or X-OnlyManualStart, so a switch never
-                  stops it and the entry would never be merged. Set
-                  `mode = "startPath"`.
-                '';
-              }
-              {
-                assertion = !(isOn (service.serviceConfig.DynamicUser or false));
-                message = ''
-                  ${e.option}."${e.name}" is merged during activation, as root,
-                  but `${unit}` has a DynamicUser, whose user and state systemd
-                  sets up only at the unit's start. Set `mode = "startPath"`.
-                '';
-              }
-              {
-                assertion = unitDirectory == null;
-                message = ''
-                  ${e.option}."${e.name}" is merged during activation, as root,
-                  but its target is under `${toString unitDirectory}`, which
-                  systemd sets up for `${unit}` only at its start. Set
-                  `mode = "startPath"`.
-                '';
-              }
-            ]
-          ) (builtins.filter (e: e.unit != null) activationPlans)
-          ++ map (e: {
-            assertion = lib.hasPrefix "/" e.basePath;
-            message = ''
-              ${e.option}."${e.name}".basePath is `${e.basePath}`, which is
-              not an absolute path.
-            '';
-          }) basePathPlans
-          # Confinement binds into its chroot only what the unit's own options
-          # name, never the drop-in's `ExecStartPre`.
-          ++ map (e: {
-            assertion = !((serviceOf e.unit).confinement.enable or false);
-            message = ''
-              ${e.option}."${e.name}" is merged in the start path of
-              `${e.unit}`, which sets confinement.enable: its chroot holds only
-              what the unit's own options name, so the merge could not run. Set
-              `mode = "activation"`, or turn confinement off.
-            '';
-          }) unitPlans
-          ++ lib.mapAttrsToList (basePath: sharing: {
-            assertion = builtins.length sharing < 2;
-            message = ''
-              ${lib.concatMapStringsSep " and " (e: "${e.option}.\"${e.name}\"") sharing}
-              share the basePath `${basePath}`, so each would prune against the
-              other's DESIRED. Give each its own.
-            '';
-          }) (builtins.groupBy (e: e.basePath) basePathPlans)
-          ++ map (e: {
-            assertion = !(builtins.elem e.basePath (map (other: other.target) activePlans));
-            message = ''
-              ${e.option}."${e.name}".basePath is `${e.basePath}`, the target of
-              a managed entry. Give it a path of its own.
-            '';
-          }) basePathPlans;
+          }) activationEntries;
       })
-    ]
-    ++ lib.optional unitScoped {
-      # NixOS only: the restart trigger, and a start-path entry's merge.
-      systemd.packages = unitDropins;
-
-      # A warning, not an assertion: a unit from `systemd.packages` with only
-      # NixOS overrides has no `ExecStart` here either, and works.
-      warnings = map (unit: ''
-        `systemdService = "${unit}"` names a service with no ExecStart in this
-        configuration, so its drop-in may apply to no unit. A misspelt name
-        merges its "activation" entries at every switch, under the running app,
-        and its "startPath" entries never. Ignore this if `${unit}` comes from
-        `systemd.packages`.
-      '') (builtins.filter (unit: !(((serviceOf unit).serviceConfig or { }) ? ExecStart)) declaredUnits);
-    }
-  );
+    ]);
+  };
 }

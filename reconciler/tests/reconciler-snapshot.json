@@ -1,0 +1,950 @@
+{
+  "base": {
+    "attributes": {},
+    "phases": {
+      "basePhase": [
+        "if [[ -z $base && -L $baseLink ]]; then",
+        "  baseTarget=",
+        "  IFS= read -r -d '' baseTarget 2>/dev/null <\"$baseLink/target\" || true",
+        "  baseTarget=${baseTarget%$'\\n'}",
+        "  if [[ ! -e $baseLink/base ]]; then",
+        "    warn \"Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store\"",
+        "  elif [[ $baseTarget != \"$target\" ]]; then",
+        "    info \"Starting fresh on $target: this entry last applied to ${baseTarget:-another target}\"",
+        "  else",
+        "    base=$baseLink/base",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "guardPhase": [
+        "if ((${#whileRunningSkip[@]} > 0)); then",
+        "  skipStatus=0",
+        "  config-graft-while-running skip --entry \"$target\" --pgrep \"$(command -v pgrep)\" \\",
+        "    ${pgrepNameLimit:+--name-limit \"$pgrepNameLimit\"} -- \"${whileRunningSkip[@]}\" || skipStatus=$?",
+        "  if ((skipStatus == 1)); then",
+        "    exit 0",
+        "  elif ((skipStatus != 0)); then",
+        "    exit \"$skipStatus\"",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "recordPhase": [
+        "if [[ -n $baseLink && -n $baseRecord ]]; then",
+        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\"",
+        "fi",
+        ""
+      ]
+    },
+    "runs": {
+      "exitHooks": [],
+      "failureHooks": [],
+      "reconcile": [
+        "guard",
+        "checkTarget",
+        "base",
+        "graft",
+        "record"
+      ]
+    },
+    "tools": [
+      "coreutils",
+      "config-graft-while-running",
+      "config-graft-base"
+    ]
+  },
+  "darwin": {
+    "attributes": {
+      "asUser": "alice",
+      "checkPhases": [
+        "guard",
+        "quit"
+      ],
+      "createIfMissing": true,
+      "decodeEncodeFlags": [],
+      "exitHooks": [
+        "release"
+      ],
+      "failureHooks": [
+        "release"
+      ],
+      "phases": [
+        "guard",
+        "quit",
+        "checkTarget",
+        "base",
+        "graft",
+        "record"
+      ],
+      "quitTimeout": 10,
+      "readonlyAttributes": [
+        "target",
+        "format",
+        "desired",
+        "configGraftArgs",
+        "whileRunningSkip",
+        "baseLink",
+        "baseRecord",
+        "whileRunningRestart"
+      ],
+      "runtimeInputs": [
+        "/nix/store/<hash>-pgrep",
+        "/nix/store/<hash>-defaults"
+      ],
+      "safetyPhases": {
+        "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
+        "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
+        "quitPhase": "quits the `whileRunning.restart` apps first, and skips the entry when one does not exit",
+        "recordPhase": "records the next BASE only once the entry has applied DESIRED",
+        "releasePhase": "relaunches the apps `quitPhase` quit, after a failure too"
+      },
+      "whileRunning": {
+        "quitTimeout": 10,
+        "restart": [],
+        "skip": []
+      },
+      "whileRunningRestart": []
+    },
+    "phases": {
+      "basePhase": [
+        "if [[ -z $base && -L $baseLink ]]; then",
+        "  baseTarget=",
+        "  IFS= read -r -d '' baseTarget 2>/dev/null <\"$baseLink/target\" || true",
+        "  baseTarget=${baseTarget%$'\\n'}",
+        "  if [[ ! -e $baseLink/base ]]; then",
+        "    warn \"Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store\"",
+        "  elif [[ $baseTarget != \"$target\" ]]; then",
+        "    info \"Starting fresh on $target: this entry last applied to ${baseTarget:-another target}\"",
+        "  else",
+        "    base=$baseLink/base",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "checkTargetPhase": [
+        "info \"Reconciling managed $format file $target\"",
+        "if [[ -z $createIfMissing && ! -s $target ]]; then",
+        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
+        "  exit 0",
+        "fi",
+        ""
+      ],
+      "graftPhase": [
+        "run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
+        ""
+      ],
+      "guardPhase": [
+        "if ((${#whileRunningSkip[@]} > 0)); then",
+        "  skipStatus=0",
+        "  config-graft-while-running skip --entry \"$target\" --pgrep \"$(command -v pgrep)\" \\",
+        "    ${pgrepNameLimit:+--name-limit \"$pgrepNameLimit\"} -- \"${whileRunningSkip[@]}\" || skipStatus=$?",
+        "  if ((skipStatus == 1)); then",
+        "    exit 0",
+        "  elif ((skipStatus != 0)); then",
+        "    exit \"$skipStatus\"",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "quitPhase": [
+        "if ((${#whileRunningRestart[@]} > 0)); then",
+        "  quitList=$(mktemp)",
+        "  tempFiles+=(\"$quitList\")",
+        "  quitStatus=0",
+        "  config-graft-while-running quit --entry \"$target\" ${asUser:+--as-user \"$asUser\"} \\",
+        "    --quit-timeout \"$quitTimeout\" --quit-list \"$quitList\" ${dryRun:+--dry-run} \\",
+        "    -- \"${whileRunningRestart[@]}\" || quitStatus=$?",
+        "  if ((quitStatus == 1)); then",
+        "    exit 0",
+        "  elif ((quitStatus != 0)); then",
+        "    exit \"$quitStatus\"",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "recordPhase": [
+        "if [[ -n $baseLink && -n $baseRecord ]]; then",
+        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\"",
+        "fi",
+        ""
+      ],
+      "releasePhase": [
+        "if [[ -n ${quitList:-} ]]; then",
+        "  config-graft-while-running relaunch --entry \"$target\" ${asUser:+--as-user \"$asUser\"} --quit-list \"$quitList\"",
+        "fi",
+        ""
+      ]
+    },
+    "runs": {
+      "exitHooks": [
+        "release"
+      ],
+      "failureHooks": [
+        "release"
+      ],
+      "reconcile": [
+        "guard",
+        "quit",
+        "checkTarget",
+        "base",
+        "graft",
+        "record"
+      ]
+    },
+    "tools": [
+      "coreutils",
+      "config-graft-while-running",
+      "config-graft-base"
+    ]
+  },
+  "directory": {
+    "attributes": {
+      "format": "directory",
+      "removing": false,
+      "safetyPhases": {
+        "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
+        "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
+        "recordPhase": "records the next BASE only once the entry has applied DESIRED"
+      }
+    },
+    "phases": {
+      "basePhase": [
+        "if [[ -z $base && -L $baseLink ]]; then",
+        "  baseTarget=",
+        "  IFS= read -r -d '' baseTarget 2>/dev/null <\"$baseLink/target\" || true",
+        "  baseTarget=${baseTarget%$'\\n'}",
+        "  if [[ ! -e $baseLink/base ]]; then",
+        "    warn \"Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store\"",
+        "  elif [[ $baseTarget != \"$target\" ]]; then",
+        "    info \"Starting fresh on $target: this entry last applied to ${baseTarget:-another target}\"",
+        "  else",
+        "    base=$baseLink/base",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "checkTargetPhase": [
+        "if [[ -z $removing ]]; then",
+        "  info \"Reconciling managed directory tree $target\"",
+        "else",
+        "  info \"Removing what was last applied to managed directory tree $target\"",
+        "  if [[ ! -d $target ]]; then",
+        "    info \"Nothing to remove from $target: it is not a directory\"",
+        "    exit 0",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "graftPhase": [
+        "run config-graft directory \"${configGraftArgs[@]}\" \"$target\" \"$desired\" \"$base\"",
+        ""
+      ],
+      "guardPhase": [
+        "if ((${#whileRunningSkip[@]} > 0)); then",
+        "  skipStatus=0",
+        "  config-graft-while-running skip --entry \"$target\" --pgrep \"$(command -v pgrep)\" \\",
+        "    ${pgrepNameLimit:+--name-limit \"$pgrepNameLimit\"} -- \"${whileRunningSkip[@]}\" || skipStatus=$?",
+        "  if ((skipStatus == 1)); then",
+        "    exit 0",
+        "  elif ((skipStatus != 0)); then",
+        "    exit \"$skipStatus\"",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "recordPhase": [
+        "if [[ -n $baseLink && -n $baseRecord ]]; then",
+        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\"",
+        "fi",
+        ""
+      ]
+    },
+    "runs": {
+      "exitHooks": [],
+      "failureHooks": [],
+      "reconcile": [
+        "guard",
+        "checkTarget",
+        "base",
+        "graft",
+        "record"
+      ]
+    },
+    "tools": [
+      "coreutils",
+      "config-graft-while-running",
+      "config-graft-base"
+    ]
+  },
+  "domain": {
+    "attributes": {
+      "createIfMissing": true,
+      "format": "plist",
+      "isDomain": true,
+      "phases": [
+        "guard",
+        "checkTarget",
+        "base",
+        "graft",
+        "import",
+        "record"
+      ],
+      "postGraftPhases": [
+        "import"
+      ],
+      "safetyPhases": {
+        "checkTargetPhase": "skips the domain when `defaults export` fails or writes nothing, which the import would otherwise write over the whole domain (#59)",
+        "graftPhase": "fails when the graft fails, so that the export is imported only after a graft that succeeded",
+        "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
+        "importPhase": "imports the merged export, before BASE is recorded",
+        "recordPhase": "records the next BASE only once the entry has applied DESIRED"
+      }
+    },
+    "phases": {
+      "basePhase": [
+        "if [[ -z $base && -L $baseLink ]]; then",
+        "  baseTarget=",
+        "  IFS= read -r -d '' baseTarget 2>/dev/null <\"$baseLink/target\" || true",
+        "  baseTarget=${baseTarget%$'\\n'}",
+        "  if [[ ! -e $baseLink/base ]]; then",
+        "    warn \"Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store\"",
+        "  elif [[ $baseTarget != \"$target\" ]]; then",
+        "    info \"Starting fresh on $target: this entry last applied to ${baseTarget:-another target}\"",
+        "  else",
+        "    base=$baseLink/base",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "checkTargetPhase": [
+        "info \"Reconciling managed plist domain $target\"",
+        "if [[ -z $createIfMissing ]] && ! defaults read \"$target\" >/dev/null 2>&1; then",
+        "  info \"Leaving plist domain $target alone: it does not exist\"",
+        "  exit 0",
+        "fi",
+        "scratch=$(mktemp)",
+        "tempFiles+=(\"$scratch\")",
+        "if ! defaults export \"$target\" \"$scratch\"; then",
+        "  warn \"Skipping plist domain $target: defaults export failed, so it was left untouched\"",
+        "  exit 0",
+        "fi",
+        "if [[ ! -s $scratch ]]; then",
+        "  warn \"Skipping plist domain $target: defaults export wrote nothing, so it was left untouched\"",
+        "  exit 0",
+        "fi",
+        ""
+      ],
+      "graftPhase": [
+        "if ! run config-graft plist \"$scratch\" \"$desired\" \"$base\" --plist-format binary \"${configGraftArgs[@]}\"; then",
+        "  warn \"Skipping plist domain $target: config-graft failed, so it was left untouched\"",
+        "  exit 1",
+        "fi",
+        ""
+      ],
+      "guardPhase": [
+        "if ((${#whileRunningSkip[@]} > 0)); then",
+        "  skipStatus=0",
+        "  config-graft-while-running skip --entry \"$target\" --pgrep \"$(command -v pgrep)\" \\",
+        "    ${pgrepNameLimit:+--name-limit \"$pgrepNameLimit\"} -- \"${whileRunningSkip[@]}\" || skipStatus=$?",
+        "  if ((skipStatus == 1)); then",
+        "    exit 0",
+        "  elif ((skipStatus != 0)); then",
+        "    exit \"$skipStatus\"",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "importPhase": [
+        "run defaults import \"$target\" \"$scratch\"",
+        ""
+      ],
+      "recordPhase": [
+        "if [[ -n $baseLink && -n $baseRecord ]]; then",
+        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\"",
+        "fi",
+        ""
+      ]
+    },
+    "runs": {
+      "exitHooks": [],
+      "failureHooks": [],
+      "reconcile": [
+        "guard",
+        "checkTarget",
+        "base",
+        "graft",
+        "import",
+        "record"
+      ]
+    },
+    "tools": [
+      "coreutils",
+      "config-graft-while-running",
+      "config-graft-base"
+    ]
+  },
+  "file": {
+    "attributes": {
+      "createIfMissing": true,
+      "decodeEncodeFlags": [],
+      "safetyPhases": {
+        "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
+        "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
+        "recordPhase": "records the next BASE only once the entry has applied DESIRED"
+      }
+    },
+    "phases": {
+      "basePhase": [
+        "if [[ -z $base && -L $baseLink ]]; then",
+        "  baseTarget=",
+        "  IFS= read -r -d '' baseTarget 2>/dev/null <\"$baseLink/target\" || true",
+        "  baseTarget=${baseTarget%$'\\n'}",
+        "  if [[ ! -e $baseLink/base ]]; then",
+        "    warn \"Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store\"",
+        "  elif [[ $baseTarget != \"$target\" ]]; then",
+        "    info \"Starting fresh on $target: this entry last applied to ${baseTarget:-another target}\"",
+        "  else",
+        "    base=$baseLink/base",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "checkTargetPhase": [
+        "info \"Reconciling managed $format file $target\"",
+        "if [[ -z $createIfMissing && ! -s $target ]]; then",
+        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
+        "  exit 0",
+        "fi",
+        ""
+      ],
+      "graftPhase": [
+        "run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
+        ""
+      ],
+      "guardPhase": [
+        "if ((${#whileRunningSkip[@]} > 0)); then",
+        "  skipStatus=0",
+        "  config-graft-while-running skip --entry \"$target\" --pgrep \"$(command -v pgrep)\" \\",
+        "    ${pgrepNameLimit:+--name-limit \"$pgrepNameLimit\"} -- \"${whileRunningSkip[@]}\" || skipStatus=$?",
+        "  if ((skipStatus == 1)); then",
+        "    exit 0",
+        "  elif ((skipStatus != 0)); then",
+        "    exit \"$skipStatus\"",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "recordPhase": [
+        "if [[ -n $baseLink && -n $baseRecord ]]; then",
+        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\"",
+        "fi",
+        ""
+      ]
+    },
+    "runs": {
+      "exitHooks": [],
+      "failureHooks": [],
+      "reconcile": [
+        "guard",
+        "checkTarget",
+        "base",
+        "graft",
+        "record"
+      ]
+    },
+    "tools": [
+      "coreutils",
+      "config-graft-while-running",
+      "config-graft-base"
+    ]
+  },
+  "homeManager": {
+    "attributes": {
+      "createIfMissing": true,
+      "decodeEncodeFlags": [],
+      "pgrepNameLimit": "15",
+      "runtimeInputs": [
+        "/nix/store/<hash>-procps-4.0.6"
+      ],
+      "safetyPhases": {
+        "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
+        "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
+        "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away (`withHomeManager` adds that)"
+      }
+    },
+    "phases": {
+      "basePhase": [
+        "if [[ -z $base && -L $baseLink ]]; then",
+        "  baseTarget=",
+        "  IFS= read -r -d '' baseTarget 2>/dev/null <\"$baseLink/target\" || true",
+        "  baseTarget=${baseTarget%$'\\n'}",
+        "  if [[ ! -e $baseLink/base ]]; then",
+        "    warn \"Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store\"",
+        "  elif [[ $baseTarget != \"$target\" ]]; then",
+        "    info \"Starting fresh on $target: this entry last applied to ${baseTarget:-another target}\"",
+        "  else",
+        "    base=$baseLink/base",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "checkTargetPhase": [
+        "info \"Reconciling managed $format file $target\"",
+        "if [[ -z $createIfMissing && ! -s $target ]]; then",
+        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
+        "  exit 0",
+        "fi",
+        ""
+      ],
+      "graftPhase": [
+        "run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
+        ""
+      ],
+      "guardPhase": [
+        "if ((${#whileRunningSkip[@]} > 0)); then",
+        "  skipStatus=0",
+        "  config-graft-while-running skip --entry \"$target\" --pgrep \"$(command -v pgrep)\" \\",
+        "    ${pgrepNameLimit:+--name-limit \"$pgrepNameLimit\"} -- \"${whileRunningSkip[@]}\" || skipStatus=$?",
+        "  if ((skipStatus == 1)); then",
+        "    exit 0",
+        "  elif ((skipStatus != 0)); then",
+        "    exit \"$skipStatus\"",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "recordPhase": [
+        "if [[ -n $baseLink && -n $baseRecord ]]; then",
+        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\" --add-root",
+        "fi",
+        ""
+      ]
+    },
+    "runs": {
+      "exitHooks": [],
+      "failureHooks": [],
+      "reconcile": [
+        "guard",
+        "checkTarget",
+        "base",
+        "graft",
+        "record"
+      ]
+    },
+    "tools": [
+      "coreutils",
+      "config-graft-while-running",
+      "config-graft-base"
+    ]
+  },
+  "nixosActivation": {
+    "attributes": {
+      "baseLinkPath": "json/app.json",
+      "basePath": "/srv/.app.json.config-graft-base",
+      "checkPhases": [
+        "guard",
+        "checkUnit"
+      ],
+      "createIfMissing": false,
+      "credentialId": "config-graft-json-app",
+      "decodeEncodeFlags": [],
+      "pgrepNameLimit": "15",
+      "phases": [
+        "guard",
+        "checkUnit",
+        "checkTarget",
+        "base",
+        "graft",
+        "record",
+        "cleanup"
+      ],
+      "postPhases": [
+        "cleanup"
+      ],
+      "runtimeInputs": [
+        "/nix/store/<hash>-procps-4.0.6",
+        "/systemd"
+      ],
+      "safetyPhases": {
+        "checkTargetPhase": "leaves a missing or empty target for the app to create",
+        "checkUnitPhase": "leaves the entry alone while its `systemdService` runs, whose app would overwrite the merge",
+        "cleanupPhase": "deletes a leftover `basePath`, which would stay BASE for good, once the graft has succeeded and its BASE is recorded (`mkNixosFileReconciler` and the builders over it have it)",
+        "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
+        "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
+        "recordPhase": "records the next BASE only once the entry has applied DESIRED"
+      },
+      "startPath": false,
+      "unit": "app"
+    },
+    "phases": {
+      "basePhase": [
+        "if [[ -z $base && -f $basePath && ! -L $basePath ]]; then",
+        "  base=$basePath",
+        "fi",
+        "if [[ -z $base && -L $baseLink ]]; then",
+        "  baseTarget=",
+        "  IFS= read -r -d '' baseTarget 2>/dev/null <\"$baseLink/target\" || true",
+        "  baseTarget=${baseTarget%$'\\n'}",
+        "  if [[ ! -e $baseLink/base ]]; then",
+        "    warn \"Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store\"",
+        "  elif [[ $baseTarget != \"$target\" ]]; then",
+        "    info \"Starting fresh on $target: this entry last applied to ${baseTarget:-another target}\"",
+        "  else",
+        "    base=$baseLink/base",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "checkTargetPhase": [
+        "info \"Reconciling managed $format file $target\"",
+        "if [[ -z $createIfMissing && ! -s $target ]]; then",
+        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
+        "  exit 0",
+        "fi",
+        ""
+      ],
+      "checkUnitPhase": [
+        "if ! command -v systemctl >/dev/null; then",
+        "  warn \"Leaving $target alone: systemctl is not on PATH, so whether $unit is running is unknown\"",
+        "  exit 1",
+        "fi",
+        "unitState=$(systemctl is-active \"$unit.service\" 2>/dev/null) || true",
+        "case $unitState in",
+        "  active | activating | deactivating | reloading | refreshing)",
+        "    recordOf() { cat -- \"$1/target\" \"$1/base\" 2>/dev/null | sha256sum || true; }",
+        "    notApplied=",
+        "    if [[ -n $baseLink && -n $baseRecord && (-n $createIfMissing || -s $target) ]]; then",
+        "      recorded=$(recordOf \"$baseLink\")",
+        "      if [[ $recorded != \"$(recordOf \"$baseRecord\")\" ]]; then",
+        "        notApplied=1",
+        "      fi",
+        "    fi",
+        "    if [[ -n $notApplied && -n $dryRun ]]; then",
+        "      info \"Leaving $target alone: $unit is running, and this entry is not applied yet. A switch stops $unit first if the entry changed; otherwise stop it before you switch.\"",
+        "    elif [[ -n $notApplied ]]; then",
+        "      warn \"Leaving $target alone: $unit is running, so this entry is still not applied. Stop $unit and switch again to apply it.\"",
+        "    elif [[ -n $dryRun ]]; then",
+        "      info \"Leaving $target alone: $unit is running; a switch stops it first if this entry changed\"",
+        "    else",
+        "      info \"Leaving $target alone: $unit is running, and this entry did not change\"",
+        "    fi",
+        "    exit 0",
+        "    ;;",
+        "esac",
+        ""
+      ],
+      "cleanupPhase": [
+        "if [[ -n $basePath && $base == \"$basePath\" && -n $baseRecord ]]; then",
+        "  run rm -f -- \"$basePath\"",
+        "  if [[ -z $dryRun ]]; then",
+        "    info \"Removed $basePath, the BASE left from its start path\"",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "graftPhase": [
+        "run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
+        ""
+      ],
+      "guardPhase": [
+        "if ((${#whileRunningSkip[@]} > 0)); then",
+        "  skipStatus=0",
+        "  config-graft-while-running skip --entry \"$target\" --pgrep \"$(command -v pgrep)\" \\",
+        "    ${pgrepNameLimit:+--name-limit \"$pgrepNameLimit\"} -- \"${whileRunningSkip[@]}\" || skipStatus=$?",
+        "  if ((skipStatus == 1)); then",
+        "    exit 0",
+        "  elif ((skipStatus != 0)); then",
+        "    exit \"$skipStatus\"",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "recordPhase": [
+        "if [[ -n $baseLink && -n $baseRecord ]]; then",
+        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\"",
+        "fi",
+        ""
+      ]
+    },
+    "runs": {
+      "exitHooks": [],
+      "failureHooks": [],
+      "reconcile": [
+        "guard",
+        "checkUnit",
+        "checkTarget",
+        "base",
+        "graft",
+        "record",
+        "cleanup"
+      ]
+    },
+    "tools": [
+      "coreutils",
+      "config-graft-while-running",
+      "config-graft-base"
+    ]
+  },
+  "nixosFile": {
+    "attributes": {
+      "basePath": "/srv/.app.json.config-graft-base",
+      "createIfMissing": true,
+      "decodeEncodeFlags": [],
+      "pgrepNameLimit": "15",
+      "phases": [
+        "guard",
+        "checkTarget",
+        "base",
+        "graft",
+        "record",
+        "cleanup"
+      ],
+      "postPhases": [
+        "cleanup"
+      ],
+      "runtimeInputs": [
+        "/nix/store/<hash>-procps-4.0.6"
+      ],
+      "safetyPhases": {
+        "cleanupPhase": "deletes a leftover `basePath`, which would stay BASE for good, once the graft has succeeded and its BASE is recorded (`mkNixosFileReconciler` and the builders over it have it)",
+        "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
+        "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
+        "recordPhase": "records the next BASE only once the entry has applied DESIRED"
+      }
+    },
+    "phases": {
+      "basePhase": [
+        "if [[ -z $base && -f $basePath && ! -L $basePath ]]; then",
+        "  base=$basePath",
+        "fi",
+        "if [[ -z $base && -L $baseLink ]]; then",
+        "  baseTarget=",
+        "  IFS= read -r -d '' baseTarget 2>/dev/null <\"$baseLink/target\" || true",
+        "  baseTarget=${baseTarget%$'\\n'}",
+        "  if [[ ! -e $baseLink/base ]]; then",
+        "    warn \"Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store\"",
+        "  elif [[ $baseTarget != \"$target\" ]]; then",
+        "    info \"Starting fresh on $target: this entry last applied to ${baseTarget:-another target}\"",
+        "  else",
+        "    base=$baseLink/base",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "checkTargetPhase": [
+        "info \"Reconciling managed $format file $target\"",
+        "if [[ -z $createIfMissing && ! -s $target ]]; then",
+        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
+        "  exit 0",
+        "fi",
+        ""
+      ],
+      "cleanupPhase": [
+        "if [[ -n $basePath && $base == \"$basePath\" && -n $baseRecord ]]; then",
+        "  run rm -f -- \"$basePath\"",
+        "  if [[ -z $dryRun ]]; then",
+        "    info \"Removed $basePath, the BASE left from its start path\"",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "graftPhase": [
+        "run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
+        ""
+      ],
+      "guardPhase": [
+        "if ((${#whileRunningSkip[@]} > 0)); then",
+        "  skipStatus=0",
+        "  config-graft-while-running skip --entry \"$target\" --pgrep \"$(command -v pgrep)\" \\",
+        "    ${pgrepNameLimit:+--name-limit \"$pgrepNameLimit\"} -- \"${whileRunningSkip[@]}\" || skipStatus=$?",
+        "  if ((skipStatus == 1)); then",
+        "    exit 0",
+        "  elif ((skipStatus != 0)); then",
+        "    exit \"$skipStatus\"",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "recordPhase": [
+        "if [[ -n $baseLink && -n $baseRecord ]]; then",
+        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\"",
+        "fi",
+        ""
+      ]
+    },
+    "runs": {
+      "exitHooks": [],
+      "failureHooks": [],
+      "reconcile": [
+        "guard",
+        "checkTarget",
+        "base",
+        "graft",
+        "record",
+        "cleanup"
+      ]
+    },
+    "tools": [
+      "coreutils",
+      "config-graft-while-running",
+      "config-graft-base"
+    ]
+  },
+  "nixosStartPath": {
+    "attributes": {
+      "appliedMarker": "/srv/.app.json.config-graft-base.applied",
+      "baseLinkPath": "json/app.json",
+      "basePath": "/srv/.app.json.config-graft-base",
+      "checkPhases": [],
+      "createIfMissing": false,
+      "credentialId": "config-graft-json-app",
+      "decodeEncodeFlags": [],
+      "pgrepNameLimit": "15",
+      "phases": [
+        "setup",
+        "checkTarget",
+        "base",
+        "graft",
+        "record"
+      ],
+      "prePhases": [
+        "setup"
+      ],
+      "runtimeInputs": [
+        "/nix/store/<hash>-procps-4.0.6",
+        "/systemd"
+      ],
+      "safetyPhases": {
+        "checkTargetPhase": "leaves a missing or empty target for the app to create",
+        "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
+        "recordPhase": "records DESIRED as BASE only once the graft has succeeded, so a failed start retries against the old BASE",
+        "setupPhase": "reads DESIRED from the unit's credential, and keeps what the merge writes private"
+      },
+      "startPath": true,
+      "unit": "app"
+    },
+    "phases": {
+      "basePhase": [
+        "if [[ -z $base && -f $basePath && ! -L $basePath ]]; then",
+        "  base=$basePath",
+        "fi",
+        "if [[ -z $base && -L $baseLink ]]; then",
+        "  baseTarget=",
+        "  IFS= read -r -d '' baseTarget 2>/dev/null <\"$baseLink/target\" || true",
+        "  baseTarget=${baseTarget%$'\\n'}",
+        "  if [[ ! -e $baseLink/base ]]; then",
+        "    warn \"Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store\"",
+        "  elif [[ $baseTarget != \"$target\" ]]; then",
+        "    info \"Starting fresh on $target: this entry last applied to ${baseTarget:-another target}\"",
+        "  else",
+        "    base=$baseLink/base",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "checkTargetPhase": [
+        "info \"Reconciling managed $format file $target\"",
+        "if [[ -z $createIfMissing && ! -s $target ]]; then",
+        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
+        "  exit 0",
+        "fi",
+        ""
+      ],
+      "checkUnitPhase": [
+        "if ! command -v systemctl >/dev/null; then",
+        "  warn \"Leaving $target alone: systemctl is not on PATH, so whether $unit is running is unknown\"",
+        "  exit 1",
+        "fi",
+        "unitState=$(systemctl is-active \"$unit.service\" 2>/dev/null) || true",
+        "case $unitState in",
+        "  active | activating | deactivating | reloading | refreshing)",
+        "    recordOf() { cat -- \"$1/target\" \"$1/base\" 2>/dev/null | sha256sum || true; }",
+        "    notApplied=",
+        "    if [[ -n $baseLink && -n $baseRecord && (-n $createIfMissing || -s $target) ]]; then",
+        "      recorded=$(recordOf \"$baseLink\")",
+        "      if [[ $recorded != \"$(recordOf \"$baseRecord\")\" ]]; then",
+        "        notApplied=1",
+        "      fi",
+        "    fi",
+        "    if [[ -n $notApplied && -n $dryRun ]]; then",
+        "      info \"Leaving $target alone: $unit is running, and this entry is not applied yet. A switch stops $unit first if the entry changed; otherwise stop it before you switch.\"",
+        "    elif [[ -n $notApplied ]]; then",
+        "      warn \"Leaving $target alone: $unit is running, so this entry is still not applied. Stop $unit and switch again to apply it.\"",
+        "    elif [[ -n $dryRun ]]; then",
+        "      info \"Leaving $target alone: $unit is running; a switch stops it first if this entry changed\"",
+        "    else",
+        "      info \"Leaving $target alone: $unit is running, and this entry did not change\"",
+        "    fi",
+        "    exit 0",
+        "    ;;",
+        "esac",
+        ""
+      ],
+      "cleanupPhase": [
+        "if [[ -n $basePath && $base == \"$basePath\" && -n $baseRecord ]]; then",
+        "  run rm -f -- \"$basePath\"",
+        "  if [[ -z $dryRun ]]; then",
+        "    info \"Removed $basePath, the BASE left from its start path\"",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "graftPhase": [
+        "run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
+        ""
+      ],
+      "guardPhase": [
+        "if ((${#whileRunningSkip[@]} > 0)); then",
+        "  skipStatus=0",
+        "  config-graft-while-running skip --entry \"$target\" --pgrep \"$(command -v pgrep)\" \\",
+        "    ${pgrepNameLimit:+--name-limit \"$pgrepNameLimit\"} -- \"${whileRunningSkip[@]}\" || skipStatus=$?",
+        "  if ((skipStatus == 1)); then",
+        "    exit 0",
+        "  elif ((skipStatus != 0)); then",
+        "    exit \"$skipStatus\"",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "recordPhase": [
+        "if [[ -z $dryRun && -n $baseRecord ]]; then",
+        "  : >\"$appliedMarker\"",
+        "elif [[ -z $dryRun ]]; then",
+        "  baseCopy=$(mktemp \"$basePath.XXXXXX\")",
+        "  if ! { cat -- \"$desired\" >\"$baseCopy\" && mv -fT -- \"$baseCopy\" \"$basePath\"; }; then",
+        "    rm -f -- \"$baseCopy\"",
+        "    exit 1",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "setupPhase": [
+        "if [[ -z ${CREDENTIALS_DIRECTORY:-} ]]; then",
+        "  echo \"config-graft: CREDENTIALS_DIRECTORY is not set; this runs as its unit's ExecStartPre\" >&2",
+        "  exit 2",
+        "fi",
+        "umask 077",
+        "desired=$CREDENTIALS_DIRECTORY/$credentialId",
+        "run rm -f -- \"$appliedMarker\"",
+        ""
+      ]
+    },
+    "runs": {
+      "exitHooks": [],
+      "failureHooks": [],
+      "reconcile": [
+        "setup",
+        "checkTarget",
+        "base",
+        "graft",
+        "record"
+      ]
+    },
+    "tools": [
+      "coreutils",
+      "config-graft-while-running",
+      "config-graft-base"
+    ]
+  }
+}

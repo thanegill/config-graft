@@ -15,7 +15,7 @@ The exact rules are in [SPEC §5](../SPEC.md#5-merge--type-semantics).
 For each element, by value:
 
 - an element is kept if TARGET or DESIRED has it and neither side deleted it since BASE;
-- an element in BASE that DESIRED dropped is pruned (unless `--no-prune`), and one the user deleted from TARGET stays deleted;
+- an element in BASE that DESIRED dropped is pruned (unless `--no-prune`, or a `--keep` naming the array, a key above it, or anything inside it), and one the user deleted from TARGET stays deleted;
 - a reordering on either side is preserved, including a move on each side.
 
 With no BASE, every element counts as new, so the result holds every element of both sides and nothing is pruned. An element only DESIRED has goes where DESIRED puts it, not at the end, and two elements TARGET and DESIRED hold in different orders are a conflict, since without BASE nothing says which side moved them.

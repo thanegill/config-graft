@@ -161,6 +161,11 @@ pub enum WarningKind<L: Leaf> {
     /// input, so it applied to nothing. `path` is its names joined by `/`;
     /// `names_root` says it named the root element itself, which is never a list.
     UnusedList { path: String, names_root: bool },
+    /// A `--keep` path, its keys as `kept`, that runs into the array the warning
+    /// points at. An array's elements have no keys for a path to go on by, so the
+    /// prune left the whole array alone, where it would otherwise have taken
+    /// something from it.
+    KeptPathStopped { kept: Vec<String> },
     /// TARGET's XML element was `xsi:nil`, and DESIRED gives it content without
     /// saying it is nil, so the nil is removed.
     XmlNilCleared,
@@ -283,6 +288,11 @@ impl<L: Leaf> Warning<L> {
                  or BASE, so it applies to nothing; a path starts with the root element's \
                  name",
                 path.escape_debug()
+            ),
+            WarningKind::KeptPathStopped { kept } => format!(
+                "--keep `{}` runs into the array `{at}`, whose elements a PATH cannot \
+                 name, so nothing in that array is pruned",
+                as_typed(&kept.join(sep))
             ),
             WarningKind::XmlNilCleared => format!(
                 "`{at}` was xsi:nil in TARGET, and DESIRED gives it content, which a nil \

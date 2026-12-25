@@ -28,7 +28,7 @@
           }
 
           # config-graft: system files an app owns and rewrites; reconciled during
-          # the postActivation phase with the previous generation as BASE. The
+          # the postActivation phase, with what each applied last as BASE. The
           # attribute name is the target's absolute path (override with `target`).
 
           # config-graft (1): edited in place: config-graft rewrites the .plist
@@ -49,6 +49,23 @@
             environment.managedPlist."/Library/Preferences/com.acme.daemon.plist" = {
               cfprefsdDomain = "com.acme.daemon";
               settings.LogLevel = "info";
+            };
+          }
+
+          # config-graft (3): MeetingBar's system-wide domain, through cfprefsd,
+          # with the app quit before the reconcile and relaunched after it
+          # (`whileRunning.restart`), so it starts with the new settings. A system
+          # entry quits and relaunches an app as `system.primaryUser`. A user's own
+          # domain is home-manager's to reconcile (`home.managedPlist`).
+          {
+            system.primaryUser = "alice";
+            environment.managedPlist."/Library/Preferences/leits.MeetingBar.plist" = {
+              cfprefsdDomain = "leits.MeetingBar";
+              settings = {
+                showEventDetails = true;
+                menuEventTitleLength = 60;
+              };
+              whileRunning.restart = [ "leits.MeetingBar" ];
             };
           }
         ];
