@@ -361,6 +361,7 @@ in
             managedDirectory = directories.reconcilers;
           };
         environment.managed.activationScript = activationScript;
+        assertions = lib.concatMap (e: e.drv.reconcilerAssertions) (declaredEntries ++ directoryEntries);
       }
       (lib.mkIf (activeEntries != [ ] || directoryEntries != [ ]) {
         warnings = lib.concatMap (e: e.drv.warnings) (activeEntries ++ directoryEntries);

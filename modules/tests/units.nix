@@ -9,7 +9,6 @@ let
     failedAssertions
     fileReconcile
     fileReconciler
-    finishedReconciler
     formatsByName
     gzipReconciler
     hmConfig
@@ -418,10 +417,6 @@ let
           systemd.package = pkgs.writeShellScriptBin "systemctl" "exit 3";
           environment.managedJson."app.json" = unitEntry;
           environment.managedJson."next.json" = startPathEntry;
-          environment.managedJson."finished.json" = {
-            settings.a = 1;
-            reconciler = finishedReconciler;
-          };
         })
       );
     in
@@ -442,7 +437,6 @@ let
         || fail "the leftover's removal was not reported"
       grep -q '^config-graft: would run config-graft-base record --link gcroots/json/app.json --base /nix/store/' out \
         || fail "the record was not reported"
-      grep -q '^config-graft json finished.json ' out || fail "a finished reconciler's graft was not reported"
       grep -qxF 'config-graft: would remove gcroots/json/removed.json, the BASE of an entry no longer declared' out \
         || fail "the removed entry's link was not reported"
       rm gcroots/json/removed.json

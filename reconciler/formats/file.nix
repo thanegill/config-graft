@@ -69,7 +69,7 @@ in
 rec {
 
   # A byte-format file (`json`, `yaml`, `toml`, `plist`, `xml`, set as
-  # `format`), and what `mkReconciler` starts from: a missing or empty target is
+  # `format`): a missing or empty target is
   # a first apply when `createIfMissing`, and the graft takes `configGraftArgs`,
   # with `decodePhase` and `encodePhase`, each with its hooks, built into
   # `bin/decode` and `bin/encode` and passed to it as `--decode` and `--encode`,

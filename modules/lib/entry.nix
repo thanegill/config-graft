@@ -23,11 +23,12 @@ in
   # plist's `domain`, or `directoryFormat`'s), with the entry's `package` as its
   # config-graft (`.override`), given `entryArgs` and the platform's arguments
   # (`platform.args`), and the entry's own `reconciler` option on top (null
-  # keeps it, a function is applied with `overrideAttrs`, a derivation replaces
-  # it, and must be a reconciler for the entry's target). `option` and `name` say
+  # keeps it, a function is applied with `overrideAttrs`). `option` and `name` say
   # which entry it is, and `target` the file, domain or tree. The result carries
-  # the entry's `assertions` and `warnings`, which the module collects: a warning
-  # for each phase in `safetyPhases` the `reconciler` option no longer runs.
+  # the entry's `assertions` and `warnings`, which the module collects for the
+  # active entries (a warning for each phase in `safetyPhases` the `reconciler`
+  # option no longer runs), and its `reconcilerAssertions`, for every declared one,
+  # since an inactive entry keeps its BASE link and its unit's drop-in.
   entryReconciler =
     {
       option,
@@ -56,20 +57,16 @@ in
       }
       // format.attributes { inherit name entry; };
       built = (platform.builder.override { config-graft = entry.package; }) (entryArgs // platform.args);
-      reconciler =
-        if entry.reconciler == null then
-          built
-        else if lib.isFunction entry.reconciler then
-          built.overrideAttrs entry.reconciler
-        else if entry.reconciler ? safetyPhases then
-          entry.reconciler
-        else
-          throw ''
-            ${id}.reconciler is `${lib.getName entry.reconciler}`, which is no
-            config-graft reconciler. Build one with `config-graft.lib.mkReconciler`
-            or a builder of `config-graft.lib.reconciler`, or give a function that
-            changes the module's.
-          '';
+      reconciler = if entry.reconciler == null then built else built.overrideAttrs entry.reconciler;
+      # What says where the entry lives and which entry it is: its checks, its BASE
+      # link, which the sweep spares, and its unit's drop-in go by these.
+      moved = builtins.filter (attr: (reconciler.${attr} or null) != (built.${attr} or null)) [
+        "target"
+        "unit"
+        "startPath"
+        "baseKey"
+        "baseLinkPath"
+      ];
       # The lists that ran a phase of the module's reconciler and no longer do.
       droppedFrom =
         phase:
@@ -81,23 +78,20 @@ in
           ];
     in
     lib.extendDerivation true {
-      # Also for a finished derivation, which does not know it.
-      inherit baseLinkPath;
+      reconcilerAssertions = lib.optional (entry.reconciler != null) {
+        assertion = moved == [ ];
+        message = ''
+          ${id}.reconciler changes ${lib.concatMapStringsSep ", " (attr: "`${attr}`") moved}, which
+          the module sets from the entry's options, and which say where the entry
+          lives. Leave that out of the function, and change the options instead.
+        '';
+      };
       # Its format record's guards, then its options'.
       assertions =
         let
           context = { inherit id entry reconciler; };
         in
-        format.assertions context
-        ++ (import ./options.nix { inherit lib pkgs; }).entryAssertions context
-        ++ lib.optional (entry.reconciler != null) {
-          assertion = reconciler.target == target;
-          message = ''
-            ${id}.reconciler reconciles `${toString reconciler.target}`, but
-            the entry's target is `${target}`. Build a finished one for that
-            target, as written here, and leave `target` out of a function.
-          '';
-        };
+        format.assertions context ++ (import ./options.nix { inherit lib pkgs; }).entryAssertions context;
       # A phase still runs its default when the override's text holds it, as
       # `old.graftPhase + ...` does.
       warnings = lib.optionals (entry.reconciler != null) (

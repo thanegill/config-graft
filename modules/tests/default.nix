@@ -32,7 +32,6 @@
   lib,
   pkgs,
   package,
-  mkReconciler,
 }:
 let
   harness = import ./harness.nix { inherit t; };
@@ -56,7 +55,6 @@ let
       lib
       pkgs
       package
-      mkReconciler
       ;
   };
 

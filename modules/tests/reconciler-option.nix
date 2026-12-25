@@ -1,11 +1,11 @@
-# An entry's `reconciler` option: how the module applies it (a function over
-# the module's reconciler, a start-path entry's included, a finished derivation
-# in its place, one definition only), the warning for a phase it replaces, the
-# variables table in docs/reconciler.md, and `args` refusing what the reconciler
-# passes; then `reconcilerOptionRun`, which runs an override's
-# `configGraftArgs`, an `args` element holding a comma and a finished
-# reconciler through the generated snippet and the real binary. The
-# reconciler's own examples run without the modules (reconciler/tests/).
+# An entry's `reconciler` option: how the module applies it (a function over the
+# module's reconciler, a start-path entry's included, one definition only), the
+# changes it refuses, the warning for a phase it replaces, the variables table in
+# docs/reconciler.md, and `args` refusing what the reconciler passes; then
+# `reconcilerOptionRun`, which runs an override's `configGraftArgs`, an `args`
+# element holding a comma, and a dry run of overrides that replace phases, through
+# the generated snippet and the real binary. The reconciler's own examples run
+# without the modules (reconciler/tests/).
 { t }:
 let
   inherit (t)
@@ -14,22 +14,12 @@ let
     fileReconcile
     hmConfig
     lib
-    mkReconciler
     package
     pkgs
     unitConfig
     ;
-  inherit (t.configGraftLib.reconciler) mkSystemdReconciler mkStartPathReconciler;
 
   gzipReconciler = (import ../../reconciler/tests/decode-encode.nix { inherit pkgs; }).gzip;
-
-  # A finished reconciler, which replaces the module's and runs as it is.
-  finishedReconciler = mkReconciler {
-    name = "config-graft-reconciler-finished";
-    format = "json";
-    target = "finished.json";
-    desired = pkgs.writeText "finished.json" ''{"finished": true}'';
-  };
 
   # The activation snippet of a `format` entry on `target` with `overrides`.
   reconcilerScript =
@@ -82,14 +72,6 @@ let
         [ "$(jq -cS . keyed.json)" = '{"servers":[{"app":true,"id":"x","name":"a","port":2}]}' ] \
           || fail "an args element holding a comma did not reach config-graft as one: $(cat keyed.json)"
 
-        ${reconcilerScript "json" "finished.json" {
-          settings.a = 1;
-          reconciler = finishedReconciler;
-        }}
-        [ "$(jq -c . finished.json)" = '{"finished":true}' ] \
-          || fail "the finished reconciler did not run alone: $(cat finished.json)"
-        rm finished.json
-
         export DRY_RUN=1
         ${lib.concatMapStrings
           (
@@ -97,7 +79,7 @@ let
             fileReconcile {
               inherit lib pkgs;
               format.name = "json";
-              target = "finished.json";
+              target = "dry.json";
               entry = entry {
                 inherit package reconciler;
                 format = pkgs.formats.json { };
@@ -106,11 +88,10 @@ let
               honourDryRun = true;
             }
             + ''
-              [ ! -e finished.json ] || fail "home-manager's dry run wrote: $(cat finished.json)"
+              [ ! -e dry.json ] || fail "home-manager's dry run wrote: $(cat dry.json)"
             ''
           )
           [
-            finishedReconciler
             (_: { setupPhase = "umask 077"; })
             (_: {
               prePhases = [ "mine" ];
@@ -132,33 +113,6 @@ let
       };
     }).warnings;
 
-  # The failed assertions of a NixOS entry tied to the service `app`, in `mode`,
-  # whose `reconciler` is a finished one.
-  unitRefusals =
-    mode: reconciler:
-    failedAssertions (unitConfig {
-      "/srv/a.json" = {
-        systemdService = "app";
-        inherit mode reconciler;
-        settings.a = 1;
-      };
-    });
-
-  # What a finished reconciler for that entry takes.
-  unitReconcilerArgs = {
-    systemd = pkgs.hello;
-    escapeSystemdExecArgs = lib.escapeShellArgs;
-    baseRoot = "gcroots";
-    baseLinkPath = "json/srv-a.json";
-    baseKey = "srv-a.json";
-    unit = "app";
-    credentialId = "config-graft-json-app";
-    basePath = "/srv/.a.json.config-graft-base";
-    format = "json";
-    target = "/srv/a.json";
-    desired = pkgs.writeText "a.json" "{}";
-  };
-
   # A home-manager entry's reconciler, as the module builds it.
   hmReconciler =
     overrides:
@@ -172,7 +126,6 @@ in
 {
   inherit
     gzipReconciler
-    finishedReconciler
     reconcilerOptionRun
     hmReconciler
     ;
@@ -194,11 +147,6 @@ in
           postDecode
           ;
       };
-    }
-    {
-      name = "a finished reconciler replaces the module's";
-      expected = finishedReconciler.drvPath;
-      actual = (hmReconciler { reconciler = finishedReconciler; }).drvPath;
     }
     {
       # One override for both: it applies on top of the start-path reconciler.
@@ -377,228 +325,91 @@ in
         };
     }
     {
-      name = "a derivation that is no reconciler fails the build";
+      name = "a derivation fails the build: `reconciler` takes a function";
       expected = false;
-      actual = (builtins.tryEval (hmReconciler { reconciler = pkgs.hello; }).drvPath).success;
+      actual = (builtins.tryEval (hmReconciler { reconciler = hmReconciler { }; }).drvPath).success;
     }
     {
-      name = "a reconciler for another target fails the build, finished or a function's, naming both";
+      name = "a function that changes where the entry lives fails the build, naming each attribute, for an inactive entry too";
       expected = {
-        home = true;
-        nixos = true;
-        function = true;
-        same = [ ];
+        home = "`target`";
+        domain = "`target`";
+        directory = "`baseLinkPath`";
+        nixos = "`unit`";
+        activation = "`target`, `unit`, `startPath`, `baseKey`, `baseLinkPath`";
+        startPath = "`startPath`, `baseKey`";
+        inactive = "`baseKey`";
+        inactiveHome = "`baseLinkPath`";
+        same = null;
       };
       actual =
         let
-          refused = lib.any (
-            message: lib.hasInfix "`finished.json`" message && lib.hasInfix "a.json`" message
-          );
-          reconciler = finishedReconciler;
+          # What the one refusal among `config`'s failed assertions names.
+          named =
+            config:
+            lib.findFirst (names: names != null) null (
+              map (
+                message:
+                lib.mapNullable builtins.head (
+                  builtins.match ".*\\.reconciler changes (`[^\n]*`), which\n.*" message
+                )
+              ) (failedAssertions config)
+            );
           home =
-            target:
-            failedAssertions (hmConfig {
-              managedJson.${target} = {
-                settings.a = 1;
-                inherit reconciler;
+            option: entry: changes:
+            named (hmConfig {
+              ${option}.a = entry // {
+                reconciler = _: changes;
               };
             });
-        in
-        {
-          home = refused (home "a.json");
-          nixos = refused (
-            failedAssertions (unitConfig {
+          nixos =
+            entry: changes:
+            named (unitConfig {
               "/srv/a.json" = {
                 settings.a = 1;
-                inherit reconciler;
-              };
-            })
-          );
-          function = refused (
-            failedAssertions (hmConfig {
-              managedJson."a.json" = {
-                settings.a = 1;
-                reconciler = _: { target = "finished.json"; };
-              };
-            })
-          );
-          same = failedAssertions (hmConfig {
-            managedJson."a.json" = {
-              settings.a = 1;
-              reconciler = finishedReconciler.overrideAttrs { target = "/home/probe/a.json"; };
-            };
-          });
-        };
-    }
-    {
-      name = "a finished reconciler that knows nothing of the entry's service, or of its start path, fails the build, naming the builder";
-      expected = {
-        plain = [ "mkSystemdReconciler" ];
-        plainStartPath = [ "mkStartPathReconciler" ];
-        activationInStartPath = [ "mkStartPathReconciler" ];
-        startPathInActivation = [ "mkSystemdReconciler" ];
-        otherUnit = [ "mkSystemdReconciler" ];
-        otherUnitByFunction = [ "Leave `unit` and `startPath`" ];
-        startPathByFunction = [ "Leave `unit` and `startPath`" ];
-        activation = [ ];
-        startPath = [ ];
-      };
-      actual =
-        let
-          named =
-            messages:
-            map (
-              message:
-              lib.findFirst (advice: lib.hasInfix advice message) message [
-                "mkSystemdReconciler"
-                "mkStartPathReconciler"
-                "Leave `unit` and `startPath`"
-              ]
-            ) messages;
-          plain = mkReconciler {
-            format = "json";
-            target = "/srv/a.json";
-            desired = pkgs.writeText "a.json" "{}";
-          };
-          activation = mkSystemdReconciler unitReconcilerArgs;
-          startPath = mkStartPathReconciler unitReconcilerArgs;
-        in
-        {
-          plain = named (unitRefusals "activation" plain);
-          plainStartPath = named (unitRefusals "startPath" plain);
-          activationInStartPath = named (unitRefusals "startPath" activation);
-          startPathInActivation = named (unitRefusals "activation" startPath);
-          otherUnit = named (unitRefusals "activation" (activation.overrideAttrs { unit = "other"; }));
-          otherUnitByFunction = named (
-            unitRefusals "activation" (_: {
-              unit = "other";
-            })
-          );
-          startPathByFunction = named (
-            unitRefusals "activation" (_: {
-              startPath = true;
-            })
-          );
-          activation = unitRefusals "activation" activation;
-          startPath = unitRefusals "startPath" startPath;
-        };
-    }
-    {
-      # The sweep would delete a link the entry is not known by. An activation
-      # entry's reconciler is handed the entry's own link, whatever it holds.
-      name = "a start-path reconciler that keeps BASE elsewhere fails the build, naming both links";
-      expected = {
-        baseRoot = [ "`elsewhere/json/srv-a.json`" ];
-        baseLinkPath = [ "`gcroots/json/other`" ];
-        function = [ "`gcroots/json/other`" ];
-        activation = [ ];
-      };
-      actual =
-        let
-          named =
-            messages:
-            map (
-              message:
-              lib.findFirst (link: lib.hasInfix link message && lib.hasInfix "`gcroots/json/srv-a.json`" message)
-                message
-                [
-                  "`elsewhere/json/srv-a.json`"
-                  "`gcroots/json/other`"
-                ]
-            ) messages;
-          startPath = change: mkStartPathReconciler (unitReconcilerArgs // change);
-        in
-        {
-          baseRoot = named (
-            unitRefusals "startPath" (startPath {
-              baseRoot = "elsewhere";
-            })
-          );
-          baseLinkPath = named (
-            unitRefusals "startPath" (startPath {
-              baseLinkPath = "json/other";
-            })
-          );
-          function = named (
-            unitRefusals "startPath" (_: {
-              baseLinkPath = "json/other";
-            })
-          );
-          activation = unitRefusals "activation" (
-            mkSystemdReconciler (unitReconcilerArgs // { baseRoot = "elsewhere"; })
-          );
-        };
-    }
-    {
-      # Two drop-ins of one name on a service, and systemd would read only the first.
-      name = "a service's reconciler under another entry's `baseKey` fails the build, naming the entry's";
-      expected = {
-        activation = [ "`baseKey = \"srv-a.json\"`" ];
-        startPath = [ "`baseKey = \"srv-a.json\"`" ];
-        function = [ "`baseKey = \"srv-a.json\"`" ];
-        clash = [ "`baseKey = \"srv-b.json\"`" ];
-        inactive = [ "`baseKey = \"srv-b.json\"`" ];
-        escaped = [ "`baseKey = \"srv-my\\\\x20app.json\"`" ];
-        same = [ ];
-      };
-      actual =
-        let
-          named = map (
-            message:
-            lib.findFirst (key: lib.hasInfix key message) message [
-              "`baseKey = \"srv-a.json\"`"
-              "`baseKey = \"srv-b.json\"`"
-              "`baseKey = \"srv-my\\\\x20app.json\"`"
-            ]
-          );
-          other = unitReconcilerArgs // {
+                reconciler = _: changes;
+              }
+              // entry;
+            });
+          all = {
+            target = "/srv/b.json";
+            unit = "other";
+            startPath = true;
             baseKey = "other";
+            baseLinkPath = "json/other";
           };
-          # Two entries of one service, each with a finished reconciler for
-          # `srv-a.json`'s key.
-          both =
-            change:
-            named (
-              failedAssertions (
-                unitConfig (
-                  lib.genAttrs [ "/srv/a.json" "/srv/b.json" ] (target: {
-                    systemdService = "app";
-                    mode = "startPath";
-                    settings.a = 1;
-                    reconciler = mkStartPathReconciler (
-                      unitReconcilerArgs
-                      // {
-                        inherit target;
-                        baseLinkPath = "json/srv-${baseNameOf target}";
-                        basePath = "${target}.base";
-                      }
-                      // lib.optionalAttrs (target == "/srv/b.json") change
-                    );
-                  })
-                )
-              )
-            );
         in
         {
-          activation = named (unitRefusals "activation" (mkSystemdReconciler other));
-          startPath = named (unitRefusals "startPath" (mkStartPathReconciler other));
-          function = named (
-            unitRefusals "activation" (_: {
-              baseKey = "other";
-            })
-          );
-          clash = both { };
-          inactive = both { active = false; };
-          escaped = named (
-            failedAssertions (unitConfig {
-              "/srv/my app.json" = {
+          home = home "managedJson" { settings.a = 1; } { target = "/home/probe/b"; };
+          domain = home "managedPlist" {
+            settings.a = 1;
+            cfprefsdDomain = "com.example.app";
+          } { target = "com.example.other"; };
+          directory = home "managedDirectory" { source = pkgs.emptyDirectory; } {
+            baseLinkPath = "directory/other";
+          };
+          nixos = nixos { } { unit = "app"; };
+          activation = nixos { systemdService = "app"; } all;
+          startPath =
+            nixos
+              {
                 systemdService = "app";
-                settings.a = 1;
-                reconciler = mkSystemdReconciler (unitReconcilerArgs // { target = "/srv/my app.json"; });
+                mode = "startPath";
+              }
+              {
+                inherit (all) baseKey;
+                startPath = false;
               };
-            })
-          );
-          same = both { baseKey = "srv-b.json"; };
+          inactive = nixos {
+            systemdService = "app";
+            settings = { };
+          } { inherit (all) baseKey; };
+          inactiveHome = home "managedJson" { settings = { }; } { baseLinkPath = "json/other"; };
+          same = nixos { systemdService = "app"; } {
+            target = "/srv/a.json";
+            unit = "app";
+            postGraft = "info merged";
+          };
         };
     }
     {

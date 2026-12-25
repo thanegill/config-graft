@@ -470,7 +470,7 @@
       "safetyPhases": {
         "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
         "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
-        "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away (`withHomeManager` adds that)"
+        "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away"
       }
     },
     "phases": {
@@ -569,7 +569,7 @@
       "safetyPhases": {
         "checkTargetPhase": "leaves a missing or empty target for the app to create",
         "checkUnitPhase": "leaves the entry alone while its `systemdService` runs, whose app would overwrite the merge",
-        "cleanupPhase": "deletes a leftover `basePath`, which would stay BASE for good, once the graft has succeeded and its BASE is recorded (`mkNixosFileReconciler` and the builders over it have it)",
+        "cleanupPhase": "deletes a leftover `basePath`, which would stay BASE for good, once the graft has succeeded and its BASE is recorded",
         "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
         "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
         "recordPhase": "records the next BASE only once the entry has applied DESIRED"
@@ -707,7 +707,7 @@
         "/nix/store/<hash>-procps-4.0.6"
       ],
       "safetyPhases": {
-        "cleanupPhase": "deletes a leftover `basePath`, which would stay BASE for good, once the graft has succeeded and its BASE is recorded (`mkNixosFileReconciler` and the builders over it have it)",
+        "cleanupPhase": "deletes a leftover `basePath`, which would stay BASE for good, once the graft has succeeded and its BASE is recorded",
         "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
         "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
         "recordPhase": "records the next BASE only once the entry has applied DESIRED"

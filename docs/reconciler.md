@@ -2,7 +2,7 @@
 
 config-graft comes in three parts. The binary reconciles one file or tree when it is run. The reconciler, in [`reconciler/`](../reconciler), is a program built for one target that runs the binary at the right moment: it checks the target, chooses BASE, grafts, cleans up and records what it applied, as shell phases of a derivation. The Nix modules ([nix-modules.md](nix-modules.md)) are the declarative interface: they map each entry's options to a reconciler's attributes, say where its BASE is kept, wire activation, and add the systemd drop-ins.
 
-The reconciler reads no module option: its attributes are its interface. The flake exports it without the modules, as `config-graft.lib.reconciler pkgs` (its builders, below, and `mkReconciler`) and as `config-graft.lib.mkReconciler pkgs { ... }`.
+The reconciler reads no module option: its attributes are its interface. Only the modules build one: the flake exports no builder.
 
 ## How it is built
 
@@ -15,45 +15,21 @@ It is built as nixpkgs builds a Python package: by builders, each made with `lib
 
 A level's parameters are its builder's arguments (`asUser`, `unit`, `basePath`, ...), and they stay attributes, which the build reads back, so an `overrideAttrs` keeps the drop-in, the programs and the phases in step. Only the arguments no phase reads are not attributes: NixOS's `systemd`, `escapeSystemdExecArgs` and `baseRoot`. A builder's own value for an attribute is a default the arguments replace, but for a list or set it adds to (`runtimeInputs`, the phase slots, `readonlyAttributes`, `safetyPhases`, `passthru`), where the builder below comes first. A list of phases names only phases an attribute defines: one without its `<name>Phase` fails the build. The modules build an entry's reconciler with one call of its builder, then apply your `reconciler`.
 
-A reconciler takes three overrides, as a Python package does:
+An entry's `reconciler` option is a function applied to the result with `overrideAttrs`, so `old` holds its attributes and phases:
 
 ```nix
-let
-  inherit (config-graft.lib.reconciler pkgs) mkSystemdReconciler;
-  app = mkSystemdReconciler {
-    systemd = pkgs.systemd;
-    escapeSystemdExecArgs = pkgs.lib.escapeShellArgs;
-    baseRoot = "/nix/var/nix/gcroots/my-app";
-    # Its drop-in and BASE link are named by these two.
-    baseKey = "settings.json";
-    baseLinkPath = "json/settings.json";
-    unit = "app";
-    credentialId = "config-graft-json-app";
-    format = "json";
-    target = "/var/lib/app/settings.json";
-    desired = pkgs.writeText "settings.json" ''{"theme": "dark"}'';
-  };
-in
-{
-  # The base's inputs: this flake's packages it runs.
-  withPackage = app.override { config-graft = myConfigGraft; };
-  # The builder's own arguments, the build-only ones included; the builder runs
-  # again, before any `overrideAttrs`.
-  elsewhere = app.overrideReconcilerAttrs { baseRoot = "/nix/var/nix/gcroots/elsewhere"; };
-  # Its attributes and phases, as an entry's `reconciler` option does.
-  louder = app.overrideAttrs (old: { postGraft = old.postGraft + "info merged\n"; });
-}
+reconciler = old: { postGraft = old.postGraft + "info merged\n"; };
 ```
 
-Each attribute, phase and tool is set by the latest builder that has what it needs. A reconciler for a service needs a `baseKey` and a `baseLinkPath`, which name its drop-in and BASE link: evaluation stops with an error naming the one it lacks.
+Each attribute, phase and tool is set by the latest builder that has what it needs.
 
-Its programs, `bin/reconcile` and, when their phases are set, `bin/decode` and `bin/encode`, are each a `writeShellApplication` built from its attributes, so an override reaches them. A phase calls its tools by name (`config-graft`, `config-graft-while-running`, `config-graft-base`, `defaults`, `systemctl`, `pgrep`, ...). config-graft (the entry's `package`) and the two packaged scripts, the `whileRunning` guard and the BASE recorder, are the reconciler's callPackage inputs, which `.override` swaps. The platform's own tools are on `runtimeInputs`, put there by its extensions: `pgrep` (procps, or a wrapper of `/usr/bin/pgrep` on Darwin), `systemctl` (a NixOS entry tied to a service) and `defaults` (a wrapper of `/usr/bin/defaults` on Darwin). An override can change them, and adds its own there, such as `gzip`.
+Its programs, `bin/reconcile` and, when their phases are set, `bin/decode` and `bin/encode`, are each a `writeShellApplication` built from its attributes, so an override reaches them. A phase calls its tools by name (`config-graft`, `config-graft-while-running`, `config-graft-base`, `defaults`, `systemctl`, `pgrep`, ...). config-graft (the entry's `package`) and the two packaged scripts, the `whileRunning` guard and the BASE recorder, are the reconciler's callPackage inputs. The platform's own tools are on `runtimeInputs`, put there by its extensions: `pgrep` (procps, or a wrapper of `/usr/bin/pgrep` on Darwin), `systemctl` (a NixOS entry tied to a service) and `defaults` (a wrapper of `/usr/bin/defaults` on Darwin). An override can change them, and adds its own there, such as `gzip`.
 
 ## BASE
 
 `bin/reconcile`'s first argument is the path of a link: `bin/reconcile /nix/var/nix/gcroots/my-app/settings`. (Its second may be `--dry-run`, [below](#a-dry-run).) The link holds BASE, what was last applied, as `<link>/base`, and what it was applied to as `<link>/target`. `basePhase` reads them, and `recordPhase`, which runs once the graft and what follows it have succeeded, points it at what this run applied, so a run that skips, fails or is dry leaves it as it was. The first run, with no link yet, prunes nothing. Neither does one whose `target` is not, letter for letter, the one in the link, or whose link names none: what was applied to another target says nothing about this one, so the run says it starts fresh. A link whose `base` is gone from the store gives a warning, and no BASE. Without the argument there is no BASE and nothing is recorded.
 
-The link points at `baseRecord`, a small store directory whose `base` links to DESIRED (or to `nextBase`, when that is set) and whose `target` is a file holding the reconciler's `target` and a newline, rather than at the reconciler (whose own programs could then not name it) or at the document itself (which may be a file inside a store path, and a garbage collector root registered through Nix is always a whole one). Under `/nix/var/nix/gcroots` the link is a garbage collector root as it is; anywhere else, build the reconciler with `withHomeManager`, whose `recordPhase` registers it with `nix-store`, or a garbage collection takes BASE away. It leaves a link alone that already points there and that Nix lists as a root (in `gcroots/auto`), so a run that changes nothing calls no Nix command. A DESIRED outside the store has no `baseRecord`, so nothing is recorded for it.
+The link points at `baseRecord`, a small store directory whose `base` links to DESIRED (or to `nextBase`, when that is set) and whose `target` is a file holding the reconciler's `target` and a newline, rather than at the reconciler (whose own programs could then not name it) or at the document itself (which may be a file inside a store path, and a garbage collector root registered through Nix is always a whole one). Under `/nix/var/nix/gcroots` the link is a garbage collector root as it is; under home-manager, which keeps its links in the user's state directory, `recordPhase` registers it with `nix-store`, or a garbage collection would take BASE away. It leaves a link alone that already points there and that Nix lists as a root (in `gcroots/auto`), so a run that changes nothing calls no Nix command. A DESIRED outside the store has no `baseRecord`, so nothing is recorded for it.
 
 ## Attributes
 
@@ -160,7 +136,7 @@ Every phase runs in one bash under errexit, nounset and pipefail. These are the 
 
 ## What an override can break
 
-An override may change anything but a dry run, including what the module's own rules rest on. It may not move the entry: the build fails when its `target`, its `unit` or `startPath`, a service's `baseKey`, or the BASE link of a start path's drop-in (`baseRoot` and `baseLinkPath`) is not the entry's, in a finished reconciler or after a function. One that replaces a phase carrying a rule, or takes it out of a list that ran it, gets a build warning naming the entry and the rule; one that keeps the default in its own text (`old.graftPhase + ...`) or adds a hook does not. Those phases are `guardPhase`, `quitPhase`, `releasePhase`, `checkUnitPhase`, `graftPhase`, a domain's `importPhase`, a NixOS file entry's `cleanupPhase`, `recordPhase`, a start path's `setupPhase`, and `checkTargetPhase` where it does more than report (a domain's, a file's without `createIfMissing`, a directory's when it removes):
+An override may change anything but a dry run, including what the module's own rules rest on. It may not move the entry: `target`, `unit`, `startPath`, `baseKey` and `baseLinkPath` say where the entry lives, and a function that changes one fails the build. Change the entry's own options (`target`, `systemdService`, `mode`) instead. One that replaces a phase carrying a rule, or takes it out of a list that ran it, gets a build warning naming the entry and the rule; one that keeps the default in its own text (`old.graftPhase + ...`) or adds a hook does not. Those phases are `guardPhase`, `quitPhase`, `releasePhase`, `checkUnitPhase`, `graftPhase`, a domain's `importPhase`, a NixOS file entry's `cleanupPhase`, `recordPhase`, a start path's `setupPhase`, and `checkTargetPhase` where it does more than report (a domain's, a file's without `createIfMissing`, a directory's when it removes):
 
 - `guardPhase` and `quitPhase` keep the merge from running under an app that would overwrite it.
 - `checkTargetPhase` keeps a file only the app may create from being created, and a failed or empty `defaults export` from being imported over the whole domain ([#59](https://github.com/thanegill/config-graft/issues/59)).
@@ -168,14 +144,14 @@ An override may change anything but a dry run, including what the module's own r
 - `basePhase` decides what is pruned. A BASE that is not what was last applied to this target prunes keys the app owns, or never prunes.
 - `graftPhase` must fail when its graft fails: what follows imports a domain, records the next BASE and deletes a leftover one, which only a merge that succeeded may.
 - `releasePhase` is the only thing that relaunches an app `quitPhase` quit.
-- Under home-manager, `recordPhase` registers BASE's link with Nix, which `withHomeManager` adds. A finished reconciler from `mkReconciler` records a link Nix does not know, so a garbage collection takes BASE away, and what you drop from the entry afterwards is no longer pruned: build it with `withHomeManager` instead.
-- On NixOS, `cleanupPhase` deletes a leftover `basePath`, which `mkNixosFileReconciler` and the builders over it have. A finished one from `mkReconciler` neither reads nor deletes that file, which only matters for an entry that once had a runtime `source`.
+- Under home-manager, `recordPhase` registers BASE's link with Nix. A link Nix does not know loses its BASE to a garbage collection, and what you drop from the entry afterwards is no longer pruned.
+- On NixOS, `cleanupPhase` deletes a leftover `basePath`, which would otherwise stay BASE for good. That only matters for an entry that once had a runtime `source`.
 
 `runtimeInputs` replaced as a whole, rather than added to with `old.runtimeInputs ++ [ ... ]`, takes the platform's own tools away with it.
 
 ## A dry run
 
-With `--dry-run` as its second argument, after the link, `bin/reconcile` prints each command it would run instead of running it, and writes, links and deletes nothing. Without a link, give an empty one: `bin/reconcile '' --dry-run`. An option in the link's place, a second argument other than `--dry-run`, or a third one is refused with exit status 2, before any phase runs. home-manager's dry run passes it, and `nixos-rebuild dry-activate`; a start path is never handed it, and nix-darwin has no dry run. Every reconciler made with these builders takes it: it is read before any phase runs, and `$dryRun` is read-only from then on, so no override can lose it.
+With `--dry-run` as its second argument, after the link, `bin/reconcile` prints each command it would run instead of running it, and writes, links and deletes nothing. Without a link, give an empty one: `bin/reconcile '' --dry-run`. An option in the link's place, a second argument other than `--dry-run`, or a third one is refused with exit status 2, before any phase runs. home-manager's dry run passes it, and `nixos-rebuild dry-activate`; a start path is never handed it, and nix-darwin has no dry run. Every reconciler takes it: it is read before any phase runs, and `$dryRun` is read-only from then on, so no override can lose it.
 
 It covers the commands a phase runs through `run`, as the built-in phases do for each one that changes something. A phase or hook of your own runs on a dry run too, so put `run` in front of each command that changes something: `run systemctl reload app.service`. A command with a redirection needs a test of `$dryRun` instead, since the shell opens the file before `run` sees the command. The checks still run, so a dry run says when an entry would be skipped.
 
@@ -296,19 +272,3 @@ home.managedJson.".config/app/config.json" = {
   reconciler = old: { configGraftArgs = old.configGraftArgs ++ [ "--indent" "4" ]; };
 };
 ```
-
-## Writing your own
-
-`config-graft.lib.reconciler pkgs` gives the builders the modules use. Call one (`withLinux mkFileReconciler { ... }`, say) with the attributes above (`format`, `target`, `desired`, `configGraftArgs`, ...), and run its `bin/reconcile`, handing it BASE's link as its first argument. Each runs this flake's config-graft, whatever an overlay of yours calls `config-graft`; `.override { config-graft = ...; }` swaps it. `config-graft.lib.mkReconciler pkgs { ... }` is the file builder for the platform `pkgs` is for. Like `stdenv.mkDerivation`, it takes a set or a function of the final attributes (`finalAttrs: { ... }`):
-
-```nix
-config-graft.lib.mkReconciler pkgs {
-  name = "app-settings";
-  format = "json";
-  target = "/var/lib/app/settings.json";
-  desired = pkgs.writeText "settings.json" ''{"theme": "dark"}'';
-  configGraftArgs = [ "--indent" "2" ];
-}
-```
-
-An entry's `reconciler` option takes such a derivation in place of the one its module builds. It must be for the entry's own target, as the module addresses it (under home-manager the absolute path), and, for a NixOS entry with `systemdService`, built with `mkSystemdReconciler`, or `mkStartPathReconciler` for `mode = "startPath"`, with that service as its `unit`, or the build fails, as it does for a derivation that is no reconciler. Of the entry's options only those the module reads itself still apply: `systemdService`, `mode` and `target`. `settings`, `args` and `whileRunning` are the module's reconciler's, so give the derivation its own.

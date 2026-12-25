@@ -310,7 +310,10 @@ in
     warnings = lib.concatMap (e: e.drv.warnings) activeEntries;
 
     assertions =
-      lib.concatMap (e: e.drv.assertions) activeEntries
+      lib.concatMap (
+        group: lib.concatMap (drv: drv.reconcilerAssertions) (lib.attrValues group.declared)
+      ) (fileGroups ++ [ directories ])
+      ++ lib.concatMap (e: e.drv.assertions) activeEntries
       ++ configGraftLib.mkSharedBaseAssertions {
         entries = map (e: {
           inherit (e) option name;

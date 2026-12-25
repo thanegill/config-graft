@@ -13,7 +13,7 @@ rec {
         fi
       '';
     safetyPhases = {
-      recordPhase = "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away (`withHomeManager` adds that)";
+      recordPhase = "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away";
     }
     // args.safetyPhases or { };
   };

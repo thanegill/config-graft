@@ -1,10 +1,8 @@
 # `checks.<system>.reconciler`: reconcilers built straight from the reconciler
 # (`reconciler/lib.nix`), with the real binary, no module involved. `cases` are
-# pure evaluations, of the three overrides among them; `dryRunRun` hands `--dry-run` to
-# reconcilers whose overrides replace what runs before the graft; `docsExampleRun`
-# runs the example under "Writing your own" in docs/reconciler.md as the flake's
-# `lib.mkReconciler` builds it; `triggerRun` checks what a unit entry's restart
-# trigger changes with; `examplesRun` puts the decode and encode examples
+# pure evaluations; `dryRunRun` hands `--dry-run` to reconcilers whose overrides
+# replace what runs before the graft; `triggerRun` checks what a unit entry's
+# restart trigger changes with; `examplesRun` puts the decode and encode examples
 # (decode-encode.nix) and an `args` element holding a comma through
 # `bin/reconcile`: a merge that keeps the app's own keys, a second run that
 # leaves the file alone and reports nothing but its check, a first apply, and
@@ -15,8 +13,6 @@
   lib,
   pkgs,
   package,
-  # The flake's `lib`, whose reconcilers a user builds.
-  configGraftLib,
 }:
 let
   reconciler = import ../lib.nix {
@@ -286,43 +282,6 @@ let
       ''
     );
 
-  # The first Nix block under `heading` in docs/reconciler.md, evaluated.
-  docsExample =
-    heading:
-    let
-      section = builtins.elemAt (lib.splitString "\n## ${heading}\n" (builtins.readFile ../../docs/reconciler.md)) 1;
-      block = builtins.head (
-        lib.splitString "\n```" (builtins.elemAt (lib.splitString "```nix\n" section) 1)
-      );
-    in
-    import (
-      builtins.toFile "example.nix" "{ config-graft, pkgs, myConfigGraft ? pkgs.hello }:\n${block}\n"
-    );
-
-  # A `pkgs` whose overlay adds a `config-graft` of its own, as a user's may.
-  overlaidPkgs = pkgs.extend (_: _: { config-graft = pkgs.hello; });
-
-  docsExampleRun =
-    let
-      exampleArgs = {
-        config-graft.lib = configGraftLib;
-        # nixpkgs' systemd builds only on Linux.
-        pkgs = overlaidPkgs // {
-          systemd = pkgs.hello;
-        };
-      };
-      written = docsExample "Writing your own" exampleArgs;
-      example = written.overrideAttrs { target = "settings.json"; };
-      overridden = docsExample "How it is built" exampleArgs;
-    in
-    assert written.target == "/var/lib/app/settings.json";
-    pkgs.runCommand "config-graft-reconciler-docs-example" { } ''
-      # ${toString (builtins.attrValues overridden)}
-      ${example}/bin/reconcile
-      printf '{\n  "theme": "dark"\n}\n' | cmp - settings.json
-      touch $out
-    '';
-
   # The trigger an activation entry's drop-in holds changes with the entry, and
   # with nothing else; a start path's names the program its unit runs, so it
   # changes with that.
@@ -338,17 +297,16 @@ let
         nextBase = desired;
       };
       activation = reconciler.mkSystemdReconciler;
-      startPath =
-        startPathArgs:
-        reconciler.mkStartPathReconciler (
-          startPathArgs // { basePath = "/srv/.app.json.config-graft-base"; }
-        );
+      startPath = reconciler.mkStartPathReconciler;
+      startPathArgs = args // {
+        basePath = "/srv/.app.json.config-graft-base";
+      };
       updated = {
         coreutils = pkgs.hello;
         config-graft = pkgs.hello;
       };
       same = {
-        tools = (activation args).override updated;
+        tools = activation.override updated args;
         # How a dry run words its report is no part of the entry.
         dryRunPrefix = activation (args // { dryRunPrefix = "would run "; });
         generator = activation (
@@ -378,7 +336,7 @@ let
         tool = (activation args).overrideAttrs (old: {
           runtimeInputs = old.runtimeInputs ++ [ pkgs.gzip ];
         });
-        startPathTools = (startPath args).override updated;
+        startPathTools = startPath.override updated startPathArgs;
       };
       # Nothing kept, and every key kept: BASE goes from DESIRED to an empty
       # document, which in TOML is an empty file.
@@ -392,7 +350,7 @@ let
         fail() { echo "$1"; exit 1; }
         entry=${triggerOf (activation args)}
         echo "$entry" | grep -qxE 'X-ConfigGraft-Triggers=[0-9a-f]{64}' || fail "not a hash: $entry"
-        startPath=${triggerOf (startPath args)}
+        startPath=${triggerOf (startPath startPathArgs)}
         [ "${triggerOf unkept}" != "${triggerOf allKept}" ] || fail "an empty next BASE does not restart the unit"
         # An entry that changes no phase list holds none, so that a release which
         # orders them otherwise restarts nothing.
@@ -433,40 +391,6 @@ let
 
   cases = [
     {
-      name = "`overrideReconcilerAttrs` re-runs the builder, a build-only argument included";
-      expected = true;
-      actual = lib.hasInfix " /elsewhere/json/app.json\n" (
-        (
-          (reconciler.mkStartPathReconciler (
-            unitArgs
-            // {
-              basePath = "/srv/.app.json.config-graft-base";
-              desired = "/run/app.json";
-            }
-          )).overrideReconcilerAttrs
-          { baseRoot = "/elsewhere"; }
-        ).systemdUnitDropIn.text
-      );
-    }
-    {
-      name = "`overrideReconcilerAttrs` applies before an `overrideAttrs` made first";
-      expected = {
-        target = "b.json";
-        postGraft = "echo done";
-      };
-      actual = {
-        inherit
-          (
-            ((reconciler.mkFileReconciler { target = "a.json"; }).overrideAttrs { postGraft = "echo done"; })
-            .overrideReconcilerAttrs
-            { target = "b.json"; }
-          )
-          target
-          postGraft
-          ;
-      };
-    }
-    {
       name = "`override` swaps the base's inputs, and keeps the builder's arguments";
       expected = {
         tools = [
@@ -479,7 +403,7 @@ let
       };
       actual =
         let
-          drv = (reconciler.mkFileReconciler { target = "a.json"; }).override { config-graft = package; };
+          drv = reconciler.mkFileReconciler.override { config-graft = package; } { target = "a.json"; };
         in
         {
           tools = map lib.getName drv.tools;
@@ -506,61 +430,6 @@ let
         encodeOnly = encodeOnly.decodeEncodeFlags;
         none = (reconciler.mkReconciler { }).decodeEncodeFlags;
       };
-    }
-    {
-      name = "the flake's `lib.reconciler` runs the flake's config-graft, not one an overlay adds";
-      expected = [ (lib.getName package) ];
-      actual = map lib.getName (
-        builtins.filter (tool: lib.hasPrefix "hello" (lib.getName tool) || tool == package)
-          ((configGraftLib.reconciler overlaidPkgs).mkFileReconciler { }).tools
-      );
-    }
-    {
-      name = "`mkReconciler` takes what `stdenv.mkDerivation` does: `passthru`, a set and `finalAttrs:`";
-      expected = {
-        foo = 1;
-        skip = [ ];
-        restart = [ "com.example.App" ];
-        final = "last\n";
-        builds = true;
-      };
-      actual =
-        let
-          drv = reconciler.mkReconciler (finalAttrs: {
-            passthru.foo = 1;
-            whileRunning.restart = [ "com.example.App" ];
-            postGraft = finalAttrs.preGraft;
-          });
-        in
-        {
-          inherit (drv) foo;
-          inherit (drv.whileRunning) skip restart;
-          final = (drv.overrideAttrs { preGraft = "last\n"; }).postGraft;
-          builds = (builtins.tryEval drv.drvPath).success;
-        };
-    }
-    {
-      name = "a unit's reconciler without a `baseKey`, or a start path's without a `baseLinkPath`, throws";
-      expected = {
-        activation = false;
-        startPath = false;
-        complete = true;
-      };
-      actual =
-        let
-          builds = drv: (builtins.tryEval drv.drvPath).success;
-          args = unitArgs // {
-            systemd = pkgs.hello;
-            format = "json";
-            basePath = "/srv/.app.json.config-graft-base";
-            desired = "/run/app.json";
-          };
-        in
-        {
-          activation = builds (reconciler.mkSystemdReconciler (removeAttrs args [ "baseKey" ]));
-          startPath = builds (reconciler.mkStartPathReconciler (removeAttrs args [ "baseLinkPath" ]));
-          complete = builds (reconciler.mkStartPathReconciler args);
-        };
     }
     {
       name = "a phase named in any list without an attribute that defines it fails the build";
@@ -614,5 +483,5 @@ assert lib.assertMsg (failures == [ ]) (
 );
 pkgs.runCommand "config-graft-reconciler-tests" { } ''
   echo "${toString (builtins.length cases)} reconciler assertions passed" > $out
-  cat ${examplesRun} ${dryRunRun} ${docsExampleRun} ${triggerRun} >> $out
+  cat ${examplesRun} ${dryRunRun} ${triggerRun} >> $out
 ''

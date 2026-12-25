@@ -86,14 +86,8 @@ rec {
       );
       contentsOf = file: if inStore file then "${file}" else "/dev/null";
       reconcile = lib.getExe finalAttrs.passthru.apps.reconcile;
-      # An attribute the drop-in can't do without, or an error that names it.
-      needed =
-        attr: use:
-        lib.throwIf (finalAttrs.${attr} == null)
-          "${finalAttrs.name} is a reconciler for the service `${finalAttrs.unit}`, and needs `${attr}`, ${use}."
-          finalAttrs.${attr};
-      baseLink = "${baseRoot}/${needed "baseLinkPath" "the path of its BASE link under `baseRoot`"}";
-      systemdUnitDropInPath = "lib/systemd/system/${finalAttrs.unit}.service.d/zz-config-graft-${finalAttrs.format}-${needed "baseKey" "which names its drop-in and BASE link"}.conf";
+      baseLink = "${baseRoot}/${finalAttrs.baseLinkPath}";
+      systemdUnitDropInPath = "lib/systemd/system/${finalAttrs.unit}.service.d/zz-config-graft-${finalAttrs.format}-${finalAttrs.baseKey}.conf";
       systemdUnitDropInFile = pkgs.writeText "zz-config-graft-${finalAttrs.format}.conf" (
         "[Unit]\n"
         + lib.optionalString finalAttrs.active "X-ConfigGraft-Triggers=${
@@ -199,7 +193,6 @@ rec {
               inherit (finalAttrs) unit;
               file = baseNameOf systemdUnitDropInPath;
               text = systemdUnitDropInFile.text;
-              inherit baseLink;
             };
       };
     };

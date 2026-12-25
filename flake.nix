@@ -78,31 +78,6 @@
         default = import ./modules/darwin.nix { inherit self; };
       };
 
-      # The reconciler without the modules (`reconciler/lib.nix`), for a
-      # `pkgs`: its builders (`mkBaseReconciler`, `mkFileReconciler`,
-      # `mkCfprefsdReconciler`, `mkDirectoryReconciler`, `mkNixosFileReconciler`,
-      # `mkSystemdReconciler`, `mkStartPathReconciler`, and `withLinux`,
-      # `withDarwin` and `withHomeManager` over another), and `mkReconciler`,
-      # each with this flake's config-graft.
-      lib.reconciler =
-        pkgs:
-        import ./reconciler/lib.nix {
-          inherit (pkgs) lib;
-          inherit pkgs;
-          config-graft = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
-          inherit
-            (import ./reconciler/scripts {
-              inherit pkgs;
-              runSpecs = false;
-            })
-            config-graft-while-running
-            config-graft-base
-            ;
-        };
-
-      # A finished reconciler: `config-graft.lib.mkReconciler pkgs { ... }`.
-      lib.mkReconciler = pkgs: (self.lib.reconciler pkgs).mkReconciler;
-
       # All the tools needed to build, test, lint, and format the crate.
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
@@ -145,7 +120,6 @@
             inherit pkgs;
             inherit (pkgs) lib;
             package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
-            mkReconciler = self.lib.mkReconciler pkgs;
           };
           module-snapshot = moduleSnapshot;
           # Shellcheck over the shell the module snapshot's configurations generate.
@@ -167,7 +141,6 @@
             inherit pkgs;
             inherit (pkgs) lib;
             package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
-            configGraftLib = self.lib;
           };
           reconciler-phases = import ./reconciler/tests/phases { inherit pkgs; };
           reconciler-snapshot = import ./reconciler/tests/reconciler-snapshot.nix {

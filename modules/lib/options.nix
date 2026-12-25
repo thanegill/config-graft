@@ -112,9 +112,7 @@ let
   # second definition fails the build naming both files, since two overrides
   # would not compose.
   reconcilerOption = lib.mkOption {
-    type = lib.types.uniq (
-      lib.types.nullOr (lib.types.either lib.types.package (lib.types.functionTo lib.types.attrs))
-    );
+    type = lib.types.uniq (lib.types.nullOr (lib.types.functionTo lib.types.attrs));
     default = null;
     example = lib.literalExpression ''
       old: {
@@ -122,9 +120,10 @@ let
       }
     '';
     description = ''
-      The derivation that reconciles this entry, whose `bin/reconcile` the
-      activation runs (and, for a NixOS `"startPath"` entry, the service's
-      `ExecStartPre`). The module builds one from the entry's other options: its
+      A function that changes the derivation that reconciles this entry, whose
+      `bin/reconcile` the activation runs (and, for a NixOS `"startPath"` entry,
+      the service's `ExecStartPre`). The module builds it from the entry's other
+      options: its
       attributes are the entry's under the options' names (`target`, `desired`,
       `configGraftArgs`, `whileRunning`, ...), and its phases are the shell that
       runs, each between its `pre*` and `post*` hooks: `guardPhase` and the
@@ -135,13 +134,12 @@ let
       file the app wraps in something config-graft can't parse (compression, a
       banner, a version header).
 
-      `null` uses the module's. A function `old: { ... }` is applied to it with
-      `overrideAttrs`, so it may change any attribute or phase, or add to a hook;
-      a finished derivation, built with `config-graft.lib` for this entry's
-      {option}`target` (and `systemdService`), replaces it, and is run as it is.
-      Only one definition is allowed. Replacing or removing a phase that carries
-      a safety rule warns at build time; docs/reconciler.md says what each rule
-      protects.
+      `null` leaves it as it is. A function `old: { ... }` is applied to it with
+      `overrideAttrs`, so it may change any attribute or phase, or add to a hook,
+      but for `target`, `unit`, `startPath`, `baseKey` and `baseLinkPath`, which
+      say where the entry lives: changing one fails the build. Only one definition
+      is allowed. Replacing or removing a phase that carries a safety rule warns at
+      build time; docs/reconciler.md says what each rule protects.
 
       Its phases run in one bash under errexit, nounset and pipefail. The shell
       variables a phase can read, which set them and which are read-only, are

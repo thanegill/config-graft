@@ -43,7 +43,7 @@ rec {
           fi
         '';
       safetyPhases = {
-        cleanupPhase = "deletes a leftover `basePath`, which would stay BASE for good, once the graft has succeeded and its BASE is recorded (`mkNixosFileReconciler` and the builders over it have it)";
+        cleanupPhase = "deletes a leftover `basePath`, which would stay BASE for good, once the graft has succeeded and its BASE is recorded";
       }
       // args.safetyPhases or { };
     };

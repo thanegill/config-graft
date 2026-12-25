@@ -250,7 +250,7 @@
                 "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
                 "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
                 "quitPhase": "quits the `whileRunning.restart` apps first, and skips the entry when one does not exit",
-                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away (`withHomeManager` adds that)",
+                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away",
                 "releasePhase": "relaunches the apps `quitPhase` quit, after a failure too"
               },
               "target": "/home/golden/.config/app/old-plugins",
@@ -320,7 +320,7 @@
                 "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
                 "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
                 "quitPhase": "quits the `whileRunning.restart` apps first, and skips the entry when one does not exit",
-                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away (`withHomeManager` adds that)",
+                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away",
                 "releasePhase": "relaunches the apps `quitPhase` quit, after a failure too"
               },
               "target": "/home/golden/.config/app/root",
@@ -396,7 +396,7 @@
                 "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
                 "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
                 "quitPhase": "quits the `whileRunning.restart` apps first, and skips the entry when one does not exit",
-                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away (`withHomeManager` adds that)",
+                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away",
                 "releasePhase": "relaunches the apps `quitPhase` quit, after a failure too"
               },
               "target": "/home/golden/.config/app/config.json",
@@ -466,7 +466,7 @@
                 "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
                 "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
                 "quitPhase": "quits the `whileRunning.restart` apps first, and skips the entry when one does not exit",
-                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away (`withHomeManager` adds that)",
+                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away",
                 "releasePhase": "relaunches the apps `quitPhase` quit, after a failure too"
               },
               "target": "/home/golden/.config/app/forced.json",
@@ -537,7 +537,7 @@
                 "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
                 "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
                 "quitPhase": "quits the `whileRunning.restart` apps first, and skips the entry when one does not exit",
-                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away (`withHomeManager` adds that)",
+                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away",
                 "releasePhase": "relaunches the apps `quitPhase` quit, after a failure too"
               },
               "target": "/home/golden/.config/app/indent.json",
@@ -603,7 +603,7 @@
                 "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
                 "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
                 "quitPhase": "quits the `whileRunning.restart` apps first, and skips the entry when one does not exit",
-                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away (`withHomeManager` adds that)",
+                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away",
                 "releasePhase": "relaunches the apps `quitPhase` quit, after a failure too"
               },
               "target": "/home/golden/.config/app/literal.json",
@@ -673,7 +673,7 @@
                 "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
                 "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
                 "quitPhase": "quits the `whileRunning.restart` apps first, and skips the entry when one does not exit",
-                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away (`withHomeManager` adds that)",
+                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away",
                 "releasePhase": "relaunches the apps `quitPhase` quit, after a failure too"
               },
               "target": "/home/golden/.config/app/override.json",
@@ -739,7 +739,7 @@
                 "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
                 "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
                 "quitPhase": "quits the `whileRunning.restart` apps first, and skips the entry when one does not exit",
-                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away (`withHomeManager` adds that)",
+                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away",
                 "releasePhase": "relaunches the apps `quitPhase` quit, after a failure too"
               },
               "target": "/home/golden/.config/app/package.json",
@@ -806,7 +806,7 @@
                 "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
                 "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
                 "quitPhase": "quits the `whileRunning.restart` apps first, and skips the entry when one does not exit",
-                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away (`withHomeManager` adds that)",
+                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away",
                 "releasePhase": "relaunches the apps `quitPhase` quit, after a failure too"
               },
               "target": "/home/golden/.config/app/removed.json",
@@ -872,7 +872,7 @@
                 "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
                 "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
                 "quitPhase": "quits the `whileRunning.restart` apps first, and skips the entry when one does not exit",
-                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away (`withHomeManager` adds that)",
+                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away",
                 "releasePhase": "relaunches the apps `quitPhase` quit, after a failure too"
               },
               "target": "/home/golden/.config/app/unsafe.json",
@@ -951,7 +951,7 @@
                 "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
                 "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
                 "quitPhase": "quits the `whileRunning.restart` apps first, and skips the entry when one does not exit",
-                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away (`withHomeManager` adds that)",
+                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away",
                 "releasePhase": "relaunches the apps `quitPhase` quit, after a failure too"
               },
               "target": "/home/golden/.mozilla/firefox/default/search.json.mozlz4",
@@ -1017,7 +1017,7 @@
                 "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
                 "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
                 "quitPhase": "quits the `whileRunning.restart` apps first, and skips the entry when one does not exit",
-                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away (`withHomeManager` adds that)",
+                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away",
                 "releasePhase": "relaunches the apps `quitPhase` quit, after a failure too"
               },
               "target": "/home/golden/.config/app/absolute.json",
@@ -1089,7 +1089,7 @@
                 "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
                 "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
                 "quitPhase": "quits the `whileRunning.restart` apps first, and skips the entry when one does not exit",
-                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away (`withHomeManager` adds that)",
+                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away",
                 "releasePhase": "relaunches the apps `quitPhase` quit, after a failure too"
               },
               "target": "/home/golden/Library/Preferences/com.example.binary.plist",
@@ -1155,7 +1155,7 @@
                 "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
                 "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
                 "quitPhase": "quits the `whileRunning.restart` apps first, and skips the entry when one does not exit",
-                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away (`withHomeManager` adds that)",
+                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away",
                 "releasePhase": "relaunches the apps `quitPhase` quit, after a failure too"
               },
               "target": "/home/golden/Library/Preferences/com.example.format.plist",
@@ -1231,7 +1231,7 @@
                 "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
                 "importPhase": "imports the merged export, before BASE is recorded",
                 "quitPhase": "quits the `whileRunning.restart` apps first, and skips the entry when one does not exit",
-                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away (`withHomeManager` adds that)",
+                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away",
                 "releasePhase": "relaunches the apps `quitPhase` quit, after a failure too"
               },
               "target": "com.example.domain",
@@ -1308,7 +1308,7 @@
                 "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
                 "importPhase": "imports the merged export, before BASE is recorded",
                 "quitPhase": "quits the `whileRunning.restart` apps first, and skips the entry when one does not exit",
-                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away (`withHomeManager` adds that)",
+                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away",
                 "releasePhase": "relaunches the apps `quitPhase` quit, after a failure too"
               },
               "target": "com.example.unsafe",
@@ -1382,7 +1382,7 @@
                 "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
                 "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
                 "quitPhase": "quits the `whileRunning.restart` apps first, and skips the entry when one does not exit",
-                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away (`withHomeManager` adds that)",
+                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away",
                 "releasePhase": "relaunches the apps `quitPhase` quit, after a failure too"
               },
               "target": "/home/golden/.config/app/config.xml",
@@ -1450,7 +1450,7 @@
                 "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
                 "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
                 "quitPhase": "quits the `whileRunning.restart` apps first, and skips the entry when one does not exit",
-                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away (`withHomeManager` adds that)",
+                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away",
                 "releasePhase": "relaunches the apps `quitPhase` quit, after a failure too"
               },
               "target": "/home/golden/.config/app/config.yaml",
@@ -1530,7 +1530,7 @@
       "home.managedJson.<name>.format: raw value = pkgs.formats.json { }",
       "home.managedJson.<name>.mergeKeys: list of non-empty string = [ ]",
       "home.managedJson.<name>.package: package = config.home.managed.package",
-      "home.managedJson.<name>.reconciler: null or package or function that evaluates to a(n) (attribute set) = null",
+      "home.managedJson.<name>.reconciler: null or (function that evaluates to a(n) (attribute set)) = null",
       "home.managedJson.<name>.settings: null or JSON value = { }",
       "home.managedJson.<name>.source: null or path literal or path in the Nix store = null",
       "home.managedJson.<name>.target: string",
@@ -1545,7 +1545,7 @@
       "home.managedXml.<name>.lists: list of non-empty string = [ ]",
       "home.managedXml.<name>.mergeKeys: list of non-empty string = [ ]",
       "home.managedXml.<name>.package: package = config.home.managed.package",
-      "home.managedXml.<name>.reconciler: null or package or function that evaluates to a(n) (attribute set) = null",
+      "home.managedXml.<name>.reconciler: null or (function that evaluates to a(n) (attribute set)) = null",
       "home.managedXml.<name>.settings: null or XML value = { }",
       "home.managedXml.<name>.source: null or path literal or path in the Nix store = null",
       "home.managedXml.<name>.target: string",
@@ -1600,7 +1600,7 @@
               "safetyPhases": {
                 "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
                 "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
-                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away (`withHomeManager` adds that)"
+                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away"
               },
               "target": "/home/golden/.config/app/config.json",
               "whileRunning": {
@@ -2257,7 +2257,7 @@
       "environment.managedDirectory.<name>.manageRoot: boolean = false",
       "environment.managedDirectory.<name>.noOwner: boolean = false",
       "environment.managedDirectory.<name>.package: package = config.environment.managed.package",
-      "environment.managedDirectory.<name>.reconciler: null or package or function that evaluates to a(n) (attribute set) = null",
+      "environment.managedDirectory.<name>.reconciler: null or (function that evaluates to a(n) (attribute set)) = null",
       "environment.managedDirectory.<name>.source: null or path literal or path in the Nix store = null",
       "environment.managedDirectory.<name>.target: string",
       "environment.managedDirectory.<name>.whileRunning: submodule = { }",
@@ -2276,7 +2276,7 @@
       "environment.managedPlist.<name>.mergeKeys: list of non-empty string = [ ]",
       "environment.managedPlist.<name>.mode: one of \"activation\", \"startPath\" = \"activation\"",
       "environment.managedPlist.<name>.package: package = config.environment.managed.package",
-      "environment.managedPlist.<name>.reconciler: null or package or function that evaluates to a(n) (attribute set) = null",
+      "environment.managedPlist.<name>.reconciler: null or (function that evaluates to a(n) (attribute set)) = null",
       "environment.managedPlist.<name>.settings: null or Property list (plist) value = { }",
       "environment.managedPlist.<name>.source: null or absolute path = null",
       "environment.managedPlist.<name>.systemdService: null or string = null",
@@ -2415,7 +2415,7 @@
                 "/nix/store/<hash>-procps-4.0.6"
               ],
               "safetyPhases": {
-                "cleanupPhase": "deletes a leftover `basePath`, which would stay BASE for good, once the graft has succeeded and its BASE is recorded (`mkNixosFileReconciler` and the builders over it have it)",
+                "cleanupPhase": "deletes a leftover `basePath`, which would stay BASE for good, once the graft has succeeded and its BASE is recorded",
                 "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
                 "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
                 "recordPhase": "records the next BASE only once the entry has applied DESIRED"
@@ -2701,7 +2701,7 @@
               "safetyPhases": {
                 "checkTargetPhase": "leaves a missing or empty target for the app to create",
                 "checkUnitPhase": "leaves the entry alone while its `systemdService` runs, whose app would overwrite the merge",
-                "cleanupPhase": "deletes a leftover `basePath`, which would stay BASE for good, once the graft has succeeded and its BASE is recorded (`mkNixosFileReconciler` and the builders over it have it)",
+                "cleanupPhase": "deletes a leftover `basePath`, which would stay BASE for good, once the graft has succeeded and its BASE is recorded",
                 "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
                 "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
                 "recordPhase": "records the next BASE only once the entry has applied DESIRED"
@@ -2813,7 +2813,7 @@
               "safetyPhases": {
                 "checkTargetPhase": "leaves a missing or empty target for the app to create",
                 "checkUnitPhase": "leaves the entry alone while its `systemdService` runs, whose app would overwrite the merge",
-                "cleanupPhase": "deletes a leftover `basePath`, which would stay BASE for good, once the graft has succeeded and its BASE is recorded (`mkNixosFileReconciler` and the builders over it have it)",
+                "cleanupPhase": "deletes a leftover `basePath`, which would stay BASE for good, once the graft has succeeded and its BASE is recorded",
                 "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
                 "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
                 "recordPhase": "records the next BASE only once the entry has applied DESIRED"
@@ -3009,7 +3009,6 @@
       },
       "systemdUnitDropIns": [
         {
-          "baseLink": "/nix/var/nix/gcroots/config-graft/json/etc-app-packed.json.gz",
           "file": "zz-config-graft-json-etc-app-packed.json.gz.conf",
           "text": [
             "[Unit]",
@@ -3024,7 +3023,6 @@
           "unit": "app"
         },
         {
-          "baseLink": "/nix/var/nix/gcroots/config-graft/json/etc-app-start\\x2dkeep.json",
           "file": "zz-config-graft-json-etc-app-start\\x2dkeep.json.conf",
           "text": [
             "[Unit]",
@@ -3039,7 +3037,6 @@
           "unit": "app"
         },
         {
-          "baseLink": "/nix/var/nix/gcroots/config-graft/json/etc-app-start\\x2dremoved.json",
           "file": "zz-config-graft-json-etc-app-start\\x2dremoved.json.conf",
           "text": [
             "[Unit]",
@@ -3054,7 +3051,6 @@
           "unit": "app"
         },
         {
-          "baseLink": "/nix/var/nix/gcroots/config-graft/json/etc-app-start.json",
           "file": "zz-config-graft-json-etc-app-start.json.conf",
           "text": [
             "[Unit]",
@@ -3069,7 +3065,6 @@
           "unit": "app"
         },
         {
-          "baseLink": "/nix/var/nix/gcroots/config-graft/json/etc-app-unit.json",
           "file": "zz-config-graft-json-etc-app-unit.json.conf",
           "text": [
             "[Unit]",
@@ -3079,7 +3074,6 @@
           "unit": "app"
         },
         {
-          "baseLink": "/nix/var/nix/gcroots/config-graft/json/etc-app-unsafe\\x2dstart.json",
           "file": "zz-config-graft-json-etc-app-unsafe\\x2dstart.json.conf",
           "text": [
             "[Unit]",
@@ -3094,7 +3088,6 @@
           "unit": "app"
         },
         {
-          "baseLink": "/nix/var/nix/gcroots/config-graft/json/etc-app-unsafe\\x2dunit.json",
           "file": "zz-config-graft-json-etc-app-unsafe\\x2dunit.json.conf",
           "text": [
             "[Unit]",
@@ -3104,7 +3097,6 @@
           "unit": "app"
         },
         {
-          "baseLink": "/nix/var/nix/gcroots/config-graft/json/var-lib-worker-config.json",
           "file": "zz-config-graft-json-var-lib-worker-config.json.conf",
           "text": [
             "[Unit]",
@@ -3118,7 +3110,6 @@
           "unit": "worker"
         },
         {
-          "baseLink": "/nix/var/nix/gcroots/config-graft/plist/etc-app-start.plist",
           "file": "zz-config-graft-plist-etc-app-start.plist.conf",
           "text": [
             "[Unit]",
@@ -3133,7 +3124,6 @@
           "unit": "app"
         },
         {
-          "baseLink": "/nix/var/nix/gcroots/config-graft/xml/etc-app-start.xml",
           "file": "zz-config-graft-xml-etc-app-start.xml.conf",
           "text": [
             "[Unit]",
@@ -3150,7 +3140,7 @@
       ],
       "warnings": [
         [
-          "environment.managedJson.\"/etc/app/unsafe-unit.json\".reconciler replaces `cleanupPhase`, whose default deletes a leftover `basePath`, which would stay BASE for good, once the graft has succeeded and its BASE is recorded (`mkNixosFileReconciler` and the builders over it have it).",
+          "environment.managedJson.\"/etc/app/unsafe-unit.json\".reconciler replaces `cleanupPhase`, whose default deletes a leftover `basePath`, which would stay BASE for good, once the graft has succeeded and its BASE is recorded.",
           "Make sure yours does too, or keep the default and add to it with",
           "`old.cleanupPhase` or a hook.",
           ""
