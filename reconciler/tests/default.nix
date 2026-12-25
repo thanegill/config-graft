@@ -167,6 +167,34 @@ let
         backup
         gzip -dc backup.toml.gz | cmp -s - ${examples.backupSource} || fail "a first apply did not write DESIRED gzipped"
 
+        ${lib.concatStrings (
+          lib.mapAttrsToList
+            (name: configGraftArgs: ''
+              ${name}() {
+                ${reconcile {
+                  target = "unwrapped.json";
+                  desired = json "unwrapped.json" { theme = "dark"; };
+                  inherit configGraftArgs;
+                  extension = old: examples.gzip old // { encodePhase = "cat -- \"$in\" >\"$out\""; };
+                }}
+              }
+            '')
+            {
+              checked = [ ];
+              unchecked = [ "--no-encode-check" ];
+            }
+        )}
+        echo '{"app": 1}' | gzip -n > unwrapped.json
+        cp unwrapped.json wrapped.json
+        if checked 2>checked.log; then
+          fail "an encode that drops the wrapper passed the check"
+        fi
+        grep -q 'does not turn back into the reconciled document' checked.log \
+          && cmp -s unwrapped.json wrapped.json || fail "the refused encode wrote, or said nothing: $(cat checked.log)"
+        unchecked
+        [ "$(jq -cS . unwrapped.json)" = '{"app":1,"theme":"dark"}' ] \
+          || fail "--no-encode-check did not write the plain document"
+
         keyed() {
           ${reconcile {
             target = "keyed.json";
@@ -193,7 +221,7 @@ let
         grep -q 'preDecode or postDecode is set without decodePhase' ${
           pkgs.testers.testBuildFailure (reconciler.mkReconciler { preDecode = "true"; })
         }/testBuildFailure.log || fail "a hook without its program did not fail the build"
-        grep -q 'decodePhase is set without encodePhase.*cat -- "$in" >"$out"' ${
+        grep -q 'decodePhase is set without encodePhase.*cat -- "$in" >"$out".*--no-encode-check' ${
           pkgs.testers.testBuildFailure (reconciler.mkReconciler { decodePhase = "true"; })
         }/testBuildFailure.log || fail "a decode without an encode did not fail the build"
         test -x ${reconciler.mkReconciler { encodePhase = "true"; }}/bin/encode

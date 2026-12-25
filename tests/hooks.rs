@@ -5,6 +5,7 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 mod common;
 use common::{run, Fixture};
@@ -40,10 +41,18 @@ impl Hooked {
         hooked
     }
 
-    /// Make decode run `body` after logging its call and saving its stdin.
+    /// Make decode run `body` after logging its call and saving its stdin, both
+    /// under `$call`: `check` for a call right after an encode's, which checks what
+    /// that printed, and `decode` for any other.
     fn write_decode(&self, body: &str) {
         let body = format!(
-            "echo decode >> \"$DIR/calls\"\ncat > \"$DIR/decode.in\"\n{body} < \"$DIR/decode.in\""
+            "case $(tail -n 1 \"$DIR/calls\" 2> /dev/null) in\n\
+             encode*) call=check ;;\n\
+             *) call=decode ;;\n\
+             esac\n\
+             echo $call >> \"$DIR/calls\"\n\
+             cat > \"$DIR/$call.in\"\n\
+             {body} < \"$DIR/$call.in\""
         );
         self.script(&self.decode, &body);
     }
@@ -62,9 +71,14 @@ impl Hooked {
 
     /// Run `json` over the fixture with both hooks and `flags`.
     fn run(&self, flags: &[&str]) -> std::process::Output {
+        self.run_format("json", flags)
+    }
+
+    /// [`Hooked::run`] with the subcommand `format`.
+    fn run_format(&self, format: &str, flags: &[&str]) -> std::process::Output {
         let (target, desired) = (self.fx.target(), self.fx.desired());
         let mut args = vec![
-            "json",
+            format,
             "--decode",
             self.decode.to_str().unwrap(),
             "--encode",
@@ -105,15 +119,15 @@ fn decode_reads_the_raw_bytes_and_encode_gets_the_document_and_the_original() {
     assert_eq!(h.target(), format!("# app 1.0\n{MERGED}"));
     assert_eq!(h.read("decode.in"), BANNERED);
     assert_eq!(h.read("encode.original"), BANNERED);
-    assert_eq!(h.calls(), "decode\nencode 0\n");
+    assert_eq!(h.calls(), "decode\nencode 0\ncheck\n");
 }
 
 /// A hook body that saves the `CONFIG_GRAFT_*` variables and the original's copy
-/// under the hook's own name.
+/// under the call's own name (see [`Hooked::write_decode`]).
 const DUMP_ENV: &str = "for v in HOOK FORMAT TARGET TARGET_RESOLVED FIRST_APPLY; do\n\
      eval \"echo $v=\\$CONFIG_GRAFT_$v\"\n\
-     done > \"$DIR/$CONFIG_GRAFT_HOOK.env\"\n\
-     cp \"$CONFIG_GRAFT_ORIGINAL\" \"$DIR/$CONFIG_GRAFT_HOOK.original\"";
+     done > \"$DIR/${call:-encode}.env\"\n\
+     cp \"$CONFIG_GRAFT_ORIGINAL\" \"$DIR/${call:-encode}.original\"";
 
 #[test]
 fn both_hooks_are_told_the_run_through_their_environment() {
@@ -131,27 +145,30 @@ fn both_hooks_are_told_the_run_through_their_environment() {
     assert!(out.status.success(), "{out:?}");
     let (target, real) = (h.fx.target(), real.display().to_string());
     let target = target.display();
-    for hook in ["decode", "encode"] {
+    let encoded = format!("# app 1.0\n{MERGED}");
+    for (call, hook, original) in [
+        ("decode", "decode", BANNERED),
+        ("encode", "encode", BANNERED),
+        ("check", "decode", &encoded),
+    ] {
         assert_eq!(
-            h.read(&format!("{hook}.env")),
+            h.read(&format!("{call}.env")),
             format!(
                 "HOOK={hook}\nFORMAT=json\nTARGET={target}\nTARGET_RESOLVED={real}\nFIRST_APPLY=0\n"
             )
         );
-        assert_eq!(h.read(&format!("{hook}.original")), BANNERED);
+        assert_eq!(h.read(&format!("{call}.original")), original);
     }
-    assert_eq!(h.calls(), "decode\nencode 0\n");
-    assert_eq!(
-        fs::read_to_string(&real).unwrap(),
-        format!("# app 1.0\n{MERGED}")
-    );
+    assert_eq!(h.read("check.in"), encoded);
+    assert_eq!(h.calls(), "decode\nencode 0\ncheck\n");
+    assert_eq!(fs::read_to_string(&real).unwrap(), encoded);
 }
 
 #[test]
 fn a_target_not_followed_is_its_own_resolved_file() {
     let h = Hooked::new();
     fs::write(h.fx.target(), BANNERED).unwrap();
-    h.write_encode(&format!("{DUMP_ENV}\ncat"));
+    h.write_encode(&format!("{DUMP_ENV}\necho '# app'\ncat"));
 
     let out = h.run(&[]);
 
@@ -181,6 +198,7 @@ fn a_run_with_nothing_to_change_decodes_and_never_encodes() {
 #[test]
 fn a_first_apply_decodes_nothing_and_encodes_against_an_empty_original() {
     let h = Hooked::new();
+    h.write_decode(&format!("{DUMP_ENV}\nsed 1d"));
     h.write_encode(&format!("{DUMP_ENV}\necho '# new'\ncat"));
 
     let out = h.run(&[]);
@@ -189,7 +207,8 @@ fn a_first_apply_decodes_nothing_and_encodes_against_an_empty_original() {
     assert_eq!(h.target(), "# new\n{\n  \"managed\": true\n}\n");
     assert_eq!(h.read("encode.original"), "");
     assert!(h.read("encode.env").ends_with("FIRST_APPLY=1\n"));
-    assert_eq!(h.calls(), "encode 0\n");
+    assert!(h.read("check.env").ends_with("FIRST_APPLY=0\n"));
+    assert_eq!(h.calls(), "encode 0\ncheck\n");
 }
 
 #[test]
@@ -201,7 +220,7 @@ fn a_target_holding_only_whitespace_is_not_decoded() {
 
     assert!(out.status.success(), "{out:?}");
     assert_eq!(h.read("encode.original"), "\n");
-    assert_eq!(h.calls(), "encode 0\n");
+    assert_eq!(h.calls(), "encode 0\ncheck\n");
 }
 
 #[test]
@@ -226,7 +245,7 @@ fn a_save_between_decode_and_the_rename_is_decoded_again_and_kept() {
         "# app 1.1\n{\n  \"app\": 2,\n  \"managed\": true\n}\n"
     );
     assert_eq!(h.read("decode.in"), "# app 1.1\n{\"app\": 2}\n");
-    assert_eq!(h.calls(), "decode\nencode 0\ndecode\nencode 0\n");
+    assert_eq!(h.calls(), "decode\nencode 0\ncheck\n".repeat(2));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("changed"), "{stderr}");
 }
@@ -372,7 +391,7 @@ fn a_program_that_reads_none_of_a_large_input_is_judged_by_its_status() {
     h.script(&h.decode, "echo '{\"app\": 1}'");
     h.script(&h.encode, "echo encoded");
 
-    let out = h.run(&[]);
+    let out = h.run(&["--no-encode-check"]);
     assert!(out.status.success(), "{out:?}");
     assert_eq!(h.target(), "encoded\n");
 
@@ -440,7 +459,7 @@ fn stdout_prints_the_encoded_bytes_and_writes_nothing() {
         format!("# app 1.0\n{MERGED}")
     );
     assert_eq!(h.target(), BANNERED);
-    assert_eq!(h.calls(), "decode\nencode 0\n");
+    assert_eq!(h.calls(), "decode\nencode 0\ncheck\n");
 }
 
 #[test]
@@ -514,4 +533,218 @@ fn a_wrapped_binary_plist_stays_binary() {
     assert!(document.starts_with(b"bplist00"), "{written:?}");
     let merged = plist::Value::from_reader(std::io::Cursor::new(document)).unwrap();
     assert_eq!(merged.as_dictionary().unwrap().len(), 2);
+}
+
+/// The start of the refusal of an encode whose bytes don't decode to the document.
+fn encode_check_refusal(h: &Hooked) -> String {
+    format!(
+        "--encode {} made bytes for {} that --decode {} does not turn back into the \
+         reconciled document",
+        h.encode.display(),
+        h.fx.target().display(),
+        h.decode.display()
+    )
+}
+
+#[test]
+fn an_encode_that_cuts_the_file_short_is_refused_and_writes_nothing() {
+    let h = Hooked::new();
+    let gzipped = Command::new("sh")
+        .args(["-c", "echo '{\"app\": 1}' | gzip -cn"])
+        .output()
+        .unwrap()
+        .stdout;
+    fs::write(h.fx.target(), &gzipped).unwrap();
+    h.write_decode("gzip -dc");
+    h.write_encode("gzip -cn | head -c 40");
+
+    let stderr = refused(&h.run(&[]));
+
+    assert!(
+        stderr.contains(&format!(
+            "{}: it failed (exit status: 1)",
+            encode_check_refusal(&h)
+        )),
+        "{stderr}"
+    );
+    assert!(stderr.contains("nothing was written"), "{stderr}");
+    assert!(stderr.contains("--no-encode-check"), "{stderr}");
+    assert!(stderr.contains("Its stderr:\n"), "{stderr}");
+    assert!(stderr.contains("unexpected end of file"), "{stderr}");
+    assert_eq!(fs::read(h.fx.target()).unwrap(), gzipped);
+}
+
+/// Each way the check can find that an encode's bytes are not the document, with
+/// `--stdout` refused as a write is, and `--no-encode-check` writing them anyway.
+#[test]
+fn an_encode_whose_bytes_do_not_decode_to_the_document_is_refused_unless_told() {
+    let cases = [
+        (
+            "echo '# app'; echo '{\"app\": 1}'",
+            "it printed another document",
+        ),
+        ("echo '# app'; echo '[1]'", "it printed another document"),
+        (
+            "echo '# app'; echo '{\"app\"'",
+            "what it printed is not valid JSON (",
+        ),
+        ("echo '# app'", "it printed nothing (exit status: 0)"),
+    ];
+    for (body, why) in cases {
+        let h = Hooked::new();
+        fs::write(h.fx.target(), BANNERED).unwrap();
+        h.write_encode(&format!("cat > /dev/null\n{body}"));
+
+        for mode in [&[][..], &["--stdout"]] {
+            let out = h.run(mode);
+
+            let stderr = refused(&out);
+            assert!(
+                stderr.contains(&format!("{}: {why}", encode_check_refusal(&h))),
+                "{body}: {stderr}"
+            );
+            assert!(out.stdout.is_empty(), "{body}: {out:?}");
+            assert_eq!(h.target(), BANNERED, "{body}");
+        }
+        fs::remove_file(h.fx.dir().join("calls")).unwrap();
+
+        let out = h.run(&["--no-encode-check"]);
+
+        assert!(out.status.success(), "{body}: {out:?}");
+        assert!(h.target().starts_with("# app\n"), "{body}");
+        assert_eq!(h.calls(), "decode\nencode 0\n", "{body}");
+    }
+}
+
+#[test]
+fn a_decode_that_cannot_be_run_again_is_refused() {
+    let h = Hooked::new();
+    fs::write(h.fx.target(), BANNERED).unwrap();
+    h.write_encode("head -n 1 \"$CONFIG_GRAFT_ORIGINAL\"\ncat\nrm \"$DIR/decode\"");
+
+    let stderr = refused(&h.run(&[]));
+
+    assert!(
+        stderr.contains(&format!(
+            "{}: it could not be run: ",
+            encode_check_refusal(&h)
+        )),
+        "{stderr}"
+    );
+    assert_eq!(h.target(), BANNERED);
+}
+
+/// The check compares values, so an encode may lay the document out its own way.
+#[test]
+fn an_encode_that_only_reformats_the_document_is_written() {
+    let head = "head -n 1 \"$CONFIG_GRAFT_ORIGINAL\"\ncat > \"$DIR/document\"\n";
+    let cases = [
+        (
+            "json",
+            "{\"n\": 10}\n",
+            "{\"managed\": 1}\n",
+            "{\"managed\":1.0,\"n\":1e1}",
+        ),
+        (
+            "yaml",
+            "# kept\nn: [1, 2]\n",
+            "managed: 1\n",
+            "{managed: 1, n: [1, 2]}",
+        ),
+        (
+            "toml",
+            "[t]\nn = 1\n",
+            "[t]\nmanaged = 1\n",
+            "t = { managed = 1, n = 1 }",
+        ),
+        (
+            "xml",
+            "<r>\n  <n>1</n>\n</r>\n",
+            "<r><managed>1</managed></r>",
+            "<r><n>1</n>\n<managed>1</managed></r>",
+        ),
+    ];
+    for (format, app, managed, encoded) in cases {
+        let h = Hooked::new();
+        fs::write(h.fx.target(), format!("# app 1.0\n{app}")).unwrap();
+        fs::write(h.fx.desired(), managed).unwrap();
+        h.write_encode(&format!("{head}cat <<'EOF'\n{encoded}\nEOF"));
+
+        let out = h.run_format(format, &[]);
+
+        assert!(out.status.success(), "{format}: {out:?}");
+        assert_eq!(h.target(), format!("# app 1.0\n{encoded}\n"), "{format}");
+        assert_eq!(h.calls(), "decode\nencode 0\ncheck\n", "{format}");
+    }
+}
+
+/// The document checked against is the one serialized, with what serializing it
+/// settles: here an XML plist's whole-second dates, and `--list`'s one-item list,
+/// which reads back as one element.
+#[test]
+fn a_document_its_format_reads_back_in_another_shape_passes_the_check() {
+    let h = Hooked::new();
+    let mut entries = plist::Dictionary::new();
+    let fractional = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_500);
+    entries.insert("when".into(), plist::Value::Date(fractional.into()));
+    plist::Value::Dictionary(entries)
+        .to_file_binary(h.fx.desired())
+        .unwrap();
+    let out = h.run_format("plist", &[]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(h.target().contains("1970-01-01T00:00:01Z"), "{out:?}");
+
+    let h = Hooked::new();
+    fs::write(h.fx.target(), "# app 1.0\n<r><a>1</a></r>\n").unwrap();
+    fs::write(h.fx.desired(), "<r><b>1</b></r>").unwrap();
+    let out = h.run_format("xml", &["--list", "r/b"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(h.target().contains("<b>1</b>"), "{}", h.target());
+}
+
+/// An empty document's encoding may be empty, which the next run reads as a missing
+/// TARGET without decoding it, and one that is not must decode to something, since
+/// the next run would refuse a file whose decode prints nothing.
+#[test]
+fn an_empty_document_is_checked_only_when_its_encoding_holds_something() {
+    let toml = |encode: &str| {
+        let h = Hooked::new();
+        fs::write(h.fx.desired(), "# no keys\n").unwrap();
+        h.write_encode(encode);
+        let out = h.run_format("toml", &["--stdout"]);
+        (h, out)
+    };
+
+    let (h, out) = toml("cat");
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(h.calls(), "encode 0\n");
+
+    let (h, out) = toml("echo '# new'");
+    let stderr = refused(&out);
+    assert!(
+        stderr.contains(&format!(
+            "{}: it printed nothing (",
+            encode_check_refusal(&h)
+        )),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn an_encode_check_is_only_for_a_decode() {
+    let h = Hooked::new();
+    let (target, desired) = (h.fx.target(), h.fx.desired());
+
+    let out = run(&[
+        "json",
+        "--no-encode-check",
+        "--encode",
+        h.encode.to_str().unwrap(),
+        target.to_str().unwrap(),
+        desired.to_str().unwrap(),
+    ]);
+
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("--decode <PROG>"), "{stderr}");
 }

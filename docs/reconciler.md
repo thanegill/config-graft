@@ -152,8 +152,8 @@ Every phase runs in one bash under errexit, nounset and pipefail. These are the 
 | `credentialId` | `systemdActivation` (NixOS) | no | the id of the credential a start path reads DESIRED from |
 | `appliedMarker` | `systemdStartPath` (NixOS) | no | the file a start path's `recordPhase` leaves once it has applied, beside `basePath` |
 | `startPath` | `systemdActivation`, `systemdStartPath` (NixOS) | no | `1` for a `"startPath"` entry |
-| `in` | decode and encode | no | the phase's input file, also `$1`: the target's bytes as read (decode), or the merged document (encode) |
-| `original` | decode and encode | no | the target's bytes as read, also `$2`; an empty file on a first apply |
+| `in` | decode and encode | no | the phase's input file, also `$1`: the target's bytes as read, or the encoded bytes a second decode checks (decode), or the merged document (encode) |
+| `original` | decode and encode | no | the target's bytes as read, also `$2`; an empty file on a first apply; the encoded bytes when decode checks them |
 | `out` | decode and encode | no | the file to write the phase's output to, in the program's temporary directory (not the build's `$out`) |
 | `targetResolved` | decode and encode | no | the file the write lands on, under `followSymlinks` |
 | `firstApply` | decode and encode | no | `1` when there is no target yet, otherwise `0` |
@@ -208,11 +208,12 @@ home.managedJson.".mozilla/firefox/default/search.json.mozlz4" = {
 
 - Both read their input from `$in`, which is also `$1`, and write their output to `$out`. The target's bytes as read are `$original`, also `$2`, in both.
 - Decode runs on every merge of a target that holds something. Its input is the target's bytes as read, so `$in` and `$original` are one file, and it writes the document to merge.
+- Decode runs once more after an encode, to check it: config-graft writes the encoded bytes only if they decode back to the merged document, and otherwise fails the merge and leaves the target as it is ([formats.md](formats.md#the-encode-check)). `$in` and `$original` are then the encoded bytes, while `$target` still holds the old ones, so a decode must read `$in`, never `$target`. `args = [ "--no-encode-check" ]` turns the check off, for a pair that is not meant to undo each other.
 - Encode runs only for a merge that changes the file. Its input is the merged document, and it writes the bytes to write. It can put back what decode set aside from `$original`, which is an empty file on a first apply, when `$firstApply` is `1` (otherwise `0`).
 - `$out` is a path in the program's own temporary directory, which does not exist until the phase writes it. It is not the derivation's output, which `$out` usually means in Nix: the phases run when the reconciler does, not when it is built.
 - Both also see `$target`, `$targetResolved` (the file the write lands on, under `followSymlinks`), `$format`, and the reconciler's `$desired`, `$base` and `$dryRun`. Each runs in a private temporary directory of its own, removed afterwards, with `runtimeInputs` and coreutils on `PATH`, under errexit, nounset and pipefail.
 - A phase's stdout goes to stderr, so a stray `echo` shows in the log instead of in the file. A program that fails, or leaves its output file missing or empty, fails the merge and leaves the target as it is.
-- Each has `pre*` and `post*` hooks (`preDecode`, `postEncode`, ...). A hook set without its phase fails the build, and a program whose phase is unset is not built. `decodePhase` needs `encodePhase`, or the build fails: a merge would otherwise replace the wrapped file with the plain document. To do that on purpose, set `encodePhase` to `cat -- "$in" >"$out"`. `encodePhase` alone is fine.
+- Each has `pre*` and `post*` hooks (`preDecode`, `postEncode`, ...). A hook set without its phase fails the build, and a program whose phase is unset is not built. `decodePhase` needs `encodePhase`, or the build fails: a merge would otherwise replace the wrapped file with the plain document. To do that on purpose, set `encodePhase` to `cat -- "$in" >"$out"` and add `--no-encode-check` to the entry's `args`; a decode that can't read the plain document then fails the next merge, so drop both phases after that one. `encodePhase` alone is fine.
 - They run as the merge does: as the activating user, or in a `"startPath"` service as its user. A `cfprefsdDomain` or directory entry's graft passes neither, so setting them there fails the build.
 - Only the target goes through them: DESIRED and BASE are plain documents. To change what DESIRED holds at build time, build it yourself and pass it as `source`.
 

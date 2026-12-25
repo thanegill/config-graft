@@ -18,7 +18,7 @@ use crate::format::directory::{self, FsLeaf};
 use crate::format::{
     is_blank, parse_file, read_bytes, read_file, Format, InputPaths, Normalization,
 };
-use crate::hook::{self, Hook, HookEnv, HookFailure};
+use crate::hook::{self, EncodeMismatch, Hook, HookEnv, HookFailure};
 use crate::reconcile::collapse::{self, Normalized, NormalizedInput};
 use crate::reconcile::{KeptKeys, MergeKeys, Options};
 use crate::run::{deliver, run_passes, Disposition, Pass};
@@ -430,6 +430,34 @@ fn hook_refusal<'a>(
     }
 }
 
+/// Whether `--decode`'s `program` turns `encoded`, what `--encode` printed, back into
+/// `document`. Values are compared, as the format reads them from both, since an
+/// encode may lay the document out its own way. The decode sees `encoded` as the next
+/// run will, as the original, and so, like that run, is not asked about bytes that are
+/// blank, which [`hook::encode`] accepts only for a blank document.
+fn check_encoded<F: Format>(
+    args: &RunArgs<ByteFlags<F>>,
+    program: &Path,
+    resolved: &Path,
+    document: &[u8],
+    encoded: &[u8],
+) -> Result<(), EncodeMismatch> {
+    if is_blank(encoded) {
+        return Ok(());
+    }
+    let env = hook_env(args, resolved, Some(encoded));
+    let decoded = hook::decode(program, &env).map_err(EncodeMismatch::Decode)?;
+    let decoded = F::parse(&decoded).map_err(|failure| EncodeMismatch::Unreadable {
+        kind: F::KIND,
+        failure,
+    })?;
+    if F::parse(document).is_ok_and(|document| document == decoded) {
+        Ok(())
+    } else {
+        Err(EncodeMismatch::OtherDocument)
+    }
+}
+
 impl<F: Format> Backend for ByteBackend<F> {
     type Leaf = F::Leaf;
     type TargetBytes = TargetBytes<F>;
@@ -567,15 +595,27 @@ impl<F: Format> Backend for ByteBackend<F> {
             symlink::write_path(&args.target, args.flags.symlinks)?;
         }
         let writes = changed && matches!(args.disposition, Disposition::Apply);
-        let output = match &args.flags.hooks.encode {
-            Some(program) if to_stdout || writes => {
+        let hooks = &args.flags.hooks;
+        let output = match &hooks.encode {
+            Some(encode) if to_stdout || writes => {
                 let resolved = hook_target(args);
                 let env = hook_env(args, &resolved, target_bytes.raw.as_deref());
-                hook::encode(program, &output, &env).map_err(hook_refusal(
+                let encoded = hook::encode(encode, &output, &env).map_err(hook_refusal(
                     Hook::Encode,
-                    program,
+                    encode,
                     &args.target,
-                ))?
+                ))?;
+                if let Some(decode) = hooks.decode.as_ref().filter(|_| hooks.check_encode) {
+                    check_encoded::<F>(args, decode, &resolved, &output, &encoded).map_err(
+                        |mismatch| Error::EncodeCheck {
+                            encode: encode.clone(),
+                            decode: decode.clone(),
+                            target: args.target.clone(),
+                            mismatch: Box::new(mismatch),
+                        },
+                    )?;
+                }
+                encoded
             }
             _ => output,
         };
