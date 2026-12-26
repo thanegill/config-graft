@@ -710,6 +710,159 @@ fn a_diagnostic_joins_a_nested_merge_key_with_the_separator() {
     }
 }
 
+/// Stderr of a run in `format` under `specs`, each written with `.`, which must
+/// exit as it would without a warning.
+fn keyed_stderr(
+    format: Format,
+    target: Option<&Value>,
+    desired: &Value,
+    base: Option<&Value>,
+    specs: &[&str],
+) -> String {
+    let case = Case::new(format, target, desired, base);
+    let specs: Vec<String> = specs.iter().map(|spec| format.merge_key(spec)).collect();
+    let mut flags: Vec<&str> = specs.iter().map(String::as_str).collect();
+    let stdout = case.run(&[&flags[..], &["--stdout"]].concat());
+    let out = case.run(&flags);
+    assert!(out.status.success(), "{format:?} {specs:?}: {out:?}");
+    assert_eq!(stdout.stderr, out.stderr, "{format:?} {specs:?}");
+    // What the run wrote is what a second one wants, so `--check` has nothing to do
+    // and says the same.
+    if !out.stderr.is_empty() {
+        flags.push("--check");
+        let check = case.run(&flags);
+        assert_eq!(check.status.code(), Some(0), "{format:?}: {check:?}");
+        assert_eq!(check.stderr, out.stderr, "{format:?} {specs:?}");
+    }
+    String::from_utf8(out.stderr).unwrap()
+}
+
+/// The warning for the scope `scope`, whose array at `at` holds no element carrying
+/// any of `fields`; all three written with `.`.
+fn uncarried(format: Format, scope: &str, at: &str, fields: &str) -> String {
+    let [scope, at, fields] = [scope, at, fields].map(|path| path.replace('.', format.sep()));
+    format!(
+        "config-graft: warning: --merge-key scope `{scope}`: no element of the array \
+         `{at}` in TARGET or DESIRED carries `{fields}`, so they are matched by whole \
+         value\n"
+    )
+}
+
+#[test]
+fn a_scoped_merge_key_no_element_carries_is_reported() {
+    let target = json!({"in": {"s": [{"m": {"n": "a"}, "v": 1}]}});
+    let desired = json!({"in": {"s": [{"m": {"n": "a"}, "v": 2}]}});
+    for format in FORMATS {
+        // A misspelt nested field, a misspelt plain one, and two candidates. BASE's
+        // elements decide nothing about the match, so its carrying one is no help.
+        let base = json!({"in": {"s": [{"m": {"nn": "a"}}]}});
+        for (spec, fields) in [
+            ("in.s=m.nn", "m.nn"),
+            ("in.s=nn", "nn"),
+            ("in.s= m . nn ,k", "m.nn,k"),
+        ] {
+            assert_eq!(
+                keyed_stderr(format, Some(&target), &desired, Some(&base), &[spec]),
+                uncarried(format, "in.s", "in.s", fields),
+                "{format:?} {spec}"
+            );
+        }
+        // A list only DESIRED holds, on the run that adds it, and one of values
+        // that are no records.
+        assert_eq!(
+            keyed_stderr(format, None, &desired, None, &["in.s=nn"]),
+            uncarried(format, "in.s", "in.s", "nn"),
+            "{format:?}"
+        );
+        assert_eq!(
+            keyed_stderr(
+                format,
+                Some(&json!({"l": []})),
+                &json!({"l": [1, 2]}),
+                None,
+                &["l=id"]
+            ),
+            uncarried(format, "l", "l", "id"),
+            "{format:?}"
+        );
+    }
+}
+
+#[test]
+fn a_merge_key_is_not_reported_where_it_says_nothing_or_some_element_carries_it() {
+    let one = |record: Value| json!({"s": [record]});
+    let (a, b) = (one(json!({"n": "a"})), one(json!({"o": "b"})));
+    let empty = json!({"s": []});
+    for format in FORMATS {
+        for (target, desired, spec) in [
+            // A bare field applies to every list, so it need not fit each.
+            (&a, &a, "x.y"),
+            (&empty, &empty, "s=x"),
+            // One element carries it, on either side.
+            (&a, &b, "s=n"),
+            (&b, &a, "s=n"),
+            // Only the app holds the list, so nothing is matched in it.
+            (&a, &json!({"t": 1}), "s=x"),
+        ] {
+            assert_eq!(
+                keyed_stderr(format, Some(target), desired, None, &[spec]),
+                "",
+                "{format:?} {spec}: {target} {desired}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_merge_key_no_element_carries_is_reported_once_for_each_list_in_a_record() {
+    let server = |name: &str, ports: Value| json!({"n": name, "p": ports});
+    let target = json!({"s": [
+        server("a", json!([{"id": 1, "v": 1}])),
+        server("b", json!([{"port": 3}])),
+        server("app", json!([{"id": 5}]))
+    ]});
+    let desired = json!({"s": [
+        server("a", json!([{"id": 1, "v": 2}])),
+        server("b", json!([{"id": 4}])),
+        server("new", json!([{"id": 6}]))
+    ]});
+    for format in FORMATS {
+        let in_record = |name: &str| uncarried(format, "p", &format!("s[n=\"{name}\"].p"), "port");
+        assert_eq!(
+            keyed_stderr(format, Some(&target), &desired, None, &["s=n", "p=port"]),
+            in_record("a") + &in_record("new"),
+            "{format:?}"
+        );
+        // A key DESIRED repeats is one record, so its list is reported once.
+        let twice =
+            json!({"s": [server("a", json!([{"id": 1}])), server("a", json!([{"id": 2}]))]});
+        let err = keyed_stderr(format, Some(&target), &twice, None, &["s=n", "p=port"]);
+        assert_eq!(err.matches("no element of the array").count(), 1, "{err}");
+        // Matched by whole value, a record is not a place a scope starts, so only
+        // the outer key is at fault.
+        assert_eq!(
+            keyed_stderr(format, Some(&target), &desired, None, &["s=nn", "p=port"]),
+            uncarried(format, "s", "s", "nn"),
+            "{format:?}"
+        );
+    }
+}
+
+#[test]
+fn a_merge_key_is_reported_as_naming_no_list_or_no_element_never_both() {
+    let doc = json!({"s": [{"n": "a"}]});
+    for format in FORMATS {
+        let err = keyed_stderr(format, Some(&doc), &doc, None, &["t=x"]);
+        assert!(
+            err.contains("scope `t` names no array"),
+            "{format:?}: {err}"
+        );
+        assert_eq!(err.lines().count(), 1, "{format:?}: {err}");
+        let err = keyed_stderr(format, Some(&doc), &doc, None, &["s=x"]);
+        assert_eq!(err, uncarried(format, "s", "s", "x"), "{format:?}");
+    }
+}
+
 #[test]
 fn a_merge_key_record_dropped_from_desired_is_kept_once_the_app_edited_it() {
     writes(

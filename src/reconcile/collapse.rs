@@ -9,6 +9,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::arrays::{key_of, merge_key_fields};
+use super::uncarried::uncarried_keys;
 use super::{reconcile, ManagedPath, Options};
 use crate::value::{Leaf, Node};
 use crate::warning::{DiagnosticPath, Source, Step, Warning, WarningKind};
@@ -47,9 +48,9 @@ impl<L: Leaf> Clone for NormalizedInput<'_, L> {
 impl<L: Leaf> Copy for NormalizedInput<'_, L> {}
 
 /// Reconcile `desired` into `target` against `base`, and gather the warnings a pass
-/// prints once its inputs are read: each scoped merge key that matched no array,
-/// the reconcile's own warnings, then [`judge`]'s verdict on what normalization
-/// cost, which can also recount the reconcile's duplicate warnings.
+/// prints once its inputs are read: each scoped merge key that matched no array or
+/// no element of one, the reconcile's own warnings, then [`judge`]'s verdict on what
+/// normalization cost, which can also recount the reconcile's duplicate warnings.
 pub(crate) fn reconcile_and_judge<L: Leaf>(
     target: NormalizedInput<'_, L>,
     desired: NormalizedInput<'_, L>,
@@ -58,10 +59,9 @@ pub(crate) fn reconcile_and_judge<L: Leaf>(
 ) -> (Node<L>, Vec<Warning<L>>) {
     let (result, mut warnings) = reconcile(target.seen, desired.seen, base, opts);
     let inputs = [Some(target.seen), Some(desired.seen), base];
-    warnings.splice(
-        0..0,
-        opts.merge_keys.unused_scopes(inputs.into_iter().flatten()),
-    );
+    let mut unmatched = opts.merge_keys.unused_scopes(inputs.into_iter().flatten());
+    unmatched.extend(uncarried_keys(target.seen, desired.seen, opts));
+    warnings.splice(0..0, unmatched);
     judge(target, desired, &result, opts, &mut warnings);
     (result, warnings)
 }

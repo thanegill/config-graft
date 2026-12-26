@@ -151,6 +151,13 @@ pub enum WarningKind<L: Leaf> {
     /// A scoped `--merge-key` whose path named no array in any input, so it applied
     /// to nothing. `scope` is the `PATH` as the user wrote it.
     UnusedMergeKeyScope { scope: String },
+    /// An array a scoped `--merge-key` names, none of whose elements carries any of
+    /// its `fields`, each a path from the record, so the merge matches them by whole
+    /// value. `scope` is the `PATH` as the user wrote it.
+    UncarriedMergeKey {
+        scope: String,
+        fields: Vec<Vec<String>>,
+    },
     /// An XML scoped `--merge-key` whose path holds an element carrying none of
     /// its `fields`, each a path from the record, so the merge does not key it.
     /// `scope` is the `PATH` as the user wrote it.
@@ -271,6 +278,12 @@ impl<L: Leaf> Warning<L> {
                  (`x{sep}\"[b]\"`) is written unquoted in a scope (`x{sep}[b]`), and \
                  inside a keyed record a scope starts at the record",
                 as_typed(scope)
+            ),
+            WarningKind::UncarriedMergeKey { scope, fields } => format!(
+                "--merge-key scope `{}`: no element of the array `{at}` in TARGET or \
+                 DESIRED carries `{}`, so they are matched by whole value",
+                as_typed(scope),
+                fields_as_typed(fields, sep)
             ),
             WarningKind::UnkeyedScope { scope, fields } => format!(
                 "--merge-key scope `{}`: an element there carries none of `{}`, so it is \

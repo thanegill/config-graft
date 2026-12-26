@@ -55,7 +55,7 @@ Forms of `--merge-key`, which can be repeated:
 - `--merge-key name` applies to every array of objects.
 - `--merge-key name,id` gives candidate fields; the first one present wins.
 - `--merge-key metadata.name` names a field nested inside each record, its keys joined as a path's are: `.`, `:` for plist, `/` for XML. Every other form takes one too, as in `--merge-key items=metadata.name,id`.
-- `--merge-key servers=name` applies only to the array at that path. The path runs from the document root (or, inside a matched record, from that record), with segments joined by `.` (`:` for plist, `/` for XML), so `--merge-key spec.containers=name` and `--merge-key spec.template.containers=name` can differ. Write each key in the path unquoted and unescaped, as the file spells it, even one a warning prints quoted (`x.[b]`, not `x."[b]"`); a scoped key whose path names no array in any input is reported on stderr.
+- `--merge-key servers=name` applies only to the array at that path. The path runs from the document root (or, inside a matched record, from that record), with segments joined by `.` (`:` for plist, `/` for XML), so `--merge-key spec.containers=name` and `--merge-key spec.template.containers=name` can differ. Write each key in the path unquoted and unescaped, as the file spells it, even one a warning prints quoted (`x.[b]`, not `x."[b]"`); a scoped key whose path names no array in any input is reported on stderr, and so is one whose field no element of the array carries.
 
 A nested field is for records whose identity sits below their top level. Here the app adds its own `id` and `label` to each entry, and only `app.bundle` says which one it is:
 
@@ -76,7 +76,7 @@ The field is followed through objects only. A record where a step is missing, or
 
 A `--merge-key` that names no field (`servers=`), whose path is empty, or with an empty key in its path or a field (`.=name` and `servers=name.`, or `:=name` for plist), is a usage error (exit 2). A spec splits at its first `=`, its fields at `,`, and a path or field at the separator, and each key is trimmed, so neither can name a key that is empty, has leading or trailing spaces, or holds the separator, and a path can't name one that holds `=`. There is no way to quote or escape one. Key an array whose path can't be written with an unscoped `--merge-key FIELD` instead.
 
-Keying engages only when a key resolves and every element on both sides is an object carrying it; otherwise the merge falls back to matching by value. Two records with the same key in one input collapse to the first, with a warning.
+Keying engages only when a key resolves and every element on both sides is an object carrying it; otherwise the merge falls back to matching by value. When no element of an array your DESIRED holds carries the field you named for it with `PATH=FIELD`, which is usually a typo, config-graft warns; it says nothing when only some elements lack it, or for a `--merge-key FIELD` that applies everywhere. Two records with the same key in one input collapse to the first, with a warning.
 
 A record you drop from DESIRED is pruned as one value, and only if TARGET's copy still equals BASE's. If the app has changed or added a field in it since, the whole record is kept, your fields included.
 

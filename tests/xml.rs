@@ -498,6 +498,14 @@ fn a_nested_merge_key_is_named_with_a_slash() {
         "config-graft: warning: --merge-key scope `r/f`: an element there carries none of \
          `t/@id,@n`, so it is not keyed and merges field by field; --list makes it a list\n"
     );
+    // Where the name is a list all the same, no element of it carries the key.
+    fs::write(&target, format!("<r>{record}<f/></r>")).unwrap();
+    let out = run(&["xml", "--merge-key", "r/f=t/@di", paths[0], paths[1]]);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "config-graft: warning: --merge-key scope `r/f`: no element of the array `r/f` in \
+         TARGET or DESIRED carries `t/@di`, so they are matched by whole value\n"
+    );
 }
 
 #[test]
