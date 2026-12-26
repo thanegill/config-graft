@@ -292,24 +292,6 @@ STUB
       Assert called "config-graft-while-running relaunch --entry app.json --as-user alice --quit-list "
     End
 
-    It 'skips the entry when a quit blocks it, and still relaunches'
-      whileRunningRestart=(com.example.App)
-      export STUB_QUIT=1
-      When run reconcile darwinFile
-      The status should be success
-      Assert not_called 'config-graft '
-      Assert called 'config-graft-while-running relaunch'
-    End
-
-    It 'fails the entry when a quit fails, after the relaunch'
-      whileRunningRestart=(com.example.App)
-      export STUB_QUIT=4
-      When run reconcile darwinFile
-      The status should equal 4
-      Assert not_called 'config-graft '
-      Assert called 'config-graft-while-running relaunch'
-    End
-
     It 'relaunches after a failed graft, and fails with the graft'
       whileRunningRestart=(com.example.App)
       export STUB_FAILS=/desired.json
@@ -347,6 +329,128 @@ STUB
       The output should end with 'config-graft: running release'
       The stderr should equal 'stub: refused app.json'
     End
+  End
+
+  # Each Darwin probe's quit, whose target a domain exports first.
+  Describe 'quitPhase and releasePhase'
+    Parameters
+      darwinFile json app.json
+      domain plist com.example.app
+    End
+
+    restarting() {
+      format=$1
+      target=$2
+      baseRecord=/record
+      whileRunningRestart=(com.example.App)
+    }
+
+    # The stubs' calls in order, each by its name and first argument, an export
+    # left out.
+    steps() {
+      grep -v '^defaults export' "$CALLS" | cut -d' ' -f1,2 | paste -sd , -
+    }
+
+    It "quits no app and grafts nothing when the merge would change nothing in the $1 entry, and records it"
+      restarting "$2" "$3"
+      export STUB_CHECK=0 STUB_WARNING='stub: a warning'
+      When run reconcile "$1" link
+      The status should be success
+      The output should include 'Reconciling'
+      The stderr should equal 'stub: a warning'
+      Assert test "$(steps)" = 'config-graft-base record'
+      Assert test "$(wc -l <"$CHECKS")" -eq 1
+    End
+
+    It "asks once about the $1 entry, before it quits an app, and again only for its onChange"
+      restarting "$2" "$3"
+      export STUB_WARNING='stub: a warning'
+      When run reconcile "$1" link
+      The status should be success
+      The output should include 'Reconciling'
+      Assert test "$(steps | cut -d, -f1-2)" = "config-graft-while-running quit,config-graft $2"
+      Assert test "$(wc -l <"$CHECKS")" -eq 2
+    End
+
+    It "fails the $1 entry with the check's status and error, and quits no app, when the merge cannot succeed"
+      restarting "$2" "$3"
+      export STUB_CHECK=1 STUB_WARNING='stub: not valid'
+      When run reconcile "$1" link
+      The status should equal 1
+      The output should include 'Reconciling'
+      The line 1 of stderr should equal 'stub: not valid'
+      The line 2 of stderr should equal "config-graft: warning: Leaving $3 alone, and quitting no app: config-graft cannot merge it"
+      Assert test "$(steps)" = ''
+    End
+
+    It "skips the $1 entry when a quit blocks it, and still relaunches"
+      restarting "$2" "$3"
+      export STUB_QUIT=1
+      When run reconcile "$1" link
+      The status should be success
+      The output should include 'Reconciling'
+      Assert not_called 'config-graft '
+      Assert not_called config-graft-base
+      Assert called 'config-graft-while-running relaunch'
+    End
+
+    It "fails the $1 entry when a quit fails, after the relaunch"
+      restarting "$2" "$3"
+      export STUB_QUIT=4
+      When run reconcile "$1" link
+      The status should equal 4
+      The output should include 'Reconciling'
+      Assert not_called 'config-graft '
+      Assert called 'config-graft-while-running relaunch'
+    End
+  End
+
+  Describe 'a domain whose app has quit'
+    Parameters
+      fails 'exit 1' 'defaults export failed'
+      'writes nothing' ': >"$3"; exit' 'defaults export wrote nothing'
+    End
+
+    It "is exported again, and skipped when that export $1"
+      format=plist
+      target=com.example.app
+      whileRunningRestart=(com.example.App)
+      tool defaults <<STUB
+if [ "\$1" = export ]; then
+  if [ -e quit ]; then $2; fi
+  echo exported >"\$3"
+  : >quit
+fi
+STUB
+      When run reconcile domain
+      The status should be success
+      The output should include 'Reconciling'
+      The stderr should include "$3"
+      Assert not_called 'config-graft '
+      Assert not_called 'defaults import'
+      Assert called 'config-graft-while-running relaunch'
+    End
+  End
+
+  # The app saves and exits between the export and the question whether it runs,
+  # so no app has to quit.
+  It 'keeps what an app saved to a domain just before it exited by itself'
+    format=plist
+    target=com.example.app
+    whileRunningRestart=(com.example.App)
+    echo before >stored
+    tool defaults <<'STUB'
+case $1 in
+  export) cp stored "$3" ;;
+  import) cp "$3" stored ;;
+esac
+STUB
+    tool config-graft-while-running <<<'[ "$1" != quit ] || echo saved >stored'
+    When run reconcile domain
+    The status should be success
+    The output should include 'Reconciling'
+    The line 1 of contents of file stored should equal saved
+    The line 2 of contents of file stored should equal /desired.json
   End
 
   # Every probe holds its own copy of the guard, which kcov counts file by file.
@@ -709,6 +813,15 @@ STUB
       The output should include 'Reconciling'
       The stderr should equal 'stub: import failed'
       Assert [ "$(ran)" = 0 ]
+    End
+
+    It 'runs before the apps are relaunched'
+      whileRunningRestart=(com.example.App)
+      export RECONCILER_POST_GRAFT='exit 4'
+      When run reconcile darwinFile
+      The status should equal 4
+      The output should include 'Reconciling'
+      Assert [ "$(grep -n '^onChange$' "$CALLS" | cut -d: -f1)" -lt "$(grep -n 'while-running relaunch' "$CALLS" | cut -d: -f1)" ]
     End
   End
 

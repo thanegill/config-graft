@@ -26,7 +26,7 @@ rec {
       '';
     graftPhase =
       args.graftPhase or ''
-        ${finalAttrs.passthru.detectChange}
+        ${finalAttrs.passthru.beforeGraft}
         if [[ -n $changed ]]; then
           run ${finalAttrs.passthru.mergeCommand}
           ${finalAttrs.passthru.afterChange}

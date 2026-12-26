@@ -8,11 +8,12 @@
 #             ahead, and 1, after a warning naming it, when one does or pgrep
 #             fails. Any other status (2 for a usage error) is the guard's own
 #             failure, which the snippet reports as the entry's.
-#   quit      asks each running app to quit, writing to the --quit-list file each
-#             app the request reached; exits 0 once none is running, and 1, after
-#             a warning, when the entry must be skipped; any other status fails
-#             the entry after the relaunch. With --dry-run it only says what it
-#             would quit.
+#   quit      asks each running app to quit, writing it to the --quit-list file
+#             first, so that an interrupt while it replies still relaunches it, and
+#             taking it off when the request may not reach it; exits 0 once none is
+#             running, and 1, after a warning, when the entry must be skipped; any
+#             other status fails the entry after the relaunch. With --dry-run it
+#             only says what it would quit.
 #   relaunch  relaunches each app in the --quit-list file that is no longer
 #             running; a relaunch that fails is a warning, never a failure.
 #
@@ -159,16 +160,16 @@ quit() {
       continue
     else
       deadline=$((SECONDS + quitTimeout))
+      printf '%s\n' "$id" >>"$quitList"
       request=(-e "with timeout of $quitTimeout seconds" -e "tell application id \"$id\" to quit" -e 'end timeout')
       if ! reply=$(asUser "$OSASCRIPT" "${request[@]}" 2>&1 >/dev/null) && [[ $reply != *-1712* ]]; then
         if [[ $reply == *-1743* || $reply == *-1744* ]]; then
+          sed -i '$d' "$quitList"
           blocked="not allowed to ask $id to quit; allow it under Privacy & Security > Automation"
         else
-          printf '%s\n' "$id" >>"$quitList"
           blocked="asking $id to quit failed: $reply"
         fi
       else
-        printf '%s\n' "$id" >>"$quitList"
         tries=0
         until [[ "$(isRunning "$id" 2>/dev/null)" == false ]]; do
           if ((++tries > quitTimeout * 2 || SECONDS > deadline)); then
