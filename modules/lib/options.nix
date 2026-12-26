@@ -137,8 +137,9 @@ let
     example = lib.literalExpression ''
       _: {
         preCheckTarget = '''
-          if [[ ! -d /srv/data ]]; then
-            warn "Skipping $target: /srv/data is not mounted"
+          vault='''''${target%/.obsidian/*}
+          if [[ ! -d $vault ]]; then
+            warn "Leaving $target alone: there is no vault at $vault"
             exit 0
           fi
         ''';

@@ -170,6 +170,26 @@
             };
           }
 
+          # `reconciler` fills in a hook that no option has: an Obsidian vault that is
+          # not there is left alone, where a merge would create it. On Linux
+          # `skipIfRunning` takes process names, and nixpkgs' Obsidian runs as
+          # `electron`. See docs/reconciler.md, "Examples".
+          {
+            home.managedJson."Vault/.obsidian/app.json" = {
+              settings.alwaysUpdateLinks = true;
+              skipIfRunning = [ "md.obsidian" ];
+              reconciler = _: {
+                preCheckTarget = ''
+                  vault=''${target%/.obsidian/*}
+                  if [[ ! -d $vault ]]; then
+                    warn "Leaving $target alone: there is no vault at $vault"
+                    exit 0
+                  fi
+                '';
+              };
+            };
+          }
+
           # Some Darwin values contain bytes illegal in XML 1.0 and so cannot live in
           # an XML DESIRED at all. Per-app menu shortcuts (`NSUserKeyEquivalents`)
           # key on menu paths joined by an ESC (0x1B) byte, so they need the binary
