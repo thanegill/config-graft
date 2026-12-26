@@ -25,5 +25,7 @@ The examples pull config-graft from `github:thanegill/config-graft`, at the revi
 
 ```sh
 nix eval ./examples/home-manager#homeConfigurations.alice.activationPackage.drvPath \
-  --override-input config-graft path:/path/to/config-graft
+  --override-input config-graft git+file:///path/to/config-graft
 ```
+
+Use `git+file:`, not `path:`: `path:` copies the whole directory into the Nix store on every run, `target/` included. `git+file:` sees only files git knows, so run `git add -N` on a new one first.
