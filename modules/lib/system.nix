@@ -254,7 +254,7 @@ in
             must be an absolute path, and is used as given. A user's own value for
             a key still overrides it for that user. Name an app that writes the
             domain in {option}`restartIfChanged` to quit and relaunch it around
-            the reconcile (as {option}`system.primaryUser`), or its process in
+            the reconcile (as {option}`system.primaryUser`), or in
             {option}`skipIfRunning` to leave the domain alone while it runs.
             {option}`target` is ignored in this mode.
           '';
@@ -369,13 +369,15 @@ in
           # A system entry acts as `system.primaryUser`, which must be set.
           ++ map (e: {
             assertion =
-              e.entry.restartIfChanged == [ ]
+              e.entry.skipIfRunning ++ e.entry.restartIfChanged == [ ]
               || !pkgs.stdenv.hostPlatform.isDarwin
               || (e.drv.asUser or null) != null;
             message = ''
-              ${e.option}."${e.name}".restartIfChanged is set, but
-              system.primaryUser is not: a system entry quits and relaunches the
-              app as that user. Set system.primaryUser.
+              ${e.option}."${e.name}".${
+                if e.entry.restartIfChanged == [ ] then "skipIfRunning" else "restartIfChanged"
+              } is set, but
+              system.primaryUser is not: a system entry asks about, quits and
+              relaunches an app as that user. Set system.primaryUser.
             '';
           }) (activeEntries ++ directoryEntries)
           ++ configGraftLib.mkSharedBaseAssertions {

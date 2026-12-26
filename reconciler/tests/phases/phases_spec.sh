@@ -100,7 +100,7 @@ STUB
     credentialId=
     quitTimeout=10
     asUser=
-    pgrepNameLimit=
+    pgrepNameLimit=15
     configGraftArgs=()
     skipIfRunning=()
     restartIfChanged=()
@@ -228,29 +228,37 @@ STUB
   End
 
   Describe 'guardPhase, and on Darwin quitPhase and releasePhase'
-    It 'looks for no process and quits nothing for an entry that names none'
+    It 'asks about no app and quits nothing for an entry that names none'
       When run reconcile file
       The status should be success
       The output should include 'Reconciling'
       Assert not_called config-graft-running-apps
     End
 
-    It 'reconciles while no listed process runs'
+    It 'reconciles while no listed process runs, on Linux cutting names'
       skipIfRunning=('Other App' MeetingBar)
-      When run reconcile file
-      The status should be success
-      The output should include 'Reconciling'
-      Assert called "config-graft-running-apps skip --entry app.json --pgrep $work/bin/pgrep -- Other App MeetingBar"
-      Assert called 'config-graft json'
-    End
-
-    It 'cuts names on a platform with a name limit'
-      skipIfRunning=(MeetingBar)
-      pgrepNameLimit=15
       When run reconcile unitFile
       The status should be success
       The output should include 'Reconciling'
-      Assert called "config-graft-running-apps skip --entry app.json --pgrep $work/bin/pgrep --name-limit 15 -- MeetingBar"
+      Assert called "config-graft-running-apps skip --entry app.json --pgrep $work/bin/pgrep --name-limit 15 -- Other App MeetingBar"
+      Assert called 'config-graft json'
+    End
+
+    It 'asks about bundle ids on Darwin, as asUser'
+      skipIfRunning=(com.example.App)
+      asUser=alice
+      When run reconcile darwinFile
+      The status should be success
+      The output should include 'Reconciling'
+      Assert called 'config-graft-running-apps skip --entry app.json --as-user alice -- com.example.App'
+    End
+
+    It 'asks about bundle ids as itself with no asUser'
+      skipIfRunning=(com.example.App)
+      When run reconcile domain
+      The status should be success
+      The output should include 'Reconciling'
+      Assert called 'config-graft-running-apps skip --entry app.json -- com.example.App'
     End
 
     It 'skips the entry, with success, while one runs'
