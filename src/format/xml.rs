@@ -144,15 +144,19 @@ impl Format for Xml {
             document.observe(base, None, Input::Base);
         }
         // Below the root element only: a document holds one, so it is never a list.
-        let mut rules = ListRules {
+        for path in lists.iter().filter(|path| path.len() >= 2) {
+            if let Some(shape) = document.at_mut(path) {
+                shape.listed = true;
+            }
+        }
+        let mut rules = KeyedLists {
             merge_keys,
             fields: &fields,
-            lists,
             unkeyed_scopes: BTreeMap::new(),
         };
         for (name, root) in &mut document.children {
-            let path: ManagedPath = std::iter::once(name.clone()).collect();
-            root.force_lists(&mut rules, &mut path.clone(), &mut path.clone(), true);
+            let mut path: ManagedPath = std::iter::once(name.clone()).collect();
+            root.list_keyed(&mut rules, &mut path, true);
         }
         let unkeyed_scopes = rules
             .unkeyed_scopes
@@ -1602,51 +1606,44 @@ impl Shape {
                 .all(|carried| wanted.iter().any(|&i| carried[i]))
     }
 
-    /// Marks as a list each child path `--list` names, from the root, and each
-    /// where the merge would key a list: every element there carries one of the
-    /// fields of the scoped `--merge-key` naming it, from the root or from the
-    /// nearest list above it, or of the global one where no scope does. The merge
-    /// reconciles a matched record as a document of its own, so a scope inside one
-    /// starts at the record, as the engine reads it. `from_root` and `relative` are
-    /// this element's path both ways. A scope that leaves a lone element unkeyed
-    /// is noted in `rules` to be reported, where the merge reaches it at all:
-    /// `merged_inside` says whether the merge recurses into these elements, as it
-    /// does from the root and into a keyed list's records.
-    fn force_lists(
+    /// Marks as a list each child path where the merge would key one: every
+    /// element there carries one of the fields of the scoped `--merge-key` naming
+    /// it, from the root or from the nearest list above it, or of the global one
+    /// where no scope does. The merge reconciles a matched record as a document of
+    /// its own, so a scope inside one starts at the record, as the engine reads
+    /// it, and `scope` is this element's path counted that way. Every other list
+    /// is marked already. A scope that leaves a lone element unkeyed is noted in
+    /// `rules` to be reported, where the merge reaches it at all: `merged_inside`
+    /// says whether the merge recurses into these elements, as it does from the
+    /// root and into a keyed list's records.
+    fn list_keyed(
         &mut self,
-        rules: &mut ListRules<'_>,
-        from_root: &mut ManagedPath,
-        relative: &mut ManagedPath,
+        rules: &mut KeyedLists<'_>,
+        scope: &mut ManagedPath,
         merged_inside: bool,
     ) {
         for (key, child) in &mut self.children {
-            from_root.push(key.clone());
-            relative.push(key.clone());
+            scope.push(key.clone());
             let keyed = rules
                 .merge_keys
-                .keyed_by(relative, |candidates| {
-                    child.carries(candidates, rules.fields)
-                })
+                .keyed_by(scope, |candidates| child.carries(candidates, rules.fields))
                 .is_some();
-            if keyed || rules.lists.contains(from_root) {
-                child.listed = true;
-            }
+            child.listed |= keyed;
             // Only a lone element the merge would reach is merged field by field;
             // a list, or one inside a list compared whole, is not.
             if merged_inside && !child.listed && !child.carried.is_empty() {
-                if let Some(given) = rules.merge_keys.scope_as_given(relative) {
-                    let candidates = rules.merge_keys.candidates(relative);
+                if let Some(given) = rules.merge_keys.scope_as_given(scope) {
+                    let candidates = rules.merge_keys.candidates(scope);
                     let fields = candidates.iter().map(|field| field.to_vec()).collect();
                     rules.unkeyed_scopes.insert(given.to_owned(), fields);
                 }
             }
             if child.listed {
-                child.force_lists(rules, from_root, &mut ManagedPath::new(), keyed);
+                child.list_keyed(rules, &mut ManagedPath::new(), keyed);
             } else {
-                child.force_lists(rules, from_root, relative, merged_inside);
+                child.list_keyed(rules, scope, merged_inside);
             }
-            relative.pop();
-            from_root.pop();
+            scope.pop();
         }
     }
 
@@ -1654,6 +1651,11 @@ impl Shape {
     fn at(&self, path: &[String]) -> Option<&Shape> {
         path.iter()
             .try_fold(self, |shape, key| shape.children.get(key))
+    }
+
+    fn at_mut(&mut self, path: &[String]) -> Option<&mut Shape> {
+        path.iter()
+            .try_fold(self, |shape, key| shape.children.get_mut(key))
     }
 
     /// Wraps a single element where the path is a list, and gives an element the
@@ -1728,14 +1730,12 @@ impl Shape {
     }
 }
 
-/// What decides which paths [`Shape::force_lists`] makes lists, and the scopes
+/// What decides which paths [`Shape::list_keyed`] makes lists, and the scopes
 /// it found an element at that carries none of their fields.
-struct ListRules<'a> {
+struct KeyedLists<'a> {
     merge_keys: &'a MergeKeys,
     /// Every `--merge-key` field, in the order `Shape::carried` follows.
     fields: &'a [&'a ManagedPath],
-    /// The `--list` paths.
-    lists: &'a [ManagedPath],
     /// Scopes, as the user wrote them, that some element they name lacks the
     /// field of, so the merge will not key them, with those fields.
     unkeyed_scopes: BTreeMap<String, Vec<Vec<String>>>,
