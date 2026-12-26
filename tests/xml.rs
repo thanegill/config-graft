@@ -984,7 +984,7 @@ fn a_list_naming_the_root_is_reported_as_the_root() {
     let fx = Fixture::new("xml");
     let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, "<r><a/></r>").unwrap();
-    fs::write(&desired, "<r><a/></r>").unwrap();
+    fs::write(&desired, "<r><b/></r>").unwrap();
     let out = run(&[
         "xml",
         "--list",
@@ -998,6 +998,7 @@ fn a_list_naming_the_root_is_reported_as_the_root() {
         "config-graft: warning: --list `r` names the root element, which is never a list, \
          so it applies to nothing; a path below it starts with its name\n"
     );
+    assert_eq!(fs::read_to_string(&target).unwrap(), "<r><a/><b/></r>");
 }
 
 #[test]
