@@ -314,3 +314,22 @@ environment.managedYaml."/var/lib/AdGuardHome/AdGuardHome.yaml" = {
 - AdGuard Home rewrites the file from its web interface, so the merge is in its start path, and a change to the entry restarts it. The check runs there too, as the service's user and in its sandbox.
 - The check refuses a value of the wrong type (a `dns.port` that isn't a number) and a file from a newer AdGuard Home. It accepts an upstream address that doesn't work and a misspelt `upstream_mode`.
 - Before the setup page has been finished there is no file, and nothing is merged. The first merge is at the next start after it.
+
+### macOS Dock: restart it only when its settings changed
+
+An `onChange` that has an app read its preferences again, under home-manager.
+
+```nix
+home.managedPlist."com.apple.dock" = {
+  cfprefsdDomain = "com.apple.dock";
+  settings = {
+    autohide = true;
+    show-recents = false;
+  };
+  onChange = "/usr/bin/killall Dock || true";
+};
+```
+
+- The Dock reads these preferences as it starts, and macOS starts it again as soon as it quits. That is also why this isn't a `restartIfChanged`, which waits to see the app closed and could time out waiting.
+- `|| true` is for a session with no Dock, over ssh say, where `killall` fails and would fail the activation.
+- A setting changed in System Settings that the entry doesn't manage stays as it is.

@@ -156,6 +156,20 @@
             };
           }
 
+          # `onChange` runs only when the merge changed something, so a switch that
+          # leaves the Dock's settings alone doesn't restart it. See
+          # docs/reconciler.md, "Examples".
+          {
+            home.managedPlist."com.apple.dock" = {
+              cfprefsdDomain = "com.apple.dock";
+              settings = {
+                autohide = true;
+                show-recents = false;
+              };
+              onChange = "/usr/bin/killall Dock || true";
+            };
+          }
+
           # Some Darwin values contain bytes illegal in XML 1.0 and so cannot live in
           # an XML DESIRED at all. Per-app menu shortcuts (`NSUserKeyEquivalents`)
           # key on menu paths joined by an ESC (0x1B) byte, so they need the binary

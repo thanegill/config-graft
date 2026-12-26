@@ -11,7 +11,11 @@ let
   # A file's text without its indentation, and the options in an entry's file.
   textOf =
     file: lib.concatMapStringsSep "\n" lib.strings.trim (lib.splitString "\n" (builtins.readFile file));
-  optionsText = file: lib.removeSuffix "\n}\n" (lib.last (lib.splitString ":\n{\n" (textOf file)));
+  optionsText =
+    file:
+    lib.removeSuffix "\n}\n" (
+      lib.last (lib.splitString ":\n{\n" (lib.replaceStrings [ ": {\n" ] [ ":\n{\n" ] (textOf file)))
+    );
 
   shown = app: flake: {
     name = "docs/reconciler.md and ${flake} show ${app}'s entry as it is tested";
@@ -116,8 +120,82 @@ let
       refuses
       echo "AdGuard Home example ok" > $out
     '';
+
+  dock = import ./examples/dock.nix { };
+
+  # The domain is prefs.plist, which a stub `defaults` exports and imports, and
+  # the entry's `killall` a stub that logs its call and fails, as the real one does
+  # with no Dock running.
+  dockRun =
+    let
+      stubKillall = pkgs.writeShellScript "stub-killall" ''
+        echo "$*" >>"$STUB_DIR/killall.log"
+        exit 1
+      '';
+      onChange = lib.replaceStrings [ "/usr/bin/killall" ] [ "${stubKillall}" ] dock.onChange;
+      reconcile =
+        (reconciler.withDarwin reconciler.mkCfprefsdReconciler {
+          format = "plist";
+          target = dock.cfprefsdDomain;
+          desired = (pkgs.formats.plist { }).generate "dock.plist" dock.settings;
+          inherit onChange;
+        }).overrideAttrs
+          (old: {
+            runtimeInputs = [
+              (pkgs.writeShellScriptBin "defaults" ''
+                echo "$1 $2" >>"$STUB_DIR/defaults.log"
+                case $1 in
+                  export) cp "$STUB_DIR/prefs.plist" "$3" ;;
+                  import) cp "$3" "$STUB_DIR/prefs.plist" ;;
+                esac
+              '')
+            ]
+            ++ old.runtimeInputs;
+          });
+    in
+    assert lib.assertMsg (
+      !lib.hasInfix "/usr/bin/" onChange
+    ) "the Dock example would run a real tool: ${onChange}";
+    pkgs.runCommand "config-graft-reconciler-dock" { nativeBuildInputs = [ pkgs.libplist ]; } ''
+      set -euo pipefail
+      fail() { echo "$1"; cat out; exit 1; }
+      export STUB_DIR=$PWD
+      dock() { ${reconcile}/bin/reconcile "$PWD/link" "$@" >out 2>&1 || fail "the run failed"; }
+      # The commands a run called, with the logs cleared for the next one.
+      calls() {
+        cat defaults.log killall.log 2>/dev/null | paste -sd , - || true
+        rm -f defaults.log killall.log
+      }
+      expect() { [ "$1" = "$2" ] || fail "$3: called $1, not $2"; }
+
+      printf '<plist version="1.0"><dict><key>autohide</key><false/><key>tilesize</key><integer>48</integer></dict></plist>' >prefs.xml
+      plistutil -f bin -i prefs.xml -o prefs.plist
+      cp prefs.plist before.plist
+
+      dock --dry-run
+      expect "$(calls)" "export com.apple.dock" "a dry run"
+      cmp before.plist prefs.plist || fail "a dry run changed the domain"
+      grep -q 'Would run onChange for com.apple.dock' out || fail "a dry run did not say it would restart the Dock"
+
+      dock
+      expect "$(calls)" "export com.apple.dock,import com.apple.dock,Dock" "a merge that changes the Dock"
+      plistutil -f xml -i prefs.plist -o prefs.xml
+      for value in 'autohide</key><true/>' 'show-recents</key><false/>' 'tilesize</key><integer>48<'; do
+        tr -d '\n\t ' <prefs.xml | grep -qF "<key>$value" || fail "not merged: $(cat prefs.xml)"
+      done
+
+      dock
+      expect "$(calls)" "export com.apple.dock" "a merge that changes nothing"
+      echo "Dock example ok" > $out
+    '';
 in
 {
-  runs = [ adguardhomeRun ];
-  cases = [ (shown "adguardhome" "examples/nixos/flake.nix") ];
+  runs = [
+    adguardhomeRun
+    dockRun
+  ];
+  cases = [
+    (shown "adguardhome" "examples/nixos/flake.nix")
+    (shown "dock" "examples/home-manager/flake.nix")
+  ];
 }
