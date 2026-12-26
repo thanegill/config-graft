@@ -44,7 +44,7 @@ let
   };
   reconciler = import ../../reconciler/lib.nix {
     inherit lib pkgs;
-    inherit (scripts) config-graft-while-running config-graft-base;
+    inherit (scripts) config-graft-running-apps config-graft-base;
   };
   options = import ./options.nix { inherit lib pkgs; };
   entry = import ./entry.nix {

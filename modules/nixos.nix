@@ -8,17 +8,16 @@
 # It imports what NixOS shares with nix-darwin (./lib/system.nix) and adds what
 # only NixOS has beside it, by ordinary module merging:
 # - the options of an entry tied to a systemd unit (`unitOptions`: `systemdService`,
-#   `mode`, `createIfMissing`, `basePath`), declared by
-#   declaring each `environment.managed<Format>` option again with this submodule,
-#   which merges with the shared one. Such an entry is merged only while that
-#   unit is stopped, in activation or in the unit's start path (`mode`), and
-#   restarts the unit when the entry changes, through a drop-in its reconciler
-#   holds, in `systemd.packages`;
+#   `mode`, `createIfMissing`), declared by declaring each
+#   `environment.managed<Format>` option again with this submodule, which merges
+#   with the shared one. Such an entry is merged only while that unit is stopped,
+#   in activation or in the unit's start path (`mode`), and restarts the unit when
+#   the entry changes, through a drop-in its reconciler holds, in
+#   `systemd.packages`;
 # - every entry's reconciler builder (`reconciler/platforms/`, picked by
-#   `platformBuilder`, its unit options mapped to its arguments): Linux's for
-#   every entry, `mkNixosFileReconciler` for a byte-format file,
-#   `mkSystemdReconciler` for one tied to a service, and `mkStartPathReconciler`
-#   for a `"startPath"` one;
+#   `platformBuilder`, its unit options mapped to its arguments): Linux's,
+#   `mkSystemdReconciler` for a file entry tied to a service, and
+#   `mkStartPathReconciler` for a `"startPath"` one;
 # - the checks on unit entries.
 { self }:
 {
@@ -58,7 +57,7 @@ let
               ({file}`<name>.service.d/zz-config-graft-<format>-<entry>.conf`)
               the entry's reconciler holds.
               A missing target is left for the app to create unless
-              {option}`createIfMissing` is set, and {option}`whileRunning` does
+              {option}`createIfMissing` is set, and {option}`skipIfRunning` does
               not apply. A name NixOS does not define gets a drop-in for no
               service, and the build warns. See the module docs for what moving
               an entry into or out of `"startPath"`, `reloadIfChanged`,
@@ -103,10 +102,10 @@ let
               {option}`source` may name an absolute path outside the store,
               such as a rendered sops-nix template. The file reaches the unit as
               a credential, so one only root can read works for any unit user,
-              and its BASE, which has no store path to link, is a copy kept at
-              {option}`basePath`. A change to such a file restarts nothing by
-              itself; have its producer restart the unit (sops-nix's
-              `restartUnits`).
+              and its BASE, which has no store path to link, is a copy kept
+              beside {option}`target`, as `.<name>.config-graft-base`. A change
+              to such a file restarts nothing by itself; have its producer
+              restart the unit (sops-nix's `restartUnits`).
             '';
           };
 
@@ -126,29 +125,6 @@ let
               `"activation"` a file created here is created by root.
             '';
           };
-
-          basePath = lib.mkOption {
-            type = lib.types.str;
-            default = "${dirOf config.target}/.${baseNameOf config.target}.config-graft-base";
-            defaultText = lib.literalExpression ''"''${dirOf target}/.''${baseNameOf target}.config-graft-base"'';
-            description = ''
-              Where an entry whose {option}`source` is outside the Nix store
-              ({option}`mode` `"startPath"`) keeps its BASE, the contents last
-              applied, which the next start prunes against: written (mode 0600,
-              as the unit's user) only after a merge succeeds. It holds what
-              DESIRED held, secrets included, so keep it beside
-              {option}`target`, which holds them too. An entry whose DESIRED is
-              in the store reads it as well: one that has stopped using a
-              runtime {option}`source` takes it as BASE once, and deletes it
-              after that merge succeeds. The default follows {option}`target`, so
-              an entry given another target starts fresh there. One set by hand
-              must change together with {option}`target`: left as it was, the new
-              file is merged against what the old one was given, and what the app
-              holds there under the same keys can be removed. The merge also
-              marks beside it that it applied. Removing the entry leaves the
-              file there, to delete by hand.
-            '';
-          };
         };
       }
     );
@@ -156,11 +132,11 @@ let
   systemModule = import ./lib/system.nix {
     inherit config lib pkgs;
     defaultPackage = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
-    # An entry's builder over its format's: a file's is NixOS's own, by whether
-    # it is tied to a `systemdService` and merged in that unit's start path, with
-    # its options mapped to the arguments (its credential is named by a hash of
-    # its name); a domain's or directory's is Linux's. Each reports a dry run in
-    # the "would ..." words of NixOS's own dry activation.
+    # An entry's builder over its format's: Linux's, but for a file entry tied to a
+    # `systemdService`, which takes NixOS's own, by whether it is merged in that
+    # unit's start path, with its options mapped to the arguments (its credential
+    # is named by a hash of its name). Each reports a dry run in the "would ..."
+    # words of NixOS's own dry activation.
     platformBuilder =
       {
         name,
@@ -170,24 +146,15 @@ let
       let
         inherit (configGraftLib.reconciler)
           withLinux
-          mkNixosFileReconciler
           mkSystemdReconciler
           mkStartPathReconciler
           ;
         dryRunPrefix = "config-graft: would run ";
       in
-      if !(entry ? basePath) || (entry.cfprefsdDomain or null) != null then
+      if (entry.systemdService or null) == null || (entry.cfprefsdDomain or null) != null then
         {
           builder = withLinux format.builder;
           args = { inherit dryRunPrefix; };
-        }
-      else if entry.systemdService == null then
-        {
-          builder = mkNixosFileReconciler;
-          args = {
-            inherit dryRunPrefix;
-            inherit (entry) basePath;
-          };
         }
       else
         {
@@ -198,7 +165,9 @@ let
             inherit (utils) escapeSystemdExecArgs;
             inherit (config.environment.managed) baseRoot;
             unit = entry.systemdService;
-            inherit (entry) basePath;
+            # As written, `_keep` markers included.
+            desiredFrom =
+              if entry.source != null then { inherit (entry) source; } else { inherit (entry) settings; };
             credentialId = "config-graft-${format.name}-${
               builtins.substring 0 16 (builtins.hashString "sha256" name)
             }";
@@ -210,10 +179,8 @@ let
 
   unitOf = e: e.drv.unit or null;
 
-  # Every entry whose `basePath` is read: all but a domain's.
-  basePathEntries = builtins.filter (
-    e: !(e.drv.isDomain or false) && (e.drv.basePath or null) != null
-  ) activeEntries;
+  # Every entry that keeps its BASE at `basePath`: a runtime `source`'s.
+  basePathEntries = builtins.filter (e: e.drv.basePath != null) unitEntries;
 
   # Every declared entry tied to a unit, active or not: each reconciler holds its
   # own drop-in for its unit, so one that went inactive keeps a drop-in, now
@@ -414,77 +381,6 @@ in
             path merges it.
           '';
         }) (builtins.filter (e: e.entry.systemdService == null) activeEntries)
-        # A reconciler holds its own drop-in and phases, so one that knows nothing
-        # of the entry's service, or of its BASE link, would merge under the
-        # running app, or against a BASE the next sweep deletes.
-        ++ map (
-          e:
-          let
-            builder = if e.entry.mode == "startPath" then "mkStartPathReconciler" else "mkSystemdReconciler";
-          in
-          {
-            assertion =
-              unitOf e == e.entry.systemdService
-              && (e.entry.systemdService == null || (e.drv.startPath or false) == (e.entry.mode == "startPath"));
-            message = ''
-              ${e.option}."${e.name}".reconciler is one for
-              ${if unitOf e == null then "no service" else "the service `${unitOf e}`"}${
-                lib.optionalString (e.drv.startPath or false) ", merged in its start path"
-              }, but the entry has
-              `systemdService = ${builtins.toJSON e.entry.systemdService}` and `mode = "${e.entry.mode}"`.
-              ${
-                if lib.isFunction e.entry.reconciler then
-                  "Leave `unit` and `startPath` to those options in the function."
-                else if e.entry.systemdService == null then
-                  "Set `systemdService` to that service."
-                else
-                  "Build it with `${builder}` of `config-graft.lib.reconciler`, whose `unit` is that service, or give a function that changes the module's."
-              }
-            '';
-          }
-        ) (builtins.filter (e: e.entry.reconciler != null) activeEntries)
-        # An activation entry's is handed the entry's own link instead.
-        ++
-          map
-            (
-              e:
-              let
-                inherit (e.drv.systemdUnitDropIn) baseLink;
-                entryBaseLink = "${baseRoot}/${e.drv.baseLinkPath}";
-              in
-              {
-                assertion = baseLink == entryBaseLink;
-                message = ''
-                  ${e.option}."${e.name}".reconciler keeps BASE in
-                  `${baseLink}`, but the entry's link is
-                  `${entryBaseLink}`, and activation deletes any other. Build it with
-                  `baseRoot = config.environment.managed.baseRoot` and
-                  `baseLinkPath = ${lib.strings.escapeNixString e.drv.baseLinkPath}`, or leave both out of a function.
-                '';
-              }
-            )
-            (
-              builtins.filter (
-                e: e.entry.reconciler != null && e.drv.systemdUnitDropIn or null != null
-              ) unitEntries
-            )
-        # A service's drop-ins are named by it, and only one of a name is kept. An
-        # inactive entry has one too.
-        ++ map (
-          e:
-          let
-            entryBaseKey = baseNameOf e.drv.baseLinkPath;
-          in
-          {
-            assertion = e.drv.baseKey == entryBaseKey;
-            message = ''
-              ${e.option}."${e.name}".reconciler has another `baseKey` than the
-              entry's. It names the drop-in for `${e.drv.unit}`, of which only one
-              of a name is kept, so another entry's could go missing. Build it with
-              `baseKey = ${lib.strings.escapeNixString entryBaseKey}`, or leave it out of a function.
-            '';
-          }
-        ) (builtins.filter (e: e.entry.reconciler != null && unitOf e != null) systemModule.declaredEntries)
         ++ lib.concatMap (e: [
           {
             assertion = !(lib.hasSuffix ".service" e.drv.unit);
@@ -494,11 +390,11 @@ in
             '';
           }
           {
-            assertion = e.drv.whileRunning.skip == [ ];
+            assertion = e.drv.skipIfRunning == [ ];
             message = ''
               ${e.option}."${e.name}" sets both `systemdService` and
-              `whileRunning.skip`; such an entry is merged while its app is
-              stopped. Drop `whileRunning.skip`.
+              `skipIfRunning`; such an entry is merged while its app is
+              stopped. Drop `skipIfRunning`.
             '';
           }
         ]) (builtins.filter (e: unitOf e != null) activeEntries)
@@ -563,13 +459,6 @@ in
             }
           ]
         ) (builtins.filter (e: unitOf e != null) activationEntries)
-        ++ map (e: {
-          assertion = lib.hasPrefix "/" e.drv.basePath;
-          message = ''
-            ${e.option}."${e.name}".basePath is `${e.drv.basePath}`, which is
-            not an absolute path.
-          '';
-        }) basePathEntries
         # Confinement binds into its chroot only what the unit's own options
         # name, never the drop-in's `ExecStartPre`.
         ++ map (e: {
@@ -600,20 +489,13 @@ in
               `BindPaths = [ "${baseRoot}" ]`.
             '';
           }
-        ) (builtins.filter (e: (e.drv.baseRecord or null) != null && !(confined e)) unitEntries)
-        ++ lib.mapAttrsToList (basePath: sharing: {
-          assertion = builtins.length sharing < 2;
-          message = ''
-            ${lib.concatMapStringsSep " and " (e: "${e.option}.\"${e.name}\"") sharing}
-            share the basePath `${basePath}`, so each would prune against the
-            other's DESIRED. Give each its own.
-          '';
-        }) (builtins.groupBy (e: e.drv.basePath) basePathEntries)
+        ) (builtins.filter (e: !(confined e)) unitEntries)
         ++ map (e: {
           assertion = !(builtins.elem e.drv.basePath (map (other: other.drv.target) activeEntries));
           message = ''
-            ${e.option}."${e.name}".basePath is `${e.drv.basePath}`, the target of
-            a managed entry. Give it a path of its own.
+            `${e.drv.basePath}`, where ${e.option}."${e.name}" keeps the BASE
+            of its runtime `source`, is also the target of a managed entry.
+            Give that entry another target.
           '';
         }) basePathEntries;
     })

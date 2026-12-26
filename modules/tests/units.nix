@@ -9,9 +9,8 @@ let
     failedAssertions
     fileReconcile
     fileReconciler
-    finishedReconciler
     formatsByName
-    gzipReconciler
+    gzipPrograms
     hmConfig
     lib
     nixosConfig
@@ -41,6 +40,12 @@ let
     mode = "startPath";
   };
 
+  runtimeEntry = {
+    systemdService = "app";
+    mode = "startPath";
+    source = "/run/secrets/runtime.json";
+  };
+
   mergeKeyUnitEntry = startPathEntry // {
     mergeKeys = [ "my servers=-id" ];
     settings."my servers" = [
@@ -56,7 +61,7 @@ let
 
   # The drop-ins a unit gets from five start-path entries: one active, one emptied
   # (inactive) while its BASE is still on disk, one with `mergeKeys`
-  # under `quotedName`, a gzipped one, whose reconciler's programs run in the start
+  # under `quotedName`, a gzipped one, whose `decode` and `encode` run in the start
   # path too, and one whose source is outside the store. Targets are relative, so
   # they land in the build directory.
   unitStartConfig = nixosConfig (_: {
@@ -68,14 +73,8 @@ let
         mode = "startPath";
       };
       ${quotedName} = mergeKeyUnitEntry;
-      "packed.json.gz" = startPathEntry // {
-        reconciler = gzipReconciler;
-      };
-      "runtime.json" = {
-        systemdService = "app";
-        mode = "startPath";
-        source = "/run/secrets/runtime.json";
-      };
+      "packed.json.gz" = startPathEntry // gzipPrograms;
+      "runtime.json" = runtimeEntry;
     };
   });
 
@@ -119,9 +118,8 @@ let
   # whose phases' cases are their spec's (reconciler/tests/phases/); this shows
   # the drop-in hands it what it needs, an entry name that needs quoting included,
   # that an inactive entry gets no line, that the step after each merge records
-  # what it applied and only that, that a leftover `basePath` is BASE once, that
-  # a source outside the store keeps its BASE there, and that a second start
-  # changes nothing.
+  # what it applied and only that, that a source outside the store keeps its BASE
+  # at `basePath`, which its link says, and that a second start changes nothing.
   unitRun = pkgs.runCommand "config-graft-module-unit" { nativeBuildInputs = [ pkgs.jq ]; } ''
     fail() { echo "$1"; cat out; exit 1; }
     json() { jq -cS . "$1"; }
@@ -134,26 +132,22 @@ let
     name=${lib.escapeShellArg quotedName}
     echo '{"app": 1}' > on.json
     echo '{"theme": "dark", "app": 1}' > off.json
-    echo '{"theme": "dark"}' > .off.json.config-graft-base
     echo '{"my servers": [{"-id": "a", "port": 1, "app": true}]}' > "$name"
-    echo '{"my servers": [{"-id": "a", "port": 1}]}' > ".$name.config-graft-base"
     echo '{"app": 1}' | gzip -n > packed.json.gz
-    echo '{"theme": "old", "gone": 1}' > .runtime.json.config-graft-base
-    echo '{"theme": "old", "gone": 1, "app": 1}' > runtime.json
+    echo '{"app": 1}' > runtime.json
     start "''${lines[@]}" || fail "an ExecStartPre line failed"
 
     [ "$(json on.json)" = '{"app":1,"theme":"dark"}' ] || fail "an active entry was not merged: $(cat on.json)"
     [ "$(json off.json)" = '{"app":1,"theme":"dark"}' ] || fail "an inactive entry was merged: $(cat off.json)"
     [ "$(json "$name")" = '{"my servers":[{"-id":"a","app":true,"port":2}]}' ] \
       || fail "the record was not merged by its key: $(cat "$name")"
-    [ ! -e ".$name.config-graft-base" ] || fail "a leftover basePath was kept"
     [ "$(json "$(readlink 'gcroots/json/${baseKeyOf quotedName}')/base")" = '{"my servers":[{"-id":"a","port":2}]}' ] \
       || fail "BASE is not DESIRED: $(ls -lR gcroots)"
     [ "$(json runtime.json)" = '{"app":1,"theme":"runtime"}' ] || fail "a runtime source was not merged: $(cat runtime.json)"
     cmp -s .runtime.json.config-graft-base runtime-source.json || fail "a runtime source's BASE is not at basePath"
-    [ ! -e gcroots/json/runtime.json ] || fail "a source outside the store was linked"
-    [ -e .off.json.config-graft-base ] || fail "an inactive entry's basePath was deleted"
-    [ -z "$(find . -name '*.applied')" ] || fail "a marker was left behind"
+    [ "$(ls gcroots/json/runtime.json/)" = target ] || fail "a source outside the store was linked: $(ls -lR gcroots)"
+    [ "$(find . -name '.*.config-graft-*')" = ./.runtime.json.config-graft-base ] \
+      || fail "a merge left another file behind: $(find . -name '.*.config-graft-*')"
     [ "$(gzip -dc packed.json.gz | jq -cS .)" = '{"app":1,"theme":"dark"}' ] \
       || fail "the gzipped entry was not merged through its programs"
 
@@ -255,48 +249,32 @@ let
     changed inactive 3 || fail "the merge failed"
     changed active 0 || fail "an applied entry failed the activation"
     grep -q "and this entry did not change" out || fail "an entry applied since was reported as not applied"
+
+    # A change BASE does not show: only the entry's flags.
+    flagged() {
+      FAKE_STATE=$1 FAKE_STATUS=$2 ${
+        guardScript (
+          unitEntry
+          // {
+            settings.theme = "light";
+            args = [
+              "--indent"
+              "4"
+            ];
+          }
+        )
+      } > out 2>&1
+    }
+    echo 'not json' > app.json
+    ! flagged inactive 3 || fail "a refused target did not fail the activation"
+    echo '{"app": 1}' > app.json
+    flagged active 0 || fail "an entry whose flags are not applied failed the activation"
+    grep -q "app is running, so this entry is still not applied" out || fail "flags not applied went unreported"
+    flagged inactive 3 || fail "the merge with other flags failed"
+    flagged active 0 || fail "an entry applied with other flags failed the activation"
+    grep -q "and this entry did not change" out || fail "applied flags were reported as not applied"
     echo "unit activation guard ok" > $out
   '';
-
-  # Entries that left the start path of a runtime source, one still tied to its
-  # unit and one with no `systemdService`: activation takes the `basePath` each
-  # left as BASE over its link, deletes it after a merge and records the link, and
-  # keeps it after a failure. A symlinked `basePath` and a skip are the phases'
-  # spec's.
-  leftoverRun =
-    let
-      activate = snippetScript "leftover" (
-        nixosConfig (_: {
-          systemd.package = pkgs.writeShellScriptBin "systemctl" "exit 3";
-          environment.managedJson = {
-            "app.json" = unitEntry;
-            "plain.json" = removeAttrs unitEntry [ "systemdService" ];
-          };
-        })
-      );
-    in
-    pkgs.runCommand "config-graft-module-leftover-base" { nativeBuildInputs = [ pkgs.jq ]; } ''
-      fail() { echo "$1"; cat out; exit 1; }
-      ${activate} > out 2>&1 || fail "the first activation failed"
-      for file in app plain; do
-        echo '{"theme": "dark", "gone": 1}' > .$file.json.config-graft-base
-        echo 'not json' > $file.json
-      done
-      ! ${activate} > out 2>&1 || fail "a refused merge did not fail the activation"
-      for file in app plain; do
-        [ -e .$file.json.config-graft-base ] || fail "a failed merge deleted $file's leftover basePath"
-        echo '{"theme": "dark", "gone": 1, "app": 1}' > $file.json
-      done
-      rm -r gcroots
-      ${activate} > out 2>&1 || fail "the merge failed"
-      for file in app plain; do
-        [ "$(jq -cS . $file.json)" = '{"app":1,"theme":"dark"}' ] \
-          || fail "$file's leftover basePath was not BASE: $(cat $file.json)"
-        [ ! -e .$file.json.config-graft-base ] || fail "$file's leftover basePath was not deleted after the merge"
-        [ "$(jq -cS . gcroots/json/$file.json/base)" = '{"theme":"dark"}' ] || fail "$file was not recorded"
-      done
-      echo "leftover basePath ok" > $out
-    '';
 
   # An entry entering its unit's start path: the activation keeps the link that
   # activation mode recorded, though it no longer reconciles the entry, and the
@@ -335,18 +313,16 @@ let
     '';
 
   # An entry with a source outside the store given another target, where the app
-  # already has a file: the default `basePath` is the new target's own, so nothing
-  # the app holds there is pruned, and the next start prunes as usual.
+  # already has a file: `basePath` is the new target's own, so nothing
+  # the app holds there is pruned, and the next start prunes as usual. Moved back,
+  # it starts fresh again, though its first `basePath` is still there.
   movedBasePathRun =
     let
       dropInsOf =
         target:
         systemdUnitDropInsOf (unitConfig {
-          app = {
+          app = runtimeEntry // {
             inherit target;
-            systemdService = "app";
-            mode = "startPath";
-            source = "/run/secrets/app.json";
           };
         }) "app";
       startScript =
@@ -355,7 +331,7 @@ let
     pkgs.runCommand "config-graft-module-moved-base-path" { nativeBuildInputs = [ pkgs.jq ]; } ''
       ${startUnit}
       fail() { echo "$1"; cat out; exit 1; }
-      holds() { [ "$(jq -cS . b.json)" = "$1" ] || fail "b.json is $(cat b.json), expected $1"; }
+      holds() { [ "$(jq -cS . "$1")" = "$2" ] || fail "$1 is $(cat "$1"), expected $2"; }
       export CREDENTIALS_DIRECTORY=$PWD/creds
       mkdir creds
       ln -s "$PWD/source.json" creds/${credentialOf "app"}
@@ -365,51 +341,118 @@ let
       echo '{"theme": "dark"}' > source.json
       echo '{"k": 1}' > b.json
       ${startScript (dropInsOf "b.json")}
-      holds '{"k":1,"theme":"dark"}'
+      holds b.json '{"k":1,"theme":"dark"}'
       echo '{"a": 1}' > source.json
       ${startScript (dropInsOf "b.json")}
-      holds '{"a":1,"k":1}'
+      holds b.json '{"a":1,"k":1}'
+      ${startScript (dropInsOf "a.json")}
+      holds a.json '{"a":1,"app":1,"k":1,"theme":"dark"}'
       echo "a moved basePath ok" > $out
     '';
 
-  # A start whose merge applied and whose step that records it never ran, over a
-  # `basePath` left by a runtime source: the file stays, so the next start still
-  # prunes what its DESIRED dropped, and then deletes it.
-  unrecordedRun =
+  # An entry whose DESIRED moves out of the store and back, twice, over whole
+  # switches (an activation, then the unit's start), its settings merged in either
+  # mode: at each move a merge that fails, then one that applies. Each merge's
+  # BASE is what the last one that applied recorded, or none after a source
+  # outside the store, and never one left from before: the app holds a key that a
+  # stale BASE would prune.
+  seriesRuns = lib.genAttrs [ "activation" "startPath" ] (
+    mode:
     let
-      dropInsOf =
-        settings:
-        systemdUnitDropInsOf (unitConfig {
-          "app.json" = startPathEntry // {
-            inherit settings;
-          };
-        }) "app";
-      first = dropInsOf {
-        theme = "dark";
-        gone = 1;
+      runtime."app.json" = runtimeEntry;
+      settings = settings: {
+        "app.json" = {
+          systemdService = "app";
+          inherit mode settings;
+        };
       };
-      second = dropInsOf { theme = "dark"; };
+      # Shell that switches to a configuration with the entries `managedJson`.
+      switchTo =
+        managedJson:
+        let
+          config = nixosConfig (_: {
+            systemd.services.app.serviceConfig.ExecStart = "/bin/app";
+            systemd.package = pkgs.writeShellScriptBin "systemctl" "exit 3";
+            environment = { inherit managedJson; };
+          });
+          dropIns = systemdUnitDropInsOf config "app";
+        in
+        pkgs.writeText "switch.sh" ''
+          ${snippetScript "activate" config} > activation.log 2>&1 || return
+          credentials ${lib.escapeShellArgs dropIns.credentials}
+          if [ -L creds/${credentialOf "app.json"} ] && [ ! -e creds/${credentialOf "app.json"} ]; then
+            ln -sfn "$PWD/source.json" creds/${credentialOf "app.json"}
+          fi
+          start ${lib.escapeShellArgs dropIns.preStartLines}
+        '';
     in
-    pkgs.runCommand "config-graft-module-unrecorded-start" { nativeBuildInputs = [ pkgs.jq ]; } ''
+    pkgs.runCommand "config-graft-module-runtime-series-${mode}" { nativeBuildInputs = [ pkgs.jq ]; } ''
       ${startUnit}
-      fail() { echo "$1"; cat out; exit 1; }
-      echo '{"theme": "dark", "gone": 1}' > .app.json.config-graft-base
-      echo '{"theme": "dark", "gone": 1, "app": 1}' > app.json
-      credentials ${lib.escapeShellArgs first.credentials}
-      start ${lib.escapeShellArg (builtins.head first.preStartLines)} || fail "the first merge failed"
-      [ ! -e gcroots/json/app.json ] || fail "the merge recorded BASE itself"
-      credentials ${lib.escapeShellArgs second.credentials}
-      start ${lib.escapeShellArgs second.preStartLines} || fail "the second start failed"
-      [ "$(jq -cS . app.json)" = '{"app":1,"theme":"dark"}' ] \
-        || fail "a dropped key was not pruned after an unrecorded start: $(cat app.json)"
-      [ ! -e .app.json.config-graft-base ] || fail "the leftover basePath was not deleted once BASE was recorded"
-      [ "$(jq -cS . gcroots/json/app.json/base)" = '{"theme":"dark"}' ] || fail "the second start was not recorded"
-      echo "unrecorded start ok" > $out
-    '';
+      fail() { echo "$1"; cat activation.log out; exit 1; }
+      switch() { . "$1"; }
+      holds() {
+        [ "$(jq -cS . app.json)" = "$1" ] || fail "$2: app.json is $(cat app.json), expected $1"
+      }
+      # The app adds the members `$1` to its file.
+      app_adds() { jq -c ". + $1" app.json > new.json && mv new.json app.json; }
+      # Switches to `$1` over a file the merge refuses, then over the app's own.
+      move() {
+        cp app.json kept.json
+        echo 'not json' > app.json
+        before=$(readlink gcroots/json/app.json; cat .app.json.config-graft-base 2>/dev/null) || true
+        ! switch "$1" || fail "a refused target did not fail the switch"
+        [ "$(readlink gcroots/json/app.json; cat .app.json.config-graft-base 2>/dev/null)" = "$before" ] \
+          || fail "a failed merge changed BASE"
+        mv kept.json app.json
+        switch "$1" || fail "a switch failed"
+      }
+
+      echo '{"app": 1}' > app.json
+      move ${
+        switchTo (settings {
+          first = 1;
+        })
+      }
+      holds '{"app":1,"first":1}' "settings"
+
+      echo '{"second": 1}' > source.json
+      move ${switchTo runtime}
+      holds '{"app":1,"second":1}' "to a runtime source, whose BASE is the link"
+      app_adds '{"first": 1}'
+      switch ${switchTo runtime} || fail "a second start failed"
+      holds '{"app":1,"first":1,"second":1}' "a second start, whose BASE is basePath"
+
+      move ${
+        switchTo (settings {
+          third = 1;
+        })
+      }
+      holds '{"app":1,"first":1,"second":1,"third":1}' "to settings again, with no BASE"
+      switch ${
+        switchTo (settings {
+          third = 1;
+        })
+      } || fail "a second switch failed"
+      holds '{"app":1,"first":1,"second":1,"third":1}' "a second switch, whose BASE is the link"
+
+      echo '{"fourth": 1}' > source.json
+      move ${switchTo runtime}
+      holds '{"app":1,"first":1,"fourth":1,"second":1}' "to a runtime source again, whose BASE is the link, not the old basePath"
+
+      # Forgotten, then declared again: its old `basePath` is no BASE.
+      switch ${switchTo { "other.json" = startPathEntry; }} || fail "a switch without the entry failed"
+      echo '{"fifth": 1}' > source.json
+      move ${switchTo runtime}
+      holds '{"app":1,"fifth":1,"first":1,"fourth":1,"second":1}' "declared again, with no BASE"
+      echo '{}' > source.json
+      switch ${switchTo runtime} || fail "a last start failed"
+      holds '{"app":1,"first":1,"fourth":1,"second":1}' "a key dropped from a runtime source"
+      echo "runtime series ok" > $out
+    ''
+  );
 
   # `nixos-rebuild dry-activate`, through the `config-graft` snippet: an
-  # activation entry with a leftover `basePath`, a start-path entry, and the link
-  # of a removed one. Nothing in the directory changes, and the snippet says what
+  # activation entry, a start-path entry, and the link of a removed one. Nothing in the directory changes, and the snippet says what
   # it would run. What each phase prints is the phases' spec's.
   dryActivateRun =
     let
@@ -418,10 +461,6 @@ let
           systemd.package = pkgs.writeShellScriptBin "systemctl" "exit 3";
           environment.managedJson."app.json" = unitEntry;
           environment.managedJson."next.json" = startPathEntry;
-          environment.managedJson."finished.json" = {
-            settings.a = 1;
-            reconciler = finishedReconciler;
-          };
         })
       );
     in
@@ -430,19 +469,15 @@ let
       tree() { find . -path ./out -prune -o -printf '%p %y %s %T@ %l\n' | sort; }
       mkdir -p gcroots/json
       ln -s /nowhere gcroots/json/removed.json
-      echo '{"theme": "dark", "gone": 1}' > .app.json.config-graft-base
-      echo '{"theme": "dark", "gone": 1, "app": 1}' > app.json
+      echo '{"app": 1}' > app.json
       : > out
       before=$(tree)
       NIXOS_ACTION=dry-activate ${dryActivate} > out 2>&1 || fail "dry-activate failed"
       [ "$(tree)" = "$before" ] || fail "dry-activate changed the directory: $(diff <(echo "$before") <(tree))"
-      grep -q '^config-graft: would run config-graft json app.json /nix/store/.* ./.app.json.config-graft-base$' out \
+      grep -q '^config-graft: would run config-graft json app.json /nix/store/[^ ]* $' out \
         || fail "the graft was not reported"
-      grep -qxF 'config-graft: would run rm -f -- ./.app.json.config-graft-base' out \
-        || fail "the leftover's removal was not reported"
       grep -q '^config-graft: would run config-graft-base record --link gcroots/json/app.json --base /nix/store/' out \
         || fail "the record was not reported"
-      grep -q '^config-graft json finished.json ' out || fail "a finished reconciler's graft was not reported"
       grep -qxF 'config-graft: would remove gcroots/json/removed.json, the BASE of an entry no longer declared' out \
         || fail "the removed entry's link was not reported"
       rm gcroots/json/removed.json
@@ -500,9 +535,8 @@ in
     unitRun
     guardScript
     guardRun
-    leftoverRun
     enterRun
-    unrecordedRun
+    seriesRuns
     movedBasePathRun
     dryActivateRun
     createScript
@@ -511,14 +545,14 @@ in
 
   cases = [
     {
-      # The program and the step that records it, but one for a source outside the
-      # store, which has no step. Nothing goes into the unit itself.
+      # The program and the step that records it, one for a source outside the
+      # store included. Nothing goes into the unit itself.
       name = "a start-path entry is merged and recorded in its unit's start path, not in activation";
       expected = {
         inActivation = false;
         keepsBase = true;
         merges = 2;
-        records = 1;
+        records = 2;
         credentials = [
           "config-graft-json-${
             builtins.substring 0 16 (builtins.hashString "sha256" "/srv/b.json")
@@ -571,6 +605,100 @@ in
           inActivation = lib.hasInfix "/bin/reconcile gcroots/json/srv-a.json" (activationText config);
           inherit (systemdUnitDropIns) preStarts triggers;
           credentials = builtins.length systemdUnitDropIns.credentials;
+        };
+    }
+    {
+      # What the reconciler hashes is `triggerRun`'s (reconciler/tests/). This is
+      # what the module hands it: the entry as written, never what it builds.
+      name = "an activation-mode unit entry restarts its unit when what it says changes";
+      expected = {
+        merged = false;
+        generator = false;
+        package = false;
+        unsetHooks = false;
+        settings = true;
+        decode = true;
+        encode = true;
+        preGraft = true;
+        postGraft = true;
+        onChange = true;
+        args = true;
+        phase = true;
+        handedOver = true;
+        keptValue = true;
+        source = true;
+        builtSource = true;
+      };
+      actual =
+        let
+          triggerOf =
+            entry:
+            map (reconciler: reconciler.systemdUnitDropIn.text)
+              (unitConfig {
+                "/srv/a.json" = entry // {
+                  systemdService = "app";
+                };
+              }).systemd.packages;
+          restarts = before: after: triggerOf before != triggerOf after;
+          written.settings = {
+            a = 1;
+            b.c = [ 2 ];
+          };
+          keptAs = value: {
+            settings.a = {
+              _keep = true;
+              inherit value;
+            };
+          };
+          json = pkgs.formats.json { };
+        in
+        {
+          merged = restarts written {
+            settings = lib.mkMerge [
+              { b.c = [ 2 ]; }
+              { a = 1; }
+            ];
+          };
+          generator = restarts written (
+            written
+            // {
+              format = json // {
+                generate = name: value: pkgs.writeText name (builtins.toJSON value + "\n");
+              };
+            }
+          );
+          package = restarts written (written // { package = pkgs.hello; });
+          unsetHooks = restarts written (
+            written
+            // {
+              decode = null;
+              encode = null;
+              preGraft = "";
+              postGraft = "";
+              onChange = "";
+            }
+          );
+          settings = restarts written { settings.a = 1; };
+          decode = restarts (written // { inherit (gzipPrograms) encode; }) (written // gzipPrograms);
+          encode = restarts (written // gzipPrograms) (
+            written // gzipPrograms // { encode = gzipPrograms.encode + " # -9"; }
+          );
+          preGraft = restarts written (written // { preGraft = "info merging"; });
+          postGraft = restarts written (written // { postGraft = "info merged"; });
+          onChange = restarts written (written // { onChange = "info changed"; });
+          args = restarts written (written // { args = [ "--indent=4" ]; });
+          phase = restarts written (written // { reconciler = _: { postGraft = "info merged"; }; });
+          handedOver = restarts written {
+            settings = written.settings // {
+              a._keep = true;
+            };
+          };
+          keptValue = restarts (keptAs 1) (keptAs 2);
+          source = restarts written { source = ./units.nix; };
+          # A `source` built by a derivation counts by its store path.
+          builtSource = restarts { source = json.generate "a.json" written.settings; } {
+            source = json.generate "b.json" written.settings;
+          };
         };
     }
     {
@@ -642,8 +770,6 @@ in
         logsDirectory = true;
         besideStateDirectory = false;
         startPathInStateDirectory = false;
-        relativeBasePath = true;
-        sharedBasePath = true;
         basePathIsTarget = true;
       };
       actual =
@@ -700,9 +826,9 @@ in
           } ".mode is \"startPath\" without";
           skip = fails {
             "/srv/a.json" = unitEntry // {
-              whileRunning.skip = [ "app" ];
+              skipIfRunning = [ "app" ];
             };
-          } "whileRunning.skip";
+          } "skipIfRunning";
           suffix = fails {
             "/srv/a.json" = unitEntry // {
               systemdService = "app.service";
@@ -772,31 +898,17 @@ in
               StateDirectory = "app";
             };
           } { "/var/lib/app/a.json" = startPathEntry; } "only at";
-          relativeBasePath = fails {
-            "/srv/a.json" = startPathEntry // {
-              basePath = "base.json";
-            };
-          } "which is\nnot an absolute path";
-          sharedBasePath = fails {
-            "/srv/a.json" = startPathEntry // {
-              basePath = "/srv/base.json";
-            };
-            "/srv/b.json" = startPathEntry // {
-              basePath = "/srv/base.json";
-            };
-          } "share the basePath";
           basePathIsTarget = fails {
-            "/srv/a.json" = startPathEntry // {
-              basePath = "/srv/b.json";
-            };
-            "/srv/b.json".settings.a = 1;
-          } "the target of\na managed entry";
+            "/srv/a.json" = runtimeEntry;
+            "/srv/.a.json.config-graft-base".settings.a = 1;
+          } "also the target of a managed entry";
         };
     }
     {
       # At the real BASE root, which nothing here writes: only assertions are read.
       name = "a start-path entry whose unit hides the BASE links is refused, naming the setting";
       expected = {
+        runtimeSource = [ "TemporaryFileSystem" ];
         rootDirectory = [ "RootDirectory" ];
         rootImage = [ "RootImage" ];
         temporary = [ "TemporaryFileSystem" ];
@@ -820,7 +932,6 @@ in
           elsewhere = [ ];
           strict = [ ];
           activation = [ ];
-          runtimeSource = [ ];
         };
       };
       actual =
@@ -846,6 +957,7 @@ in
           hidden.TemporaryFileSystem = "/nix/var";
         in
         {
+          runtimeSource = refusalsOf runtimeEntry hidden;
           rootDirectory = refusals { RootDirectory = "/srv/root"; };
           rootImage = refusals { RootImage = "/srv/root.img"; };
           temporary = refusals { TemporaryFileSystem = "/nix/var/nix:ro,mode=755"; };
@@ -890,11 +1002,6 @@ in
               ReadOnlyPaths = "/nix";
             };
             activation = refusalsOf unitEntry hidden;
-            runtimeSource = refusalsOf {
-              systemdService = "app";
-              mode = "startPath";
-              source = "/run/secrets/a.json";
-            } hidden;
           };
         };
     }

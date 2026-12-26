@@ -208,9 +208,8 @@ in
           {command}`defaults import` writes the result back, so the change isn't
           lost to cfprefsd's in-memory cache. A running app keeps its own copy of
           the prefs, so quit it before switching and relaunch afterwards: name
-          its bundle id in {option}`whileRunning.restart` to have that done, or
-          its process in {option}`whileRunning.skip` to leave the domain alone
-          while it runs. {option}`target` is ignored in this mode.
+          its bundle id in {option}`restartIfChanged` to have that done, or in
+          {option}`skipIfRunning` to leave the domain alone while it runs. {option}`target` is ignored in this mode.
         '';
       }
     ) formats
@@ -307,10 +306,11 @@ in
       ]
     );
 
-    warnings = lib.concatMap (e: e.drv.warnings) activeEntries;
-
     assertions =
-      lib.concatMap (e: e.drv.assertions) activeEntries
+      lib.concatMap (
+        group: lib.concatMap (drv: drv.reconcilerAssertions) (lib.attrValues group.declared)
+      ) (fileGroups ++ [ directories ])
+      ++ lib.concatMap (e: e.drv.assertions) activeEntries
       ++ configGraftLib.mkSharedBaseAssertions {
         entries = map (e: {
           inherit (e) option name;

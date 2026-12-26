@@ -24,7 +24,8 @@ Describe 'reconciler phases'
   }
 
   # A stub config-graft logs its argv and appends the DESIRED it was given to the
-  # target, or fails for the DESIRED named by $STUB_FAILS. A stub systemctl
+  # target, or fails for the DESIRED named by $STUB_FAILS. With --check it logs to
+  # $CHECKS instead, prints $STUB_WARNING, and exits $STUB_CHECK. A stub systemctl
   # prints $STUB_STATE (if any) and exits $STUB_STATUS. A stub defaults answers
   # `read` with $STUB_READ, and `export` as $STUB_EXPORT says (fail, empty or
   # good), and fails `import` when $STUB_IMPORT is `fail`. A stub guard exits
@@ -35,19 +36,30 @@ Describe 'reconciler phases'
     rm -rf "$work"
     mkdir -p "$work/bin"
     cd "$work" || return
-    export CALLS=$work/calls.log
+    export CALLS=$work/calls.log CHECKS=$work/checks.log
     : >"$CALLS"
     export PATH="$work/bin:$SPEC_BASE_PATH"
     export STUB_STATUS=0 STUB_READ=0 STUB_EXPORT=good STUB_IMPORT=ok
-    export STUB_SKIP=0 STUB_QUIT=0 STUB_RELAUNCH=0
-    unset STUB_FAILS STUB_STATE CREDENTIALS_DIRECTORY RECONCILER_PRE_GUARD
-    tool config-graft <<'STUB'
+    export STUB_SKIP=0 STUB_QUIT=0 STUB_RELAUNCH=0 STUB_CHECK=3
+    unset STUB_FAILS STUB_STATE STUB_WARNING CREDENTIALS_DIRECTORY RECONCILER_PRE_GUARD RECONCILER_POST_GRAFT
+    unset RECONCILER_PRE_RECORD RECONCILER_ON_CHANGE
+    {
+      printf '#!%s\n' "$(command -v bash)"
+      cat <<'STUB'
+if [ "${*: -1}" = --check ]; then
+  echo "config-graft $*" >> "$CHECKS"
+  [ -z "${STUB_WARNING:-}" ] || echo "$STUB_WARNING" >&2
+  exit "$STUB_CHECK"
+fi
+echo "config-graft $*" >> "$CALLS"
 if [ "$3" = "${STUB_FAILS:-}" ]; then
   echo "stub: refused $2" >&2
   exit 3
 fi
 if [ "$1" != directory ]; then echo "$3" >> "$2"; fi
 STUB
+    } >"$work/bin/config-graft"
+    chmod +x "$work/bin/config-graft"
     tool systemctl <<'STUB'
 echo "Running in chroot, ignoring command 'is-active'" >&2
 [ -z "${STUB_STATE:-}" ] || echo "$STUB_STATE"
@@ -62,7 +74,7 @@ case $1:$STUB_EXPORT in
   import:*) [ "$STUB_IMPORT" = ok ] || { echo "stub: import failed" >&2; exit 1; } ;;
 esac
 STUB
-    tool config-graft-while-running <<'STUB'
+    tool config-graft-running-apps <<'STUB'
 case $1 in
   skip) exit "$STUB_SKIP" ;;
   quit)
@@ -81,16 +93,17 @@ STUB
     createIfMissing=1
     removing=
     unit=app
+    base=
     basePath=
     baseRecord=
     appliedMarker=
     credentialId=
     quitTimeout=10
     asUser=
-    pgrepNameLimit=
+    pgrepNameLimit=15
     configGraftArgs=()
-    whileRunningSkip=()
-    whileRunningRestart=()
+    skipIfRunning=()
+    restartIfChanged=()
     decodeEncodeFlags=()
   }
   BeforeEach 'setup'
@@ -107,14 +120,21 @@ STUB
     ln -s holder link
   }
 
+  # Makes `link` as an entry whose DESIRED was outside the store leaves it: a
+  # `target` (`$1`, or the example's own) and no `base`.
+  applied_outside() {
+    applied "$@"
+    rm holder/base
+  }
+
   # Runs a probe's own `bin/reconcile` with `$@` (the BASE link, then `--dry-run`),
   # its `preSetup` sourcing the attributes the example set.
   reconcile() {
     probe=$1
     shift
-    declare -p format target desired createIfMissing removing unit basePath \
+    declare -p format target desired createIfMissing removing unit base basePath \
       baseRecord appliedMarker credentialId quitTimeout asUser pgrepNameLimit configGraftArgs \
-      whileRunningSkip whileRunningRestart decodeEncodeFlags >"$work/attrs.sh"
+      skipIfRunning restartIfChanged decodeEncodeFlags >"$work/attrs.sh"
     RECONCILER_ATTRS=$work/attrs.sh "$root/$probe" "$@"
   }
 
@@ -128,7 +148,8 @@ STUB
       The line 1 of output should equal 'config-graft: Reconciling managed json file app.json'
       The line 2 of output should equal "config-graft json app.json /desired.json link/base --merge-key=name"
       The line 3 of output should equal 'config-graft-base record --link link --base /record --add-root'
-      The lines of output should equal 3
+      The line 4 of output should equal 'config-graft: Would run onChange for app.json'
+      The lines of output should equal 4
       Assert test ! -s "$CALLS"
     End
 
@@ -168,6 +189,7 @@ STUB
     It 'takes DESIRED from its credential, and creates files private'
       credentialId=config-graft-json-x
       basePath=$work/.app.json.base
+      appliedMarker=$work/.applied
       export CREDENTIALS_DIRECTORY=$work/creds
       mkdir creds
       echo desired >creds/config-graft-json-x
@@ -183,6 +205,7 @@ STUB
       export CONFIG_GRAFT_DEBUG=1
       credentialId=config-graft-json-x
       basePath=$work/.app.json.base
+      appliedMarker=$work/.applied
       export CREDENTIALS_DIRECTORY=$work/creds
       mkdir creds
       echo desired >creds/config-graft-json-x
@@ -196,7 +219,7 @@ STUB
     End
 
     It 'removes the quit list once it exits'
-      whileRunningRestart=(com.example.App)
+      restartIfChanged=(com.example.App)
       When run reconcile darwinFile
       The status should be success
       The output should include 'Reconciling'
@@ -205,33 +228,41 @@ STUB
   End
 
   Describe 'guardPhase, and on Darwin quitPhase and releasePhase'
-    It 'looks for no process and quits nothing without whileRunning'
+    It 'asks about no app and quits nothing for an entry that names none'
       When run reconcile file
       The status should be success
       The output should include 'Reconciling'
-      Assert not_called config-graft-while-running
+      Assert not_called config-graft-running-apps
     End
 
-    It 'reconciles while no listed process runs'
-      whileRunningSkip=('Other App' MeetingBar)
-      When run reconcile file
-      The status should be success
-      The output should include 'Reconciling'
-      Assert called "config-graft-while-running skip --entry app.json --pgrep $work/bin/pgrep -- Other App MeetingBar"
-      Assert called 'config-graft json'
-    End
-
-    It 'cuts names on a platform with a name limit'
-      whileRunningSkip=(MeetingBar)
-      pgrepNameLimit=15
+    It 'reconciles while no listed process runs, on Linux cutting names'
+      skipIfRunning=('Other App' MeetingBar)
       When run reconcile unitFile
       The status should be success
       The output should include 'Reconciling'
-      Assert called "config-graft-while-running skip --entry app.json --pgrep $work/bin/pgrep --name-limit 15 -- MeetingBar"
+      Assert called "config-graft-running-apps skip --entry app.json --pgrep $work/bin/pgrep --name-limit 15 -- Other App MeetingBar"
+      Assert called 'config-graft json'
+    End
+
+    It 'asks about bundle ids on Darwin, as asUser'
+      skipIfRunning=(com.example.App)
+      asUser=alice
+      When run reconcile darwinFile
+      The status should be success
+      The output should include 'Reconciling'
+      Assert called 'config-graft-running-apps skip --entry app.json --as-user alice -- com.example.App'
+    End
+
+    It 'asks about bundle ids as itself with no asUser'
+      skipIfRunning=(com.example.App)
+      When run reconcile domain
+      The status should be success
+      The output should include 'Reconciling'
+      Assert called 'config-graft-running-apps skip --entry app.json -- com.example.App'
     End
 
     It 'skips the entry, with success, while one runs'
-      whileRunningSkip=(MeetingBar)
+      skipIfRunning=(MeetingBar)
       export STUB_SKIP=1
       When run reconcile file
       The status should be success
@@ -239,7 +270,7 @@ STUB
     End
 
     It "fails the entry on the guard's own failure"
-      whileRunningSkip=(MeetingBar)
+      skipIfRunning=(MeetingBar)
       export STUB_SKIP=2
       When run reconcile file
       The status should equal 2
@@ -247,58 +278,40 @@ STUB
     End
 
     It 'quits the listed apps, reconciles, and relaunches them'
-      whileRunningRestart=(com.example.App com.example.Other)
+      restartIfChanged=(com.example.App com.example.Other)
       quitTimeout=5
       When run reconcile darwinFile
       The status should be success
       The output should include 'Reconciling'
-      Assert called "config-graft-while-running quit --entry app.json --quit-timeout 5 --quit-list "
+      Assert called "config-graft-running-apps quit --entry app.json --quit-timeout 5 --quit-list "
       Assert called '-- com.example.App com.example.Other'
       Assert called 'config-graft json'
-      Assert called "config-graft-while-running relaunch --entry app.json --quit-list "
+      Assert called "config-graft-running-apps relaunch --entry app.json --quit-list "
     End
 
     It 'quits and relaunches as asUser, and quits nothing on a dry run'
-      whileRunningRestart=(com.example.App)
+      restartIfChanged=(com.example.App)
       asUser=alice
       When run reconcile darwinFile "" --dry-run
       The status should be success
       The output should include 'Reconciling'
-      Assert called "config-graft-while-running quit --entry app.json --as-user alice --quit-timeout 10 --quit-list "
+      Assert called "config-graft-running-apps quit --entry app.json --as-user alice --quit-timeout 10 --quit-list "
       Assert called ' --dry-run -- com.example.App'
-      Assert called "config-graft-while-running relaunch --entry app.json --as-user alice --quit-list "
-    End
-
-    It 'skips the entry when a quit blocks it, and still relaunches'
-      whileRunningRestart=(com.example.App)
-      export STUB_QUIT=1
-      When run reconcile darwinFile
-      The status should be success
-      Assert not_called 'config-graft '
-      Assert called 'config-graft-while-running relaunch'
-    End
-
-    It 'fails the entry when a quit fails, after the relaunch'
-      whileRunningRestart=(com.example.App)
-      export STUB_QUIT=4
-      When run reconcile darwinFile
-      The status should equal 4
-      Assert not_called 'config-graft '
-      Assert called 'config-graft-while-running relaunch'
+      Assert called "config-graft-running-apps relaunch --entry app.json --as-user alice --quit-list "
     End
 
     It 'relaunches after a failed graft, and fails with the graft'
-      whileRunningRestart=(com.example.App)
+      restartIfChanged=(com.example.App)
       export STUB_FAILS=/desired.json
       When run reconcile darwinFile
       The status should equal 3
       The output should include 'Reconciling'
       The stderr should equal 'stub: refused app.json'
-      Assert called 'config-graft-while-running relaunch'
+      Assert called 'config-graft-running-apps relaunch'
     End
 
     It 'fails an entry whose relaunch fails'
-      whileRunningRestart=(com.example.App)
+      restartIfChanged=(com.example.App)
       export STUB_RELAUNCH=5
       When run reconcile darwinFile
       The status should equal 5
@@ -306,13 +319,13 @@ STUB
     End
 
     It "keeps a failed graft's status when the relaunch after it fails too"
-      whileRunningRestart=(com.example.App)
+      restartIfChanged=(com.example.App)
       export STUB_FAILS=/desired.json STUB_RELAUNCH=5
       When run reconcile darwinFile
       The status should equal 3
       The output should include 'Reconciling'
       The stderr should equal 'stub: refused app.json'
-      Assert called 'config-graft-while-running relaunch'
+      Assert called 'config-graft-running-apps relaunch'
     End
 
     It 'names the relaunch under CONFIG_GRAFT_DEBUG, as the failure hook after a failed graft'
@@ -326,6 +339,128 @@ STUB
     End
   End
 
+  # Each Darwin probe's quit, whose target a domain exports first.
+  Describe 'quitPhase and releasePhase'
+    Parameters
+      darwinFile json app.json
+      domain plist com.example.app
+    End
+
+    restarting() {
+      format=$1
+      target=$2
+      baseRecord=/record
+      restartIfChanged=(com.example.App)
+    }
+
+    # The stubs' calls in order, each by its name and first argument, an export
+    # left out.
+    steps() {
+      grep -v '^defaults export' "$CALLS" | cut -d' ' -f1,2 | paste -sd , -
+    }
+
+    It "quits no app and grafts nothing when the merge would change nothing in the $1 entry, and records it"
+      restarting "$2" "$3"
+      export STUB_CHECK=0 STUB_WARNING='stub: a warning'
+      When run reconcile "$1" link
+      The status should be success
+      The output should include 'Reconciling'
+      The stderr should equal 'stub: a warning'
+      Assert test "$(steps)" = 'config-graft-base record'
+      Assert test "$(wc -l <"$CHECKS")" -eq 1
+    End
+
+    It "asks once about the $1 entry, before it quits an app, and again only for its onChange"
+      restarting "$2" "$3"
+      export STUB_WARNING='stub: a warning'
+      When run reconcile "$1" link
+      The status should be success
+      The output should include 'Reconciling'
+      Assert test "$(steps | cut -d, -f1-2)" = "config-graft-running-apps quit,config-graft $2"
+      Assert test "$(wc -l <"$CHECKS")" -eq 2
+    End
+
+    It "fails the $1 entry with the check's status and error, and quits no app, when the merge cannot succeed"
+      restarting "$2" "$3"
+      export STUB_CHECK=1 STUB_WARNING='stub: not valid'
+      When run reconcile "$1" link
+      The status should equal 1
+      The output should include 'Reconciling'
+      The line 1 of stderr should equal 'stub: not valid'
+      The line 2 of stderr should equal "config-graft: warning: Leaving $3 alone, and quitting no app: config-graft cannot merge it"
+      Assert test "$(steps)" = ''
+    End
+
+    It "skips the $1 entry when a quit blocks it, and still relaunches"
+      restarting "$2" "$3"
+      export STUB_QUIT=1
+      When run reconcile "$1" link
+      The status should be success
+      The output should include 'Reconciling'
+      Assert not_called 'config-graft '
+      Assert not_called config-graft-base
+      Assert called 'config-graft-running-apps relaunch'
+    End
+
+    It "fails the $1 entry when a quit fails, after the relaunch"
+      restarting "$2" "$3"
+      export STUB_QUIT=4
+      When run reconcile "$1" link
+      The status should equal 4
+      The output should include 'Reconciling'
+      Assert not_called 'config-graft '
+      Assert called 'config-graft-running-apps relaunch'
+    End
+  End
+
+  Describe 'a domain whose app has quit'
+    Parameters
+      fails 'exit 1' 'defaults export failed'
+      'writes nothing' ': >"$3"; exit' 'defaults export wrote nothing'
+    End
+
+    It "is exported again, and skipped when that export $1"
+      format=plist
+      target=com.example.app
+      restartIfChanged=(com.example.App)
+      tool defaults <<STUB
+if [ "\$1" = export ]; then
+  if [ -e quit ]; then $2; fi
+  echo exported >"\$3"
+  : >quit
+fi
+STUB
+      When run reconcile domain
+      The status should be success
+      The output should include 'Reconciling'
+      The stderr should include "$3"
+      Assert not_called 'config-graft '
+      Assert not_called 'defaults import'
+      Assert called 'config-graft-running-apps relaunch'
+    End
+  End
+
+  # The app saves and exits between the export and the question whether it runs,
+  # so no app has to quit.
+  It 'keeps what an app saved to a domain just before it exited by itself'
+    format=plist
+    target=com.example.app
+    restartIfChanged=(com.example.App)
+    echo before >stored
+    tool defaults <<'STUB'
+case $1 in
+  export) cp stored "$3" ;;
+  import) cp "$3" stored ;;
+esac
+STUB
+    tool config-graft-running-apps <<<'[ "$1" != quit ] || echo saved >stored'
+    When run reconcile domain
+    The status should be success
+    The output should include 'Reconciling'
+    The line 1 of contents of file stored should equal saved
+    The line 2 of contents of file stored should equal /desired.json
+  End
+
   # Every probe holds its own copy of the guard, which kcov counts file by file.
   Describe "another probe's guardPhase"
     Parameters
@@ -336,15 +471,15 @@ STUB
     End
 
     It "runs the $1 entry's guard before the merge"
-      whileRunningSkip=(MeetingBar)
+      skipIfRunning=(MeetingBar)
       When run reconcile "$1"
       The status should be success
       The output should include 'Reconciling'
-      Assert called 'config-graft-while-running skip'
+      Assert called 'config-graft-running-apps skip'
     End
 
     It "skips the $1 entry, with success, while a process runs"
-      whileRunningSkip=(MeetingBar)
+      skipIfRunning=(MeetingBar)
       export STUB_SKIP=1
       When run reconcile "$1"
       The status should be success
@@ -352,7 +487,7 @@ STUB
     End
 
     It "fails the $1 entry on the guard's own failure"
-      whileRunningSkip=(MeetingBar)
+      skipIfRunning=(MeetingBar)
       export STUB_SKIP=2
       When run reconcile "$1"
       The status should equal 2
@@ -448,7 +583,15 @@ STUB
       Assert called 'config-graft-base record'
     End
 
-    It "record nothing for the $1 entry without a link, or a DESIRED in the store"
+    It "take no BASE for the $1 entry after a DESIRED outside the store, whose BASE its link does not hold"
+      applied_outside
+      When run reconcile "$1" link
+      The status should be success
+      The output should include 'config-graft: Pruning nothing from app.json: what was last applied came from outside the Nix store'
+      Assert not_called link/base
+    End
+
+    It "record nothing for the $1 entry without a link"
       When run reconcile "$1"
       The status should be success
       The output should include 'Reconciling'
@@ -457,7 +600,7 @@ STUB
 
     It "record nothing for the $1 entry when it is skipped"
       baseRecord=/record
-      whileRunningSkip=(MeetingBar)
+      skipIfRunning=(MeetingBar)
       export STUB_SKIP=1
       When run reconcile "$1" link
       The status should be success
@@ -472,6 +615,221 @@ STUB
       The output should include 'Reconciling'
       The stderr should include 'stub: refused'
       Assert not_called config-graft-base
+    End
+  End
+
+  Describe 'onChangePhase'
+    # Each probe, its target, and whether it is a start path's.
+    Parameters
+      file app.json ''
+      domain com.example.app ''
+      directory tree ''
+      unitFile app.json ''
+      startPath app.json 1
+      darwinFile app.json ''
+    End
+
+    entry() {
+      target=$1
+      if [ -n "$2" ]; then
+        credentialId=cred
+        export CREDENTIALS_DIRECTORY=$work/creds
+        appliedMarker=$work/.applied
+        mkdir creds
+        echo desired >creds/cred
+      fi
+      baseRecord=/record
+      export RECONCILER_ON_CHANGE='cp -- "$CALLS" on-change.log; ls -A >files'
+    }
+
+    # Whether what the merge leaves once it is done was there when `onChange` ran.
+    ran_last() {
+      grep -q '^config-graft ' on-change.log || return
+      case $1 in
+        startPath) grep -qx .applied files ;;
+        domain) grep -q '^defaults import' on-change.log && grep -q '^config-graft-base record' on-change.log ;;
+        *) grep -q '^config-graft-base record' on-change.log ;;
+      esac
+    }
+
+    It "runs onChange last when the $1 entry's merge changes the target"
+      entry "$2" "$3"
+      export STUB_WARNING='stub: a warning'
+      When run reconcile "$1" link
+      The status should be success
+      The output should include 'Reconciling'
+      Assert ran_last "$1"
+      Assert test "$(wc -l <"$CHECKS")" -eq 1
+    End
+
+    It "neither merges nor runs onChange when the $1 entry's merge would change nothing, and records it"
+      entry "$2" "$3"
+      export STUB_CHECK=0 STUB_WARNING='stub: a warning'
+      When run reconcile "$1" link
+      The status should be success
+      The output should include 'Reconciling'
+      The stderr should equal 'stub: a warning'
+      Assert not_called 'config-graft '
+      Assert not_called 'defaults import'
+      Assert test ! -e on-change.log
+      Assert [ "$1" = startPath -o -n "$(grep '^config-graft-base record' "$CALLS")" ]
+    End
+
+    It "merges the $1 entry, and runs onChange, when the check fails"
+      entry "$2" "$3"
+      export STUB_CHECK=1
+      When run reconcile "$1" link
+      The status should be success
+      The output should include 'Reconciling'
+      Assert ran_last "$1"
+    End
+
+    It "fails the $1 entry when its onChange, which runs last, fails"
+      entry "$2" "$3"
+      export RECONCILER_ON_CHANGE='cp -- "$CALLS" on-change.log; ls -A >files; exit 7'
+      When run reconcile "$1" link
+      The status should equal 7
+      The output should include 'Reconciling'
+      Assert ran_last "$1"
+    End
+
+    # Whether onChange ran, once.
+    ran_once() { [ "$(cat ran 2>/dev/null)" = ran ]; }
+
+    It "runs onChange when a step after the $1 entry's merge fails, and keeps that status"
+      entry "$2" "$3"
+      export RECONCILER_ON_CHANGE='echo ran >>ran; tempFiles+=("$PWD/temporary"); : >temporary; exit 7'
+      export RECONCILER_PRE_RECORD='exit 6'
+      When run reconcile "$1" link
+      The status should equal 6
+      The output should include 'Reconciling'
+      Assert ran_once
+      Assert test ! -e temporary
+    End
+
+    It "runs no onChange when the $1 entry's merge fails"
+      entry "$2" "$3"
+      export RECONCILER_ON_CHANGE='echo ran >>ran' STUB_FAILS=${desired}
+      [ -z "$3" ] || STUB_FAILS=$work/creds/cred
+      When run reconcile "$1" link
+      The status should be failure
+      The output should include 'Reconciling'
+      The stderr should include 'stub: refused'
+      Assert test ! -e ran
+    End
+
+    It "runs no onChange on a dry run of the $1 entry whose later step fails"
+      entry "$2" "$3"
+      export RECONCILER_ON_CHANGE='echo ran >>ran' RECONCILER_PRE_RECORD='exit 6'
+      When run reconcile "$1" link --dry-run
+      The status should equal 6
+      The output should include 'Reconciling'
+      Assert test ! -e ran
+    End
+
+    It "says on a dry run that the $1 entry would run onChange, only when it would"
+      entry "$2" "$3"
+      When run reconcile "$1" link --dry-run
+      The status should be success
+      The output should include "config-graft: Would run onChange for $2"
+      Assert test ! -e on-change.log
+    End
+
+    It "says nothing of onChange on a dry run that would change nothing for the $1 entry"
+      entry "$2" "$3"
+      export STUB_CHECK=0
+      When run reconcile "$1" link --dry-run
+      The status should be success
+      The output should not include 'onChange'
+      The output should not include 'config-graft plist'
+      The output should not include 'defaults import'
+    End
+  End
+
+  Describe 'an onChange owed to a merge'
+    owed() { export RECONCILER_ON_CHANGE='echo onChange >>"$CALLS"'; }
+    BeforeEach 'owed'
+
+    ran() { grep -c '^onChange$' "$CALLS"; }
+
+    It 'runs when postGraft fails'
+      export RECONCILER_POST_GRAFT='exit 4'
+      When run reconcile file
+      The status should equal 4
+      The output should include 'Reconciling'
+      Assert [ "$(ran)" = 1 ]
+    End
+
+    It 'runs when a hook ends the run early'
+      export RECONCILER_POST_GRAFT='exit 0'
+      When run reconcile file
+      The status should be success
+      The output should include 'Reconciling'
+      Assert [ "$(ran)" = 1 ]
+    End
+
+    It 'fails a run a hook ended early when it fails'
+      export RECONCILER_POST_GRAFT='exit 0' RECONCILER_ON_CHANGE='exit 7'
+      When run reconcile file
+      The status should equal 7
+      The output should include 'Reconciling'
+    End
+
+    It 'stops at its first failing command, as anywhere else'
+      export RECONCILER_POST_GRAFT='exit 4' RECONCILER_ON_CHANGE='false; echo onChange >>"$CALLS"'
+      When run reconcile file
+      The status should equal 4
+      The output should include 'Reconciling'
+      Assert [ "$(ran)" = 0 ]
+    End
+
+    It 'runs when the run is interrupted, which still ends by the signal'
+      export RECONCILER_POST_GRAFT='kill -TERM "$$"'
+      When run reconcile file
+      The status should equal 143
+      The output should include 'Reconciling'
+      The stderr should include 'Terminated'
+      Assert [ "$(ran)" = 1 ]
+    End
+
+    It 'does not run again when it was interrupted itself'
+      export RECONCILER_ON_CHANGE='echo onChange >>"$CALLS"; kill -TERM "$$"'
+      When run reconcile file
+      The status should equal 143
+      The output should include 'Reconciling'
+      The stderr should include 'Terminated'
+      Assert [ "$(ran)" = 1 ]
+    End
+
+    It 'does not run for a domain whose postGraft failed, which was not imported'
+      format=plist
+      target=com.example.app
+      export RECONCILER_POST_GRAFT='exit 4'
+      When run reconcile domain
+      The status should equal 4
+      The output should include 'Reconciling'
+      Assert [ "$(ran)" = 0 ]
+      Assert not_called 'defaults import'
+    End
+
+    It 'does not run for a domain whose import failed'
+      format=plist
+      target=com.example.app
+      export STUB_IMPORT=fail
+      When run reconcile domain
+      The status should equal 1
+      The output should include 'Reconciling'
+      The stderr should equal 'stub: import failed'
+      Assert [ "$(ran)" = 0 ]
+    End
+
+    It 'runs before the apps are relaunched'
+      restartIfChanged=(com.example.App)
+      export RECONCILER_POST_GRAFT='exit 4'
+      When run reconcile darwinFile
+      The status should equal 4
+      The output should include 'Reconciling'
+      Assert [ "$(grep -n '^onChange$' "$CALLS" | cut -d: -f1)" -lt "$(grep -n 'running-apps relaunch' "$CALLS" | cut -d: -f1)" ]
     End
   End
 
@@ -590,6 +948,17 @@ STUB
       The stderr should equal "$not_applied"
     End
 
+    # BASE cannot show a change to only the entry's flags, phases or markers.
+    It 'warns when the link was recorded for the entry as it was'
+      applied
+      echo old >link/entry
+      recording last
+      echo new >record/entry
+      When run reconcile unitFile link
+      The status should be success
+      The stderr should equal "$not_applied"
+    End
+
     It 'warns when there is no link'
       recording new
       When run reconcile unitFile link
@@ -612,6 +981,26 @@ STUB
     It 'has the same contents recorded, under another store path'
       applied
       recording last
+      When run reconcile unitFile link
+      The status should be success
+      The output should equal "$unchanged"
+    End
+
+    It 'has the same entry recorded, whose generator writes it otherwise'
+      applied
+      echo same >link/entry
+      recording new
+      echo same >record/entry
+      When run reconcile unitFile link
+      The status should be success
+      The output should equal "$unchanged"
+    End
+
+    # Recorded in a start path, or before the link held an entry.
+    It 'has the same contents in a link that names no entry'
+      applied
+      recording last
+      echo new >record/entry
       When run reconcile unitFile link
       The status should be success
       The output should equal "$unchanged"
@@ -674,68 +1063,6 @@ STUB
     End
   End
 
-  Describe "a NixOS file entry's basePath"
-    It "is BASE over the link's, and is deleted once the grafts succeed"
-      applied
-      echo last >.base
-      basePath=.base
-      baseRecord=/record
-      When run reconcile unitFile link
-      The status should be success
-      The output should include 'Removed .base, the BASE left from its start path'
-      Assert called 'config-graft json app.json /desired.json .base'
-      Assert called 'config-graft-base record'
-      Assert test ! -e .base
-    End
-
-    It 'is kept when the BASE it was merged against cannot be recorded'
-      applied
-      echo last >.base
-      basePath=.base
-      baseRecord=/record
-      tool config-graft-base <<<'exit 6'
-      When run reconcile unitFile link
-      The status should equal 6
-      The output should include 'Reconciling'
-      Assert test -e .base
-    End
-
-    It 'is never followed when it is a symlink'
-      applied
-      echo last >elsewhere
-      ln -s elsewhere .base
-      basePath=.base
-      baseRecord=/record
-      When run reconcile unitFile link
-      The status should be success
-      The output should include 'Reconciling'
-      Assert called 'config-graft json app.json /desired.json link/base'
-      Assert test -L .base
-    End
-
-    It "leaves BASE to the link when it does not exist"
-      applied
-      basePath=.base
-      baseRecord=/record
-      When run reconcile unitFile link
-      The status should be success
-      The output should include 'Reconciling'
-      Assert called 'config-graft json app.json /desired.json link/base'
-    End
-
-    It 'gives way to a BASE a hook set'
-      echo last >.base
-      basePath=.base
-      baseRecord=/record
-      export RECONCILER_PRE_GUARD='base=/other-base.json'
-      When run reconcile unitFile link
-      The status should be success
-      The output should include 'Reconciling'
-      Assert called 'config-graft json app.json /desired.json /other-base.json'
-      Assert test -e .base
-    End
-  End
-
   It "grafts a unit entry through the decode and encode programs"
     configGraftArgs=(--merge-key=name)
     decodeEncodeFlags=(--decode /bin/decode --encode /bin/encode)
@@ -744,19 +1071,6 @@ STUB
     The status should be success
     The output should include 'Reconciling'
     Assert called_exactly 'config-graft json app.json /desired.json link/base --merge-key=name --decode /bin/decode --encode /bin/encode'
-  End
-
-  It "keeps a unit entry's leftover after a failed graft"
-    echo last >.base
-    basePath=.base
-    baseRecord=/record
-    export STUB_FAILS=/desired.json
-    When run reconcile unitFile
-    The status should equal 3
-    The output should include 'Reconciling'
-    The stderr should equal 'stub: refused app.json'
-    Assert not_called config-graft-base
-    Assert test -e .base
   End
 
   It "leaves a unit entry's missing target alone without createIfMissing"
@@ -769,28 +1083,24 @@ STUB
     Assert not_called 'config-graft '
   End
 
-  It "says what a unit entry would do on a dry run, and keeps the leftover"
-    echo last >.base
-    basePath=.base
+  It "says what a unit entry would do on a dry run"
+    applied
     baseRecord=/record
     When run reconcile unitFile link --dry-run
     The status should be success
     The line 1 of output should equal 'config-graft: Reconciling managed json file app.json'
-    The line 2 of output should equal 'config-graft: would run config-graft json app.json /desired.json .base'
+    The line 2 of output should equal 'config-graft: would run config-graft json app.json /desired.json link/base'
     The line 3 of output should equal 'config-graft: would run config-graft-base record --link link --base /record'
-    The line 4 of output should equal 'config-graft: would run rm -f -- .base'
+    The line 4 of output should equal 'config-graft: Would run onChange for app.json'
     The lines of output should equal 4
     Assert not_called 'config-graft '
-    Assert test -e .base
   End
 
-  # A start-path entry's credentials directory, holding DESIRED as `cred`, and
-  # its `basePath`.
+  # A start-path entry's credentials directory, holding DESIRED as `cred`.
   credentials() {
     export CREDENTIALS_DIRECTORY=$work/creds
     credentialId=cred
-    basePath=$work/.base
-    appliedMarker=$work/.base.applied
+    appliedMarker=$work/.applied
     mkdir -p creds
   }
 
@@ -798,39 +1108,76 @@ STUB
     BeforeEach 'credentials'
 
     It 'looks for no process and leaves a missing target alone without createIfMissing'
-      whileRunningSkip=(MeetingBar)
-      whileRunningRestart=(com.example.App)
+      skipIfRunning=(MeetingBar)
+      restartIfChanged=(com.example.App)
       createIfMissing=
       When run reconcile startPath
       The status should be success
       The output should equal "$(printf '%s\n' \
         'config-graft: Reconciling managed json file app.json' \
         'config-graft: Leaving app.json alone: it does not exist yet or is empty')"
-      Assert not_called config-graft-while-running
+      Assert not_called config-graft-running-apps
       Assert test ! -e .base
-      Assert test ! -e .base.applied
+      Assert test ! -e .applied
     End
 
-    It 'merges against basePath and replaces it with a DESIRED outside the store'
-      applied
+    It 'merges against the basePath its link says it last recorded, and replaces it'
+      applied_outside
+      basePath=$work/.base
       echo old >.base
-      echo desired >creds/cred
-      When run reconcile startPath
-      The status should be success
-      The output should equal 'config-graft: Reconciling managed json file app.json'
-      Assert called "config-graft json app.json $work/creds/cred $work/.base"
-      The contents of file .base should equal desired
-      Assert test ! -e .base.applied
-    End
-
-    It 'takes the link as BASE until basePath exists'
-      applied
       echo desired >creds/cred
       When run reconcile startPath link
       The status should be success
       The output should equal 'config-graft: Reconciling managed json file app.json'
-      Assert called "config-graft json app.json $work/creds/cred link/base"
+      Assert called "config-graft json app.json $work/creds/cred $work/.base"
       The contents of file .base should equal desired
+      Assert test -e .applied
+    End
+
+    Describe 'with a basePath that is not the last BASE recorded'
+      Parameters
+        'a link that holds BASE' applied link/base
+        'a link for another target' 'applied_outside elsewhere.json' ''
+        'no link' true ''
+      End
+
+      It "goes by $1"
+        $2
+        basePath=$work/.base
+        echo old >.base
+        echo desired >creds/cred
+        When run reconcile startPath link
+        The status should be success
+        The output should include 'Reconciling'
+        Assert called_exactly "config-graft json app.json $work/creds/cred $3"
+        The contents of file .base should equal desired
+      End
+    End
+
+    It 'never follows a basePath that is a symlink, and says it prunes nothing'
+      applied_outside
+      basePath=$work/.base
+      echo last >elsewhere
+      ln -s elsewhere .base
+      echo desired >creds/cred
+      When run reconcile startPath link
+      The status should be success
+      The output should include 'Pruning nothing from app.json: what was last applied came from outside the Nix store'
+      Assert called_exactly "config-graft json app.json $work/creds/cred "
+      The contents of file elsewhere should equal last
+      Assert test ! -L .base
+    End
+
+    It 'gives way to a BASE a hook set'
+      applied_outside
+      basePath=$work/.base
+      echo old >.base
+      echo desired >creds/cred
+      base=/other-base.json
+      When run reconcile startPath link
+      The status should be success
+      The output should include 'Reconciling'
+      Assert called "config-graft json app.json $work/creds/cred /other-base.json"
     End
 
     It "takes no BASE from another target's link"
@@ -844,6 +1191,8 @@ STUB
 
     It "warns when what its link points at is gone"
       ln -s collected link
+      basePath=$work/.base
+      echo old >.base
       echo desired >creds/cred
       When run reconcile startPath link
       The status should be success
@@ -853,39 +1202,24 @@ STUB
 
     It 'marks a DESIRED in the store as applied, for the step that records it'
       applied
-      baseRecord=/record
       echo desired >creds/cred
       When run reconcile startPath link
       The status should be success
       The output should equal 'config-graft: Reconciling managed json file app.json'
       Assert called "config-graft json app.json $work/creds/cred link/base"
       Assert not_called config-graft-base
-      Assert test ! -s .base.applied
-      Assert test -e .base.applied
+      Assert test ! -s .applied
+      Assert test -e .applied
       Assert test ! -e .base
     End
 
-    It 'takes a basePath as BASE for a DESIRED in the store, and leaves it to the step that records it'
-      applied
-      baseRecord=/record
-      echo old >.base
-      echo desired >creds/cred
-      When run reconcile startPath link
-      The status should be success
-      The output should equal 'config-graft: Reconciling managed json file app.json'
-      Assert called "config-graft json app.json $work/creds/cred $work/.base"
-      Assert test -e .base
-      Assert test -e .base.applied
-    End
-
     It 'clears the marker of an earlier start before it can skip or fail'
-      baseRecord=/record
-      : >.base.applied
+      : >.applied
       createIfMissing=
       When run reconcile startPath link
       The status should be success
       The output should include 'Leaving app.json alone'
-      Assert test ! -e .base.applied
+      Assert test ! -e .applied
     End
   End
 
@@ -894,14 +1228,14 @@ STUB
 
     It 'prints the merge, and touches neither BASE nor the marker'
       echo desired >creds/cred
-      : >.base.applied
+      : >.applied
       When run reconcile startPath "" --dry-run
       The status should be success
-      The line 1 of output should equal "rm -f -- $work/.base.applied"
+      The line 1 of output should equal "rm -f -- $work/.applied"
       The line 3 of output should equal "config-graft json app.json $work/creds/cred "
       Assert not_called 'config-graft '
       Assert test ! -e .base
-      Assert test -e .base.applied
+      Assert test -e .applied
     End
   End
 
@@ -909,6 +1243,7 @@ STUB
     BeforeEach 'credentials'
 
     It 'keeps the old BASE when the merge fails'
+      basePath=$work/.base
       echo old >.base
       echo desired >creds/cred
       export STUB_FAILS=$work/creds/cred
@@ -917,9 +1252,11 @@ STUB
       The output should include 'Reconciling'
       The stderr should equal 'stub: refused app.json'
       The contents of file .base should equal old
+      Assert test ! -e .applied
     End
 
     It 'keeps the old BASE, and no copy, when DESIRED cannot be copied'
+      basePath=$work/.base
       echo old >.base
       When run reconcile startPath
       The status should equal 1
@@ -927,6 +1264,7 @@ STUB
       The stderr should include 'creds/cred'
       The contents of file .base should equal old
       Assert test -z "$(find . -name '.base.*')"
+      Assert test ! -e .applied
     End
   End
 

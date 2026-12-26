@@ -1,11 +1,11 @@
 Include reconciler/scripts/spec_helper.sh
 
-Describe 'config-graft-while-running'
+Describe 'config-graft-running-apps'
   # From the dev shell, at the repository root:
-  #   d=$PWD/reconciler/scripts/config-graft-while-running
-  #   CONFIG_GRAFT_WHILE_RUNNING_SH=$d/config-graft-while-running.sh \
-  #     shellspec --shell bash "$d/config-graft-while-running_spec.sh"
-  sut="${CONFIG_GRAFT_WHILE_RUNNING_SH:?set by the config-graft-while-running checkPhase}"
+  #   d=$PWD/reconciler/scripts/config-graft-running-apps
+  #   CONFIG_GRAFT_RUNNING_APPS_SH=$d/config-graft-running-apps.sh \
+  #     shellspec --shell bash "$d/config-graft-running-apps_spec.sh"
+  sut="${CONFIG_GRAFT_RUNNING_APPS_SH:?set by the config-graft-running-apps checkPhase}"
 
   # Every tool the guard runs is a stub (never the real pgrep, osascript or open),
   # named stub-<tool> so none shadows a tool shellspec itself runs.
@@ -18,7 +18,10 @@ Describe 'config-graft-while-running'
   # exits at the first check not preceded by a sleep (`late`: after the poll gives
   # up, by either bound), refuses with the Automation error (`denied`, -1743, or
   # `consent`, -1744), replies only after two seconds and stays up (`slowstuck`),
-  # or exits and then fails every check after the poll's (`vanishes`), per app;
+  # or exits and then fails every check after the poll's (`vanishes`), per app; it
+  # keeps the quit list as it was when an app was asked, in `listed.<id>`;
+  # it says loginwindow runs unless $STUB_NO_SESSION, as a session that sees no
+  # app would, and $STUB_ODD_ANSWER in place of any app's answer;
   # `open` sets it again, or fails with $STUB_OPEN_FAILS. `sleep` only marks that
   # a sleep happened. `pgrep` logs each pattern, warns on stderr as procps does,
   # and matches $PGREP_RUNNING, or fails on $PGREP_FAILS.
@@ -28,17 +31,25 @@ Describe 'config-graft-while-running'
     mkdir -p "$STUB_DIR"
     QUIT_LIST="$STUB_DIR/quit-list"
     export STUB_DIR STUB_QUIT_FIRST=ok STUB_QUIT_SECOND=ok
-    unset STUB_OPEN_FAILS PGREP_RUNNING PGREP_FAILS
+    unset STUB_OPEN_FAILS STUB_NO_SESSION STUB_ODD_ANSWER PGREP_RUNNING PGREP_FAILS
     stub_tool stub-osascript <<'STUB'
 script="$*"
 id=${script#*application id \"}
 id=${id%%\"*}
 case "$id" in
   com.example.First) mode=$STUB_QUIT_FIRST ;;
+  com.apple.loginwindow)
+    [ -n "${STUB_NO_SESSION:-}" ] && echo false || echo true
+    exit
+    ;;
   *) mode=$STUB_QUIT_SECOND ;;
 esac
 case "$script" in
   *"is running"*)
+    if [ -n "${STUB_ODD_ANSWER:-}" ]; then
+      echo "$STUB_ODD_ANSWER"
+      exit
+    fi
     if [ "$mode" = queryfails ]; then
       echo "execution error: Connection is invalid. (-609)" >&2
       exit 1
@@ -63,6 +74,7 @@ case "$script" in
     cat "$STUB_DIR/app.$id"
     ;;
   *"to quit"*)
+    cp "$STUB_DIR/quit-list" "$STUB_DIR/listed.$id" 2>/dev/null || : > "$STUB_DIR/listed.$id"
     case "$mode" in
       ok) echo false > "$STUB_DIR/app.$id" ;;
       stuck) ;;
@@ -130,7 +142,7 @@ STUB
   }
   BeforeEach 'setup'
 
-  while_running() { run_script "$sut" "$@"; }
+  running_apps() { run_script "$sut" "$@"; }
 
   # The process names that pattern examples look for, NUL-separated in a file so
   # a trailing newline survives: every character the escape touches and some it
@@ -148,28 +160,25 @@ STUB
       [ "$name" = "$(printf 'Trailing\nx')" ] && name=${name%x}
       args+=("$name")
     done < <(names)
-    while_running skip --entry app.json --pgrep "$(command -v stub-pgrep)" "$@" -- "${args[@]}"
+    skip_names "${args[@]}"
   }
 
-  # What `lib.escapeRegex` makes of each name, whole (Darwin) or cut to 15 bytes
-  # (Linux), one per line as the stub pgrep logs them. The ASCII ones are mirrored
-  # in while-running.nix's escapeRegex case, which holds nixpkgs to them; change
-  # both together.
+  skip_names() {
+    running_apps skip --entry app.json --pgrep "$(command -v stub-pgrep)" --name-limit 15 -- "$@"
+  }
+
+  # What `lib.escapeRegex` makes of each name cut to 15 bytes, one per line as the
+  # stub pgrep logs them. running-apps.nix's escapeRegex case holds nixpkgs to the
+  # ASCII ones that no cut touches; change both together.
   expectedPatterns() {
-    if [ "$1" = darwin ]; then
-      printf '%s\n' 'Long\.Process-Name\.App' 'a\\b\[c\{d\(e\)f\^g\$h\?i\*j\+k\|l\.m]n}o' 'Other App' "it's" \
-        "$(printf 'Trailing\n.')" 'short' "$(printf 'abcdefghijklmn\303\274x')" \
-        "$(printf '\303\234n\303\257c\303\266d\303\251-Prozess-Name')"
-    else
-      printf '%s\n' 'Long\.Process-Na' 'a\\b\[c\{d\(e\)f\^g\$h' 'Other App' "it's" \
-        "$(printf 'Trailing\n.')" 'short' "$(printf 'abcdefghijklmn\303')" \
-        "$(printf '\303\234n\303\257c\303\266d\303\251-Pro')"
-    fi | sed 's/^\.$//'
+    printf '%s\n' 'Long\.Process-Na' 'a\\b\[c\{d\(e\)f\^g\$h' 'Other App' "it's" \
+      "$(printf 'Trailing\n.')" 'short' "$(printf 'abcdefghijklmn\303')" \
+      "$(printf '\303\234n\303\257c\303\266d\303\251-Pro')" | sed 's/^\.$//'
   }
 
-  Describe 'skip'
+  Describe 'skip by process name'
     It 'lets the entry go ahead while nothing runs, looking for every name'
-      When call while_running skip --entry app.json --pgrep "$(command -v stub-pgrep)" -- MeetingBar 'Other App'
+      When call skip_names MeetingBar 'Other App'
       The status should be success
       The stderr should equal ''
       The contents of file "$STUB_DIR/patterns" should equal "$(printf 'MeetingBar\nOther App')"
@@ -177,40 +186,140 @@ STUB
 
     It 'skips the entry when the first name runs, without looking for the second'
       export PGREP_RUNNING=MeetingBar
-      When call while_running skip --entry app.json --pgrep "$(command -v stub-pgrep)" -- MeetingBar 'Other App'
+      When call skip_names MeetingBar 'Other App'
       The status should equal 1
-      The stderr should equal 'config-graft: warning: Skipping app.json: MeetingBar is running (whileRunning.skip)'
+      The stderr should equal 'config-graft: warning: Skipping app.json: MeetingBar is running (skipIfRunning)'
       The contents of file "$STUB_DIR/patterns" should equal 'MeetingBar'
     End
 
     It 'skips the entry when a later name runs'
       export PGREP_RUNNING='Other App'
-      When call while_running skip --entry com.example.app --pgrep "$(command -v stub-pgrep)" -- MeetingBar 'Other App'
+      When call skip_names MeetingBar 'Other App'
       The status should equal 1
-      The stderr should equal 'config-graft: warning: Skipping com.example.app: Other App is running (whileRunning.skip)'
+      The stderr should equal 'config-graft: warning: Skipping app.json: Other App is running (skipIfRunning)'
     End
 
     It 'skips the entry when pgrep fails, naming its status'
       export PGREP_FAILS='Other App'
-      When call while_running skip --entry target-dir --pgrep "$(command -v stub-pgrep)" -- MeetingBar 'Other App'
+      When call skip_names MeetingBar 'Other App'
       The status should equal 1
-      The stderr should equal 'config-graft: warning: Skipping target-dir: pgrep exited 2 looking for Other App (whileRunning.skip)'
+      The stderr should equal 'config-graft: warning: Skipping app.json: could not tell whether Other App is running: pgrep exited 2 (skipIfRunning)'
     End
 
     # An activation runs in the user's locale; the cut must still be in bytes.
-    Describe 'patterns'
+    It 'looks for what lib.escapeRegex makes of each name, cut to 15 bytes'
+      export LC_ALL=C.UTF-8
+      When call skipAll
+      The status should be success
+      The contents of file "$STUB_DIR/patterns" should equal "$(expectedPatterns)"
+    End
+  End
+
+  Describe 'skip by bundle id'
+    # The first and second app's running state, or `unknown` for an id macOS does
+    # not know and `fails` for a question that fails.
+    states() {
+      local app state
+      for app in First Second; do
+        state=$1
+        shift
+        case $state in
+          unknown) declare -gx "STUB_QUIT_${app^^}=notinstalled" ;;
+          fails) declare -gx "STUB_QUIT_${app^^}=queryfails" ;;
+          *) echo "$state" > "$STUB_DIR/app.com.example.$app" ;;
+        esac
+      done
+    }
+    skip_ids() { running_apps skip --entry app.json "$@" -- com.example.First com.example.Second; }
+    unknown="config-graft: warning: app.json: macOS knows no app com.example.First, so it counts as not running: it is misspelt, not installed, or a launchd service's label (skipIfRunning)"
+
+    It 'lets the entry go ahead while neither app runs'
+      states false false
+      When call skip_ids
+      The status should be success
+      The stderr should equal ''
+      Assert called 'stub-osascript -e application id "com.example.Second" is running'
+      Assert not_called stub-launchctl
+    End
+
+    It 'skips the entry when the first app runs, without asking about the second'
+      states true false
+      When call skip_ids
+      The status should equal 1
+      The stderr should equal 'config-graft: warning: Skipping app.json: com.example.First is running (skipIfRunning)'
+      Assert not_called 'stub-osascript -e application id "com.example.Second" is running'
+    End
+
+    It 'skips the entry when a later app runs'
+      states false true
+      When call skip_ids
+      The status should equal 1
+      The stderr should equal 'config-graft: warning: Skipping app.json: com.example.Second is running (skipIfRunning)'
+    End
+
+    It 'warns once about an id macOS does not know, and lets the entry go ahead'
+      states unknown false
+      When call skip_ids
+      The status should be success
+      The stderr should equal "$unknown"
+    End
+
+    It 'still skips for an app that runs after an unknown id'
+      states unknown true
+      When call skip_ids
+      The status should equal 1
+      The line 1 of stderr should equal "$unknown"
+      The line 2 of stderr should equal 'config-graft: warning: Skipping app.json: com.example.Second is running (skipIfRunning)'
+    End
+
+    It 'skips the entry, showing the error, when the question fails'
+      states fails false
+      When call skip_ids
+      The status should equal 1
+      The line 1 of stderr should equal 'execution error: Connection is invalid. (-609)'
+      The line 2 of stderr should equal 'config-graft: warning: Skipping app.json: could not tell whether com.example.First is running (skipIfRunning)'
+    End
+
+    It 'skips the entry on an answer that is neither true nor false'
+      states false false
+      export STUB_ODD_ANSWER=maybe
+      When call skip_ids
+      The status should equal 1
+      The stderr should include 'could not tell whether com.example.First is running (skipIfRunning)'
+    End
+
+    Describe 'from a session that sees no app'
       Parameters
-        darwin
-        linux --name-limit 15
+        false
+        unknown
       End
 
-      It "are what lib.escapeRegex makes of each name, on $1"
-        export LC_ALL=C.UTF-8
-        platform=$1
-        shift
-        When call skipAll "$@"
-        The status should be success
-        The contents of file "$STUB_DIR/patterns" should equal "$(expectedPatterns "$platform")"
+      It "skips the entry rather than take $1 for an answer"
+        states "$1" false
+        export STUB_NO_SESSION=1
+        When call skip_ids
+        The status should equal 1
+        The line 1 of stderr should equal 'config-graft: warning: No app can be seen from here; run the activation from a session at the screen, not over ssh'
+        The line 2 of stderr should equal 'config-graft: warning: Skipping app.json: could not tell whether com.example.First is running (skipIfRunning)'
+      End
+    End
+
+    Describe "as --as-user's user"
+      Parameters
+        false 0
+        true 1
+        unknown 0
+        fails 1
+      End
+
+      It "asks through launchctl asuser and sudo, and takes $1 as it would its own"
+        states "$1" false
+        When call skip_ids --as-user alice
+        The status should equal "$2"
+        if [ "$1" != false ]; then
+          The stderr should include 'com.example.First'
+        fi
+        Assert called 'stub-launchctl asuser 501 '"$CONFIG_GRAFT_SUDO"' --user=alice -- '"$CONFIG_GRAFT_OSASCRIPT"' -e application id "com.example.First" is running'
       End
     End
   End
@@ -219,10 +328,10 @@ STUB
   # them, for First and Second; `grafted` marks the reconcile.
   cycle() {
     local status=0
-    while_running quit --entry app.json --quit-list "$QUIT_LIST" --quit-timeout 1 "$@" \
+    running_apps quit --entry app.json --quit-list "$QUIT_LIST" --quit-timeout 1 "$@" \
       -- com.example.First com.example.Second || status=$?
     [ "$status" -ne 0 ] || touch "$STUB_DIR/grafted"
-    while_running relaunch --entry app.json --quit-list "$QUIT_LIST" "${@:1:2}"
+    running_apps relaunch --entry app.json --quit-list "$QUIT_LIST" "${@:1:2}"
     return "$status"
   }
 
@@ -269,7 +378,7 @@ STUB
         if [ "$9" = - ]; then
           The stderr should not include 'warning: Skipping'
         else
-          The stderr should include "config-graft: warning: Skipping app.json: $9 (whileRunning.restart)"
+          The stderr should include "config-graft: warning: Skipping app.json: $9 (restartIfChanged)"
         fi
         if [ "$1" = notRunning ] || [ "$1" = notInstalled ]; then
           Assert notAsked First
@@ -280,7 +389,27 @@ STUB
         if [ "$1" = queryFails ]; then
           The stderr should include '(-609)'
         fi
+        if [ "$1" = notInstalled ]; then
+          The stderr should equal "config-graft: warning: app.json: macOS knows no app com.example.First, so it counts as not running: it is misspelt, not installed, or a launchd service's label (restartIfChanged)"
+        fi
       End
+    End
+
+    It 'warns about an id macOS does not know on a dry run too'
+      echo false > "$STUB_DIR/app.com.example.Second"
+      export STUB_QUIT_FIRST=notinstalled
+      When call cycle --dry-run
+      The status should be success
+      The stderr should include 'macOS knows no app com.example.First'
+    End
+
+    It 'skips the entry from a session that sees no app'
+      echo false > "$STUB_DIR/app.com.example.First"
+      export STUB_NO_SESSION=1
+      When call cycle
+      The status should equal 1
+      The stderr should include 'could not tell whether com.example.First is running (restartIfChanged)'
+      Assert test ! -e "$STUB_DIR/grafted"
     End
 
     It 'asks nothing to quit on a dry run, only saying what it would quit'
@@ -310,11 +439,61 @@ STUB
       export STUB_OPEN_FAILS=1
       When call cycle
       The status should be success
-      The stderr should include 'config-graft: warning: Could not relaunch com.example.First after app.json (whileRunning.restart)'
+      The stderr should include 'config-graft: warning: Could not relaunch com.example.First after app.json (restartIfChanged)'
+    End
+
+    Describe 'a bundle id'
+      Parameters:value TeXShop 'org.mozilla.pale moon' com.softube.Console1OSD_Release
+
+      It "may be $1"
+        echo true > "$STUB_DIR/app.$1"
+        When call running_apps skip --entry app.json -- "$1"
+        The status should equal 1
+        The stderr should equal "config-graft: warning: Skipping app.json: $1 is running (skipIfRunning)"
+      End
+
+      It "is quit and relaunched whole when it is $1"
+        echo true > "$STUB_DIR/app.$1"
+        restarted() {
+          running_apps quit --entry app.json --quit-list "$QUIT_LIST" --quit-timeout 1 -- "$1" || return
+          cat "$STUB_DIR/app.$1"
+          running_apps relaunch --entry app.json --quit-list "$QUIT_LIST"
+          cat "$STUB_DIR/app.$1"
+        }
+        When call restarted "$1"
+        The status should be success
+        The line 1 of output should equal false
+        The line 2 of output should equal true
+        Assert called "stub-open -g -b $1"
+      End
+    End
+
+    # An interrupt while it replies would otherwise leave it closed.
+    It 'lists an app before it asks it to quit'
+      echo true > "$STUB_DIR/app.com.example.First"
+      When call running_apps quit --entry app.json --quit-list "$QUIT_LIST" --quit-timeout 1 -- com.example.First
+      The status should be success
+      The contents of file "$STUB_DIR/listed.com.example.First" should equal com.example.First
+      The contents of file "$QUIT_LIST" should equal com.example.First
+    End
+
+    Describe 'an app it may not ask'
+      Parameters:value denied consent
+
+      It "is off the list again when $1, which keeps the ones before it"
+        echo true > "$STUB_DIR/app.com.example.First"
+        echo true > "$STUB_DIR/app.com.example.Second"
+        export STUB_QUIT_SECOND=$1
+        When call running_apps quit --entry app.json --quit-list "$QUIT_LIST" --quit-timeout 1 \
+          -- com.example.First com.example.Second
+        The status should equal 1
+        The stderr should include 'not allowed to ask com.example.Second to quit'
+        The contents of file "$QUIT_LIST" should equal com.example.First
+      End
     End
 
     It 'relaunches nothing when quit never ran'
-      When call while_running relaunch --entry app.json --quit-list "$QUIT_LIST"
+      When call running_apps relaunch --entry app.json --quit-list "$QUIT_LIST"
       The status should be success
       Assert not_called stub-open
     End
@@ -324,7 +503,7 @@ STUB
     It 'gives up at the deadline, however few polls it has made'
       echo true > "$STUB_DIR/app.com.example.First"
       export STUB_QUIT_FIRST=slowstuck
-      When call while_running quit --entry app.json --quit-list "$QUIT_LIST" --quit-timeout 1 -- com.example.First
+      When call running_apps quit --entry app.json --quit-list "$QUIT_LIST" --quit-timeout 1 -- com.example.First
       The status should equal 1
       The stderr should include 'com.example.First did not quit within 1 second'
       Assert not_called stub-sleep
@@ -334,7 +513,7 @@ STUB
     It 'polls an app that will not quit every half second until the timeout'
       echo true > "$STUB_DIR/app.com.example.First"
       export STUB_QUIT_FIRST=stuck
-      When call while_running quit --entry app.json --quit-list "$QUIT_LIST" --quit-timeout 1 -- com.example.First
+      When call running_apps quit --entry app.json --quit-list "$QUIT_LIST" --quit-timeout 1 -- com.example.First
       The status should equal 1
       The stderr should include 'com.example.First did not quit within 1 second'
       Assert test "$(grep -c '^stub-sleep 0.5$' "$CALLS")" = 2
@@ -343,7 +522,7 @@ STUB
     It 'says seconds, plural, for a longer timeout'
       echo true > "$STUB_DIR/app.com.example.First"
       export STUB_QUIT_FIRST=stuck
-      When call while_running quit --entry app.json --quit-list "$QUIT_LIST" --quit-timeout 2 -- com.example.First
+      When call running_apps quit --entry app.json --quit-list "$QUIT_LIST" --quit-timeout 2 -- com.example.First
       The status should equal 1
       The stderr should include 'com.example.First did not quit within 2 seconds'
     End
@@ -355,9 +534,9 @@ STUB
       'an unknown subcommand' frobnicate --entry x
       'an unknown option' skip --entry x --frobnicate y
       'an option missing its value' skip --entry
-      'no entry' skip --pgrep /p -- a
-      'skip without pgrep' skip --entry x -- a
-      'skip without a name' skip --entry x --pgrep /p --
+      'no entry' skip -- a
+      'pgrep without a name limit' skip --entry x --pgrep /p -- a
+      'skip without an app' skip --entry x --
       'quit without a quit list' quit --entry x --quit-timeout 1 -- a
       'quit without a timeout' quit --entry x --quit-list /s -- a
       'relaunch without a quit list' relaunch --entry x
@@ -365,9 +544,9 @@ STUB
 
     It "refuses $1"
       shift
-      When call while_running "$@"
+      When call running_apps "$@"
       The status should equal 2
-      The stderr should include 'usage: config-graft-while-running'
+      The stderr should include 'usage: config-graft-running-apps'
     End
   End
 End

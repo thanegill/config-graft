@@ -69,7 +69,7 @@ in
 rec {
 
   # A byte-format file (`json`, `yaml`, `toml`, `plist`, `xml`, set as
-  # `format`), and what `mkReconciler` starts from: a missing or empty target is
+  # `format`): a missing or empty target is
   # a first apply when `createIfMissing`, and the graft takes `configGraftArgs`,
   # with `decodePhase` and `encodePhase`, each with its hooks, built into
   # `bin/decode` and `bin/encode` and passed to it as `--decode` and `--encode`,
@@ -111,12 +111,7 @@ rec {
       preEncode = args.preEncode or "";
       postEncode = args.postEncode or "";
       createIfMissing = args.createIfMissing or true;
-      decodeEncodeFlags = lib.concatLists (
-        lib.mapAttrsToList (program: drv: [
-          "--${program}"
-          (lib.getExe drv)
-        ]) programs
-      );
+      decodeEncodeFlags = finalAttrs.passthru.programFlags;
       checkTargetPhase =
         args.checkTargetPhase or ''
           info "Reconciling managed $format file $target"
@@ -127,23 +122,30 @@ rec {
         '';
       graftPhase =
         args.graftPhase or ''
-          run config-graft "$format" "$target" "$desired" "$base" "''${configGraftArgs[@]}" "''${decodeEncodeFlags[@]}"
+          ${finalAttrs.passthru.beforeGraft}
+          if [[ -n $changed ]]; then
+            run ${finalAttrs.passthru.mergeCommand}
+            ${finalAttrs.passthru.afterChange}
+          fi
         '';
-      safetyPhases = {
-        graftPhase = "fails when the graft fails, so that BASE is recorded only after a graft that succeeded";
-      }
-      // lib.optionalAttrs (!finalAttrs.createIfMissing) {
-        checkTargetPhase = "leaves a missing or empty target for the app to create";
-      }
-      // args.safetyPhases or { };
       buildCommand =
         lib.concatMapStrings refusedHooks programPhases
         + lib.optionalString (finalAttrs.decodePhase != "" && finalAttrs.encodePhase == "") ''
-          echo 'decodePhase is set without encodePhase, so a write would replace the wrapped file with the plain document. Set encodePhase, or to write that document on purpose, set it to: cat -- "$in" >"$out"' >&2
+          echo '`decode` is set without `encode` (decodePhase without encodePhase), so a write would replace the wrapped file with the plain document. Set `encode`, or to write that document on purpose, set it to: cat -- "$in" >"$out" and add --no-encode-check to args' >&2
           exit 1
         ''
         + args.buildCommand or "";
-      passthru = args.passthru or { } // {
+      passthru = {
+        mergeCommand = ''config-graft "$format" "$target" "$desired" "$base" "''${configGraftArgs[@]}" "''${decodeEncodeFlags[@]}"'';
+      }
+      // args.passthru or { }
+      // {
+        programFlags = lib.concatLists (
+          lib.mapAttrsToList (program: drv: [
+            "--${program}"
+            (lib.getExe drv)
+          ]) programs
+        );
         extraApps = programs // args.passthru.extraApps or { };
       };
     };

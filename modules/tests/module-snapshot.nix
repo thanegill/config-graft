@@ -168,7 +168,6 @@ let
       activation = config.home.activation;
       files = config.home.file;
       reconcilers = reconcilersFacts config.home.managed.reconcilers;
-      inherit (config) warnings;
       failedAssertions = failedAssertions config;
     };
 
@@ -200,7 +199,6 @@ let
     {
       inherit (config.system) activationScripts;
       inherit (config.environment) etc;
-      inherit (config) warnings;
       reconcilers = reconcilersFacts config.environment.managed.reconcilers;
       failedAssertions = failedAssertions config;
     };
@@ -306,28 +304,21 @@ let
       ".mozilla/firefox/default/search.json.mozlz4" = {
         settings.engines = [ { id = "bing"; } ];
         mergeKeys = [ "engines=id" ];
-        reconciler = old: {
-          runtimeInputs = old.runtimeInputs ++ [ darwinPkgs.mozlz4a ];
-          decodePhase = ''
-            mozlz4a -d "$in" "$out"
-          '';
-          encodePhase = ''
-            mozlz4a "$in" "$out"
-          '';
-        };
-      };
-      # Replaces every phase that carries a safety rule on a Darwin file entry,
-      # which warns for each.
-      ".config/app/unsafe.json" = {
-        settings.a = 1;
-        whileRunning.restart = [ "com.example.Unsafe" ];
-        reconciler = _: {
-          guardPhase = "";
-          graftPhase = ''
-            config-graft "$format" "$target" "$desired" || true
-          '';
-          releasePhase = "";
-        };
+        decode = ''
+          ${lib.getExe darwinPkgs.mozlz4a} -d "$in" "$out"
+        '';
+        encode = ''
+          ${lib.getExe darwinPkgs.mozlz4a} "$in" "$out"
+        '';
+        preGraft = ''
+          info "Merging $target"
+        '';
+        postGraft = ''
+          info "Merged $target"
+        '';
+        onChange = ''
+          info "Changed $target"
+        '';
       };
       ".config/app/inert.json".followSymlinks = true;
       "/home/golden/.config/app/absolute.json".settings.a = 1;
@@ -366,24 +357,12 @@ let
         settings.a = 1;
         format = darwinPkgs.formats.json { };
       };
-      "com.example.unsafe" = {
-        cfprefsdDomain = "com.example.unsafe";
-        settings.a = 1;
-        reconciler = _: {
-          checkTargetPhase = ''
-            scratch=$(mktemp)
-            defaults export "$target" "$scratch" || true
-          '';
-        };
-      };
       "com.example.domain" = {
         cfprefsdDomain = "com.example.domain";
         settings.items = [ { name = "a"; } ];
         mergeKeys = [ "items=name" ];
-        whileRunning = {
-          restart = [ "com.example.Restart" ];
-          quitTimeout = 5;
-        };
+        restartIfChanged = [ "com.example.Restart" ];
+        quitTimeout = 5;
       };
     };
     home.managedDirectory = {
@@ -392,7 +371,7 @@ let
         manageRoot = true;
         noOwner = false;
         xattrs = "safe";
-        whileRunning.restart = [ "com.example.Plugins" ];
+        restartIfChanged = [ "com.example.Plugins" ];
       };
       ".config/app/old-plugins" = {
         source = null;
@@ -423,7 +402,6 @@ let
         mode = "startPath";
         source = "/run/secrets/worker.json";
         createIfMissing = true;
-        basePath = "/var/lib/worker/base.json";
       };
       "/etc/app/start.json" = {
         systemdService = "app";
@@ -442,30 +420,16 @@ let
         mode = "startPath";
         settings.b._keep = true;
       };
-      "/etc/app/unsafe-unit.json" = {
-        systemdService = "app";
-        settings.a = 1;
-        reconciler = _: { cleanupPhase = ""; };
-      };
-      "/etc/app/unsafe-start.json" = {
-        systemdService = "app";
-        mode = "startPath";
-        settings.a = 1;
-        reconciler = _: { cleanupPhase = ""; };
-      };
       "/etc/app/packed.json.gz" = {
         systemdService = "app";
         mode = "startPath";
         settings.a = 1;
-        reconciler = old: {
-          runtimeInputs = old.runtimeInputs ++ [ linuxPkgs.gzip ];
-          decodePhase = ''
-            gzip -dc "$in" >"$out"
-          '';
-          encodePhase = ''
-            gzip -cn "$in" >"$out"
-          '';
-        };
+        decode = ''
+          ${lib.getExe linuxPkgs.gzip} -dc "$in" >"$out"
+        '';
+        encode = ''
+          ${lib.getExe linuxPkgs.gzip} -cn "$in" >"$out"
+        '';
       };
     };
     environment.managedPlist."/etc/app/start.plist" = {
@@ -483,7 +447,7 @@ let
       source = pluginsTree linuxPkgs;
       manageRoot = true;
       noOwner = true;
-      whileRunning.skip = [ "app" ];
+      skipIfRunning = [ "app" ];
     };
   };
 
@@ -494,7 +458,7 @@ let
         cfprefsdDomain = "com.example.app";
         settings.items = [ { name = "a"; } ];
         mergeKeys = [ "items=name" ];
-        whileRunning.restart = [ "com.example.App" ];
+        restartIfChanged = [ "com.example.App" ];
       };
       "by-path" = {
         cfprefsdDomain = "/Library/Preferences/com.example.path";
@@ -541,7 +505,7 @@ let
   homeLinuxEvaluation = homeConfig linuxPkgs {
     home.managedJson.".config/app/config.json" = {
       settings.a = 1;
-      whileRunning.skip = [ "a-very-long-process-name" ];
+      skipIfRunning = [ "a-very-long-process-name" ];
     };
   };
 
@@ -641,11 +605,11 @@ let
             home.managedPlist."com.example.app" = {
               cfprefsdDomain = "com.example.app";
               settings.a = 1;
-              whileRunning.restart = [ "com.example.App" ];
+              restartIfChanged = [ "com.example.App" ];
             };
             home.managedDirectory.".config/app/plugins" = {
               source = linuxPkgs.emptyDirectory;
-              whileRunning.restart = [ "com.example.Plugins" ];
+              restartIfChanged = [ "com.example.Plugins" ];
             };
           }
         );
@@ -686,37 +650,19 @@ let
           };
           "/etc/app/skip.json" = {
             systemdService = "app";
-            whileRunning.skip = [ "app" ];
+            skipIfRunning = [ "app" ];
             settings.a = 1;
           };
           "/var/lib/worker/state.json" = {
             systemdService = "worker";
             settings.a = 1;
           };
-          "/etc/app/first.json" = {
-            systemdService = "app";
-            mode = "startPath";
-            settings.a = 1;
-            basePath = "/etc/app/shared-base";
-          };
-          "/etc/app/second.json" = {
-            systemdService = "app";
-            mode = "startPath";
-            settings.a = 1;
-            basePath = "/etc/app/shared-base";
-          };
-          "/etc/app/relative-base.json" = {
-            systemdService = "app";
-            mode = "startPath";
-            settings.a = 1;
-            basePath = "relative-base";
-          };
           "/etc/app/base-is-target.json" = {
             systemdService = "app";
             mode = "startPath";
             settings.a = 1;
-            basePath = "/etc/app/config.json";
           };
+          "/etc/app/.base-is-target.json.config-graft-base".settings.a = 1;
           "/etc/app/config.json".settings.a = 1;
           "/etc/confined/config.json" = {
             systemdService = "confined";
@@ -740,7 +686,7 @@ let
           "/etc/app/domain.plist" = {
             cfprefsdDomain = "com.example.app";
             settings.a = 1;
-            whileRunning.restart = [ "com.example.App" ];
+            restartIfChanged = [ "com.example.App" ];
           };
         };
         systemd.services.app = {
@@ -777,7 +723,7 @@ let
           "com.example.app" = {
             cfprefsdDomain = "com.example.app";
             settings.a = 1;
-            whileRunning.restart = [ "com.example.App" ];
+            restartIfChanged = [ "com.example.App" ];
           };
           "relative-domain" = {
             cfprefsdDomain = "Library/com.example.relative";

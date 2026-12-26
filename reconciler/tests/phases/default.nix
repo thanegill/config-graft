@@ -1,13 +1,17 @@
 # `checks.<system>.reconciler-phases`: the reconcilers' phases under shellspec.
 # A probe is built by one of the reconciler's builders (`reconciler/lib.nix`),
 # for each set of extensions a phase comes from, as the modules pick them: a
-# file, `cfprefsdDomain` and directory reconciler under the build host's and
-# home-manager's; a NixOS file reconciler (`mkSystemdReconciler`), and the start
-# path's (`mkStartPathReconciler`); and Darwin's acting as a user. Each ends with
-# `testExtension`:
-# no `runtimeInputs`, the `setup` phase, a `preSetup` that sources the
-# attributes an example sets from `$RECONCILER_ATTRS`, and a `preGuard` that
-# runs `$RECONCILER_PRE_GUARD`, for a hook that sets an attribute it must not.
+# file and directory reconciler under the build host's and home-manager's, and a
+# `cfprefsdDomain`'s under Darwin's and home-manager's; a NixOS file reconciler
+# (`mkSystemdReconciler`), and the start path's (`mkStartPathReconciler`); and
+# Darwin's acting as a user. Each ends with `testExtension`: no `runtimeInputs`,
+# the `setup` phase, a `preSetup` that sources the
+# attributes an example sets from `$RECONCILER_ATTRS`, a `preGuard` that runs
+# `$RECONCILER_PRE_GUARD`, for a hook that sets an attribute it must not, a
+# `postGraft`, a `preRecord` and an `onChange` that run `$RECONCILER_POST_GRAFT`,
+# `$RECONCILER_PRE_RECORD` and `$RECONCILER_ON_CHANGE`, and an `onChange`, a
+# `postOnChange` and a `postRelease` whose last command is false, which fails no
+# run.
 # Each is given no input but coreutils (`.override`), so the spec's stub tools on
 # PATH answer every call. phases_spec.sh runs each probe's own `bin/reconcile`,
 # copied into `probes` so kcov measures those files; on a Linux build it is held
@@ -19,7 +23,7 @@ let
   inherit (pkgs) lib;
   reconciler = import ../../lib.nix {
     inherit lib pkgs;
-    config-graft-while-running = null;
+    config-graft-running-apps = null;
     config-graft-base = null;
   };
   inherit (reconciler)
@@ -44,7 +48,21 @@ let
     preGuard = ''
       eval "''${RECONCILER_PRE_GUARD-}"
     '';
+    postGraft = ''
+      eval "''${RECONCILER_POST_GRAFT-}"
+    '';
+    preRecord = ''
+      eval "''${RECONCILER_PRE_RECORD-}"
+    '';
+    onChange = ''
+      eval "''${RECONCILER_ON_CHANGE-}"
+      ${endsFalse}
+    '';
+    postOnChange = endsFalse;
+    postRelease = endsFalse;
   };
+
+  endsFalse = ''[[ -n ''${RECONCILER_UNSET-} ]] && echo "RECONCILER_UNSET is set"'';
 
   # A probe: what `builder` builds from `args`, with no input but coreutils,
   # then `testExtension`.
@@ -53,7 +71,7 @@ let
     (
       (builder.override {
         config-graft = null;
-        config-graft-while-running = null;
+        config-graft-running-apps = null;
         config-graft-base = null;
       })
       args
@@ -67,36 +85,40 @@ let
       if pkgs.stdenv.hostPlatform.isDarwin then withDarwin builder else withLinux builder
     );
 
+  # Not `active`, so the drop-in, which is no program's, names no input.
   nixosFileArgs = {
+    active = false;
     systemd = null;
     escapeSystemdExecArgs = lib.escapeShellArgs;
     baseRoot = "/gcroots";
+    desiredFrom = null;
     baseLinkPath = "json/probe";
     baseKey = "probe";
     format = "json";
     dryRunPrefix = "config-graft: would run ";
     unit = "app";
     desired = "/unset.json";
-    basePath = null;
     credentialId = "config-graft-json-probe";
   };
 
   probes = {
     file = probe (host mkFileReconciler) { };
-    domain = probe (host mkCfprefsdReconciler) { };
+    domain = probe (withHomeManager (withDarwin mkCfprefsdReconciler)) { };
     directory = probe (host mkDirectoryReconciler) { };
     unitFile = probe mkSystemdReconciler nixosFileArgs;
     startPath = probe mkStartPathReconciler (
       nixosFileArgs
       // {
-        basePath = "/unset";
+        target = "/unset";
         dryRunPrefix = "";
       }
     );
     darwinFile = probe (withDarwin mkFileReconciler) { asUser = "alice"; };
   };
 
+  # An `onChange` holding only a comment builds too.
   programs = reconciler.mkReconciler {
+    onChange = "# Nothing to do.";
     decodePhase = ''
       [[ $1 == "$in" && $2 == "$original" && $1 == "$2" ]]
       echo "decode format=$format target=$target resolved=$targetResolved first=$firstApply desired=$desired"

@@ -89,14 +89,14 @@
             home.managedDirectory.".config/app/plugins".source = ./plugins;
           }
 
-          # config-graft (6): a `reconciler` for a file config-graft can't parse
-          # as it stands. Firefox lz4-compresses its search engines; `decodePhase`
-          # unwraps the file before the merge and `encodePhase` wraps the result
+          # config-graft (6): `decode` and `encode` for a file config-graft can't
+          # parse as it stands. Firefox lz4-compresses its search engines; `decode`
+          # unwraps the file before the merge and `encode` wraps the result
           # again. This hides a built-in engine and leaves the rest, the default
           # included (which Firefox guards with a hash), to Firefox. See
           # docs/reconciler.md, "A file in a wrapper".
           (
-            { pkgs, ... }:
+            { lib, pkgs, ... }:
             {
               home.managedJson.".mozilla/firefox/default/search.json.mozlz4" = {
                 settings.engines = [
@@ -106,19 +106,47 @@
                   }
                 ];
                 mergeKeys = [ "engines=id" ];
-                whileRunning.skip = [ "firefox" ];
-                reconciler = old: {
-                  runtimeInputs = old.runtimeInputs ++ [ pkgs.mozlz4a ];
-                  decodePhase = ''
-                    mozlz4a -d "$in" "$out"
-                  '';
-                  encodePhase = ''
-                    mozlz4a "$in" "$out"
-                  '';
-                };
+                # nixpkgs' wrapper makes Firefox run as `.firefox-wrapped`.
+                skipIfRunning = [
+                  "firefox"
+                  ".firefox-wrapped"
+                ];
+                decode = ''
+                  ${lib.getExe pkgs.mozlz4a} -d "$in" "$out"
+                '';
+                encode = ''
+                  ${lib.getExe pkgs.mozlz4a} "$in" "$out"
+                '';
               };
             }
           )
+
+          # `reconciler` fills in a hook that no option has: a Chromium profile in a
+          # data directory of its own is left alone while its lock says it is open.
+          # See docs/reconciler.md, "Examples".
+          {
+            home.managedJson.".config/chromium-work/Default/Preferences" = {
+              settings = {
+                bookmark_bar.show_on_all_tabs = true;
+                download.prompt_for_download = true;
+              };
+              reconciler = _: {
+                postGuard = ''
+                  # A link to `<host>-<pid>`, which Chromium makes in the data directory it has
+                  # open and a crash leaves behind.
+                  lock=$(readlink "''${target%/Default/*}/SingletonLock" || true)
+                  host=''${lock%-*} pid=''${lock##*-}
+                  if [[ -n $lock && $host != "$(uname -n)" ]]; then
+                    warn "Leaving $target alone: Chromium on $host has the profile open"
+                    exit 0
+                  elif [[ -n $lock ]] && kill -0 "$pid" 2>/dev/null; then
+                    warn "Leaving $target alone: Chromium has the profile open, as process $pid"
+                    exit 0
+                  fi
+                '';
+              };
+            };
+          }
         ];
       };
 
@@ -151,7 +179,41 @@
               };
               # The import replaces the whole domain, so a write the running app
               # makes mid-switch would be lost; skip the domain while it runs.
-              whileRunning.skip = [ "ExampleApp" ];
+              skipIfRunning = [ "com.example.app" ];
+            };
+          }
+
+          # `onChange` runs only when the merge changed something, so a switch that
+          # leaves the Dock's settings alone doesn't restart it. See
+          # docs/reconciler.md, "Examples".
+          {
+            home.managedPlist."com.apple.dock" = {
+              cfprefsdDomain = "com.apple.dock";
+              settings = {
+                autohide = true;
+                show-recents = false;
+              };
+              onChange = "/usr/bin/killall Dock || true";
+            };
+          }
+
+          # `reconciler` fills in a hook that no option has: an Obsidian vault that is
+          # not there is left alone, where a merge would create it. On Linux
+          # `skipIfRunning` takes process names, and nixpkgs' Obsidian runs as
+          # `electron`. See docs/reconciler.md, "Examples".
+          {
+            home.managedJson."Vault/.obsidian/app.json" = {
+              settings.alwaysUpdateLinks = true;
+              skipIfRunning = [ "md.obsidian" ];
+              reconciler = _: {
+                preCheckTarget = ''
+                  vault=''${target%/.obsidian/*}
+                  if [[ ! -d $vault ]]; then
+                    warn "Leaving $target alone: there is no vault at $vault"
+                    exit 0
+                  fi
+                '';
+              };
             };
           }
 

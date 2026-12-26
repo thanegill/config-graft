@@ -12,7 +12,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Output, Stdio};
 
-use crate::format::is_blank;
+use crate::format::{is_blank, FormatKind, ParseFailure};
 
 /// Which of the two programs a refusal is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,10 +41,12 @@ impl Hook {
 
 /// A byte-format run's `--decode` and `--encode` programs. A decode always comes
 /// with an encode, which the command line requires.
-#[derive(Default)]
 pub(crate) struct Hooks {
     pub(crate) decode: Option<PathBuf>,
     pub(crate) encode: Option<PathBuf>,
+    /// Whether decode must turn what encode printed back into the reconciled
+    /// document before it is used: true without `--no-encode-check`.
+    pub(crate) check_encode: bool,
 }
 
 /// What both programs are told about the run, as environment variables.
@@ -56,10 +58,11 @@ pub(crate) struct HookEnv<'a> {
     /// `CONFIG_GRAFT_TARGET_RESOLVED`: the file the write lands on, which is
     /// `target` unless `--follow-symlinks` follows it through a link.
     pub(crate) target_resolved: &'a Path,
-    /// TARGET's bytes as the pass read them (`None`: no file), copied to a private
-    /// file named by `CONFIG_GRAFT_ORIGINAL`. `CONFIG_GRAFT_FIRST_APPLY` is `1` when
-    /// they are missing or only whitespace, which the run reconciles as a first
-    /// apply, and `0` otherwise.
+    /// TARGET's bytes as the pass read them (`None`: no file), or for the decode that
+    /// checks an encode, the bytes that encode made, copied to a private file named by
+    /// `CONFIG_GRAFT_ORIGINAL`. `CONFIG_GRAFT_FIRST_APPLY` is `1` when they are missing
+    /// or only whitespace, which the run reconciles as a first apply, and `0`
+    /// otherwise.
     pub(crate) original: Option<&'a [u8]>,
 }
 
@@ -76,8 +79,24 @@ pub enum HookFailure {
     PrintedNothing { status: ExitStatus, stderr: Vec<u8> },
 }
 
-/// TARGET's document, from `--decode`'s `program`, which gets TARGET's bytes,
-/// which must hold something, on its stdin.
+/// Why what `--encode` printed is not used although the program succeeded: how
+/// `--decode` failed to turn it back into the reconciled document.
+#[derive(Debug)]
+pub enum EncodeMismatch {
+    /// The decode itself failed or printed nothing.
+    Decode(HookFailure),
+    /// What it printed does not parse as the run's format.
+    Unreadable {
+        kind: FormatKind,
+        failure: ParseFailure,
+    },
+    /// What it printed holds other values.
+    OtherDocument,
+}
+
+/// The document from `--decode`'s `program`, which gets `env`'s original, TARGET's
+/// bytes or those `--encode` made to replace them, on its stdin. They must hold
+/// something.
 pub(crate) fn decode(program: &Path, env: &HookEnv<'_>) -> Result<Vec<u8>, HookFailure> {
     let output = run(program, Hook::Decode, env, env.original.unwrap_or_default())?;
     succeeded(output, true)

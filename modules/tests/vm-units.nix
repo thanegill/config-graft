@@ -6,8 +6,8 @@
 # - `app` is Music Assistant: a DynamicUser with a StateDirectory and nixpkgs'
 #   hardening for it, so its entries are merged in its start path, as its user.
 #   `secrets.json` comes from a root-only file outside the store, as a sops-nix
-#   template does, so its BASE is a copy at `basePath`; every other entry's is a
-#   link under /nix/var/nix/gcroots.
+#   template does, so its BASE is a copy at `basePath`, and its link under
+#   /nix/var/nix/gcroots holds none; every other entry's BASE is that link's.
 # - `hass` is Home Assistant: a static user, so its entries are merged during
 #   activation, while switch-to-configuration (or a boot) has it stopped,
 #   except `leave.json` and `enter-path.json`, which `changed` moves across the
@@ -25,8 +25,9 @@
 # entry), and `changed`, which drops keys from both apps' `settings`,
 # an identity record marked `_keep` among them, and a key from the runtime
 # secret's file. `changed` also moves hass's `leave.json` from a runtime source in
-# the start path to a store one in activation, and `enter-path.json` into the
-# start path, dropping a key from each in the same switch.
+# the start path to a store one in activation, whose first merge prunes nothing,
+# and `enter-path.json` into the start path, dropping a key from each in the same
+# switch.
 { self }:
 {
   name = "config-graft-unit";
@@ -319,7 +320,6 @@
     secrets = "/var/lib/app/secrets.json"
     app_created = "/var/lib/app/created.json"
     pkgapp_settings = "/var/lib/pkgapp/settings.json"
-    settings_base = "/var/lib/app/.settings.json.config-graft-base"
     base_root = "/nix/var/nix/gcroots/config-graft"
     secrets_base = "/var/lib/app/.secrets.json.config-graft-base"
     http = "/var/lib/hass/.storage/http"
@@ -427,10 +427,10 @@
             "editor": {"fontSize": 14},
             "providers": {"p1": {"config": {"token": "t"}}},
         }, read_base(settings)
-        machine.fail(f"test -e {settings_base}")
-        machine.fail(f"test -e {settings_base}.applied")
+        left = machine.succeed("find /var/lib/app/ -name '.*.config-graft-*'").split()
+        assert left == [secrets_base], left
         assert read(secrets_base) == {"api": {"key": "k1", "old": "o1"}}, read(secrets_base)
-        machine.fail(f"test -e {base_link(secrets)}")
+        assert machine.succeed(f"ls {base_link(secrets)}/").split() == ["target"]
         got = owner_mode(secrets_base)
         assert got == f"{app_user} 600", got
 
@@ -442,7 +442,7 @@
         for target in (settings, app_created, pkgapp_settings):
             machine.succeed(f"runuser -u hass -- cat {base_link(target)}/base")
         links = machine.succeed(f"find {base_root} -type l").split()
-        assert len(links) == 3, links
+        assert len(links) == 5, links
         settle()
 
     with subtest("start path: the target keeps its owner and mode"):
@@ -493,10 +493,6 @@
 
     with subtest("a settings change restarts both apps and prunes what was dropped, but no kept key"):
         before = {unit: invocation(unit) for unit in ("app", "hass")}
-        # As a runtime source this entry once had leaves its BASE, with no link.
-        leftover = json.dumps(read_base(settings))
-        machine.succeed(f"echo '{leftover}' > {settings_base}")
-        machine.succeed(f"chown --reference={settings} {settings_base} && rm {base_link(settings)}")
         switch("changed")
         settle()
         for unit in ("app", "hass"):
@@ -510,13 +506,11 @@
         got = read(http)
         assert got == {**app_default, "data": {"server_port": 8123, "trusted_proxies": ["127.0.0.1"]}}, got
 
-    with subtest("start path: the step after the merge deletes a leftover basePath"):
-        machine.fail(f"test -e {settings_base}")
         assert read_base(settings) == {"theme": "dark"}, read_base(settings)
 
-    with subtest("leaving the start path prunes against its leftover basePath, then deletes it"):
-        assert read(leave) == {"keep": 1}, read(leave)
-        machine.fail(f"test -e {leave_base}")
+    with subtest("leaving a runtime source prunes nothing, leaves its basePath alone and records the link"):
+        assert read(leave) == {"keep": 1, "drop": 1}, read(leave)
+        assert read(leave_base) == {"keep": 1, "drop": 1}, read(leave_base)
         assert read_base(leave) == {"keep": 1}, read_base(leave)
 
     with subtest("entering the start path prunes against the BASE activation recorded"):

@@ -17,7 +17,7 @@ in
 {
   inherit writeShellspecApplication;
 
-  config-graft-while-running = pkgs.callPackage ./config-graft-while-running/package.nix {
+  config-graft-running-apps = pkgs.callPackage ./config-graft-running-apps/package.nix {
     inherit writeShellspecApplication runSpecs;
   };
 

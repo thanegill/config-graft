@@ -86,17 +86,17 @@
             ""
           ],
           [
-            "home.managedPlist.\"com.example.app\".whileRunning.restart is set, but",
+            "home.managedPlist.\"com.example.app\".restartIfChanged is set, but",
             "quitting and relaunching an app uses osascript and open, which",
             "exist only on Darwin (this configuration targets",
-            "x86_64-linux). Use whileRunning.skip instead.",
+            "x86_64-linux). Use skipIfRunning instead.",
             ""
           ],
           [
-            "home.managedDirectory.\".config/app/plugins\".whileRunning.restart is set, but",
+            "home.managedDirectory.\".config/app/plugins\".restartIfChanged is set, but",
             "quitting and relaunching an app uses osascript and open, which",
             "exist only on Darwin (this configuration targets",
-            "x86_64-linux). Use whileRunning.skip instead.",
+            "x86_64-linux). Use skipIfRunning instead.",
             ""
           ]
         ]
@@ -110,7 +110,7 @@
             "linkGeneration"
           ],
           "data": [
-            "/nix/store/<hash>-config-graft-base/bin/config-graft-base sweep --root \"${XDG_STATE_HOME:-$HOME/.local/state}/config-graft/base\" --keep 'json/\\x2econfig-app-config.json' --keep 'json/\\x2econfig-app-forced.json' --keep 'json/\\x2econfig-app-indent.json' --keep 'json/\\x2econfig-app-inert.json' --keep 'json/\\x2econfig-app-literal.json' --keep 'json/\\x2econfig-app-override.json' --keep 'json/\\x2econfig-app-package.json' --keep 'json/\\x2econfig-app-removed.json' --keep 'json/\\x2econfig-app-unsafe.json' --keep 'json/\\x2emozilla-firefox-default-search.json.mozlz4' --keep json/home-golden-.config-app-absolute.json --keep plist/Library-Preferences-com.example.binary.plist --keep plist/Library-Preferences-com.example.format.plist --keep plist/com.example.domain --keep plist/com.example.unsafe --keep 'xml/\\x2econfig-app-config.xml' --keep 'yaml/\\x2econfig-app-config.yaml' --keep 'directory/\\x2econfig-app-old\\x2dplugins' --keep 'directory/\\x2econfig-app-root' ${DRY_RUN+--dry-run}",
+            "/nix/store/<hash>-config-graft-base/bin/config-graft-base sweep --root \"${XDG_STATE_HOME:-$HOME/.local/state}/config-graft/base\" --keep 'json/\\x2econfig-app-config.json' --keep 'json/\\x2econfig-app-forced.json' --keep 'json/\\x2econfig-app-indent.json' --keep 'json/\\x2econfig-app-inert.json' --keep 'json/\\x2econfig-app-literal.json' --keep 'json/\\x2econfig-app-override.json' --keep 'json/\\x2econfig-app-package.json' --keep 'json/\\x2econfig-app-removed.json' --keep 'json/\\x2emozilla-firefox-default-search.json.mozlz4' --keep json/home-golden-.config-app-absolute.json --keep plist/Library-Preferences-com.example.binary.plist --keep plist/Library-Preferences-com.example.format.plist --keep plist/com.example.domain --keep 'xml/\\x2econfig-app-config.xml' --keep 'yaml/\\x2econfig-app-config.yaml' --keep 'directory/\\x2econfig-app-old\\x2dplugins' --keep 'directory/\\x2econfig-app-root' ${DRY_RUN+--dry-run}",
             ""
           ]
         },
@@ -148,8 +148,6 @@
             "",
             "/nix/store/<hash>-config-graft-reconciler-.config-app-removed.json/bin/reconcile \"${XDG_STATE_HOME:-$HOME/.local/state}/config-graft/base\"/'json/\\x2econfig-app-removed.json' ${DRY_RUN+--dry-run}",
             "",
-            "/nix/store/<hash>-config-graft-reconciler-.config-app-unsafe.json/bin/reconcile \"${XDG_STATE_HOME:-$HOME/.local/state}/config-graft/base\"/'json/\\x2econfig-app-unsafe.json' ${DRY_RUN+--dry-run}",
-            "",
             "/nix/store/<hash>-config-graft-reconciler-.mozilla-firefox-default-search.json.mozlz4/bin/reconcile \"${XDG_STATE_HOME:-$HOME/.local/state}/config-graft/base\"/'json/\\x2emozilla-firefox-default-search.json.mozlz4' ${DRY_RUN+--dry-run}",
             "",
             "/nix/store/<hash>-config-graft-reconciler--home-golden-.config-app-absolute.json/bin/reconcile \"${XDG_STATE_HOME:-$HOME/.local/state}/config-graft/base\"/json/home-golden-.config-app-absolute.json ${DRY_RUN+--dry-run}",
@@ -168,8 +166,6 @@
             "/nix/store/<hash>-config-graft-reconciler-Library-Preferences-com.example.format.plist/bin/reconcile \"${XDG_STATE_HOME:-$HOME/.local/state}/config-graft/base\"/plist/Library-Preferences-com.example.format.plist ${DRY_RUN+--dry-run}",
             "",
             "/nix/store/<hash>-config-graft-reconciler-com.example.domain/bin/reconcile \"${XDG_STATE_HOME:-$HOME/.local/state}/config-graft/base\"/plist/com.example.domain ${DRY_RUN+--dry-run}",
-            "",
-            "/nix/store/<hash>-config-graft-reconciler-com.example.unsafe/bin/reconcile \"${XDG_STATE_HOME:-$HOME/.local/state}/config-graft/base\"/plist/com.example.unsafe ${DRY_RUN+--dry-run}",
             ""
           ]
         },
@@ -205,10 +201,6 @@
               "baseKey": "\\x2econfig-app-old\\x2dplugins",
               "baseLinkPath": "directory/\\x2econfig-app-old\\x2dplugins",
               "baseRecord": "/nix/store/<hash>-config-graft-reconciler-.config-app-old-plugins-base",
-              "checkPhases": [
-                "guard",
-                "quit"
-              ],
               "configGraftArgs": [
                 "--no-owner"
               ],
@@ -223,11 +215,15 @@
               "name": "config-graft-reconciler-.config-app-old-plugins",
               "phases": [
                 "guard",
-                "quit",
                 "checkTarget",
                 "base",
+                "quit",
                 "graft",
-                "record"
+                "record",
+                "onChange"
+              ],
+              "preGraftPhases": [
+                "quit"
               ],
               "quitTimeout": 10,
               "readonlyAttributes": [
@@ -235,37 +231,23 @@
                 "format",
                 "desired",
                 "configGraftArgs",
-                "whileRunningSkip",
+                "skipIfRunning",
                 "baseLink",
                 "baseRecord",
-                "whileRunningRestart"
+                "restartIfChanged"
               ],
               "removing": true,
+              "restartIfChanged": [],
               "runtimeInputs": [
-                "/nix/store/<hash>-pgrep",
                 "/nix/store/<hash>-defaults"
               ],
-              "safetyPhases": {
-                "checkTargetPhase": "leaves a target that is not a directory alone, which a removal would otherwise create",
-                "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
-                "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
-                "quitPhase": "quits the `whileRunning.restart` apps first, and skips the entry when one does not exit",
-                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away (`withHomeManager` adds that)",
-                "releasePhase": "relaunches the apps `quitPhase` quit, after a failure too"
-              },
-              "target": "/home/golden/.config/app/old-plugins",
-              "whileRunning": {
-                "quitTimeout": 10,
-                "restart": [],
-                "skip": []
-              },
-              "whileRunningRestart": []
+              "target": "/home/golden/.config/app/old-plugins"
             },
-            "phases": "9f53572b8e92",
+            "phases": "c24e52414aa2",
             "tools": [
               "coreutils",
               "config-graft",
-              "config-graft-while-running",
+              "config-graft-running-apps",
               "config-graft-base"
             ]
           },
@@ -274,10 +256,6 @@
               "baseKey": "\\x2econfig-app-root",
               "baseLinkPath": "directory/\\x2econfig-app-root",
               "baseRecord": "/nix/store/<hash>-config-graft-reconciler-.config-app-root-base",
-              "checkPhases": [
-                "guard",
-                "quit"
-              ],
               "configGraftArgs": [
                 "--manage-root",
                 "--xattrs",
@@ -294,11 +272,15 @@
               "name": "config-graft-reconciler-.config-app-root",
               "phases": [
                 "guard",
-                "quit",
                 "checkTarget",
                 "base",
+                "quit",
                 "graft",
-                "record"
+                "record",
+                "onChange"
+              ],
+              "preGraftPhases": [
+                "quit"
               ],
               "quitTimeout": 10,
               "readonlyAttributes": [
@@ -306,40 +288,25 @@
                 "format",
                 "desired",
                 "configGraftArgs",
-                "whileRunningSkip",
+                "skipIfRunning",
                 "baseLink",
                 "baseRecord",
-                "whileRunningRestart"
+                "restartIfChanged"
               ],
               "removing": false,
+              "restartIfChanged": [
+                "com.example.Plugins"
+              ],
               "runtimeInputs": [
-                "/nix/store/<hash>-pgrep",
                 "/nix/store/<hash>-defaults"
               ],
-              "safetyPhases": {
-                "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
-                "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
-                "quitPhase": "quits the `whileRunning.restart` apps first, and skips the entry when one does not exit",
-                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away (`withHomeManager` adds that)",
-                "releasePhase": "relaunches the apps `quitPhase` quit, after a failure too"
-              },
-              "target": "/home/golden/.config/app/root",
-              "whileRunning": {
-                "quitTimeout": 10,
-                "restart": [
-                  "com.example.Plugins"
-                ],
-                "skip": []
-              },
-              "whileRunningRestart": [
-                "com.example.Plugins"
-              ]
+              "target": "/home/golden/.config/app/root"
             },
-            "phases": "9f53572b8e92",
+            "phases": "c24e52414aa2",
             "tools": [
               "coreutils",
               "config-graft",
-              "config-graft-while-running",
+              "config-graft-running-apps",
               "config-graft-base"
             ]
           }
@@ -350,10 +317,6 @@
               "baseKey": "\\x2econfig-app-config.json",
               "baseLinkPath": "json/\\x2econfig-app-config.json",
               "baseRecord": "/nix/store/<hash>-config-graft-reconciler-.config-app-config.json-base",
-              "checkPhases": [
-                "guard",
-                "quit"
-              ],
               "configGraftArgs": [
                 "--follow-symlinks",
                 "--merge-key=plugins=name"
@@ -371,11 +334,15 @@
               "name": "config-graft-reconciler-.config-app-config.json",
               "phases": [
                 "guard",
-                "quit",
                 "checkTarget",
                 "base",
+                "quit",
                 "graft",
-                "record"
+                "record",
+                "onChange"
+              ],
+              "preGraftPhases": [
+                "quit"
               ],
               "quitTimeout": 10,
               "readonlyAttributes": [
@@ -383,35 +350,22 @@
                 "format",
                 "desired",
                 "configGraftArgs",
-                "whileRunningSkip",
+                "skipIfRunning",
                 "baseLink",
                 "baseRecord",
-                "whileRunningRestart"
+                "restartIfChanged"
               ],
+              "restartIfChanged": [],
               "runtimeInputs": [
-                "/nix/store/<hash>-pgrep",
                 "/nix/store/<hash>-defaults"
               ],
-              "safetyPhases": {
-                "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
-                "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
-                "quitPhase": "quits the `whileRunning.restart` apps first, and skips the entry when one does not exit",
-                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away (`withHomeManager` adds that)",
-                "releasePhase": "relaunches the apps `quitPhase` quit, after a failure too"
-              },
-              "target": "/home/golden/.config/app/config.json",
-              "whileRunning": {
-                "quitTimeout": 10,
-                "restart": [],
-                "skip": []
-              },
-              "whileRunningRestart": []
+              "target": "/home/golden/.config/app/config.json"
             },
-            "phases": "b868715a056a",
+            "phases": "a3aa8b35969f",
             "tools": [
               "coreutils",
               "config-graft",
-              "config-graft-while-running",
+              "config-graft-running-apps",
               "config-graft-base"
             ]
           },
@@ -420,10 +374,6 @@
               "baseKey": "\\x2econfig-app-forced.json",
               "baseLinkPath": "json/\\x2econfig-app-forced.json",
               "baseRecord": "/nix/store/<hash>-config-graft-reconciler-.config-app-forced.json-base",
-              "checkPhases": [
-                "guard",
-                "quit"
-              ],
               "configGraftArgs": [
                 "--indent",
                 "tab"
@@ -441,11 +391,15 @@
               "name": "config-graft-reconciler-.config-app-forced.json",
               "phases": [
                 "guard",
-                "quit",
                 "checkTarget",
                 "base",
+                "quit",
                 "graft",
-                "record"
+                "record",
+                "onChange"
+              ],
+              "preGraftPhases": [
+                "quit"
               ],
               "quitTimeout": 10,
               "readonlyAttributes": [
@@ -453,35 +407,22 @@
                 "format",
                 "desired",
                 "configGraftArgs",
-                "whileRunningSkip",
+                "skipIfRunning",
                 "baseLink",
                 "baseRecord",
-                "whileRunningRestart"
+                "restartIfChanged"
               ],
+              "restartIfChanged": [],
               "runtimeInputs": [
-                "/nix/store/<hash>-pgrep",
                 "/nix/store/<hash>-defaults"
               ],
-              "safetyPhases": {
-                "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
-                "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
-                "quitPhase": "quits the `whileRunning.restart` apps first, and skips the entry when one does not exit",
-                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away (`withHomeManager` adds that)",
-                "releasePhase": "relaunches the apps `quitPhase` quit, after a failure too"
-              },
-              "target": "/home/golden/.config/app/forced.json",
-              "whileRunning": {
-                "quitTimeout": 10,
-                "restart": [],
-                "skip": []
-              },
-              "whileRunningRestart": []
+              "target": "/home/golden/.config/app/forced.json"
             },
-            "phases": "b868715a056a",
+            "phases": "a3aa8b35969f",
             "tools": [
               "coreutils",
               "config-graft",
-              "config-graft-while-running",
+              "config-graft-running-apps",
               "config-graft-base"
             ]
           },
@@ -490,10 +431,6 @@
               "baseKey": "\\x2econfig-app-indent.json",
               "baseLinkPath": "json/\\x2econfig-app-indent.json",
               "baseRecord": "/nix/store/<hash>-config-graft-reconciler-.config-app-indent.json-base",
-              "checkPhases": [
-                "guard",
-                "quit"
-              ],
               "configGraftArgs": [
                 "--merge-key=plugins=name",
                 "--indent",
@@ -512,11 +449,15 @@
               "name": "config-graft-reconciler-.config-app-indent.json",
               "phases": [
                 "guard",
-                "quit",
                 "checkTarget",
                 "base",
+                "quit",
                 "graft",
-                "record"
+                "record",
+                "onChange"
+              ],
+              "preGraftPhases": [
+                "quit"
               ],
               "quitTimeout": 10,
               "readonlyAttributes": [
@@ -524,35 +465,22 @@
                 "format",
                 "desired",
                 "configGraftArgs",
-                "whileRunningSkip",
+                "skipIfRunning",
                 "baseLink",
                 "baseRecord",
-                "whileRunningRestart"
+                "restartIfChanged"
               ],
+              "restartIfChanged": [],
               "runtimeInputs": [
-                "/nix/store/<hash>-pgrep",
                 "/nix/store/<hash>-defaults"
               ],
-              "safetyPhases": {
-                "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
-                "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
-                "quitPhase": "quits the `whileRunning.restart` apps first, and skips the entry when one does not exit",
-                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away (`withHomeManager` adds that)",
-                "releasePhase": "relaunches the apps `quitPhase` quit, after a failure too"
-              },
-              "target": "/home/golden/.config/app/indent.json",
-              "whileRunning": {
-                "quitTimeout": 10,
-                "restart": [],
-                "skip": []
-              },
-              "whileRunningRestart": []
+              "target": "/home/golden/.config/app/indent.json"
             },
-            "phases": "b868715a056a",
+            "phases": "a3aa8b35969f",
             "tools": [
               "coreutils",
               "config-graft",
-              "config-graft-while-running",
+              "config-graft-running-apps",
               "config-graft-base"
             ]
           },
@@ -561,10 +489,6 @@
               "baseKey": "\\x2econfig-app-literal.json",
               "baseLinkPath": "json/\\x2econfig-app-literal.json",
               "baseRecord": "/nix/store/<hash>-config-graft-reconciler-.config-app-literal.json-base",
-              "checkPhases": [
-                "guard",
-                "quit"
-              ],
               "createIfMissing": true,
               "decodeEncodeFlags": [],
               "desired": "/nix/store/<hash>-module-snapshot-source.json",
@@ -578,11 +502,15 @@
               "name": "config-graft-reconciler-.config-app-literal.json",
               "phases": [
                 "guard",
-                "quit",
                 "checkTarget",
                 "base",
+                "quit",
                 "graft",
-                "record"
+                "record",
+                "onChange"
+              ],
+              "preGraftPhases": [
+                "quit"
               ],
               "quitTimeout": 10,
               "readonlyAttributes": [
@@ -590,35 +518,22 @@
                 "format",
                 "desired",
                 "configGraftArgs",
-                "whileRunningSkip",
+                "skipIfRunning",
                 "baseLink",
                 "baseRecord",
-                "whileRunningRestart"
+                "restartIfChanged"
               ],
+              "restartIfChanged": [],
               "runtimeInputs": [
-                "/nix/store/<hash>-pgrep",
                 "/nix/store/<hash>-defaults"
               ],
-              "safetyPhases": {
-                "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
-                "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
-                "quitPhase": "quits the `whileRunning.restart` apps first, and skips the entry when one does not exit",
-                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away (`withHomeManager` adds that)",
-                "releasePhase": "relaunches the apps `quitPhase` quit, after a failure too"
-              },
-              "target": "/home/golden/.config/app/literal.json",
-              "whileRunning": {
-                "quitTimeout": 10,
-                "restart": [],
-                "skip": []
-              },
-              "whileRunningRestart": []
+              "target": "/home/golden/.config/app/literal.json"
             },
-            "phases": "b868715a056a",
+            "phases": "a3aa8b35969f",
             "tools": [
               "coreutils",
               "config-graft",
-              "config-graft-while-running",
+              "config-graft-running-apps",
               "config-graft-base"
             ]
           },
@@ -627,10 +542,6 @@
               "baseKey": "\\x2econfig-app-override.json",
               "baseLinkPath": "json/\\x2econfig-app-override.json",
               "baseRecord": "/nix/store/<hash>-config-graft-reconciler-.config-app-override.json-base",
-              "checkPhases": [
-                "guard",
-                "quit"
-              ],
               "configGraftArgs": [
                 "--indent",
                 "2"
@@ -648,11 +559,15 @@
               "name": "config-graft-reconciler-.config-app-override.json",
               "phases": [
                 "guard",
-                "quit",
                 "checkTarget",
                 "base",
+                "quit",
                 "graft",
-                "record"
+                "record",
+                "onChange"
+              ],
+              "preGraftPhases": [
+                "quit"
               ],
               "quitTimeout": 10,
               "readonlyAttributes": [
@@ -660,35 +575,22 @@
                 "format",
                 "desired",
                 "configGraftArgs",
-                "whileRunningSkip",
+                "skipIfRunning",
                 "baseLink",
                 "baseRecord",
-                "whileRunningRestart"
+                "restartIfChanged"
               ],
+              "restartIfChanged": [],
               "runtimeInputs": [
-                "/nix/store/<hash>-pgrep",
                 "/nix/store/<hash>-defaults"
               ],
-              "safetyPhases": {
-                "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
-                "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
-                "quitPhase": "quits the `whileRunning.restart` apps first, and skips the entry when one does not exit",
-                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away (`withHomeManager` adds that)",
-                "releasePhase": "relaunches the apps `quitPhase` quit, after a failure too"
-              },
-              "target": "/home/golden/.config/app/override.json",
-              "whileRunning": {
-                "quitTimeout": 10,
-                "restart": [],
-                "skip": []
-              },
-              "whileRunningRestart": []
+              "target": "/home/golden/.config/app/override.json"
             },
-            "phases": "9b6fdb2f3535",
+            "phases": "78dfb00fc066",
             "tools": [
               "coreutils",
               "config-graft",
-              "config-graft-while-running",
+              "config-graft-running-apps",
               "config-graft-base"
             ]
           },
@@ -697,10 +599,6 @@
               "baseKey": "\\x2econfig-app-package.json",
               "baseLinkPath": "json/\\x2econfig-app-package.json",
               "baseRecord": "/nix/store/<hash>-config-graft-reconciler-.config-app-package.json-base",
-              "checkPhases": [
-                "guard",
-                "quit"
-              ],
               "createIfMissing": true,
               "decodeEncodeFlags": [],
               "desired": "/nix/store/<hash>-managed-json-.config-app-package.json",
@@ -714,11 +612,15 @@
               "name": "config-graft-reconciler-.config-app-package.json",
               "phases": [
                 "guard",
-                "quit",
                 "checkTarget",
                 "base",
+                "quit",
                 "graft",
-                "record"
+                "record",
+                "onChange"
+              ],
+              "preGraftPhases": [
+                "quit"
               ],
               "quitTimeout": 10,
               "readonlyAttributes": [
@@ -726,35 +628,22 @@
                 "format",
                 "desired",
                 "configGraftArgs",
-                "whileRunningSkip",
+                "skipIfRunning",
                 "baseLink",
                 "baseRecord",
-                "whileRunningRestart"
+                "restartIfChanged"
               ],
+              "restartIfChanged": [],
               "runtimeInputs": [
-                "/nix/store/<hash>-pgrep",
                 "/nix/store/<hash>-defaults"
               ],
-              "safetyPhases": {
-                "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
-                "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
-                "quitPhase": "quits the `whileRunning.restart` apps first, and skips the entry when one does not exit",
-                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away (`withHomeManager` adds that)",
-                "releasePhase": "relaunches the apps `quitPhase` quit, after a failure too"
-              },
-              "target": "/home/golden/.config/app/package.json",
-              "whileRunning": {
-                "quitTimeout": 10,
-                "restart": [],
-                "skip": []
-              },
-              "whileRunningRestart": []
+              "target": "/home/golden/.config/app/package.json"
             },
-            "phases": "b868715a056a",
+            "phases": "a3aa8b35969f",
             "tools": [
               "coreutils",
               "config-graft-entry",
-              "config-graft-while-running",
+              "config-graft-running-apps",
               "config-graft-base"
             ]
           },
@@ -763,10 +652,6 @@
               "baseKey": "\\x2econfig-app-removed.json",
               "baseLinkPath": "json/\\x2econfig-app-removed.json",
               "baseRecord": "/nix/store/<hash>-config-graft-reconciler-.config-app-removed.json-base",
-              "checkPhases": [
-                "guard",
-                "quit"
-              ],
               "createIfMissing": false,
               "decodeEncodeFlags": [],
               "desired": "/nix/store/<hash>-managed-json-.config-app-removed.json",
@@ -780,118 +665,38 @@
               "name": "config-graft-reconciler-.config-app-removed.json",
               "phases": [
                 "guard",
-                "quit",
                 "checkTarget",
                 "base",
+                "quit",
                 "graft",
-                "record"
+                "record",
+                "onChange"
               ],
-              "quitTimeout": 10,
-              "readonlyAttributes": [
-                "target",
-                "format",
-                "desired",
-                "configGraftArgs",
-                "whileRunningSkip",
-                "baseLink",
-                "baseRecord",
-                "whileRunningRestart"
-              ],
-              "runtimeInputs": [
-                "/nix/store/<hash>-pgrep",
-                "/nix/store/<hash>-defaults"
-              ],
-              "safetyPhases": {
-                "checkTargetPhase": "leaves a missing or empty target for the app to create",
-                "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
-                "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
-                "quitPhase": "quits the `whileRunning.restart` apps first, and skips the entry when one does not exit",
-                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away (`withHomeManager` adds that)",
-                "releasePhase": "relaunches the apps `quitPhase` quit, after a failure too"
-              },
-              "target": "/home/golden/.config/app/removed.json",
-              "whileRunning": {
-                "quitTimeout": 10,
-                "restart": [],
-                "skip": []
-              },
-              "whileRunningRestart": []
-            },
-            "phases": "b868715a056a",
-            "tools": [
-              "coreutils",
-              "config-graft",
-              "config-graft-while-running",
-              "config-graft-base"
-            ]
-          },
-          ".config/app/unsafe.json": {
-            "attributes": {
-              "baseKey": "\\x2econfig-app-unsafe.json",
-              "baseLinkPath": "json/\\x2econfig-app-unsafe.json",
-              "baseRecord": "/nix/store/<hash>-config-graft-reconciler-.config-app-unsafe.json-base",
-              "checkPhases": [
-                "guard",
+              "preGraftPhases": [
                 "quit"
               ],
-              "createIfMissing": true,
-              "decodeEncodeFlags": [],
-              "desired": "/nix/store/<hash>-managed-json-.config-app-unsafe.json",
-              "exitHooks": [
-                "release"
-              ],
-              "failureHooks": [
-                "release"
-              ],
-              "format": "json",
-              "name": "config-graft-reconciler-.config-app-unsafe.json",
-              "phases": [
-                "guard",
-                "quit",
-                "checkTarget",
-                "base",
-                "graft",
-                "record"
-              ],
               "quitTimeout": 10,
               "readonlyAttributes": [
                 "target",
                 "format",
                 "desired",
                 "configGraftArgs",
-                "whileRunningSkip",
+                "skipIfRunning",
                 "baseLink",
                 "baseRecord",
-                "whileRunningRestart"
+                "restartIfChanged"
               ],
+              "restartIfChanged": [],
               "runtimeInputs": [
-                "/nix/store/<hash>-pgrep",
                 "/nix/store/<hash>-defaults"
               ],
-              "safetyPhases": {
-                "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
-                "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
-                "quitPhase": "quits the `whileRunning.restart` apps first, and skips the entry when one does not exit",
-                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away (`withHomeManager` adds that)",
-                "releasePhase": "relaunches the apps `quitPhase` quit, after a failure too"
-              },
-              "target": "/home/golden/.config/app/unsafe.json",
-              "whileRunning": {
-                "quitTimeout": 10,
-                "restart": [
-                  "com.example.Unsafe"
-                ],
-                "skip": []
-              },
-              "whileRunningRestart": [
-                "com.example.Unsafe"
-              ]
+              "target": "/home/golden/.config/app/removed.json"
             },
-            "phases": "7c57c33f68ff",
+            "phases": "a3aa8b35969f",
             "tools": [
               "coreutils",
               "config-graft",
-              "config-graft-while-running",
+              "config-graft-running-apps",
               "config-graft-base"
             ]
           },
@@ -900,10 +705,6 @@
               "baseKey": "\\x2emozilla-firefox-default-search.json.mozlz4",
               "baseLinkPath": "json/\\x2emozilla-firefox-default-search.json.mozlz4",
               "baseRecord": "/nix/store/<hash>-config-graft-reconciler-.mozilla-firefox-default-search.json.mozlz4-base",
-              "checkPhases": [
-                "guard",
-                "quit"
-              ],
               "configGraftArgs": [
                 "--merge-key=engines=id"
               ],
@@ -923,13 +724,21 @@
               ],
               "format": "json",
               "name": "config-graft-reconciler-.mozilla-firefox-default-search.json.mozlz4",
+              "onChange": [
+                "info \"Changed $target\"",
+                ""
+              ],
               "phases": [
                 "guard",
-                "quit",
                 "checkTarget",
                 "base",
+                "quit",
                 "graft",
-                "record"
+                "record",
+                "onChange"
+              ],
+              "preGraftPhases": [
+                "quit"
               ],
               "quitTimeout": 10,
               "readonlyAttributes": [
@@ -937,36 +746,22 @@
                 "format",
                 "desired",
                 "configGraftArgs",
-                "whileRunningSkip",
+                "skipIfRunning",
                 "baseLink",
                 "baseRecord",
-                "whileRunningRestart"
+                "restartIfChanged"
               ],
+              "restartIfChanged": [],
               "runtimeInputs": [
-                "/nix/store/<hash>-pgrep",
-                "/nix/store/<hash>-defaults",
-                "/nix/store/<hash>-mozlz4a-2022-03-19"
+                "/nix/store/<hash>-defaults"
               ],
-              "safetyPhases": {
-                "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
-                "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
-                "quitPhase": "quits the `whileRunning.restart` apps first, and skips the entry when one does not exit",
-                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away (`withHomeManager` adds that)",
-                "releasePhase": "relaunches the apps `quitPhase` quit, after a failure too"
-              },
-              "target": "/home/golden/.mozilla/firefox/default/search.json.mozlz4",
-              "whileRunning": {
-                "quitTimeout": 10,
-                "restart": [],
-                "skip": []
-              },
-              "whileRunningRestart": []
+              "target": "/home/golden/.mozilla/firefox/default/search.json.mozlz4"
             },
-            "phases": "f7ab93593199",
+            "phases": "290a4f991174",
             "tools": [
               "coreutils",
               "config-graft",
-              "config-graft-while-running",
+              "config-graft-running-apps",
               "config-graft-base"
             ]
           },
@@ -975,10 +770,6 @@
               "baseKey": "home-golden-.config-app-absolute.json",
               "baseLinkPath": "json/home-golden-.config-app-absolute.json",
               "baseRecord": "/nix/store/<hash>-config-graft-reconciler--home-golden-.config-app-absolute.json-base",
-              "checkPhases": [
-                "guard",
-                "quit"
-              ],
               "createIfMissing": true,
               "decodeEncodeFlags": [],
               "desired": "/nix/store/<hash>-managed-json--home-golden-.config-app-absolute.json",
@@ -992,11 +783,15 @@
               "name": "config-graft-reconciler--home-golden-.config-app-absolute.json",
               "phases": [
                 "guard",
-                "quit",
                 "checkTarget",
                 "base",
+                "quit",
                 "graft",
-                "record"
+                "record",
+                "onChange"
+              ],
+              "preGraftPhases": [
+                "quit"
               ],
               "quitTimeout": 10,
               "readonlyAttributes": [
@@ -1004,35 +799,22 @@
                 "format",
                 "desired",
                 "configGraftArgs",
-                "whileRunningSkip",
+                "skipIfRunning",
                 "baseLink",
                 "baseRecord",
-                "whileRunningRestart"
+                "restartIfChanged"
               ],
+              "restartIfChanged": [],
               "runtimeInputs": [
-                "/nix/store/<hash>-pgrep",
                 "/nix/store/<hash>-defaults"
               ],
-              "safetyPhases": {
-                "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
-                "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
-                "quitPhase": "quits the `whileRunning.restart` apps first, and skips the entry when one does not exit",
-                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away (`withHomeManager` adds that)",
-                "releasePhase": "relaunches the apps `quitPhase` quit, after a failure too"
-              },
-              "target": "/home/golden/.config/app/absolute.json",
-              "whileRunning": {
-                "quitTimeout": 10,
-                "restart": [],
-                "skip": []
-              },
-              "whileRunningRestart": []
+              "target": "/home/golden/.config/app/absolute.json"
             },
-            "phases": "b868715a056a",
+            "phases": "a3aa8b35969f",
             "tools": [
               "coreutils",
               "config-graft",
-              "config-graft-while-running",
+              "config-graft-running-apps",
               "config-graft-base"
             ]
           }
@@ -1043,10 +825,6 @@
               "baseKey": "Library-Preferences-com.example.binary.plist",
               "baseLinkPath": "plist/Library-Preferences-com.example.binary.plist",
               "baseRecord": "/nix/store/<hash>-config-graft-reconciler-Library-Preferences-com.example.binary.plist-base",
-              "checkPhases": [
-                "guard",
-                "quit"
-              ],
               "configGraftArgs": [
                 "--plist-format",
                 "binary"
@@ -1064,11 +842,15 @@
               "name": "config-graft-reconciler-Library-Preferences-com.example.binary.plist",
               "phases": [
                 "guard",
-                "quit",
                 "checkTarget",
                 "base",
+                "quit",
                 "graft",
-                "record"
+                "record",
+                "onChange"
+              ],
+              "preGraftPhases": [
+                "quit"
               ],
               "quitTimeout": 10,
               "readonlyAttributes": [
@@ -1076,35 +858,22 @@
                 "format",
                 "desired",
                 "configGraftArgs",
-                "whileRunningSkip",
+                "skipIfRunning",
                 "baseLink",
                 "baseRecord",
-                "whileRunningRestart"
+                "restartIfChanged"
               ],
+              "restartIfChanged": [],
               "runtimeInputs": [
-                "/nix/store/<hash>-pgrep",
                 "/nix/store/<hash>-defaults"
               ],
-              "safetyPhases": {
-                "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
-                "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
-                "quitPhase": "quits the `whileRunning.restart` apps first, and skips the entry when one does not exit",
-                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away (`withHomeManager` adds that)",
-                "releasePhase": "relaunches the apps `quitPhase` quit, after a failure too"
-              },
-              "target": "/home/golden/Library/Preferences/com.example.binary.plist",
-              "whileRunning": {
-                "quitTimeout": 10,
-                "restart": [],
-                "skip": []
-              },
-              "whileRunningRestart": []
+              "target": "/home/golden/Library/Preferences/com.example.binary.plist"
             },
-            "phases": "b868715a056a",
+            "phases": "a3aa8b35969f",
             "tools": [
               "coreutils",
               "config-graft",
-              "config-graft-while-running",
+              "config-graft-running-apps",
               "config-graft-base"
             ]
           },
@@ -1113,10 +882,6 @@
               "baseKey": "Library-Preferences-com.example.format.plist",
               "baseLinkPath": "plist/Library-Preferences-com.example.format.plist",
               "baseRecord": "/nix/store/<hash>-config-graft-reconciler-Library-Preferences-com.example.format.plist-base",
-              "checkPhases": [
-                "guard",
-                "quit"
-              ],
               "createIfMissing": true,
               "decodeEncodeFlags": [],
               "desired": "/nix/store/<hash>-managed-plist-Library-Preferences-com.example.format.plist",
@@ -1130,11 +895,15 @@
               "name": "config-graft-reconciler-Library-Preferences-com.example.format.plist",
               "phases": [
                 "guard",
-                "quit",
                 "checkTarget",
                 "base",
+                "quit",
                 "graft",
-                "record"
+                "record",
+                "onChange"
+              ],
+              "preGraftPhases": [
+                "quit"
               ],
               "quitTimeout": 10,
               "readonlyAttributes": [
@@ -1142,35 +911,22 @@
                 "format",
                 "desired",
                 "configGraftArgs",
-                "whileRunningSkip",
+                "skipIfRunning",
                 "baseLink",
                 "baseRecord",
-                "whileRunningRestart"
+                "restartIfChanged"
               ],
+              "restartIfChanged": [],
               "runtimeInputs": [
-                "/nix/store/<hash>-pgrep",
                 "/nix/store/<hash>-defaults"
               ],
-              "safetyPhases": {
-                "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
-                "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
-                "quitPhase": "quits the `whileRunning.restart` apps first, and skips the entry when one does not exit",
-                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away (`withHomeManager` adds that)",
-                "releasePhase": "relaunches the apps `quitPhase` quit, after a failure too"
-              },
-              "target": "/home/golden/Library/Preferences/com.example.format.plist",
-              "whileRunning": {
-                "quitTimeout": 10,
-                "restart": [],
-                "skip": []
-              },
-              "whileRunningRestart": []
+              "target": "/home/golden/Library/Preferences/com.example.format.plist"
             },
-            "phases": "b868715a056a",
+            "phases": "a3aa8b35969f",
             "tools": [
               "coreutils",
               "config-graft",
-              "config-graft-while-running",
+              "config-graft-running-apps",
               "config-graft-base"
             ]
           },
@@ -1180,10 +936,6 @@
               "baseLinkPath": "plist/com.example.domain",
               "baseRecord": "/nix/store/<hash>-config-graft-reconciler-com.example.domain-base",
               "cfprefsdDomain": "com.example.domain",
-              "checkPhases": [
-                "guard",
-                "quit"
-              ],
               "configGraftArgs": [
                 "--merge-key=items=name"
               ],
@@ -1200,15 +952,19 @@
               "name": "config-graft-reconciler-com.example.domain",
               "phases": [
                 "guard",
-                "quit",
                 "checkTarget",
                 "base",
+                "quit",
                 "graft",
                 "import",
-                "record"
+                "record",
+                "onChange"
               ],
               "postGraftPhases": [
                 "import"
+              ],
+              "preGraftPhases": [
+                "quit"
               ],
               "quitTimeout": 5,
               "readonlyAttributes": [
@@ -1216,114 +972,24 @@
                 "format",
                 "desired",
                 "configGraftArgs",
-                "whileRunningSkip",
+                "skipIfRunning",
                 "baseLink",
                 "baseRecord",
-                "whileRunningRestart"
+                "restartIfChanged"
               ],
-              "runtimeInputs": [
-                "/nix/store/<hash>-pgrep",
-                "/nix/store/<hash>-defaults"
-              ],
-              "safetyPhases": {
-                "checkTargetPhase": "skips the domain when `defaults export` fails or writes nothing, which the import would otherwise write over the whole domain (#59)",
-                "graftPhase": "fails when the graft fails, so that the export is imported only after a graft that succeeded",
-                "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
-                "importPhase": "imports the merged export, before BASE is recorded",
-                "quitPhase": "quits the `whileRunning.restart` apps first, and skips the entry when one does not exit",
-                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away (`withHomeManager` adds that)",
-                "releasePhase": "relaunches the apps `quitPhase` quit, after a failure too"
-              },
-              "target": "com.example.domain",
-              "whileRunning": {
-                "quitTimeout": 5,
-                "restart": [
-                  "com.example.Restart"
-                ],
-                "skip": []
-              },
-              "whileRunningRestart": [
+              "restartIfChanged": [
                 "com.example.Restart"
-              ]
-            },
-            "phases": "8c1de37d3784",
-            "tools": [
-              "coreutils",
-              "config-graft",
-              "config-graft-while-running",
-              "config-graft-base"
-            ]
-          },
-          "com.example.unsafe": {
-            "attributes": {
-              "baseKey": "com.example.unsafe",
-              "baseLinkPath": "plist/com.example.unsafe",
-              "baseRecord": "/nix/store/<hash>-config-graft-reconciler-com.example.unsafe-base",
-              "cfprefsdDomain": "com.example.unsafe",
-              "checkPhases": [
-                "guard",
-                "quit"
-              ],
-              "createIfMissing": true,
-              "desired": "/nix/store/<hash>-managed-plist-com.example.unsafe",
-              "exitHooks": [
-                "release"
-              ],
-              "failureHooks": [
-                "release"
-              ],
-              "format": "plist",
-              "isDomain": true,
-              "name": "config-graft-reconciler-com.example.unsafe",
-              "phases": [
-                "guard",
-                "quit",
-                "checkTarget",
-                "base",
-                "graft",
-                "import",
-                "record"
-              ],
-              "postGraftPhases": [
-                "import"
-              ],
-              "quitTimeout": 10,
-              "readonlyAttributes": [
-                "target",
-                "format",
-                "desired",
-                "configGraftArgs",
-                "whileRunningSkip",
-                "baseLink",
-                "baseRecord",
-                "whileRunningRestart"
               ],
               "runtimeInputs": [
-                "/nix/store/<hash>-pgrep",
                 "/nix/store/<hash>-defaults"
               ],
-              "safetyPhases": {
-                "checkTargetPhase": "skips the domain when `defaults export` fails or writes nothing, which the import would otherwise write over the whole domain (#59)",
-                "graftPhase": "fails when the graft fails, so that the export is imported only after a graft that succeeded",
-                "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
-                "importPhase": "imports the merged export, before BASE is recorded",
-                "quitPhase": "quits the `whileRunning.restart` apps first, and skips the entry when one does not exit",
-                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away (`withHomeManager` adds that)",
-                "releasePhase": "relaunches the apps `quitPhase` quit, after a failure too"
-              },
-              "target": "com.example.unsafe",
-              "whileRunning": {
-                "quitTimeout": 10,
-                "restart": [],
-                "skip": []
-              },
-              "whileRunningRestart": []
+              "target": "com.example.domain"
             },
-            "phases": "13445ce38db4",
+            "phases": "c0e7c3927cf2",
             "tools": [
               "coreutils",
               "config-graft",
-              "config-graft-while-running",
+              "config-graft-running-apps",
               "config-graft-base"
             ]
           }
@@ -1335,10 +1001,6 @@
               "baseKey": "\\x2econfig-app-config.xml",
               "baseLinkPath": "xml/\\x2econfig-app-config.xml",
               "baseRecord": "/nix/store/<hash>-config-graft-reconciler-.config-app-config.xml-base",
-              "checkPhases": [
-                "guard",
-                "quit"
-              ],
               "configGraftArgs": [
                 "--list=configuration/folder",
                 "--list=configuration/device",
@@ -1357,11 +1019,15 @@
               "name": "config-graft-reconciler-.config-app-config.xml",
               "phases": [
                 "guard",
-                "quit",
                 "checkTarget",
                 "base",
+                "quit",
                 "graft",
-                "record"
+                "record",
+                "onChange"
+              ],
+              "preGraftPhases": [
+                "quit"
               ],
               "quitTimeout": 10,
               "readonlyAttributes": [
@@ -1369,35 +1035,22 @@
                 "format",
                 "desired",
                 "configGraftArgs",
-                "whileRunningSkip",
+                "skipIfRunning",
                 "baseLink",
                 "baseRecord",
-                "whileRunningRestart"
+                "restartIfChanged"
               ],
+              "restartIfChanged": [],
               "runtimeInputs": [
-                "/nix/store/<hash>-pgrep",
                 "/nix/store/<hash>-defaults"
               ],
-              "safetyPhases": {
-                "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
-                "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
-                "quitPhase": "quits the `whileRunning.restart` apps first, and skips the entry when one does not exit",
-                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away (`withHomeManager` adds that)",
-                "releasePhase": "relaunches the apps `quitPhase` quit, after a failure too"
-              },
-              "target": "/home/golden/.config/app/config.xml",
-              "whileRunning": {
-                "quitTimeout": 10,
-                "restart": [],
-                "skip": []
-              },
-              "whileRunningRestart": []
+              "target": "/home/golden/.config/app/config.xml"
             },
-            "phases": "b868715a056a",
+            "phases": "a3aa8b35969f",
             "tools": [
               "coreutils",
               "config-graft",
-              "config-graft-while-running",
+              "config-graft-running-apps",
               "config-graft-base"
             ]
           }
@@ -1408,10 +1061,6 @@
               "baseKey": "\\x2econfig-app-config.yaml",
               "baseLinkPath": "yaml/\\x2econfig-app-config.yaml",
               "baseRecord": "/nix/store/<hash>-config-graft-reconciler-.config-app-config.yaml-base",
-              "checkPhases": [
-                "guard",
-                "quit"
-              ],
               "createIfMissing": true,
               "decodeEncodeFlags": [],
               "desired": "/nix/store/<hash>-managed-yaml-.config-app-config.yaml",
@@ -1425,11 +1074,15 @@
               "name": "config-graft-reconciler-.config-app-config.yaml",
               "phases": [
                 "guard",
-                "quit",
                 "checkTarget",
                 "base",
+                "quit",
                 "graft",
-                "record"
+                "record",
+                "onChange"
+              ],
+              "preGraftPhases": [
+                "quit"
               ],
               "quitTimeout": 10,
               "readonlyAttributes": [
@@ -1437,66 +1090,27 @@
                 "format",
                 "desired",
                 "configGraftArgs",
-                "whileRunningSkip",
+                "skipIfRunning",
                 "baseLink",
                 "baseRecord",
-                "whileRunningRestart"
+                "restartIfChanged"
               ],
+              "restartIfChanged": [],
               "runtimeInputs": [
-                "/nix/store/<hash>-pgrep",
                 "/nix/store/<hash>-defaults"
               ],
-              "safetyPhases": {
-                "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
-                "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
-                "quitPhase": "quits the `whileRunning.restart` apps first, and skips the entry when one does not exit",
-                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away (`withHomeManager` adds that)",
-                "releasePhase": "relaunches the apps `quitPhase` quit, after a failure too"
-              },
-              "target": "/home/golden/.config/app/config.yaml",
-              "whileRunning": {
-                "quitTimeout": 10,
-                "restart": [],
-                "skip": []
-              },
-              "whileRunningRestart": []
+              "target": "/home/golden/.config/app/config.yaml"
             },
-            "phases": "b868715a056a",
+            "phases": "a3aa8b35969f",
             "tools": [
               "coreutils",
               "config-graft",
-              "config-graft-while-running",
+              "config-graft-running-apps",
               "config-graft-base"
             ]
           }
         }
-      },
-      "warnings": [
-        [
-          "home.managedJson.\".config/app/unsafe.json\".reconciler replaces `graftPhase`, whose default fails when the graft fails, so that BASE is recorded only after a graft that succeeded.",
-          "Make sure yours does too, or keep the default and add to it with",
-          "`old.graftPhase` or a hook.",
-          ""
-        ],
-        [
-          "home.managedJson.\".config/app/unsafe.json\".reconciler replaces `guardPhase`, whose default leaves the entry alone while a `whileRunning.skip` process runs.",
-          "Make sure yours does too, or keep the default and add to it with",
-          "`old.guardPhase` or a hook.",
-          ""
-        ],
-        [
-          "home.managedJson.\".config/app/unsafe.json\".reconciler replaces `releasePhase`, whose default relaunches the apps `quitPhase` quit, after a failure too.",
-          "Make sure yours does too, or keep the default and add to it with",
-          "`old.releasePhase` or a hook.",
-          ""
-        ],
-        [
-          "home.managedPlist.\"com.example.unsafe\".reconciler replaces `checkTargetPhase`, whose default skips the domain when `defaults export` fails or writes nothing, which the import would otherwise write over the whole domain (#59).",
-          "Make sure yours does too, or keep the default and add to it with",
-          "`old.checkTargetPhase` or a hook.",
-          ""
-        ]
-      ]
+      }
     },
     "empty": {
       "activation": {
@@ -1520,39 +1134,46 @@
         "managedToml": {},
         "managedXml": {},
         "managedYaml": {}
-      },
-      "warnings": []
+      }
     },
     "entryOptions": [
       "home.managedJson: attribute set of (submodule) = { }",
       "home.managedJson.<name>.args: list of string = [ ]",
+      "home.managedJson.<name>.decode: null or string = null",
+      "home.managedJson.<name>.encode: null or string = null",
       "home.managedJson.<name>.followSymlinks: boolean = false",
       "home.managedJson.<name>.format: raw value = pkgs.formats.json { }",
       "home.managedJson.<name>.mergeKeys: list of non-empty string = [ ]",
+      "home.managedJson.<name>.onChange: strings concatenated with \"\\n\" = \"\"",
       "home.managedJson.<name>.package: package = config.home.managed.package",
-      "home.managedJson.<name>.reconciler: null or package or function that evaluates to a(n) (attribute set) = null",
+      "home.managedJson.<name>.postGraft: strings concatenated with \"\\n\" = \"\"",
+      "home.managedJson.<name>.preGraft: strings concatenated with \"\\n\" = \"\"",
+      "home.managedJson.<name>.quitTimeout: positive integer, meaning >0 = 10",
+      "home.managedJson.<name>.reconciler: null or (function that evaluates to a(n) (attribute set)) = null",
+      "home.managedJson.<name>.restartIfChanged: list of macOS bundle id, such as md.obsidian = [ ]",
       "home.managedJson.<name>.settings: null or JSON value = { }",
+      "home.managedJson.<name>.skipIfRunning: list of macOS bundle id, such as md.obsidian = [ ]",
       "home.managedJson.<name>.source: null or path literal or path in the Nix store = null",
       "home.managedJson.<name>.target: string",
-      "home.managedJson.<name>.whileRunning: submodule = { }",
-      "home.managedJson.<name>.whileRunning.quitTimeout: positive integer, meaning >0 = 10",
-      "home.managedJson.<name>.whileRunning.restart: list of string matching the pattern [A-Za-z0-9.-]+ = [ ]",
-      "home.managedJson.<name>.whileRunning.skip: list of non-empty string = [ ]",
       "home.managedXml: attribute set of (submodule) = { }",
       "home.managedXml.<name>.args: list of string = [ ]",
+      "home.managedXml.<name>.decode: null or string = null",
+      "home.managedXml.<name>.encode: null or string = null",
       "home.managedXml.<name>.followSymlinks: boolean = false",
       "home.managedXml.<name>.format: raw value = pkgs.formats.xml { }",
       "home.managedXml.<name>.lists: list of non-empty string = [ ]",
       "home.managedXml.<name>.mergeKeys: list of non-empty string = [ ]",
+      "home.managedXml.<name>.onChange: strings concatenated with \"\\n\" = \"\"",
       "home.managedXml.<name>.package: package = config.home.managed.package",
-      "home.managedXml.<name>.reconciler: null or package or function that evaluates to a(n) (attribute set) = null",
+      "home.managedXml.<name>.postGraft: strings concatenated with \"\\n\" = \"\"",
+      "home.managedXml.<name>.preGraft: strings concatenated with \"\\n\" = \"\"",
+      "home.managedXml.<name>.quitTimeout: positive integer, meaning >0 = 10",
+      "home.managedXml.<name>.reconciler: null or (function that evaluates to a(n) (attribute set)) = null",
+      "home.managedXml.<name>.restartIfChanged: list of macOS bundle id, such as md.obsidian = [ ]",
       "home.managedXml.<name>.settings: null or XML value = { }",
+      "home.managedXml.<name>.skipIfRunning: list of macOS bundle id, such as md.obsidian = [ ]",
       "home.managedXml.<name>.source: null or path literal or path in the Nix store = null",
-      "home.managedXml.<name>.target: string",
-      "home.managedXml.<name>.whileRunning: submodule = { }",
-      "home.managedXml.<name>.whileRunning.quitTimeout: positive integer, meaning >0 = 10",
-      "home.managedXml.<name>.whileRunning.restart: list of string matching the pattern [A-Za-z0-9.-]+ = [ ]",
-      "home.managedXml.<name>.whileRunning.skip: list of non-empty string = [ ]"
+      "home.managedXml.<name>.target: string"
     ],
     "linux": {
       "activation": {
@@ -1597,25 +1218,16 @@
               "runtimeInputs": [
                 "/nix/store/<hash>-procps-4.0.6"
               ],
-              "safetyPhases": {
-                "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
-                "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
-                "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away (`withHomeManager` adds that)"
-              },
-              "target": "/home/golden/.config/app/config.json",
-              "whileRunning": {
-                "quitTimeout": 10,
-                "restart": [],
-                "skip": [
-                  "a-very-long-process-name"
-                ]
-              }
+              "skipIfRunning": [
+                "a-very-long-process-name"
+              ],
+              "target": "/home/golden/.config/app/config.json"
             },
-            "phases": "89966409c96b",
+            "phases": "f5400ae46e51",
             "tools": [
               "coreutils",
               "config-graft",
-              "config-graft-while-running",
+              "config-graft-running-apps",
               "config-graft-base"
             ]
           }
@@ -1624,17 +1236,16 @@
         "managedToml": {},
         "managedXml": {},
         "managedYaml": {}
-      },
-      "warnings": []
+      }
     }
   },
   "nix-darwin": {
     "bad": {
       "failedAssertions": [
         [
-          "environment.managedPlist.\"com.example.app\".whileRunning.restart is set, but",
-          "system.primaryUser is not: a system entry quits and relaunches the",
-          "app as that user. Set system.primaryUser.",
+          "environment.managedPlist.\"com.example.app\".restartIfChanged is set, but",
+          "system.primaryUser is not: a system entry asks about, quits and",
+          "relaunches an app as that user. Set system.primaryUser.",
           ""
         ],
         [
@@ -1677,8 +1288,7 @@
         "managedToml": {},
         "managedXml": {},
         "managedYaml": {}
-      },
-      "warnings": []
+      }
     },
     "good": {
       "activationScript": [
@@ -1718,10 +1328,6 @@
               "baseKey": "Library-Preferences-com.example.file.plist",
               "baseLinkPath": "plist/Library-Preferences-com.example.file.plist",
               "baseRecord": "/nix/store/<hash>-config-graft-reconciler--Library-Preferences-com.example.file.plist-base",
-              "checkPhases": [
-                "guard",
-                "quit"
-              ],
               "createIfMissing": true,
               "decodeEncodeFlags": [],
               "desired": "/nix/store/<hash>-managed-plist--Library-Preferences-com.example.file.plist",
@@ -1735,11 +1341,15 @@
               "name": "config-graft-reconciler--Library-Preferences-com.example.file.plist",
               "phases": [
                 "guard",
-                "quit",
                 "checkTarget",
                 "base",
+                "quit",
                 "graft",
-                "record"
+                "record",
+                "onChange"
+              ],
+              "preGraftPhases": [
+                "quit"
               ],
               "quitTimeout": 10,
               "readonlyAttributes": [
@@ -1747,35 +1357,22 @@
                 "format",
                 "desired",
                 "configGraftArgs",
-                "whileRunningSkip",
+                "skipIfRunning",
                 "baseLink",
                 "baseRecord",
-                "whileRunningRestart"
+                "restartIfChanged"
               ],
+              "restartIfChanged": [],
               "runtimeInputs": [
-                "/nix/store/<hash>-pgrep",
                 "/nix/store/<hash>-defaults"
               ],
-              "safetyPhases": {
-                "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
-                "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
-                "quitPhase": "quits the `whileRunning.restart` apps first, and skips the entry when one does not exit",
-                "recordPhase": "records the next BASE only once the entry has applied DESIRED",
-                "releasePhase": "relaunches the apps `quitPhase` quit, after a failure too"
-              },
-              "target": "/Library/Preferences/com.example.file.plist",
-              "whileRunning": {
-                "quitTimeout": 10,
-                "restart": [],
-                "skip": []
-              },
-              "whileRunningRestart": []
+              "target": "/Library/Preferences/com.example.file.plist"
             },
-            "phases": "635108f4a2f7",
+            "phases": "ff5d47370d63",
             "tools": [
               "coreutils",
               "config-graft",
-              "config-graft-while-running",
+              "config-graft-running-apps",
               "config-graft-base"
             ]
           },
@@ -1786,10 +1383,6 @@
               "baseLinkPath": "plist/by\\x2dpath",
               "baseRecord": "/nix/store/<hash>-config-graft-reconciler-by-path-base",
               "cfprefsdDomain": "/Library/Preferences/com.example.path",
-              "checkPhases": [
-                "guard",
-                "quit"
-              ],
               "createIfMissing": true,
               "desired": "/nix/store/<hash>-managed-plist-by-path",
               "exitHooks": [
@@ -1803,15 +1396,19 @@
               "name": "config-graft-reconciler-by-path",
               "phases": [
                 "guard",
-                "quit",
                 "checkTarget",
                 "base",
+                "quit",
                 "graft",
                 "import",
-                "record"
+                "record",
+                "onChange"
               ],
               "postGraftPhases": [
                 "import"
+              ],
+              "preGraftPhases": [
+                "quit"
               ],
               "quitTimeout": 10,
               "readonlyAttributes": [
@@ -1819,37 +1416,22 @@
                 "format",
                 "desired",
                 "configGraftArgs",
-                "whileRunningSkip",
+                "skipIfRunning",
                 "baseLink",
                 "baseRecord",
-                "whileRunningRestart"
+                "restartIfChanged"
               ],
+              "restartIfChanged": [],
               "runtimeInputs": [
-                "/nix/store/<hash>-pgrep",
                 "/nix/store/<hash>-defaults"
               ],
-              "safetyPhases": {
-                "checkTargetPhase": "skips the domain when `defaults export` fails or writes nothing, which the import would otherwise write over the whole domain (#59)",
-                "graftPhase": "fails when the graft fails, so that the export is imported only after a graft that succeeded",
-                "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
-                "importPhase": "imports the merged export, before BASE is recorded",
-                "quitPhase": "quits the `whileRunning.restart` apps first, and skips the entry when one does not exit",
-                "recordPhase": "records the next BASE only once the entry has applied DESIRED",
-                "releasePhase": "relaunches the apps `quitPhase` quit, after a failure too"
-              },
-              "target": "/Library/Preferences/com.example.path",
-              "whileRunning": {
-                "quitTimeout": 10,
-                "restart": [],
-                "skip": []
-              },
-              "whileRunningRestart": []
+              "target": "/Library/Preferences/com.example.path"
             },
-            "phases": "e6dca1ebf2e9",
+            "phases": "3450ecfa011d",
             "tools": [
               "coreutils",
               "config-graft",
-              "config-graft-while-running",
+              "config-graft-running-apps",
               "config-graft-base"
             ]
           },
@@ -1860,10 +1442,6 @@
               "baseLinkPath": "plist/com.example.app",
               "baseRecord": "/nix/store/<hash>-config-graft-reconciler-com.example.app-base",
               "cfprefsdDomain": "com.example.app",
-              "checkPhases": [
-                "guard",
-                "quit"
-              ],
               "configGraftArgs": [
                 "--merge-key=items=name"
               ],
@@ -1880,15 +1458,19 @@
               "name": "config-graft-reconciler-com.example.app",
               "phases": [
                 "guard",
-                "quit",
                 "checkTarget",
                 "base",
+                "quit",
                 "graft",
                 "import",
-                "record"
+                "record",
+                "onChange"
               ],
               "postGraftPhases": [
                 "import"
+              ],
+              "preGraftPhases": [
+                "quit"
               ],
               "quitTimeout": 10,
               "readonlyAttributes": [
@@ -1896,41 +1478,24 @@
                 "format",
                 "desired",
                 "configGraftArgs",
-                "whileRunningSkip",
+                "skipIfRunning",
                 "baseLink",
                 "baseRecord",
-                "whileRunningRestart"
+                "restartIfChanged"
+              ],
+              "restartIfChanged": [
+                "com.example.App"
               ],
               "runtimeInputs": [
-                "/nix/store/<hash>-pgrep",
                 "/nix/store/<hash>-defaults"
               ],
-              "safetyPhases": {
-                "checkTargetPhase": "skips the domain when `defaults export` fails or writes nothing, which the import would otherwise write over the whole domain (#59)",
-                "graftPhase": "fails when the graft fails, so that the export is imported only after a graft that succeeded",
-                "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
-                "importPhase": "imports the merged export, before BASE is recorded",
-                "quitPhase": "quits the `whileRunning.restart` apps first, and skips the entry when one does not exit",
-                "recordPhase": "records the next BASE only once the entry has applied DESIRED",
-                "releasePhase": "relaunches the apps `quitPhase` quit, after a failure too"
-              },
-              "target": "/Library/Preferences/com.example.app",
-              "whileRunning": {
-                "quitTimeout": 10,
-                "restart": [
-                  "com.example.App"
-                ],
-                "skip": []
-              },
-              "whileRunningRestart": [
-                "com.example.App"
-              ]
+              "target": "/Library/Preferences/com.example.app"
             },
-            "phases": "e6dca1ebf2e9",
+            "phases": "3450ecfa011d",
             "tools": [
               "coreutils",
               "config-graft",
-              "config-graft-while-running",
+              "config-graft-running-apps",
               "config-graft-base"
             ]
           },
@@ -1941,10 +1506,6 @@
               "baseLinkPath": "plist/removed",
               "baseRecord": "/nix/store/<hash>-config-graft-reconciler-removed-base",
               "cfprefsdDomain": "com.example.removed",
-              "checkPhases": [
-                "guard",
-                "quit"
-              ],
               "createIfMissing": false,
               "desired": "/nix/store/<hash>-managed-plist-removed",
               "exitHooks": [
@@ -1958,15 +1519,19 @@
               "name": "config-graft-reconciler-removed",
               "phases": [
                 "guard",
-                "quit",
                 "checkTarget",
                 "base",
+                "quit",
                 "graft",
                 "import",
-                "record"
+                "record",
+                "onChange"
               ],
               "postGraftPhases": [
                 "import"
+              ],
+              "preGraftPhases": [
+                "quit"
               ],
               "quitTimeout": 10,
               "readonlyAttributes": [
@@ -1974,37 +1539,22 @@
                 "format",
                 "desired",
                 "configGraftArgs",
-                "whileRunningSkip",
+                "skipIfRunning",
                 "baseLink",
                 "baseRecord",
-                "whileRunningRestart"
+                "restartIfChanged"
               ],
+              "restartIfChanged": [],
               "runtimeInputs": [
-                "/nix/store/<hash>-pgrep",
                 "/nix/store/<hash>-defaults"
               ],
-              "safetyPhases": {
-                "checkTargetPhase": "skips the domain when `defaults export` fails or writes nothing, which the import would otherwise write over the whole domain (#59)",
-                "graftPhase": "fails when the graft fails, so that the export is imported only after a graft that succeeded",
-                "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
-                "importPhase": "imports the merged export, before BASE is recorded",
-                "quitPhase": "quits the `whileRunning.restart` apps first, and skips the entry when one does not exit",
-                "recordPhase": "records the next BASE only once the entry has applied DESIRED",
-                "releasePhase": "relaunches the apps `quitPhase` quit, after a failure too"
-              },
-              "target": "/Library/Preferences/com.example.removed",
-              "whileRunning": {
-                "quitTimeout": 10,
-                "restart": [],
-                "skip": []
-              },
-              "whileRunningRestart": []
+              "target": "/Library/Preferences/com.example.removed"
             },
-            "phases": "e6dca1ebf2e9",
+            "phases": "3450ecfa011d",
             "tools": [
               "coreutils",
               "config-graft",
-              "config-graft-while-running",
+              "config-graft-running-apps",
               "config-graft-base"
             ]
           }
@@ -2012,8 +1562,7 @@
         "managedToml": {},
         "managedXml": {},
         "managedYaml": {}
-      },
-      "warnings": []
+      }
     }
   },
   "nixos": {
@@ -2041,10 +1590,10 @@
           ""
         ],
         [
-          "environment.managedPlist.\"/etc/app/domain.plist\".whileRunning.restart is set, but",
+          "environment.managedPlist.\"/etc/app/domain.plist\".restartIfChanged is set, but",
           "quitting and relaunching an app uses osascript and open, which",
           "exist only on Darwin (this configuration targets",
-          "x86_64-linux). Use whileRunning.skip instead.",
+          "x86_64-linux). Use skipIfRunning instead.",
           ""
         ],
         [
@@ -2098,8 +1647,8 @@
         ],
         [
           "environment.managedJson.\"/etc/app/skip.json\" sets both `systemdService` and",
-          "`whileRunning.skip`; such an entry is merged while its app is",
-          "stopped. Drop `whileRunning.skip`.",
+          "`skipIfRunning`; such an entry is merged while its app is",
+          "stopped. Drop `skipIfRunning`.",
           ""
         ],
         [
@@ -2139,16 +1688,6 @@
           ""
         ],
         [
-          "environment.managedJson.\"/etc/app/relative-base.json\".basePath is `relative-base`, which is",
-          "not an absolute path.",
-          ""
-        ],
-        [
-          "environment.managedJson.\"relative.json\".basePath is `./.relative.json.config-graft-base`, which is",
-          "not an absolute path.",
-          ""
-        ],
-        [
           "environment.managedJson.\"/etc/confined/config.json\" is merged in the start path of",
           "`confined`, which sets confinement.enable: its chroot holds only",
           "what the unit's own options name, so the merge could not run. Set",
@@ -2162,23 +1701,6 @@
           "from the entry would ever be pruned. Drop that setting, set",
           "`mode = \"activation\"`, or, for a mount over it, bind it back with",
           "`BindPaths = [ \"/nix/var/nix/gcroots/config-graft\" ]`.",
-          ""
-        ],
-        [
-          "environment.managedJson.\"/etc/app/shared.json\" and environment.managedYaml.\"/etc/app/shared.json\"",
-          "share the basePath `/etc/app/.shared.json.config-graft-base`, so each would prune against the",
-          "other's DESIRED. Give each its own.",
-          ""
-        ],
-        [
-          "environment.managedJson.\"/etc/app/first.json\" and environment.managedJson.\"/etc/app/second.json\"",
-          "share the basePath `/etc/app/shared-base`, so each would prune against the",
-          "other's DESIRED. Give each its own.",
-          ""
-        ],
-        [
-          "environment.managedJson.\"/etc/app/base-is-target.json\".basePath is `/etc/app/config.json`, the target of",
-          "a managed entry. Give it a path of its own.",
           ""
         ]
       ],
@@ -2256,35 +1778,40 @@
       "environment.managedDirectory.<name>.args: list of string = [ ]",
       "environment.managedDirectory.<name>.manageRoot: boolean = false",
       "environment.managedDirectory.<name>.noOwner: boolean = false",
+      "environment.managedDirectory.<name>.onChange: strings concatenated with \"\\n\" = \"\"",
       "environment.managedDirectory.<name>.package: package = config.environment.managed.package",
-      "environment.managedDirectory.<name>.reconciler: null or package or function that evaluates to a(n) (attribute set) = null",
+      "environment.managedDirectory.<name>.postGraft: strings concatenated with \"\\n\" = \"\"",
+      "environment.managedDirectory.<name>.preGraft: strings concatenated with \"\\n\" = \"\"",
+      "environment.managedDirectory.<name>.quitTimeout: positive integer, meaning >0 = 10",
+      "environment.managedDirectory.<name>.reconciler: null or (function that evaluates to a(n) (attribute set)) = null",
+      "environment.managedDirectory.<name>.restartIfChanged: list of macOS bundle id, such as md.obsidian = [ ]",
+      "environment.managedDirectory.<name>.skipIfRunning: list of non-empty string = [ ]",
       "environment.managedDirectory.<name>.source: null or path literal or path in the Nix store = null",
       "environment.managedDirectory.<name>.target: string",
-      "environment.managedDirectory.<name>.whileRunning: submodule = { }",
-      "environment.managedDirectory.<name>.whileRunning.quitTimeout: positive integer, meaning >0 = 10",
-      "environment.managedDirectory.<name>.whileRunning.restart: list of string matching the pattern [A-Za-z0-9.-]+ = [ ]",
-      "environment.managedDirectory.<name>.whileRunning.skip: list of non-empty string = [ ]",
       "environment.managedDirectory.<name>.xattrs: one of \"all\", \"safe\", \"none\" = \"all\"",
       "environment.managedPlist: attribute set of (submodule) = { }",
       "environment.managedPlist.<name>.args: list of string = [ ]",
-      "environment.managedPlist.<name>.basePath: string = \"${dirOf target}/.${baseNameOf target}.config-graft-base\"",
       "environment.managedPlist.<name>.binary: boolean = config.cfprefsdDomain != null",
       "environment.managedPlist.<name>.cfprefsdDomain: null or string = null",
       "environment.managedPlist.<name>.createIfMissing: boolean = systemdService == null",
+      "environment.managedPlist.<name>.decode: null or string = null",
+      "environment.managedPlist.<name>.encode: null or string = null",
       "environment.managedPlist.<name>.followSymlinks: boolean = false",
       "environment.managedPlist.<name>.format: raw value = pkgs.formats.plist { }",
       "environment.managedPlist.<name>.mergeKeys: list of non-empty string = [ ]",
       "environment.managedPlist.<name>.mode: one of \"activation\", \"startPath\" = \"activation\"",
+      "environment.managedPlist.<name>.onChange: strings concatenated with \"\\n\" = \"\"",
       "environment.managedPlist.<name>.package: package = config.environment.managed.package",
-      "environment.managedPlist.<name>.reconciler: null or package or function that evaluates to a(n) (attribute set) = null",
+      "environment.managedPlist.<name>.postGraft: strings concatenated with \"\\n\" = \"\"",
+      "environment.managedPlist.<name>.preGraft: strings concatenated with \"\\n\" = \"\"",
+      "environment.managedPlist.<name>.quitTimeout: positive integer, meaning >0 = 10",
+      "environment.managedPlist.<name>.reconciler: null or (function that evaluates to a(n) (attribute set)) = null",
+      "environment.managedPlist.<name>.restartIfChanged: list of macOS bundle id, such as md.obsidian = [ ]",
       "environment.managedPlist.<name>.settings: null or Property list (plist) value = { }",
+      "environment.managedPlist.<name>.skipIfRunning: list of non-empty string = [ ]",
       "environment.managedPlist.<name>.source: null or absolute path = null",
       "environment.managedPlist.<name>.systemdService: null or string = null",
-      "environment.managedPlist.<name>.target: string",
-      "environment.managedPlist.<name>.whileRunning: submodule = { }",
-      "environment.managedPlist.<name>.whileRunning.quitTimeout: positive integer, meaning >0 = 10",
-      "environment.managedPlist.<name>.whileRunning.restart: list of string matching the pattern [A-Za-z0-9.-]+ = [ ]",
-      "environment.managedPlist.<name>.whileRunning.skip: list of non-empty string = [ ]"
+      "environment.managedPlist.<name>.target: string"
     ],
     "good": {
       "activationScript": [
@@ -2295,10 +1822,9 @@
         "fi",
         "_failed=0",
         "trap '_failed=1' ERR",
-        "/nix/store/<hash>-config-graft-base/bin/config-graft-base sweep --root /nix/var/nix/gcroots/config-graft --keep json/etc-app-config.json --keep json/etc-app-packed.json.gz --keep 'json/etc-app-start\\x2dkeep.json' --keep 'json/etc-app-start\\x2dremoved.json' --keep json/etc-app-start.json --keep json/etc-app-unit.json --keep 'json/etc-app-unsafe\\x2dstart.json' --keep 'json/etc-app-unsafe\\x2dunit.json' --keep json/var-lib-worker-config.json --keep plist/etc-app-start.plist --keep xml/etc-app-start.xml --keep directory/etc-app-plugins ${_dryRun:+--dry-run}",
+        "/nix/store/<hash>-config-graft-base/bin/config-graft-base sweep --root /nix/var/nix/gcroots/config-graft --keep json/etc-app-config.json --keep json/etc-app-packed.json.gz --keep 'json/etc-app-start\\x2dkeep.json' --keep 'json/etc-app-start\\x2dremoved.json' --keep json/etc-app-start.json --keep json/etc-app-unit.json --keep json/var-lib-worker-config.json --keep plist/etc-app-start.plist --keep xml/etc-app-start.xml --keep directory/etc-app-plugins ${_dryRun:+--dry-run}",
         "/nix/store/<hash>-config-graft-reconciler--etc-app-config.json/bin/reconcile /nix/var/nix/gcroots/config-graft/json/etc-app-config.json ${_dryRun:+--dry-run}",
         "/nix/store/<hash>-config-graft-reconciler--etc-app-unit.json/bin/reconcile /nix/var/nix/gcroots/config-graft/json/etc-app-unit.json ${_dryRun:+--dry-run}",
-        "/nix/store/<hash>-config-graft-reconciler--etc-app-unsafe-unit.json/bin/reconcile '/nix/var/nix/gcroots/config-graft/json/etc-app-unsafe\\x2dunit.json' ${_dryRun:+--dry-run}",
         "/nix/store/<hash>-config-graft-reconciler--etc-app-plugins/bin/reconcile /nix/var/nix/gcroots/config-graft/directory/etc-app-plugins ${_dryRun:+--dry-run}",
         "if (( _failed )); then",
         "  printf \"config-graft: a managed entry failed (see above); the others still ran\\n\" >&2",
@@ -2330,8 +1856,6 @@
             "/nix/store/<hash>-config-graft-reconciler--etc-app-start-removed.json",
             "/nix/store/<hash>-config-graft-reconciler--etc-app-start.json",
             "/nix/store/<hash>-config-graft-reconciler--etc-app-unit.json",
-            "/nix/store/<hash>-config-graft-reconciler--etc-app-unsafe-start.json",
-            "/nix/store/<hash>-config-graft-reconciler--etc-app-unsafe-unit.json",
             "/nix/store/<hash>-config-graft-reconciler--var-lib-worker-config.json",
             "/nix/store/<hash>-config-graft-reconciler--etc-app-start.plist",
             "/nix/store/<hash>-config-graft-reconciler--etc-app-start.xml"
@@ -2360,25 +1884,16 @@
               "runtimeInputs": [
                 "/nix/store/<hash>-procps-4.0.6"
               ],
-              "safetyPhases": {
-                "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
-                "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
-                "recordPhase": "records the next BASE only once the entry has applied DESIRED"
-              },
-              "target": "/etc/app/plugins",
-              "whileRunning": {
-                "quitTimeout": 10,
-                "restart": [],
-                "skip": [
-                  "app"
-                ]
-              }
+              "skipIfRunning": [
+                "app"
+              ],
+              "target": "/etc/app/plugins"
             },
-            "phases": "71abd84ff15a",
+            "phases": "beeabe878a0f",
             "tools": [
               "coreutils",
               "config-graft",
-              "config-graft-while-running",
+              "config-graft-running-apps",
               "config-graft-base"
             ]
           }
@@ -2388,7 +1903,6 @@
             "attributes": {
               "baseKey": "etc-app-config.json",
               "baseLinkPath": "json/etc-app-config.json",
-              "basePath": "/etc/app/.config.json.config-graft-base",
               "baseRecord": "/nix/store/<hash>-config-graft-reconciler--etc-app-config.json-base",
               "configGraftArgs": [
                 "--follow-symlinks"
@@ -2400,47 +1914,24 @@
               "format": "json",
               "name": "config-graft-reconciler--etc-app-config.json",
               "pgrepNameLimit": "15",
-              "phases": [
-                "guard",
-                "checkTarget",
-                "base",
-                "graft",
-                "record",
-                "cleanup"
-              ],
-              "postPhases": [
-                "cleanup"
-              ],
               "runtimeInputs": [
                 "/nix/store/<hash>-procps-4.0.6"
               ],
-              "safetyPhases": {
-                "cleanupPhase": "deletes a leftover `basePath`, which would stay BASE for good, once the graft has succeeded and its BASE is recorded (`mkNixosFileReconciler` and the builders over it have it)",
-                "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
-                "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
-                "recordPhase": "records the next BASE only once the entry has applied DESIRED"
-              },
-              "target": "/etc/app/config.json",
-              "whileRunning": {
-                "quitTimeout": 10,
-                "restart": [],
-                "skip": []
-              }
+              "target": "/etc/app/config.json"
             },
-            "phases": "3e260e5d7bc1",
+            "phases": "a140c8785c8c",
             "tools": [
               "coreutils",
               "config-graft",
-              "config-graft-while-running",
+              "config-graft-running-apps",
               "config-graft-base"
             ]
           },
           "/etc/app/packed.json.gz": {
             "attributes": {
-              "appliedMarker": "/etc/app/.packed.json.gz.config-graft-base.applied",
+              "appliedMarker": "/etc/app/.packed.json.gz.config-graft-applied",
               "baseKey": "etc-app-packed.json.gz",
               "baseLinkPath": "json/etc-app-packed.json.gz",
-              "basePath": "/etc/app/.packed.json.gz.config-graft-base",
               "baseRecord": "/nix/store/<hash>-config-graft-reconciler--etc-app-packed.json.gz-base",
               "checkPhases": [],
               "createIfMissing": false,
@@ -2461,45 +1952,33 @@
                 "checkTarget",
                 "base",
                 "graft",
-                "record"
+                "record",
+                "onChange"
               ],
               "prePhases": [
                 "setup"
               ],
               "runtimeInputs": [
                 "/nix/store/<hash>-procps-4.0.6",
-                "/nix/store/<hash>-systemd-260.1",
-                "/nix/store/<hash>-gzip-1.14"
+                "/nix/store/<hash>-systemd-260.1"
               ],
-              "safetyPhases": {
-                "checkTargetPhase": "leaves a missing or empty target for the app to create",
-                "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
-                "recordPhase": "records DESIRED as BASE only once the graft has succeeded, so a failed start retries against the old BASE",
-                "setupPhase": "reads DESIRED from the unit's credential, and keeps what the merge writes private"
-              },
               "startPath": true,
               "target": "/etc/app/packed.json.gz",
-              "unit": "app",
-              "whileRunning": {
-                "quitTimeout": 10,
-                "restart": [],
-                "skip": []
-              }
+              "unit": "app"
             },
-            "phases": "d632ff1c2e58",
+            "phases": "f507b3ac6c45",
             "tools": [
               "coreutils",
               "config-graft",
-              "config-graft-while-running",
+              "config-graft-running-apps",
               "config-graft-base"
             ]
           },
           "/etc/app/start-keep.json": {
             "attributes": {
-              "appliedMarker": "/etc/app/.start-keep.json.config-graft-base.applied",
+              "appliedMarker": "/etc/app/.start-keep.json.config-graft-applied",
               "baseKey": "etc-app-start\\x2dkeep.json",
               "baseLinkPath": "json/etc-app-start\\x2dkeep.json",
-              "basePath": "/etc/app/.start-keep.json.config-graft-base",
               "baseRecord": "/nix/store/<hash>-config-graft-reconciler--etc-app-start-keep.json-base",
               "checkPhases": [],
               "configGraftArgs": [
@@ -2518,7 +1997,8 @@
                 "checkTarget",
                 "base",
                 "graft",
-                "record"
+                "record",
+                "onChange"
               ],
               "prePhases": [
                 "setup"
@@ -2527,35 +2007,23 @@
                 "/nix/store/<hash>-procps-4.0.6",
                 "/nix/store/<hash>-systemd-260.1"
               ],
-              "safetyPhases": {
-                "checkTargetPhase": "leaves a missing or empty target for the app to create",
-                "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
-                "recordPhase": "records DESIRED as BASE only once the graft has succeeded, so a failed start retries against the old BASE",
-                "setupPhase": "reads DESIRED from the unit's credential, and keeps what the merge writes private"
-              },
               "startPath": true,
               "target": "/etc/app/start-keep.json",
-              "unit": "app",
-              "whileRunning": {
-                "quitTimeout": 10,
-                "restart": [],
-                "skip": []
-              }
+              "unit": "app"
             },
-            "phases": "77390810b883",
+            "phases": "50ac2acbbdee",
             "tools": [
               "coreutils",
               "config-graft",
-              "config-graft-while-running",
+              "config-graft-running-apps",
               "config-graft-base"
             ]
           },
           "/etc/app/start-removed.json": {
             "attributes": {
-              "appliedMarker": "/etc/app/.start-removed.json.config-graft-base.applied",
+              "appliedMarker": "/etc/app/.start-removed.json.config-graft-applied",
               "baseKey": "etc-app-start\\x2dremoved.json",
               "baseLinkPath": "json/etc-app-start\\x2dremoved.json",
-              "basePath": "/etc/app/.start-removed.json.config-graft-base",
               "baseRecord": "/nix/store/<hash>-config-graft-reconciler--etc-app-start-removed.json-base",
               "checkPhases": [],
               "createIfMissing": false,
@@ -2571,7 +2039,8 @@
                 "checkTarget",
                 "base",
                 "graft",
-                "record"
+                "record",
+                "onChange"
               ],
               "prePhases": [
                 "setup"
@@ -2580,35 +2049,23 @@
                 "/nix/store/<hash>-procps-4.0.6",
                 "/nix/store/<hash>-systemd-260.1"
               ],
-              "safetyPhases": {
-                "checkTargetPhase": "leaves a missing or empty target for the app to create",
-                "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
-                "recordPhase": "records DESIRED as BASE only once the graft has succeeded, so a failed start retries against the old BASE",
-                "setupPhase": "reads DESIRED from the unit's credential, and keeps what the merge writes private"
-              },
               "startPath": true,
               "target": "/etc/app/start-removed.json",
-              "unit": "app",
-              "whileRunning": {
-                "quitTimeout": 10,
-                "restart": [],
-                "skip": []
-              }
+              "unit": "app"
             },
-            "phases": "77390810b883",
+            "phases": "50ac2acbbdee",
             "tools": [
               "coreutils",
               "config-graft",
-              "config-graft-while-running",
+              "config-graft-running-apps",
               "config-graft-base"
             ]
           },
           "/etc/app/start.json": {
             "attributes": {
-              "appliedMarker": "/etc/app/.start.json.config-graft-base.applied",
+              "appliedMarker": "/etc/app/.start.json.config-graft-applied",
               "baseKey": "etc-app-start.json",
               "baseLinkPath": "json/etc-app-start.json",
-              "basePath": "/etc/app/.start.json.config-graft-base",
               "baseRecord": "/nix/store/<hash>-config-graft-reconciler--etc-app-start.json-base",
               "checkPhases": [],
               "configGraftArgs": [
@@ -2628,7 +2085,8 @@
                 "checkTarget",
                 "base",
                 "graft",
-                "record"
+                "record",
+                "onChange"
               ],
               "prePhases": [
                 "setup"
@@ -2637,26 +2095,15 @@
                 "/nix/store/<hash>-procps-4.0.6",
                 "/nix/store/<hash>-systemd-260.1"
               ],
-              "safetyPhases": {
-                "checkTargetPhase": "leaves a missing or empty target for the app to create",
-                "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
-                "recordPhase": "records DESIRED as BASE only once the graft has succeeded, so a failed start retries against the old BASE",
-                "setupPhase": "reads DESIRED from the unit's credential, and keeps what the merge writes private"
-              },
               "startPath": true,
               "target": "/etc/app/start.json",
-              "unit": "app",
-              "whileRunning": {
-                "quitTimeout": 10,
-                "restart": [],
-                "skip": []
-              }
+              "unit": "app"
             },
-            "phases": "77390810b883",
+            "phases": "50ac2acbbdee",
             "tools": [
               "coreutils",
               "config-graft",
-              "config-graft-while-running",
+              "config-graft-running-apps",
               "config-graft-base"
             ]
           },
@@ -2664,7 +2111,6 @@
             "attributes": {
               "baseKey": "etc-app-unit.json",
               "baseLinkPath": "json/etc-app-unit.json",
-              "basePath": "/etc/app/.unit.json.config-graft-base",
               "baseRecord": "/nix/store/<hash>-config-graft-reconciler--etc-app-unit.json-base",
               "checkPhases": [
                 "guard",
@@ -2689,158 +2135,31 @@
                 "base",
                 "graft",
                 "record",
-                "cleanup"
-              ],
-              "postPhases": [
-                "cleanup"
+                "onChange"
               ],
               "runtimeInputs": [
                 "/nix/store/<hash>-procps-4.0.6",
                 "/nix/store/<hash>-systemd-260.1"
               ],
-              "safetyPhases": {
-                "checkTargetPhase": "leaves a missing or empty target for the app to create",
-                "checkUnitPhase": "leaves the entry alone while its `systemdService` runs, whose app would overwrite the merge",
-                "cleanupPhase": "deletes a leftover `basePath`, which would stay BASE for good, once the graft has succeeded and its BASE is recorded (`mkNixosFileReconciler` and the builders over it have it)",
-                "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
-                "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
-                "recordPhase": "records the next BASE only once the entry has applied DESIRED"
-              },
               "startPath": false,
               "target": "/etc/app/unit.json",
-              "unit": "app",
-              "whileRunning": {
-                "quitTimeout": 10,
-                "restart": [],
-                "skip": []
-              }
+              "unit": "app"
             },
-            "phases": "3ab0ed426e31",
+            "phases": "3be219bf83a2",
             "tools": [
               "coreutils",
               "config-graft",
-              "config-graft-while-running",
-              "config-graft-base"
-            ]
-          },
-          "/etc/app/unsafe-start.json": {
-            "attributes": {
-              "appliedMarker": "/etc/app/.unsafe-start.json.config-graft-base.applied",
-              "baseKey": "etc-app-unsafe\\x2dstart.json",
-              "baseLinkPath": "json/etc-app-unsafe\\x2dstart.json",
-              "basePath": "/etc/app/.unsafe-start.json.config-graft-base",
-              "baseRecord": "/nix/store/<hash>-config-graft-reconciler--etc-app-unsafe-start.json-base",
-              "checkPhases": [],
-              "createIfMissing": false,
-              "credentialId": "config-graft-json-a43d378b2575e94e",
-              "decodeEncodeFlags": [],
-              "desired": "/nix/store/<hash>-managed-json--etc-app-unsafe-start.json",
-              "dryRunPrefix": "config-graft: would run ",
-              "format": "json",
-              "name": "config-graft-reconciler--etc-app-unsafe-start.json",
-              "pgrepNameLimit": "15",
-              "phases": [
-                "setup",
-                "checkTarget",
-                "base",
-                "graft",
-                "record"
-              ],
-              "prePhases": [
-                "setup"
-              ],
-              "runtimeInputs": [
-                "/nix/store/<hash>-procps-4.0.6",
-                "/nix/store/<hash>-systemd-260.1"
-              ],
-              "safetyPhases": {
-                "checkTargetPhase": "leaves a missing or empty target for the app to create",
-                "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
-                "recordPhase": "records DESIRED as BASE only once the graft has succeeded, so a failed start retries against the old BASE",
-                "setupPhase": "reads DESIRED from the unit's credential, and keeps what the merge writes private"
-              },
-              "startPath": true,
-              "target": "/etc/app/unsafe-start.json",
-              "unit": "app",
-              "whileRunning": {
-                "quitTimeout": 10,
-                "restart": [],
-                "skip": []
-              }
-            },
-            "phases": "ce08d0904bb4",
-            "tools": [
-              "coreutils",
-              "config-graft",
-              "config-graft-while-running",
-              "config-graft-base"
-            ]
-          },
-          "/etc/app/unsafe-unit.json": {
-            "attributes": {
-              "baseKey": "etc-app-unsafe\\x2dunit.json",
-              "baseLinkPath": "json/etc-app-unsafe\\x2dunit.json",
-              "basePath": "/etc/app/.unsafe-unit.json.config-graft-base",
-              "baseRecord": "/nix/store/<hash>-config-graft-reconciler--etc-app-unsafe-unit.json-base",
-              "checkPhases": [
-                "guard",
-                "checkUnit"
-              ],
-              "createIfMissing": false,
-              "credentialId": "config-graft-json-00ede114909d218b",
-              "decodeEncodeFlags": [],
-              "desired": "/nix/store/<hash>-managed-json--etc-app-unsafe-unit.json",
-              "dryRunPrefix": "config-graft: would run ",
-              "format": "json",
-              "name": "config-graft-reconciler--etc-app-unsafe-unit.json",
-              "pgrepNameLimit": "15",
-              "phases": [
-                "guard",
-                "checkUnit",
-                "checkTarget",
-                "base",
-                "graft",
-                "record",
-                "cleanup"
-              ],
-              "postPhases": [
-                "cleanup"
-              ],
-              "runtimeInputs": [
-                "/nix/store/<hash>-procps-4.0.6",
-                "/nix/store/<hash>-systemd-260.1"
-              ],
-              "safetyPhases": {
-                "checkTargetPhase": "leaves a missing or empty target for the app to create",
-                "checkUnitPhase": "leaves the entry alone while its `systemdService` runs, whose app would overwrite the merge",
-                "cleanupPhase": "deletes a leftover `basePath`, which would stay BASE for good, once the graft has succeeded and its BASE is recorded (`mkNixosFileReconciler` and the builders over it have it)",
-                "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
-                "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
-                "recordPhase": "records the next BASE only once the entry has applied DESIRED"
-              },
-              "startPath": false,
-              "target": "/etc/app/unsafe-unit.json",
-              "unit": "app",
-              "whileRunning": {
-                "quitTimeout": 10,
-                "restart": [],
-                "skip": []
-              }
-            },
-            "phases": "2151fdb79a74",
-            "tools": [
-              "coreutils",
-              "config-graft",
-              "config-graft-while-running",
+              "config-graft-running-apps",
               "config-graft-base"
             ]
           },
           "/var/lib/worker/config.json": {
             "attributes": {
-              "appliedMarker": "/var/lib/worker/base.json.applied",
+              "appliedMarker": "/var/lib/worker/.config.json.config-graft-applied",
               "baseKey": "var-lib-worker-config.json",
               "baseLinkPath": "json/var-lib-worker-config.json",
-              "basePath": "/var/lib/worker/base.json",
+              "basePath": "/var/lib/worker/.config.json.config-graft-base",
+              "baseRecord": "/nix/store/<hash>-config-graft-reconciler--var-lib-worker-config.json-base",
               "checkPhases": [],
               "createIfMissing": true,
               "credentialId": "config-graft-json-209c007cb2f18d60",
@@ -2855,7 +2174,8 @@
                 "checkTarget",
                 "base",
                 "graft",
-                "record"
+                "record",
+                "onChange"
               ],
               "prePhases": [
                 "setup"
@@ -2864,25 +2184,15 @@
                 "/nix/store/<hash>-procps-4.0.6",
                 "/nix/store/<hash>-systemd-260.1"
               ],
-              "safetyPhases": {
-                "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
-                "recordPhase": "records DESIRED as BASE only once the graft has succeeded, so a failed start retries against the old BASE",
-                "setupPhase": "reads DESIRED from the unit's credential, and keeps what the merge writes private"
-              },
               "startPath": true,
               "target": "/var/lib/worker/config.json",
-              "unit": "worker",
-              "whileRunning": {
-                "quitTimeout": 10,
-                "restart": [],
-                "skip": []
-              }
+              "unit": "worker"
             },
-            "phases": "77390810b883",
+            "phases": "50ac2acbbdee",
             "tools": [
               "coreutils",
               "config-graft",
-              "config-graft-while-running",
+              "config-graft-running-apps",
               "config-graft-base"
             ]
           }
@@ -2890,10 +2200,9 @@
         "managedPlist": {
           "/etc/app/start.plist": {
             "attributes": {
-              "appliedMarker": "/etc/app/.start.plist.config-graft-base.applied",
+              "appliedMarker": "/etc/app/.start.plist.config-graft-applied",
               "baseKey": "etc-app-start.plist",
               "baseLinkPath": "plist/etc-app-start.plist",
-              "basePath": "/etc/app/.start.plist.config-graft-base",
               "baseRecord": "/nix/store/<hash>-config-graft-reconciler--etc-app-start.plist-base",
               "checkPhases": [],
               "configGraftArgs": [
@@ -2913,7 +2222,8 @@
                 "checkTarget",
                 "base",
                 "graft",
-                "record"
+                "record",
+                "onChange"
               ],
               "prePhases": [
                 "setup"
@@ -2922,26 +2232,15 @@
                 "/nix/store/<hash>-procps-4.0.6",
                 "/nix/store/<hash>-systemd-260.1"
               ],
-              "safetyPhases": {
-                "checkTargetPhase": "leaves a missing or empty target for the app to create",
-                "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
-                "recordPhase": "records DESIRED as BASE only once the graft has succeeded, so a failed start retries against the old BASE",
-                "setupPhase": "reads DESIRED from the unit's credential, and keeps what the merge writes private"
-              },
               "startPath": true,
               "target": "/etc/app/start.plist",
-              "unit": "app",
-              "whileRunning": {
-                "quitTimeout": 10,
-                "restart": [],
-                "skip": []
-              }
+              "unit": "app"
             },
-            "phases": "77390810b883",
+            "phases": "50ac2acbbdee",
             "tools": [
               "coreutils",
               "config-graft",
-              "config-graft-while-running",
+              "config-graft-running-apps",
               "config-graft-base"
             ]
           }
@@ -2950,10 +2249,9 @@
         "managedXml": {
           "/etc/app/start.xml": {
             "attributes": {
-              "appliedMarker": "/etc/app/.start.xml.config-graft-base.applied",
+              "appliedMarker": "/etc/app/.start.xml.config-graft-applied",
               "baseKey": "etc-app-start.xml",
               "baseLinkPath": "xml/etc-app-start.xml",
-              "basePath": "/etc/app/.start.xml.config-graft-base",
               "baseRecord": "/nix/store/<hash>-config-graft-reconciler--etc-app-start.xml-base",
               "checkPhases": [],
               "configGraftArgs": [
@@ -2972,7 +2270,8 @@
                 "checkTarget",
                 "base",
                 "graft",
-                "record"
+                "record",
+                "onChange"
               ],
               "prePhases": [
                 "setup"
@@ -2981,26 +2280,15 @@
                 "/nix/store/<hash>-procps-4.0.6",
                 "/nix/store/<hash>-systemd-260.1"
               ],
-              "safetyPhases": {
-                "checkTargetPhase": "leaves a missing or empty target for the app to create",
-                "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
-                "recordPhase": "records DESIRED as BASE only once the graft has succeeded, so a failed start retries against the old BASE",
-                "setupPhase": "reads DESIRED from the unit's credential, and keeps what the merge writes private"
-              },
               "startPath": true,
               "target": "/etc/app/start.xml",
-              "unit": "app",
-              "whileRunning": {
-                "quitTimeout": 10,
-                "restart": [],
-                "skip": []
-              }
+              "unit": "app"
             },
-            "phases": "77390810b883",
+            "phases": "50ac2acbbdee",
             "tools": [
               "coreutils",
               "config-graft",
-              "config-graft-while-running",
+              "config-graft-running-apps",
               "config-graft-base"
             ]
           }
@@ -3009,7 +2297,6 @@
       },
       "systemdUnitDropIns": [
         {
-          "baseLink": "/nix/var/nix/gcroots/config-graft/json/etc-app-packed.json.gz",
           "file": "zz-config-graft-json-etc-app-packed.json.gz.conf",
           "text": [
             "[Unit]",
@@ -3018,13 +2305,12 @@
             "[Service]",
             "ExecStartPre=\"/nix/store/<hash>-config-graft-reconciler--etc-app-packed.json.gz-reconcile/bin/config-graft-reconciler--etc-app-packed.json.gz-reconcile\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-packed.json.gz\"",
             "LoadCredential=config-graft-json-94bfb7587ad750bd:/nix/store/<hash>-managed-json--etc-app-packed.json.gz",
-            "ExecStartPre=+\"/nix/store/<hash>-config-graft-base/bin/config-graft-base\" \"record\" \"--link\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-packed.json.gz\" \"--base\" \"/nix/store/<hash>-config-graft-reconciler--etc-app-packed.json.gz-base\" \"--applied\" \"/etc/app/.packed.json.gz.config-graft-base.applied\" \"--leftover\" \"/etc/app/.packed.json.gz.config-graft-base\"",
+            "ExecStartPre=+\"/nix/store/<hash>-config-graft-base/bin/config-graft-base\" \"record\" \"--link\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-packed.json.gz\" \"--base\" \"/nix/store/<hash>-config-graft-reconciler--etc-app-packed.json.gz-base\" \"--applied\" \"/etc/app/.packed.json.gz.config-graft-applied\"",
             ""
           ],
           "unit": "app"
         },
         {
-          "baseLink": "/nix/var/nix/gcroots/config-graft/json/etc-app-start\\x2dkeep.json",
           "file": "zz-config-graft-json-etc-app-start\\x2dkeep.json.conf",
           "text": [
             "[Unit]",
@@ -3033,13 +2319,12 @@
             "[Service]",
             "ExecStartPre=\"/nix/store/<hash>-config-graft-reconciler--etc-app-start-keep.json-reconcile/bin/config-graft-reconciler--etc-app-start-keep.json-reconcile\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-start\\\\x2dkeep.json\"",
             "LoadCredential=config-graft-json-a20431e547c602c8:/nix/store/<hash>-managed-json--etc-app-start-keep.json",
-            "ExecStartPre=+\"/nix/store/<hash>-config-graft-base/bin/config-graft-base\" \"record\" \"--link\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-start\\\\x2dkeep.json\" \"--base\" \"/nix/store/<hash>-config-graft-reconciler--etc-app-start-keep.json-base\" \"--applied\" \"/etc/app/.start-keep.json.config-graft-base.applied\" \"--leftover\" \"/etc/app/.start-keep.json.config-graft-base\"",
+            "ExecStartPre=+\"/nix/store/<hash>-config-graft-base/bin/config-graft-base\" \"record\" \"--link\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-start\\\\x2dkeep.json\" \"--base\" \"/nix/store/<hash>-config-graft-reconciler--etc-app-start-keep.json-base\" \"--applied\" \"/etc/app/.start-keep.json.config-graft-applied\"",
             ""
           ],
           "unit": "app"
         },
         {
-          "baseLink": "/nix/var/nix/gcroots/config-graft/json/etc-app-start\\x2dremoved.json",
           "file": "zz-config-graft-json-etc-app-start\\x2dremoved.json.conf",
           "text": [
             "[Unit]",
@@ -3048,13 +2333,12 @@
             "[Service]",
             "ExecStartPre=\"/nix/store/<hash>-config-graft-reconciler--etc-app-start-removed.json-reconcile/bin/config-graft-reconciler--etc-app-start-removed.json-reconcile\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-start\\\\x2dremoved.json\"",
             "LoadCredential=config-graft-json-729ae5ec1ffb0500:/nix/store/<hash>-managed-json--etc-app-start-removed.json",
-            "ExecStartPre=+\"/nix/store/<hash>-config-graft-base/bin/config-graft-base\" \"record\" \"--link\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-start\\\\x2dremoved.json\" \"--base\" \"/nix/store/<hash>-config-graft-reconciler--etc-app-start-removed.json-base\" \"--applied\" \"/etc/app/.start-removed.json.config-graft-base.applied\" \"--leftover\" \"/etc/app/.start-removed.json.config-graft-base\"",
+            "ExecStartPre=+\"/nix/store/<hash>-config-graft-base/bin/config-graft-base\" \"record\" \"--link\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-start\\\\x2dremoved.json\" \"--base\" \"/nix/store/<hash>-config-graft-reconciler--etc-app-start-removed.json-base\" \"--applied\" \"/etc/app/.start-removed.json.config-graft-applied\"",
             ""
           ],
           "unit": "app"
         },
         {
-          "baseLink": "/nix/var/nix/gcroots/config-graft/json/etc-app-start.json",
           "file": "zz-config-graft-json-etc-app-start.json.conf",
           "text": [
             "[Unit]",
@@ -3063,48 +2347,21 @@
             "[Service]",
             "ExecStartPre=\"/nix/store/<hash>-config-graft-reconciler--etc-app-start.json-reconcile/bin/config-graft-reconciler--etc-app-start.json-reconcile\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-start.json\"",
             "LoadCredential=config-graft-json-c10d6d0b4cc81d96:/nix/store/<hash>-managed-json--etc-app-start.json",
-            "ExecStartPre=+\"/nix/store/<hash>-config-graft-base/bin/config-graft-base\" \"record\" \"--link\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-start.json\" \"--base\" \"/nix/store/<hash>-config-graft-reconciler--etc-app-start.json-base\" \"--applied\" \"/etc/app/.start.json.config-graft-base.applied\" \"--leftover\" \"/etc/app/.start.json.config-graft-base\"",
+            "ExecStartPre=+\"/nix/store/<hash>-config-graft-base/bin/config-graft-base\" \"record\" \"--link\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-start.json\" \"--base\" \"/nix/store/<hash>-config-graft-reconciler--etc-app-start.json-base\" \"--applied\" \"/etc/app/.start.json.config-graft-applied\"",
             ""
           ],
           "unit": "app"
         },
         {
-          "baseLink": "/nix/var/nix/gcroots/config-graft/json/etc-app-unit.json",
           "file": "zz-config-graft-json-etc-app-unit.json.conf",
           "text": [
             "[Unit]",
-            "X-ConfigGraft-Triggers=@entry@",
+            "X-ConfigGraft-Triggers=3646d722a59bbae798232ecbc54fd76872c6fd05b7b24057c2a0fde28f8666aa",
             ""
           ],
           "unit": "app"
         },
         {
-          "baseLink": "/nix/var/nix/gcroots/config-graft/json/etc-app-unsafe\\x2dstart.json",
-          "file": "zz-config-graft-json-etc-app-unsafe\\x2dstart.json.conf",
-          "text": [
-            "[Unit]",
-            "X-ConfigGraft-Triggers=/nix/store/<hash>-config-graft-reconciler--etc-app-unsafe-start.json-reconcile",
-            "",
-            "[Service]",
-            "ExecStartPre=\"/nix/store/<hash>-config-graft-reconciler--etc-app-unsafe-start.json-reconcile/bin/config-graft-reconciler--etc-app-unsafe-start.json-reconcile\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-unsafe\\\\x2dstart.json\"",
-            "LoadCredential=config-graft-json-a43d378b2575e94e:/nix/store/<hash>-managed-json--etc-app-unsafe-start.json",
-            "ExecStartPre=+\"/nix/store/<hash>-config-graft-base/bin/config-graft-base\" \"record\" \"--link\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-unsafe\\\\x2dstart.json\" \"--base\" \"/nix/store/<hash>-config-graft-reconciler--etc-app-unsafe-start.json-base\" \"--applied\" \"/etc/app/.unsafe-start.json.config-graft-base.applied\" \"--leftover\" \"/etc/app/.unsafe-start.json.config-graft-base\"",
-            ""
-          ],
-          "unit": "app"
-        },
-        {
-          "baseLink": "/nix/var/nix/gcroots/config-graft/json/etc-app-unsafe\\x2dunit.json",
-          "file": "zz-config-graft-json-etc-app-unsafe\\x2dunit.json.conf",
-          "text": [
-            "[Unit]",
-            "X-ConfigGraft-Triggers=@entry@",
-            ""
-          ],
-          "unit": "app"
-        },
-        {
-          "baseLink": "/nix/var/nix/gcroots/config-graft/json/var-lib-worker-config.json",
           "file": "zz-config-graft-json-var-lib-worker-config.json.conf",
           "text": [
             "[Unit]",
@@ -3113,12 +2370,12 @@
             "[Service]",
             "ExecStartPre=\"/nix/store/<hash>-config-graft-reconciler--var-lib-worker-config.json-reconcile/bin/config-graft-reconciler--var-lib-worker-config.json-reconcile\" \"/nix/var/nix/gcroots/config-graft/json/var-lib-worker-config.json\"",
             "LoadCredential=config-graft-json-209c007cb2f18d60:/run/secrets/worker.json",
+            "ExecStartPre=+\"/nix/store/<hash>-config-graft-base/bin/config-graft-base\" \"record\" \"--link\" \"/nix/var/nix/gcroots/config-graft/json/var-lib-worker-config.json\" \"--base\" \"/nix/store/<hash>-config-graft-reconciler--var-lib-worker-config.json-base\" \"--applied\" \"/var/lib/worker/.config.json.config-graft-applied\"",
             ""
           ],
           "unit": "worker"
         },
         {
-          "baseLink": "/nix/var/nix/gcroots/config-graft/plist/etc-app-start.plist",
           "file": "zz-config-graft-plist-etc-app-start.plist.conf",
           "text": [
             "[Unit]",
@@ -3127,13 +2384,12 @@
             "[Service]",
             "ExecStartPre=\"/nix/store/<hash>-config-graft-reconciler--etc-app-start.plist-reconcile/bin/config-graft-reconciler--etc-app-start.plist-reconcile\" \"/nix/var/nix/gcroots/config-graft/plist/etc-app-start.plist\"",
             "LoadCredential=config-graft-plist-9a0cc977931dfe58:/nix/store/<hash>-managed-plist--etc-app-start.plist",
-            "ExecStartPre=+\"/nix/store/<hash>-config-graft-base/bin/config-graft-base\" \"record\" \"--link\" \"/nix/var/nix/gcroots/config-graft/plist/etc-app-start.plist\" \"--base\" \"/nix/store/<hash>-config-graft-reconciler--etc-app-start.plist-base\" \"--applied\" \"/etc/app/.start.plist.config-graft-base.applied\" \"--leftover\" \"/etc/app/.start.plist.config-graft-base\"",
+            "ExecStartPre=+\"/nix/store/<hash>-config-graft-base/bin/config-graft-base\" \"record\" \"--link\" \"/nix/var/nix/gcroots/config-graft/plist/etc-app-start.plist\" \"--base\" \"/nix/store/<hash>-config-graft-reconciler--etc-app-start.plist-base\" \"--applied\" \"/etc/app/.start.plist.config-graft-applied\"",
             ""
           ],
           "unit": "app"
         },
         {
-          "baseLink": "/nix/var/nix/gcroots/config-graft/xml/etc-app-start.xml",
           "file": "zz-config-graft-xml-etc-app-start.xml.conf",
           "text": [
             "[Unit]",
@@ -3142,59 +2398,108 @@
             "[Service]",
             "ExecStartPre=\"/nix/store/<hash>-config-graft-reconciler--etc-app-start.xml-reconcile/bin/config-graft-reconciler--etc-app-start.xml-reconcile\" \"/nix/var/nix/gcroots/config-graft/xml/etc-app-start.xml\"",
             "LoadCredential=config-graft-xml-a1beec272e299b64:/nix/store/<hash>-managed-xml--etc-app-start.xml",
-            "ExecStartPre=+\"/nix/store/<hash>-config-graft-base/bin/config-graft-base\" \"record\" \"--link\" \"/nix/var/nix/gcroots/config-graft/xml/etc-app-start.xml\" \"--base\" \"/nix/store/<hash>-config-graft-reconciler--etc-app-start.xml-base\" \"--applied\" \"/etc/app/.start.xml.config-graft-base.applied\" \"--leftover\" \"/etc/app/.start.xml.config-graft-base\"",
+            "ExecStartPre=+\"/nix/store/<hash>-config-graft-base/bin/config-graft-base\" \"record\" \"--link\" \"/nix/var/nix/gcroots/config-graft/xml/etc-app-start.xml\" \"--base\" \"/nix/store/<hash>-config-graft-reconciler--etc-app-start.xml-base\" \"--applied\" \"/etc/app/.start.xml.config-graft-applied\"",
             ""
           ],
           "unit": "app"
         }
       ],
-      "warnings": [
-        [
-          "environment.managedJson.\"/etc/app/unsafe-unit.json\".reconciler replaces `cleanupPhase`, whose default deletes a leftover `basePath`, which would stay BASE for good, once the graft has succeeded and its BASE is recorded (`mkNixosFileReconciler` and the builders over it have it).",
-          "Make sure yours does too, or keep the default and add to it with",
-          "`old.cleanupPhase` or a hook.",
-          ""
-        ]
-      ]
+      "warnings": []
     }
   },
   "reconcilerPhases": {
-    "13445ce38db4": {
+    "290a4f991174": {
       "checkTargetPhase": [
-        "scratch=$(mktemp)",
-        "defaults export \"$target\" \"$scratch\" || true",
-        ""
-      ],
-      "graftPhase": [
-        "if ! run config-graft plist \"$scratch\" \"$desired\" \"$base\" --plist-format binary \"${configGraftArgs[@]}\"; then",
-        "  warn \"Skipping plist domain $target: config-graft failed, so it was left untouched\"",
-        "  exit 1",
+        "info \"Reconciling managed $format file $target\"",
+        "if [[ -z $createIfMissing && ! -s $target ]]; then",
+        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
+        "  exit 0",
         "fi",
         ""
       ],
-      "importPhase": [
-        "run defaults import \"$target\" \"$scratch\"",
+      "decodePhase": [
+        "/nix/store/<hash>-mozlz4a-2022-03-19/bin/mozlz4a -d \"$in\" \"$out\"",
         ""
       ],
-      "postImport": "",
+      "encodePhase": [
+        "/nix/store/<hash>-mozlz4a-2022-03-19/bin/mozlz4a \"$in\" \"$out\"",
+        ""
+      ],
+      "graftPhase": [
+        "if [[ -n $changed ]]; then",
+        "  checkStatus=0",
+        "  checkErrors=$(config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\" --check 2>&1 >/dev/null) || checkStatus=$?",
+        "  if ((checkStatus == 0)); then",
+        "    changed=",
+        "    if [[ -n $checkErrors ]]; then",
+        "      printf '%s\\n' \"$checkErrors\" >&2",
+        "    fi",
+        "  fi",
+        "fi",
+        "",
+        "if [[ -n $changed ]]; then",
+        "  run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
+        "  onChangeDue=1",
+        "fi",
+        ""
+      ],
+      "onChangePhase": [
+        "if [[ -n $changed && -n $dryRun ]]; then",
+        "  info \"Would run onChange for $target\"",
+        "elif [[ -n $changed ]]; then",
+        "  runOnChange",
+        "fi",
+        ""
+      ],
+      "postDecode": "",
+      "postEncode": "",
+      "postGraft": [
+        "info \"Merged $target\"",
+        ""
+      ],
       "postQuit": "",
       "postRelease": "",
-      "preImport": "",
+      "preDecode": "",
+      "preEncode": "",
+      "preGraft": [
+        "info \"Merging $target\"",
+        ""
+      ],
       "preQuit": "",
       "preRelease": "",
       "quitPhase": [
-        "if ((${#whileRunningRestart[@]} > 0)); then",
+        "if ((${#restartIfChanged[@]} > 0)); then",
+        "  checkStatus=0",
+        "  if [[ -n $changed ]]; then",
+        "  checkStatus=0",
+        "  checkErrors=$(config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\" --check 2>&1 >/dev/null) || checkStatus=$?",
+        "  if ((checkStatus == 0)); then",
+        "    changed=",
+        "    if [[ -n $checkErrors ]]; then",
+        "      printf '%s\\n' \"$checkErrors\" >&2",
+        "    fi",
+        "  fi",
+        "fi",
+        "",
+        "  if ((checkStatus != 0 && checkStatus != 3)); then",
+        "    printf '%s\\n' \"$checkErrors\" >&2",
+        "    warn \"Leaving $target alone, and quitting no app: config-graft cannot merge it\"",
+        "    exit \"$checkStatus\"",
+        "  fi",
+        "fi",
+        "if ((${#restartIfChanged[@]} > 0)) && [[ -n $changed ]]; then",
         "  quitList=$(mktemp)",
         "  tempFiles+=(\"$quitList\")",
         "  quitStatus=0",
-        "  config-graft-while-running quit --entry \"$target\" \\",
+        "  config-graft-running-apps quit --entry \"$target\" \\",
         "    --quit-timeout \"$quitTimeout\" --quit-list \"$quitList\" ${dryRun:+--dry-run} \\",
-        "    -- \"${whileRunningRestart[@]}\" || quitStatus=$?",
+        "    -- \"${restartIfChanged[@]}\" || quitStatus=$?",
         "  if ((quitStatus == 1)); then",
         "    exit 0",
         "  elif ((quitStatus != 0)); then",
         "    exit \"$quitStatus\"",
         "  fi",
+        "  ",
         "fi",
         ""
       ],
@@ -3206,458 +2511,12 @@
       ],
       "releasePhase": [
         "if [[ -n ${quitList:-} ]]; then",
-        "  config-graft-while-running relaunch --entry \"$target\" --quit-list \"$quitList\"",
+        "  config-graft-running-apps relaunch --entry \"$target\" --quit-list \"$quitList\"",
         "fi",
         ""
       ]
     },
-    "2151fdb79a74": {
-      "basePhase": [
-        "if [[ -z $base && -f $basePath && ! -L $basePath ]]; then",
-        "  base=$basePath",
-        "fi",
-        "if [[ -z $base && -L $baseLink ]]; then",
-        "  baseTarget=",
-        "  IFS= read -r -d '' baseTarget 2>/dev/null <\"$baseLink/target\" || true",
-        "  baseTarget=${baseTarget%$'\\n'}",
-        "  if [[ ! -e $baseLink/base ]]; then",
-        "    warn \"Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store\"",
-        "  elif [[ $baseTarget != \"$target\" ]]; then",
-        "    info \"Starting fresh on $target: this entry last applied to ${baseTarget:-another target}\"",
-        "  else",
-        "    base=$baseLink/base",
-        "  fi",
-        "fi",
-        ""
-      ],
-      "checkTargetPhase": [
-        "info \"Reconciling managed $format file $target\"",
-        "if [[ -z $createIfMissing && ! -s $target ]]; then",
-        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
-        "  exit 0",
-        "fi",
-        ""
-      ],
-      "checkUnitPhase": [
-        "if ! command -v systemctl >/dev/null; then",
-        "  warn \"Leaving $target alone: systemctl is not on PATH, so whether $unit is running is unknown\"",
-        "  exit 1",
-        "fi",
-        "unitState=$(systemctl is-active \"$unit.service\" 2>/dev/null) || true",
-        "case $unitState in",
-        "  active | activating | deactivating | reloading | refreshing)",
-        "    recordOf() { cat -- \"$1/target\" \"$1/base\" 2>/dev/null | sha256sum || true; }",
-        "    notApplied=",
-        "    if [[ -n $baseLink && -n $baseRecord && (-n $createIfMissing || -s $target) ]]; then",
-        "      recorded=$(recordOf \"$baseLink\")",
-        "      if [[ $recorded != \"$(recordOf \"$baseRecord\")\" ]]; then",
-        "        notApplied=1",
-        "      fi",
-        "    fi",
-        "    if [[ -n $notApplied && -n $dryRun ]]; then",
-        "      info \"Leaving $target alone: $unit is running, and this entry is not applied yet. A switch stops $unit first if the entry changed; otherwise stop it before you switch.\"",
-        "    elif [[ -n $notApplied ]]; then",
-        "      warn \"Leaving $target alone: $unit is running, so this entry is still not applied. Stop $unit and switch again to apply it.\"",
-        "    elif [[ -n $dryRun ]]; then",
-        "      info \"Leaving $target alone: $unit is running; a switch stops it first if this entry changed\"",
-        "    else",
-        "      info \"Leaving $target alone: $unit is running, and this entry did not change\"",
-        "    fi",
-        "    exit 0",
-        "    ;;",
-        "esac",
-        ""
-      ],
-      "cleanupPhase": "",
-      "decodePhase": "",
-      "encodePhase": "",
-      "graftPhase": [
-        "run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
-        ""
-      ],
-      "postCheckUnit": "",
-      "postCleanup": "",
-      "postDecode": "",
-      "postEncode": "",
-      "preCheckUnit": "",
-      "preCleanup": "",
-      "preDecode": "",
-      "preEncode": ""
-    },
-    "3ab0ed426e31": {
-      "basePhase": [
-        "if [[ -z $base && -f $basePath && ! -L $basePath ]]; then",
-        "  base=$basePath",
-        "fi",
-        "if [[ -z $base && -L $baseLink ]]; then",
-        "  baseTarget=",
-        "  IFS= read -r -d '' baseTarget 2>/dev/null <\"$baseLink/target\" || true",
-        "  baseTarget=${baseTarget%$'\\n'}",
-        "  if [[ ! -e $baseLink/base ]]; then",
-        "    warn \"Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store\"",
-        "  elif [[ $baseTarget != \"$target\" ]]; then",
-        "    info \"Starting fresh on $target: this entry last applied to ${baseTarget:-another target}\"",
-        "  else",
-        "    base=$baseLink/base",
-        "  fi",
-        "fi",
-        ""
-      ],
-      "checkTargetPhase": [
-        "info \"Reconciling managed $format file $target\"",
-        "if [[ -z $createIfMissing && ! -s $target ]]; then",
-        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
-        "  exit 0",
-        "fi",
-        ""
-      ],
-      "checkUnitPhase": [
-        "if ! command -v systemctl >/dev/null; then",
-        "  warn \"Leaving $target alone: systemctl is not on PATH, so whether $unit is running is unknown\"",
-        "  exit 1",
-        "fi",
-        "unitState=$(systemctl is-active \"$unit.service\" 2>/dev/null) || true",
-        "case $unitState in",
-        "  active | activating | deactivating | reloading | refreshing)",
-        "    recordOf() { cat -- \"$1/target\" \"$1/base\" 2>/dev/null | sha256sum || true; }",
-        "    notApplied=",
-        "    if [[ -n $baseLink && -n $baseRecord && (-n $createIfMissing || -s $target) ]]; then",
-        "      recorded=$(recordOf \"$baseLink\")",
-        "      if [[ $recorded != \"$(recordOf \"$baseRecord\")\" ]]; then",
-        "        notApplied=1",
-        "      fi",
-        "    fi",
-        "    if [[ -n $notApplied && -n $dryRun ]]; then",
-        "      info \"Leaving $target alone: $unit is running, and this entry is not applied yet. A switch stops $unit first if the entry changed; otherwise stop it before you switch.\"",
-        "    elif [[ -n $notApplied ]]; then",
-        "      warn \"Leaving $target alone: $unit is running, so this entry is still not applied. Stop $unit and switch again to apply it.\"",
-        "    elif [[ -n $dryRun ]]; then",
-        "      info \"Leaving $target alone: $unit is running; a switch stops it first if this entry changed\"",
-        "    else",
-        "      info \"Leaving $target alone: $unit is running, and this entry did not change\"",
-        "    fi",
-        "    exit 0",
-        "    ;;",
-        "esac",
-        ""
-      ],
-      "cleanupPhase": [
-        "if [[ -n $basePath && $base == \"$basePath\" && -n $baseRecord ]]; then",
-        "  run rm -f -- \"$basePath\"",
-        "  if [[ -z $dryRun ]]; then",
-        "    info \"Removed $basePath, the BASE left from its start path\"",
-        "  fi",
-        "fi",
-        ""
-      ],
-      "decodePhase": "",
-      "encodePhase": "",
-      "graftPhase": [
-        "run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
-        ""
-      ],
-      "postCheckUnit": "",
-      "postCleanup": "",
-      "postDecode": "",
-      "postEncode": "",
-      "preCheckUnit": "",
-      "preCleanup": "",
-      "preDecode": "",
-      "preEncode": ""
-    },
-    "3e260e5d7bc1": {
-      "basePhase": [
-        "if [[ -z $base && -f $basePath && ! -L $basePath ]]; then",
-        "  base=$basePath",
-        "fi",
-        "if [[ -z $base && -L $baseLink ]]; then",
-        "  baseTarget=",
-        "  IFS= read -r -d '' baseTarget 2>/dev/null <\"$baseLink/target\" || true",
-        "  baseTarget=${baseTarget%$'\\n'}",
-        "  if [[ ! -e $baseLink/base ]]; then",
-        "    warn \"Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store\"",
-        "  elif [[ $baseTarget != \"$target\" ]]; then",
-        "    info \"Starting fresh on $target: this entry last applied to ${baseTarget:-another target}\"",
-        "  else",
-        "    base=$baseLink/base",
-        "  fi",
-        "fi",
-        ""
-      ],
-      "checkTargetPhase": [
-        "info \"Reconciling managed $format file $target\"",
-        "if [[ -z $createIfMissing && ! -s $target ]]; then",
-        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
-        "  exit 0",
-        "fi",
-        ""
-      ],
-      "cleanupPhase": [
-        "if [[ -n $basePath && $base == \"$basePath\" && -n $baseRecord ]]; then",
-        "  run rm -f -- \"$basePath\"",
-        "  if [[ -z $dryRun ]]; then",
-        "    info \"Removed $basePath, the BASE left from its start path\"",
-        "  fi",
-        "fi",
-        ""
-      ],
-      "decodePhase": "",
-      "encodePhase": "",
-      "graftPhase": [
-        "run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
-        ""
-      ],
-      "postCleanup": "",
-      "postDecode": "",
-      "postEncode": "",
-      "preCleanup": "",
-      "preDecode": "",
-      "preEncode": ""
-    },
-    "635108f4a2f7": {
-      "checkTargetPhase": [
-        "info \"Reconciling managed $format file $target\"",
-        "if [[ -z $createIfMissing && ! -s $target ]]; then",
-        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
-        "  exit 0",
-        "fi",
-        ""
-      ],
-      "decodePhase": "",
-      "encodePhase": "",
-      "graftPhase": [
-        "run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
-        ""
-      ],
-      "postDecode": "",
-      "postEncode": "",
-      "postQuit": "",
-      "postRelease": "",
-      "preDecode": "",
-      "preEncode": "",
-      "preQuit": "",
-      "preRelease": "",
-      "quitPhase": [
-        "if ((${#whileRunningRestart[@]} > 0)); then",
-        "  quitList=$(mktemp)",
-        "  tempFiles+=(\"$quitList\")",
-        "  quitStatus=0",
-        "  config-graft-while-running quit --entry \"$target\" ${asUser:+--as-user \"$asUser\"} \\",
-        "    --quit-timeout \"$quitTimeout\" --quit-list \"$quitList\" ${dryRun:+--dry-run} \\",
-        "    -- \"${whileRunningRestart[@]}\" || quitStatus=$?",
-        "  if ((quitStatus == 1)); then",
-        "    exit 0",
-        "  elif ((quitStatus != 0)); then",
-        "    exit \"$quitStatus\"",
-        "  fi",
-        "fi",
-        ""
-      ],
-      "releasePhase": [
-        "if [[ -n ${quitList:-} ]]; then",
-        "  config-graft-while-running relaunch --entry \"$target\" ${asUser:+--as-user \"$asUser\"} --quit-list \"$quitList\"",
-        "fi",
-        ""
-      ]
-    },
-    "71abd84ff15a": {
-      "checkTargetPhase": [
-        "if [[ -z $removing ]]; then",
-        "  info \"Reconciling managed directory tree $target\"",
-        "else",
-        "  info \"Removing what was last applied to managed directory tree $target\"",
-        "  if [[ ! -d $target ]]; then",
-        "    info \"Nothing to remove from $target: it is not a directory\"",
-        "    exit 0",
-        "  fi",
-        "fi",
-        ""
-      ],
-      "graftPhase": [
-        "run config-graft directory \"${configGraftArgs[@]}\" \"$target\" \"$desired\" \"$base\"",
-        ""
-      ]
-    },
-    "77390810b883": {
-      "basePhase": [
-        "if [[ -z $base && -f $basePath && ! -L $basePath ]]; then",
-        "  base=$basePath",
-        "fi",
-        "if [[ -z $base && -L $baseLink ]]; then",
-        "  baseTarget=",
-        "  IFS= read -r -d '' baseTarget 2>/dev/null <\"$baseLink/target\" || true",
-        "  baseTarget=${baseTarget%$'\\n'}",
-        "  if [[ ! -e $baseLink/base ]]; then",
-        "    warn \"Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store\"",
-        "  elif [[ $baseTarget != \"$target\" ]]; then",
-        "    info \"Starting fresh on $target: this entry last applied to ${baseTarget:-another target}\"",
-        "  else",
-        "    base=$baseLink/base",
-        "  fi",
-        "fi",
-        ""
-      ],
-      "checkTargetPhase": [
-        "info \"Reconciling managed $format file $target\"",
-        "if [[ -z $createIfMissing && ! -s $target ]]; then",
-        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
-        "  exit 0",
-        "fi",
-        ""
-      ],
-      "checkUnitPhase": [
-        "if ! command -v systemctl >/dev/null; then",
-        "  warn \"Leaving $target alone: systemctl is not on PATH, so whether $unit is running is unknown\"",
-        "  exit 1",
-        "fi",
-        "unitState=$(systemctl is-active \"$unit.service\" 2>/dev/null) || true",
-        "case $unitState in",
-        "  active | activating | deactivating | reloading | refreshing)",
-        "    recordOf() { cat -- \"$1/target\" \"$1/base\" 2>/dev/null | sha256sum || true; }",
-        "    notApplied=",
-        "    if [[ -n $baseLink && -n $baseRecord && (-n $createIfMissing || -s $target) ]]; then",
-        "      recorded=$(recordOf \"$baseLink\")",
-        "      if [[ $recorded != \"$(recordOf \"$baseRecord\")\" ]]; then",
-        "        notApplied=1",
-        "      fi",
-        "    fi",
-        "    if [[ -n $notApplied && -n $dryRun ]]; then",
-        "      info \"Leaving $target alone: $unit is running, and this entry is not applied yet. A switch stops $unit first if the entry changed; otherwise stop it before you switch.\"",
-        "    elif [[ -n $notApplied ]]; then",
-        "      warn \"Leaving $target alone: $unit is running, so this entry is still not applied. Stop $unit and switch again to apply it.\"",
-        "    elif [[ -n $dryRun ]]; then",
-        "      info \"Leaving $target alone: $unit is running; a switch stops it first if this entry changed\"",
-        "    else",
-        "      info \"Leaving $target alone: $unit is running, and this entry did not change\"",
-        "    fi",
-        "    exit 0",
-        "    ;;",
-        "esac",
-        ""
-      ],
-      "cleanupPhase": [
-        "if [[ -n $basePath && $base == \"$basePath\" && -n $baseRecord ]]; then",
-        "  run rm -f -- \"$basePath\"",
-        "  if [[ -z $dryRun ]]; then",
-        "    info \"Removed $basePath, the BASE left from its start path\"",
-        "  fi",
-        "fi",
-        ""
-      ],
-      "decodePhase": "",
-      "encodePhase": "",
-      "graftPhase": [
-        "run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
-        ""
-      ],
-      "postCheckUnit": "",
-      "postCleanup": "",
-      "postDecode": "",
-      "postEncode": "",
-      "postSetup": "",
-      "preCheckUnit": "",
-      "preCleanup": "",
-      "preDecode": "",
-      "preEncode": "",
-      "preSetup": "",
-      "recordPhase": [
-        "if [[ -z $dryRun && -n $baseRecord ]]; then",
-        "  : >\"$appliedMarker\"",
-        "elif [[ -z $dryRun ]]; then",
-        "  baseCopy=$(mktemp \"$basePath.XXXXXX\")",
-        "  if ! { cat -- \"$desired\" >\"$baseCopy\" && mv -fT -- \"$baseCopy\" \"$basePath\"; }; then",
-        "    rm -f -- \"$baseCopy\"",
-        "    exit 1",
-        "  fi",
-        "fi",
-        ""
-      ],
-      "setupPhase": [
-        "if [[ -z ${CREDENTIALS_DIRECTORY:-} ]]; then",
-        "  echo \"config-graft: CREDENTIALS_DIRECTORY is not set; this runs as its unit's ExecStartPre\" >&2",
-        "  exit 2",
-        "fi",
-        "umask 077",
-        "desired=$CREDENTIALS_DIRECTORY/$credentialId",
-        "run rm -f -- \"$appliedMarker\"",
-        ""
-      ]
-    },
-    "7c57c33f68ff": {
-      "checkTargetPhase": [
-        "info \"Reconciling managed $format file $target\"",
-        "if [[ -z $createIfMissing && ! -s $target ]]; then",
-        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
-        "  exit 0",
-        "fi",
-        ""
-      ],
-      "decodePhase": "",
-      "encodePhase": "",
-      "graftPhase": [
-        "config-graft \"$format\" \"$target\" \"$desired\" || true",
-        ""
-      ],
-      "guardPhase": "",
-      "postDecode": "",
-      "postEncode": "",
-      "postQuit": "",
-      "postRelease": "",
-      "preDecode": "",
-      "preEncode": "",
-      "preQuit": "",
-      "preRelease": "",
-      "quitPhase": [
-        "if ((${#whileRunningRestart[@]} > 0)); then",
-        "  quitList=$(mktemp)",
-        "  tempFiles+=(\"$quitList\")",
-        "  quitStatus=0",
-        "  config-graft-while-running quit --entry \"$target\" \\",
-        "    --quit-timeout \"$quitTimeout\" --quit-list \"$quitList\" ${dryRun:+--dry-run} \\",
-        "    -- \"${whileRunningRestart[@]}\" || quitStatus=$?",
-        "  if ((quitStatus == 1)); then",
-        "    exit 0",
-        "  elif ((quitStatus != 0)); then",
-        "    exit \"$quitStatus\"",
-        "  fi",
-        "fi",
-        ""
-      ],
-      "recordPhase": [
-        "if [[ -n $baseLink && -n $baseRecord ]]; then",
-        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\" --add-root",
-        "fi",
-        ""
-      ],
-      "releasePhase": ""
-    },
-    "89966409c96b": {
-      "checkTargetPhase": [
-        "info \"Reconciling managed $format file $target\"",
-        "if [[ -z $createIfMissing && ! -s $target ]]; then",
-        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
-        "  exit 0",
-        "fi",
-        ""
-      ],
-      "decodePhase": "",
-      "encodePhase": "",
-      "graftPhase": [
-        "run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
-        ""
-      ],
-      "postDecode": "",
-      "postEncode": "",
-      "preDecode": "",
-      "preEncode": "",
-      "recordPhase": [
-        "if [[ -n $baseLink && -n $baseRecord ]]; then",
-        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\" --add-root",
-        "fi",
-        ""
-      ]
-    },
-    "8c1de37d3784": {
+    "3450ecfa011d": {
       "checkTargetPhase": [
         "info \"Reconciling managed plist domain $target\"",
         "if [[ -z $createIfMissing ]] && ! defaults read \"$target\" >/dev/null 2>&1; then",
@@ -3674,17 +2533,35 @@
         "  warn \"Skipping plist domain $target: defaults export wrote nothing, so it was left untouched\"",
         "  exit 0",
         "fi",
+        "",
         ""
       ],
       "graftPhase": [
-        "if ! run config-graft plist \"$scratch\" \"$desired\" \"$base\" --plist-format binary \"${configGraftArgs[@]}\"; then",
+        "",
+        "if [[ -n $changed ]] && ! run config-graft plist \"$scratch\" \"$desired\" \"$base\" --plist-format binary \"${configGraftArgs[@]}\"; then",
         "  warn \"Skipping plist domain $target: config-graft failed, so it was left untouched\"",
         "  exit 1",
         "fi",
         ""
       ],
+      "guardPhase": [
+        "if ((${#skipIfRunning[@]} > 0)); then",
+        "  skipStatus=0",
+        "  config-graft-running-apps skip --entry \"$target\" ${asUser:+--as-user \"$asUser\"} \\",
+        "    -- \"${skipIfRunning[@]}\" || skipStatus=$?",
+        "  if ((skipStatus == 1)); then",
+        "    exit 0",
+        "  elif ((skipStatus != 0)); then",
+        "    exit \"$skipStatus\"",
+        "  fi",
+        "fi",
+        ""
+      ],
       "importPhase": [
-        "run defaults import \"$target\" \"$scratch\"",
+        "if [[ -n $changed ]]; then",
+        "  run defaults import \"$target\" \"$scratch\"",
+        "  ",
+        "fi",
         ""
       ],
       "postImport": "",
@@ -3694,35 +2571,255 @@
       "preQuit": "",
       "preRelease": "",
       "quitPhase": [
-        "if ((${#whileRunningRestart[@]} > 0)); then",
+        "if ((${#restartIfChanged[@]} > 0)); then",
+        "  checkStatus=0",
+        "  if [[ -n $changed ]]; then",
+        "  checkStatus=0",
+        "  checkErrors=$(config-graft plist \"$scratch\" \"$desired\" \"$base\" --plist-format binary \"${configGraftArgs[@]}\" --check 2>&1 >/dev/null) || checkStatus=$?",
+        "  if ((checkStatus == 0)); then",
+        "    changed=",
+        "    if [[ -n $checkErrors ]]; then",
+        "      printf '%s\\n' \"$checkErrors\" >&2",
+        "    fi",
+        "  fi",
+        "fi",
+        "",
+        "  if ((checkStatus != 0 && checkStatus != 3)); then",
+        "    printf '%s\\n' \"$checkErrors\" >&2",
+        "    warn \"Leaving $target alone, and quitting no app: config-graft cannot merge it\"",
+        "    exit \"$checkStatus\"",
+        "  fi",
+        "fi",
+        "if ((${#restartIfChanged[@]} > 0)) && [[ -n $changed ]]; then",
         "  quitList=$(mktemp)",
         "  tempFiles+=(\"$quitList\")",
         "  quitStatus=0",
-        "  config-graft-while-running quit --entry \"$target\" \\",
+        "  config-graft-running-apps quit --entry \"$target\" ${asUser:+--as-user \"$asUser\"} \\",
         "    --quit-timeout \"$quitTimeout\" --quit-list \"$quitList\" ${dryRun:+--dry-run} \\",
-        "    -- \"${whileRunningRestart[@]}\" || quitStatus=$?",
+        "    -- \"${restartIfChanged[@]}\" || quitStatus=$?",
         "  if ((quitStatus == 1)); then",
         "    exit 0",
         "  elif ((quitStatus != 0)); then",
         "    exit \"$quitStatus\"",
         "  fi",
+        "  if ! defaults export \"$target\" \"$scratch\"; then",
+        "  warn \"Skipping plist domain $target: defaults export failed, so it was left untouched\"",
+        "  exit 0",
         "fi",
-        ""
-      ],
-      "recordPhase": [
-        "if [[ -n $baseLink && -n $baseRecord ]]; then",
-        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\" --add-root",
+        "if [[ ! -s $scratch ]]; then",
+        "  warn \"Skipping plist domain $target: defaults export wrote nothing, so it was left untouched\"",
+        "  exit 0",
+        "fi",
+        "",
+        "",
         "fi",
         ""
       ],
       "releasePhase": [
         "if [[ -n ${quitList:-} ]]; then",
-        "  config-graft-while-running relaunch --entry \"$target\" --quit-list \"$quitList\"",
+        "  config-graft-running-apps relaunch --entry \"$target\" ${asUser:+--as-user \"$asUser\"} --quit-list \"$quitList\"",
         "fi",
         ""
       ]
     },
-    "9b6fdb2f3535": {
+    "3be219bf83a2": {
+      "checkTargetPhase": [
+        "info \"Reconciling managed $format file $target\"",
+        "if [[ -z $createIfMissing && ! -s $target ]]; then",
+        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
+        "  exit 0",
+        "fi",
+        ""
+      ],
+      "checkUnitPhase": [
+        "if ! command -v systemctl >/dev/null; then",
+        "  warn \"Leaving $target alone: systemctl is not on PATH, so whether $unit is running is unknown\"",
+        "  exit 1",
+        "fi",
+        "unitState=$(systemctl is-active \"$unit.service\" 2>/dev/null) || true",
+        "case $unitState in",
+        "  active | activating | deactivating | reloading | refreshing)",
+        "    recordOf() {",
+        "      if [[ -e $baseLink/entry ]]; then",
+        "        cat -- \"$1/entry\"",
+        "      else",
+        "        cat -- \"$1/target\" \"$1/base\" 2>/dev/null | sha256sum || true",
+        "      fi",
+        "    }",
+        "    notApplied=",
+        "    if [[ -n $baseLink && -n $baseRecord && (-n $createIfMissing || -s $target) ]]; then",
+        "      recorded=$(recordOf \"$baseLink\")",
+        "      if [[ $recorded != \"$(recordOf \"$baseRecord\")\" ]]; then",
+        "        notApplied=1",
+        "      fi",
+        "    fi",
+        "    if [[ -n $notApplied && -n $dryRun ]]; then",
+        "      info \"Leaving $target alone: $unit is running, and this entry is not applied yet. A switch stops $unit first if the entry changed; otherwise stop it before you switch.\"",
+        "    elif [[ -n $notApplied ]]; then",
+        "      warn \"Leaving $target alone: $unit is running, so this entry is still not applied. Stop $unit and switch again to apply it.\"",
+        "    elif [[ -n $dryRun ]]; then",
+        "      info \"Leaving $target alone: $unit is running; a switch stops it first if this entry changed\"",
+        "    else",
+        "      info \"Leaving $target alone: $unit is running, and this entry did not change\"",
+        "    fi",
+        "    exit 0",
+        "    ;;",
+        "esac",
+        ""
+      ],
+      "decodePhase": "",
+      "encodePhase": "",
+      "graftPhase": [
+        "",
+        "if [[ -n $changed ]]; then",
+        "  run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
+        "  ",
+        "fi",
+        ""
+      ],
+      "guardPhase": [
+        "if ((${#skipIfRunning[@]} > 0)); then",
+        "  skipStatus=0",
+        "  config-graft-running-apps skip --entry \"$target\" --pgrep \"$(command -v pgrep)\" --name-limit \"$pgrepNameLimit\" \\",
+        "    -- \"${skipIfRunning[@]}\" || skipStatus=$?",
+        "  if ((skipStatus == 1)); then",
+        "    exit 0",
+        "  elif ((skipStatus != 0)); then",
+        "    exit \"$skipStatus\"",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "postCheckUnit": "",
+      "postDecode": "",
+      "postEncode": "",
+      "preCheckUnit": "",
+      "preDecode": "",
+      "preEncode": ""
+    },
+    "50ac2acbbdee": {
+      "basePhase": [
+        "if [[ -z $base && -f $basePath && ! -L $basePath && -L $baseLink && ! -e $baseLink/base ]]; then",
+        "  if [[ \"$(cat -- \"$baseLink/target\" 2>/dev/null)\" == \"$target\" ]]; then",
+        "    base=$basePath",
+        "  fi",
+        "fi",
+        "if [[ -z $base && -L $baseLink ]]; then",
+        "  baseTarget=",
+        "  IFS= read -r -d '' baseTarget 2>/dev/null <\"$baseLink/target\" || true",
+        "  baseTarget=${baseTarget%$'\\n'}",
+        "  if [[ ! -e $baseLink ]]; then",
+        "    warn \"Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store\"",
+        "  elif [[ $baseTarget != \"$target\" ]]; then",
+        "    info \"Starting fresh on $target: this entry last applied to ${baseTarget:-another target}\"",
+        "  elif [[ ! -e $baseLink/base ]]; then",
+        "    info \"Pruning nothing from $target: what was last applied came from outside the Nix store\"",
+        "  else",
+        "    base=$baseLink/base",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "checkTargetPhase": [
+        "info \"Reconciling managed $format file $target\"",
+        "if [[ -z $createIfMissing && ! -s $target ]]; then",
+        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
+        "  exit 0",
+        "fi",
+        ""
+      ],
+      "checkUnitPhase": [
+        "if ! command -v systemctl >/dev/null; then",
+        "  warn \"Leaving $target alone: systemctl is not on PATH, so whether $unit is running is unknown\"",
+        "  exit 1",
+        "fi",
+        "unitState=$(systemctl is-active \"$unit.service\" 2>/dev/null) || true",
+        "case $unitState in",
+        "  active | activating | deactivating | reloading | refreshing)",
+        "    recordOf() {",
+        "      if [[ -e $baseLink/entry ]]; then",
+        "        cat -- \"$1/entry\"",
+        "      else",
+        "        cat -- \"$1/target\" \"$1/base\" 2>/dev/null | sha256sum || true",
+        "      fi",
+        "    }",
+        "    notApplied=",
+        "    if [[ -n $baseLink && -n $baseRecord && (-n $createIfMissing || -s $target) ]]; then",
+        "      recorded=$(recordOf \"$baseLink\")",
+        "      if [[ $recorded != \"$(recordOf \"$baseRecord\")\" ]]; then",
+        "        notApplied=1",
+        "      fi",
+        "    fi",
+        "    if [[ -n $notApplied && -n $dryRun ]]; then",
+        "      info \"Leaving $target alone: $unit is running, and this entry is not applied yet. A switch stops $unit first if the entry changed; otherwise stop it before you switch.\"",
+        "    elif [[ -n $notApplied ]]; then",
+        "      warn \"Leaving $target alone: $unit is running, so this entry is still not applied. Stop $unit and switch again to apply it.\"",
+        "    elif [[ -n $dryRun ]]; then",
+        "      info \"Leaving $target alone: $unit is running; a switch stops it first if this entry changed\"",
+        "    else",
+        "      info \"Leaving $target alone: $unit is running, and this entry did not change\"",
+        "    fi",
+        "    exit 0",
+        "    ;;",
+        "esac",
+        ""
+      ],
+      "decodePhase": "",
+      "encodePhase": "",
+      "graftPhase": [
+        "",
+        "if [[ -n $changed ]]; then",
+        "  run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
+        "  ",
+        "fi",
+        ""
+      ],
+      "guardPhase": [
+        "if ((${#skipIfRunning[@]} > 0)); then",
+        "  skipStatus=0",
+        "  config-graft-running-apps skip --entry \"$target\" --pgrep \"$(command -v pgrep)\" --name-limit \"$pgrepNameLimit\" \\",
+        "    -- \"${skipIfRunning[@]}\" || skipStatus=$?",
+        "  if ((skipStatus == 1)); then",
+        "    exit 0",
+        "  elif ((skipStatus != 0)); then",
+        "    exit \"$skipStatus\"",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "postCheckUnit": "",
+      "postDecode": "",
+      "postEncode": "",
+      "postSetup": "",
+      "preCheckUnit": "",
+      "preDecode": "",
+      "preEncode": "",
+      "preSetup": "",
+      "recordPhase": [
+        "if [[ -z $dryRun ]]; then",
+        "  if [[ -n $basePath ]]; then",
+        "    baseCopy=$(mktemp \"$basePath.XXXXXX\")",
+        "    if ! { cat -- \"$desired\" >\"$baseCopy\" && mv -fT -- \"$baseCopy\" \"$basePath\"; }; then",
+        "      rm -f -- \"$baseCopy\"",
+        "      exit 1",
+        "    fi",
+        "  fi",
+        "  : >\"$appliedMarker\"",
+        "fi",
+        ""
+      ],
+      "setupPhase": [
+        "if [[ -z ${CREDENTIALS_DIRECTORY:-} ]]; then",
+        "  echo \"config-graft: CREDENTIALS_DIRECTORY is not set; this runs as its unit's ExecStartPre\" >&2",
+        "  exit 2",
+        "fi",
+        "umask 077",
+        "desired=$CREDENTIALS_DIRECTORY/$credentialId",
+        "run rm -f -- \"$appliedMarker\"",
+        ""
+      ]
+    },
+    "78dfb00fc066": {
       "checkTargetPhase": [
         "info \"Reconciling managed $format file $target\"",
         "if [[ -z $createIfMissing && ! -s $target ]]; then",
@@ -3734,7 +2831,11 @@
       "decodePhase": "",
       "encodePhase": "",
       "graftPhase": [
-        "run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
+        "",
+        "if [[ -n $changed ]]; then",
+        "  run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
+        "  ",
+        "fi",
         ""
       ],
       "postDecode": "",
@@ -3750,18 +2851,38 @@
       "preQuit": "",
       "preRelease": "",
       "quitPhase": [
-        "if ((${#whileRunningRestart[@]} > 0)); then",
+        "if ((${#restartIfChanged[@]} > 0)); then",
+        "  checkStatus=0",
+        "  if [[ -n $changed ]]; then",
+        "  checkStatus=0",
+        "  checkErrors=$(config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\" --check 2>&1 >/dev/null) || checkStatus=$?",
+        "  if ((checkStatus == 0)); then",
+        "    changed=",
+        "    if [[ -n $checkErrors ]]; then",
+        "      printf '%s\\n' \"$checkErrors\" >&2",
+        "    fi",
+        "  fi",
+        "fi",
+        "",
+        "  if ((checkStatus != 0 && checkStatus != 3)); then",
+        "    printf '%s\\n' \"$checkErrors\" >&2",
+        "    warn \"Leaving $target alone, and quitting no app: config-graft cannot merge it\"",
+        "    exit \"$checkStatus\"",
+        "  fi",
+        "fi",
+        "if ((${#restartIfChanged[@]} > 0)) && [[ -n $changed ]]; then",
         "  quitList=$(mktemp)",
         "  tempFiles+=(\"$quitList\")",
         "  quitStatus=0",
-        "  config-graft-while-running quit --entry \"$target\" \\",
+        "  config-graft-running-apps quit --entry \"$target\" \\",
         "    --quit-timeout \"$quitTimeout\" --quit-list \"$quitList\" ${dryRun:+--dry-run} \\",
-        "    -- \"${whileRunningRestart[@]}\" || quitStatus=$?",
+        "    -- \"${restartIfChanged[@]}\" || quitStatus=$?",
         "  if ((quitStatus == 1)); then",
         "    exit 0",
         "  elif ((quitStatus != 0)); then",
         "    exit \"$quitStatus\"",
         "  fi",
+        "  ",
         "fi",
         ""
       ],
@@ -3773,12 +2894,125 @@
       ],
       "releasePhase": [
         "if [[ -n ${quitList:-} ]]; then",
-        "  config-graft-while-running relaunch --entry \"$target\" --quit-list \"$quitList\"",
+        "  config-graft-running-apps relaunch --entry \"$target\" --quit-list \"$quitList\"",
         "fi",
         ""
       ]
     },
-    "9f53572b8e92": {
+    "a140c8785c8c": {
+      "checkTargetPhase": [
+        "info \"Reconciling managed $format file $target\"",
+        "if [[ -z $createIfMissing && ! -s $target ]]; then",
+        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
+        "  exit 0",
+        "fi",
+        ""
+      ],
+      "decodePhase": "",
+      "encodePhase": "",
+      "graftPhase": [
+        "",
+        "if [[ -n $changed ]]; then",
+        "  run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
+        "  ",
+        "fi",
+        ""
+      ],
+      "guardPhase": [
+        "if ((${#skipIfRunning[@]} > 0)); then",
+        "  skipStatus=0",
+        "  config-graft-running-apps skip --entry \"$target\" --pgrep \"$(command -v pgrep)\" --name-limit \"$pgrepNameLimit\" \\",
+        "    -- \"${skipIfRunning[@]}\" || skipStatus=$?",
+        "  if ((skipStatus == 1)); then",
+        "    exit 0",
+        "  elif ((skipStatus != 0)); then",
+        "    exit \"$skipStatus\"",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "postDecode": "",
+      "postEncode": "",
+      "preDecode": "",
+      "preEncode": ""
+    },
+    "a3aa8b35969f": {
+      "checkTargetPhase": [
+        "info \"Reconciling managed $format file $target\"",
+        "if [[ -z $createIfMissing && ! -s $target ]]; then",
+        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
+        "  exit 0",
+        "fi",
+        ""
+      ],
+      "decodePhase": "",
+      "encodePhase": "",
+      "graftPhase": [
+        "",
+        "if [[ -n $changed ]]; then",
+        "  run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
+        "  ",
+        "fi",
+        ""
+      ],
+      "postDecode": "",
+      "postEncode": "",
+      "postQuit": "",
+      "postRelease": "",
+      "preDecode": "",
+      "preEncode": "",
+      "preQuit": "",
+      "preRelease": "",
+      "quitPhase": [
+        "if ((${#restartIfChanged[@]} > 0)); then",
+        "  checkStatus=0",
+        "  if [[ -n $changed ]]; then",
+        "  checkStatus=0",
+        "  checkErrors=$(config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\" --check 2>&1 >/dev/null) || checkStatus=$?",
+        "  if ((checkStatus == 0)); then",
+        "    changed=",
+        "    if [[ -n $checkErrors ]]; then",
+        "      printf '%s\\n' \"$checkErrors\" >&2",
+        "    fi",
+        "  fi",
+        "fi",
+        "",
+        "  if ((checkStatus != 0 && checkStatus != 3)); then",
+        "    printf '%s\\n' \"$checkErrors\" >&2",
+        "    warn \"Leaving $target alone, and quitting no app: config-graft cannot merge it\"",
+        "    exit \"$checkStatus\"",
+        "  fi",
+        "fi",
+        "if ((${#restartIfChanged[@]} > 0)) && [[ -n $changed ]]; then",
+        "  quitList=$(mktemp)",
+        "  tempFiles+=(\"$quitList\")",
+        "  quitStatus=0",
+        "  config-graft-running-apps quit --entry \"$target\" \\",
+        "    --quit-timeout \"$quitTimeout\" --quit-list \"$quitList\" ${dryRun:+--dry-run} \\",
+        "    -- \"${restartIfChanged[@]}\" || quitStatus=$?",
+        "  if ((quitStatus == 1)); then",
+        "    exit 0",
+        "  elif ((quitStatus != 0)); then",
+        "    exit \"$quitStatus\"",
+        "  fi",
+        "  ",
+        "fi",
+        ""
+      ],
+      "recordPhase": [
+        "if [[ -n $baseLink && -n $baseRecord ]]; then",
+        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\" --add-root",
+        "fi",
+        ""
+      ],
+      "releasePhase": [
+        "if [[ -n ${quitList:-} ]]; then",
+        "  config-graft-running-apps relaunch --entry \"$target\" --quit-list \"$quitList\"",
+        "fi",
+        ""
+      ]
+    },
+    "beeabe878a0f": {
       "checkTargetPhase": [
         "if [[ -z $removing ]]; then",
         "  info \"Reconciling managed directory tree $target\"",
@@ -3792,303 +3026,28 @@
         ""
       ],
       "graftPhase": [
-        "run config-graft directory \"${configGraftArgs[@]}\" \"$target\" \"$desired\" \"$base\"",
+        "",
+        "if [[ -n $changed ]]; then",
+        "  run config-graft directory \"${configGraftArgs[@]}\" \"$target\" \"$desired\" \"$base\"",
+        "  ",
+        "fi",
         ""
       ],
-      "postQuit": "",
-      "postRelease": "",
-      "preQuit": "",
-      "preRelease": "",
-      "quitPhase": [
-        "if ((${#whileRunningRestart[@]} > 0)); then",
-        "  quitList=$(mktemp)",
-        "  tempFiles+=(\"$quitList\")",
-        "  quitStatus=0",
-        "  config-graft-while-running quit --entry \"$target\" \\",
-        "    --quit-timeout \"$quitTimeout\" --quit-list \"$quitList\" ${dryRun:+--dry-run} \\",
-        "    -- \"${whileRunningRestart[@]}\" || quitStatus=$?",
-        "  if ((quitStatus == 1)); then",
+      "guardPhase": [
+        "if ((${#skipIfRunning[@]} > 0)); then",
+        "  skipStatus=0",
+        "  config-graft-running-apps skip --entry \"$target\" --pgrep \"$(command -v pgrep)\" --name-limit \"$pgrepNameLimit\" \\",
+        "    -- \"${skipIfRunning[@]}\" || skipStatus=$?",
+        "  if ((skipStatus == 1)); then",
         "    exit 0",
-        "  elif ((quitStatus != 0)); then",
-        "    exit \"$quitStatus\"",
+        "  elif ((skipStatus != 0)); then",
+        "    exit \"$skipStatus\"",
         "  fi",
-        "fi",
-        ""
-      ],
-      "recordPhase": [
-        "if [[ -n $baseLink && -n $baseRecord ]]; then",
-        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\" --add-root",
-        "fi",
-        ""
-      ],
-      "releasePhase": [
-        "if [[ -n ${quitList:-} ]]; then",
-        "  config-graft-while-running relaunch --entry \"$target\" --quit-list \"$quitList\"",
         "fi",
         ""
       ]
     },
-    "b868715a056a": {
-      "checkTargetPhase": [
-        "info \"Reconciling managed $format file $target\"",
-        "if [[ -z $createIfMissing && ! -s $target ]]; then",
-        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
-        "  exit 0",
-        "fi",
-        ""
-      ],
-      "decodePhase": "",
-      "encodePhase": "",
-      "graftPhase": [
-        "run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
-        ""
-      ],
-      "postDecode": "",
-      "postEncode": "",
-      "postQuit": "",
-      "postRelease": "",
-      "preDecode": "",
-      "preEncode": "",
-      "preQuit": "",
-      "preRelease": "",
-      "quitPhase": [
-        "if ((${#whileRunningRestart[@]} > 0)); then",
-        "  quitList=$(mktemp)",
-        "  tempFiles+=(\"$quitList\")",
-        "  quitStatus=0",
-        "  config-graft-while-running quit --entry \"$target\" \\",
-        "    --quit-timeout \"$quitTimeout\" --quit-list \"$quitList\" ${dryRun:+--dry-run} \\",
-        "    -- \"${whileRunningRestart[@]}\" || quitStatus=$?",
-        "  if ((quitStatus == 1)); then",
-        "    exit 0",
-        "  elif ((quitStatus != 0)); then",
-        "    exit \"$quitStatus\"",
-        "  fi",
-        "fi",
-        ""
-      ],
-      "recordPhase": [
-        "if [[ -n $baseLink && -n $baseRecord ]]; then",
-        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\" --add-root",
-        "fi",
-        ""
-      ],
-      "releasePhase": [
-        "if [[ -n ${quitList:-} ]]; then",
-        "  config-graft-while-running relaunch --entry \"$target\" --quit-list \"$quitList\"",
-        "fi",
-        ""
-      ]
-    },
-    "ce08d0904bb4": {
-      "basePhase": [
-        "if [[ -z $base && -f $basePath && ! -L $basePath ]]; then",
-        "  base=$basePath",
-        "fi",
-        "if [[ -z $base && -L $baseLink ]]; then",
-        "  baseTarget=",
-        "  IFS= read -r -d '' baseTarget 2>/dev/null <\"$baseLink/target\" || true",
-        "  baseTarget=${baseTarget%$'\\n'}",
-        "  if [[ ! -e $baseLink/base ]]; then",
-        "    warn \"Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store\"",
-        "  elif [[ $baseTarget != \"$target\" ]]; then",
-        "    info \"Starting fresh on $target: this entry last applied to ${baseTarget:-another target}\"",
-        "  else",
-        "    base=$baseLink/base",
-        "  fi",
-        "fi",
-        ""
-      ],
-      "checkTargetPhase": [
-        "info \"Reconciling managed $format file $target\"",
-        "if [[ -z $createIfMissing && ! -s $target ]]; then",
-        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
-        "  exit 0",
-        "fi",
-        ""
-      ],
-      "checkUnitPhase": [
-        "if ! command -v systemctl >/dev/null; then",
-        "  warn \"Leaving $target alone: systemctl is not on PATH, so whether $unit is running is unknown\"",
-        "  exit 1",
-        "fi",
-        "unitState=$(systemctl is-active \"$unit.service\" 2>/dev/null) || true",
-        "case $unitState in",
-        "  active | activating | deactivating | reloading | refreshing)",
-        "    recordOf() { cat -- \"$1/target\" \"$1/base\" 2>/dev/null | sha256sum || true; }",
-        "    notApplied=",
-        "    if [[ -n $baseLink && -n $baseRecord && (-n $createIfMissing || -s $target) ]]; then",
-        "      recorded=$(recordOf \"$baseLink\")",
-        "      if [[ $recorded != \"$(recordOf \"$baseRecord\")\" ]]; then",
-        "        notApplied=1",
-        "      fi",
-        "    fi",
-        "    if [[ -n $notApplied && -n $dryRun ]]; then",
-        "      info \"Leaving $target alone: $unit is running, and this entry is not applied yet. A switch stops $unit first if the entry changed; otherwise stop it before you switch.\"",
-        "    elif [[ -n $notApplied ]]; then",
-        "      warn \"Leaving $target alone: $unit is running, so this entry is still not applied. Stop $unit and switch again to apply it.\"",
-        "    elif [[ -n $dryRun ]]; then",
-        "      info \"Leaving $target alone: $unit is running; a switch stops it first if this entry changed\"",
-        "    else",
-        "      info \"Leaving $target alone: $unit is running, and this entry did not change\"",
-        "    fi",
-        "    exit 0",
-        "    ;;",
-        "esac",
-        ""
-      ],
-      "cleanupPhase": "",
-      "decodePhase": "",
-      "encodePhase": "",
-      "graftPhase": [
-        "run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
-        ""
-      ],
-      "postCheckUnit": "",
-      "postCleanup": "",
-      "postDecode": "",
-      "postEncode": "",
-      "postSetup": "",
-      "preCheckUnit": "",
-      "preCleanup": "",
-      "preDecode": "",
-      "preEncode": "",
-      "preSetup": "",
-      "recordPhase": [
-        "if [[ -z $dryRun && -n $baseRecord ]]; then",
-        "  : >\"$appliedMarker\"",
-        "elif [[ -z $dryRun ]]; then",
-        "  baseCopy=$(mktemp \"$basePath.XXXXXX\")",
-        "  if ! { cat -- \"$desired\" >\"$baseCopy\" && mv -fT -- \"$baseCopy\" \"$basePath\"; }; then",
-        "    rm -f -- \"$baseCopy\"",
-        "    exit 1",
-        "  fi",
-        "fi",
-        ""
-      ],
-      "setupPhase": [
-        "if [[ -z ${CREDENTIALS_DIRECTORY:-} ]]; then",
-        "  echo \"config-graft: CREDENTIALS_DIRECTORY is not set; this runs as its unit's ExecStartPre\" >&2",
-        "  exit 2",
-        "fi",
-        "umask 077",
-        "desired=$CREDENTIALS_DIRECTORY/$credentialId",
-        "run rm -f -- \"$appliedMarker\"",
-        ""
-      ]
-    },
-    "d632ff1c2e58": {
-      "basePhase": [
-        "if [[ -z $base && -f $basePath && ! -L $basePath ]]; then",
-        "  base=$basePath",
-        "fi",
-        "if [[ -z $base && -L $baseLink ]]; then",
-        "  baseTarget=",
-        "  IFS= read -r -d '' baseTarget 2>/dev/null <\"$baseLink/target\" || true",
-        "  baseTarget=${baseTarget%$'\\n'}",
-        "  if [[ ! -e $baseLink/base ]]; then",
-        "    warn \"Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store\"",
-        "  elif [[ $baseTarget != \"$target\" ]]; then",
-        "    info \"Starting fresh on $target: this entry last applied to ${baseTarget:-another target}\"",
-        "  else",
-        "    base=$baseLink/base",
-        "  fi",
-        "fi",
-        ""
-      ],
-      "checkTargetPhase": [
-        "info \"Reconciling managed $format file $target\"",
-        "if [[ -z $createIfMissing && ! -s $target ]]; then",
-        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
-        "  exit 0",
-        "fi",
-        ""
-      ],
-      "checkUnitPhase": [
-        "if ! command -v systemctl >/dev/null; then",
-        "  warn \"Leaving $target alone: systemctl is not on PATH, so whether $unit is running is unknown\"",
-        "  exit 1",
-        "fi",
-        "unitState=$(systemctl is-active \"$unit.service\" 2>/dev/null) || true",
-        "case $unitState in",
-        "  active | activating | deactivating | reloading | refreshing)",
-        "    recordOf() { cat -- \"$1/target\" \"$1/base\" 2>/dev/null | sha256sum || true; }",
-        "    notApplied=",
-        "    if [[ -n $baseLink && -n $baseRecord && (-n $createIfMissing || -s $target) ]]; then",
-        "      recorded=$(recordOf \"$baseLink\")",
-        "      if [[ $recorded != \"$(recordOf \"$baseRecord\")\" ]]; then",
-        "        notApplied=1",
-        "      fi",
-        "    fi",
-        "    if [[ -n $notApplied && -n $dryRun ]]; then",
-        "      info \"Leaving $target alone: $unit is running, and this entry is not applied yet. A switch stops $unit first if the entry changed; otherwise stop it before you switch.\"",
-        "    elif [[ -n $notApplied ]]; then",
-        "      warn \"Leaving $target alone: $unit is running, so this entry is still not applied. Stop $unit and switch again to apply it.\"",
-        "    elif [[ -n $dryRun ]]; then",
-        "      info \"Leaving $target alone: $unit is running; a switch stops it first if this entry changed\"",
-        "    else",
-        "      info \"Leaving $target alone: $unit is running, and this entry did not change\"",
-        "    fi",
-        "    exit 0",
-        "    ;;",
-        "esac",
-        ""
-      ],
-      "cleanupPhase": [
-        "if [[ -n $basePath && $base == \"$basePath\" && -n $baseRecord ]]; then",
-        "  run rm -f -- \"$basePath\"",
-        "  if [[ -z $dryRun ]]; then",
-        "    info \"Removed $basePath, the BASE left from its start path\"",
-        "  fi",
-        "fi",
-        ""
-      ],
-      "decodePhase": [
-        "gzip -dc \"$in\" >\"$out\"",
-        ""
-      ],
-      "encodePhase": [
-        "gzip -cn \"$in\" >\"$out\"",
-        ""
-      ],
-      "graftPhase": [
-        "run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
-        ""
-      ],
-      "postCheckUnit": "",
-      "postCleanup": "",
-      "postDecode": "",
-      "postEncode": "",
-      "postSetup": "",
-      "preCheckUnit": "",
-      "preCleanup": "",
-      "preDecode": "",
-      "preEncode": "",
-      "preSetup": "",
-      "recordPhase": [
-        "if [[ -z $dryRun && -n $baseRecord ]]; then",
-        "  : >\"$appliedMarker\"",
-        "elif [[ -z $dryRun ]]; then",
-        "  baseCopy=$(mktemp \"$basePath.XXXXXX\")",
-        "  if ! { cat -- \"$desired\" >\"$baseCopy\" && mv -fT -- \"$baseCopy\" \"$basePath\"; }; then",
-        "    rm -f -- \"$baseCopy\"",
-        "    exit 1",
-        "  fi",
-        "fi",
-        ""
-      ],
-      "setupPhase": [
-        "if [[ -z ${CREDENTIALS_DIRECTORY:-} ]]; then",
-        "  echo \"config-graft: CREDENTIALS_DIRECTORY is not set; this runs as its unit's ExecStartPre\" >&2",
-        "  exit 2",
-        "fi",
-        "umask 077",
-        "desired=$CREDENTIALS_DIRECTORY/$credentialId",
-        "run rm -f -- \"$appliedMarker\"",
-        ""
-      ]
-    },
-    "e6dca1ebf2e9": {
+    "c0e7c3927cf2": {
       "checkTargetPhase": [
         "info \"Reconciling managed plist domain $target\"",
         "if [[ -z $createIfMissing ]] && ! defaults read \"$target\" >/dev/null 2>&1; then",
@@ -4105,17 +3064,22 @@
         "  warn \"Skipping plist domain $target: defaults export wrote nothing, so it was left untouched\"",
         "  exit 0",
         "fi",
+        "",
         ""
       ],
       "graftPhase": [
-        "if ! run config-graft plist \"$scratch\" \"$desired\" \"$base\" --plist-format binary \"${configGraftArgs[@]}\"; then",
+        "",
+        "if [[ -n $changed ]] && ! run config-graft plist \"$scratch\" \"$desired\" \"$base\" --plist-format binary \"${configGraftArgs[@]}\"; then",
         "  warn \"Skipping plist domain $target: config-graft failed, so it was left untouched\"",
         "  exit 1",
         "fi",
         ""
       ],
       "importPhase": [
-        "run defaults import \"$target\" \"$scratch\"",
+        "if [[ -n $changed ]]; then",
+        "  run defaults import \"$target\" \"$scratch\"",
+        "  ",
+        "fi",
         ""
       ],
       "postImport": "",
@@ -4125,70 +3089,47 @@
       "preQuit": "",
       "preRelease": "",
       "quitPhase": [
-        "if ((${#whileRunningRestart[@]} > 0)); then",
+        "if ((${#restartIfChanged[@]} > 0)); then",
+        "  checkStatus=0",
+        "  if [[ -n $changed ]]; then",
+        "  checkStatus=0",
+        "  checkErrors=$(config-graft plist \"$scratch\" \"$desired\" \"$base\" --plist-format binary \"${configGraftArgs[@]}\" --check 2>&1 >/dev/null) || checkStatus=$?",
+        "  if ((checkStatus == 0)); then",
+        "    changed=",
+        "    if [[ -n $checkErrors ]]; then",
+        "      printf '%s\\n' \"$checkErrors\" >&2",
+        "    fi",
+        "  fi",
+        "fi",
+        "",
+        "  if ((checkStatus != 0 && checkStatus != 3)); then",
+        "    printf '%s\\n' \"$checkErrors\" >&2",
+        "    warn \"Leaving $target alone, and quitting no app: config-graft cannot merge it\"",
+        "    exit \"$checkStatus\"",
+        "  fi",
+        "fi",
+        "if ((${#restartIfChanged[@]} > 0)) && [[ -n $changed ]]; then",
         "  quitList=$(mktemp)",
         "  tempFiles+=(\"$quitList\")",
         "  quitStatus=0",
-        "  config-graft-while-running quit --entry \"$target\" ${asUser:+--as-user \"$asUser\"} \\",
+        "  config-graft-running-apps quit --entry \"$target\" \\",
         "    --quit-timeout \"$quitTimeout\" --quit-list \"$quitList\" ${dryRun:+--dry-run} \\",
-        "    -- \"${whileRunningRestart[@]}\" || quitStatus=$?",
+        "    -- \"${restartIfChanged[@]}\" || quitStatus=$?",
         "  if ((quitStatus == 1)); then",
         "    exit 0",
         "  elif ((quitStatus != 0)); then",
         "    exit \"$quitStatus\"",
         "  fi",
-        "fi",
-        ""
-      ],
-      "releasePhase": [
-        "if [[ -n ${quitList:-} ]]; then",
-        "  config-graft-while-running relaunch --entry \"$target\" ${asUser:+--as-user \"$asUser\"} --quit-list \"$quitList\"",
-        "fi",
-        ""
-      ]
-    },
-    "f7ab93593199": {
-      "checkTargetPhase": [
-        "info \"Reconciling managed $format file $target\"",
-        "if [[ -z $createIfMissing && ! -s $target ]]; then",
-        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
+        "  if ! defaults export \"$target\" \"$scratch\"; then",
+        "  warn \"Skipping plist domain $target: defaults export failed, so it was left untouched\"",
         "  exit 0",
         "fi",
-        ""
-      ],
-      "decodePhase": [
-        "mozlz4a -d \"$in\" \"$out\"",
-        ""
-      ],
-      "encodePhase": [
-        "mozlz4a \"$in\" \"$out\"",
-        ""
-      ],
-      "graftPhase": [
-        "run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
-        ""
-      ],
-      "postDecode": "",
-      "postEncode": "",
-      "postQuit": "",
-      "postRelease": "",
-      "preDecode": "",
-      "preEncode": "",
-      "preQuit": "",
-      "preRelease": "",
-      "quitPhase": [
-        "if ((${#whileRunningRestart[@]} > 0)); then",
-        "  quitList=$(mktemp)",
-        "  tempFiles+=(\"$quitList\")",
-        "  quitStatus=0",
-        "  config-graft-while-running quit --entry \"$target\" \\",
-        "    --quit-timeout \"$quitTimeout\" --quit-list \"$quitList\" ${dryRun:+--dry-run} \\",
-        "    -- \"${whileRunningRestart[@]}\" || quitStatus=$?",
-        "  if ((quitStatus == 1)); then",
-        "    exit 0",
-        "  elif ((quitStatus != 0)); then",
-        "    exit \"$quitStatus\"",
-        "  fi",
+        "if [[ ! -s $scratch ]]; then",
+        "  warn \"Skipping plist domain $target: defaults export wrote nothing, so it was left untouched\"",
+        "  exit 0",
+        "fi",
+        "",
+        "",
         "fi",
         ""
       ],
@@ -4200,7 +3141,335 @@
       ],
       "releasePhase": [
         "if [[ -n ${quitList:-} ]]; then",
-        "  config-graft-while-running relaunch --entry \"$target\" --quit-list \"$quitList\"",
+        "  config-graft-running-apps relaunch --entry \"$target\" --quit-list \"$quitList\"",
+        "fi",
+        ""
+      ]
+    },
+    "c24e52414aa2": {
+      "checkTargetPhase": [
+        "if [[ -z $removing ]]; then",
+        "  info \"Reconciling managed directory tree $target\"",
+        "else",
+        "  info \"Removing what was last applied to managed directory tree $target\"",
+        "  if [[ ! -d $target ]]; then",
+        "    info \"Nothing to remove from $target: it is not a directory\"",
+        "    exit 0",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "graftPhase": [
+        "",
+        "if [[ -n $changed ]]; then",
+        "  run config-graft directory \"${configGraftArgs[@]}\" \"$target\" \"$desired\" \"$base\"",
+        "  ",
+        "fi",
+        ""
+      ],
+      "postQuit": "",
+      "postRelease": "",
+      "preQuit": "",
+      "preRelease": "",
+      "quitPhase": [
+        "if ((${#restartIfChanged[@]} > 0)); then",
+        "  checkStatus=0",
+        "  if [[ -n $changed ]]; then",
+        "  checkStatus=0",
+        "  checkErrors=$(config-graft directory \"${configGraftArgs[@]}\" \"$target\" \"$desired\" \"$base\" --check 2>&1 >/dev/null) || checkStatus=$?",
+        "  if ((checkStatus == 0)); then",
+        "    changed=",
+        "    if [[ -n $checkErrors ]]; then",
+        "      printf '%s\\n' \"$checkErrors\" >&2",
+        "    fi",
+        "  fi",
+        "fi",
+        "",
+        "  if ((checkStatus != 0 && checkStatus != 3)); then",
+        "    printf '%s\\n' \"$checkErrors\" >&2",
+        "    warn \"Leaving $target alone, and quitting no app: config-graft cannot merge it\"",
+        "    exit \"$checkStatus\"",
+        "  fi",
+        "fi",
+        "if ((${#restartIfChanged[@]} > 0)) && [[ -n $changed ]]; then",
+        "  quitList=$(mktemp)",
+        "  tempFiles+=(\"$quitList\")",
+        "  quitStatus=0",
+        "  config-graft-running-apps quit --entry \"$target\" \\",
+        "    --quit-timeout \"$quitTimeout\" --quit-list \"$quitList\" ${dryRun:+--dry-run} \\",
+        "    -- \"${restartIfChanged[@]}\" || quitStatus=$?",
+        "  if ((quitStatus == 1)); then",
+        "    exit 0",
+        "  elif ((quitStatus != 0)); then",
+        "    exit \"$quitStatus\"",
+        "  fi",
+        "  ",
+        "fi",
+        ""
+      ],
+      "recordPhase": [
+        "if [[ -n $baseLink && -n $baseRecord ]]; then",
+        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\" --add-root",
+        "fi",
+        ""
+      ],
+      "releasePhase": [
+        "if [[ -n ${quitList:-} ]]; then",
+        "  config-graft-running-apps relaunch --entry \"$target\" --quit-list \"$quitList\"",
+        "fi",
+        ""
+      ]
+    },
+    "f507b3ac6c45": {
+      "basePhase": [
+        "if [[ -z $base && -f $basePath && ! -L $basePath && -L $baseLink && ! -e $baseLink/base ]]; then",
+        "  if [[ \"$(cat -- \"$baseLink/target\" 2>/dev/null)\" == \"$target\" ]]; then",
+        "    base=$basePath",
+        "  fi",
+        "fi",
+        "if [[ -z $base && -L $baseLink ]]; then",
+        "  baseTarget=",
+        "  IFS= read -r -d '' baseTarget 2>/dev/null <\"$baseLink/target\" || true",
+        "  baseTarget=${baseTarget%$'\\n'}",
+        "  if [[ ! -e $baseLink ]]; then",
+        "    warn \"Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store\"",
+        "  elif [[ $baseTarget != \"$target\" ]]; then",
+        "    info \"Starting fresh on $target: this entry last applied to ${baseTarget:-another target}\"",
+        "  elif [[ ! -e $baseLink/base ]]; then",
+        "    info \"Pruning nothing from $target: what was last applied came from outside the Nix store\"",
+        "  else",
+        "    base=$baseLink/base",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "checkTargetPhase": [
+        "info \"Reconciling managed $format file $target\"",
+        "if [[ -z $createIfMissing && ! -s $target ]]; then",
+        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
+        "  exit 0",
+        "fi",
+        ""
+      ],
+      "checkUnitPhase": [
+        "if ! command -v systemctl >/dev/null; then",
+        "  warn \"Leaving $target alone: systemctl is not on PATH, so whether $unit is running is unknown\"",
+        "  exit 1",
+        "fi",
+        "unitState=$(systemctl is-active \"$unit.service\" 2>/dev/null) || true",
+        "case $unitState in",
+        "  active | activating | deactivating | reloading | refreshing)",
+        "    recordOf() {",
+        "      if [[ -e $baseLink/entry ]]; then",
+        "        cat -- \"$1/entry\"",
+        "      else",
+        "        cat -- \"$1/target\" \"$1/base\" 2>/dev/null | sha256sum || true",
+        "      fi",
+        "    }",
+        "    notApplied=",
+        "    if [[ -n $baseLink && -n $baseRecord && (-n $createIfMissing || -s $target) ]]; then",
+        "      recorded=$(recordOf \"$baseLink\")",
+        "      if [[ $recorded != \"$(recordOf \"$baseRecord\")\" ]]; then",
+        "        notApplied=1",
+        "      fi",
+        "    fi",
+        "    if [[ -n $notApplied && -n $dryRun ]]; then",
+        "      info \"Leaving $target alone: $unit is running, and this entry is not applied yet. A switch stops $unit first if the entry changed; otherwise stop it before you switch.\"",
+        "    elif [[ -n $notApplied ]]; then",
+        "      warn \"Leaving $target alone: $unit is running, so this entry is still not applied. Stop $unit and switch again to apply it.\"",
+        "    elif [[ -n $dryRun ]]; then",
+        "      info \"Leaving $target alone: $unit is running; a switch stops it first if this entry changed\"",
+        "    else",
+        "      info \"Leaving $target alone: $unit is running, and this entry did not change\"",
+        "    fi",
+        "    exit 0",
+        "    ;;",
+        "esac",
+        ""
+      ],
+      "decodePhase": [
+        "/nix/store/<hash>-gzip-1.14/bin/gzip -dc \"$in\" >\"$out\"",
+        ""
+      ],
+      "encodePhase": [
+        "/nix/store/<hash>-gzip-1.14/bin/gzip -cn \"$in\" >\"$out\"",
+        ""
+      ],
+      "graftPhase": [
+        "",
+        "if [[ -n $changed ]]; then",
+        "  run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
+        "  ",
+        "fi",
+        ""
+      ],
+      "guardPhase": [
+        "if ((${#skipIfRunning[@]} > 0)); then",
+        "  skipStatus=0",
+        "  config-graft-running-apps skip --entry \"$target\" --pgrep \"$(command -v pgrep)\" --name-limit \"$pgrepNameLimit\" \\",
+        "    -- \"${skipIfRunning[@]}\" || skipStatus=$?",
+        "  if ((skipStatus == 1)); then",
+        "    exit 0",
+        "  elif ((skipStatus != 0)); then",
+        "    exit \"$skipStatus\"",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "postCheckUnit": "",
+      "postDecode": "",
+      "postEncode": "",
+      "postSetup": "",
+      "preCheckUnit": "",
+      "preDecode": "",
+      "preEncode": "",
+      "preSetup": "",
+      "recordPhase": [
+        "if [[ -z $dryRun ]]; then",
+        "  if [[ -n $basePath ]]; then",
+        "    baseCopy=$(mktemp \"$basePath.XXXXXX\")",
+        "    if ! { cat -- \"$desired\" >\"$baseCopy\" && mv -fT -- \"$baseCopy\" \"$basePath\"; }; then",
+        "      rm -f -- \"$baseCopy\"",
+        "      exit 1",
+        "    fi",
+        "  fi",
+        "  : >\"$appliedMarker\"",
+        "fi",
+        ""
+      ],
+      "setupPhase": [
+        "if [[ -z ${CREDENTIALS_DIRECTORY:-} ]]; then",
+        "  echo \"config-graft: CREDENTIALS_DIRECTORY is not set; this runs as its unit's ExecStartPre\" >&2",
+        "  exit 2",
+        "fi",
+        "umask 077",
+        "desired=$CREDENTIALS_DIRECTORY/$credentialId",
+        "run rm -f -- \"$appliedMarker\"",
+        ""
+      ]
+    },
+    "f5400ae46e51": {
+      "checkTargetPhase": [
+        "info \"Reconciling managed $format file $target\"",
+        "if [[ -z $createIfMissing && ! -s $target ]]; then",
+        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
+        "  exit 0",
+        "fi",
+        ""
+      ],
+      "decodePhase": "",
+      "encodePhase": "",
+      "graftPhase": [
+        "",
+        "if [[ -n $changed ]]; then",
+        "  run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
+        "  ",
+        "fi",
+        ""
+      ],
+      "guardPhase": [
+        "if ((${#skipIfRunning[@]} > 0)); then",
+        "  skipStatus=0",
+        "  config-graft-running-apps skip --entry \"$target\" --pgrep \"$(command -v pgrep)\" --name-limit \"$pgrepNameLimit\" \\",
+        "    -- \"${skipIfRunning[@]}\" || skipStatus=$?",
+        "  if ((skipStatus == 1)); then",
+        "    exit 0",
+        "  elif ((skipStatus != 0)); then",
+        "    exit \"$skipStatus\"",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "postDecode": "",
+      "postEncode": "",
+      "preDecode": "",
+      "preEncode": "",
+      "recordPhase": [
+        "if [[ -n $baseLink && -n $baseRecord ]]; then",
+        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\" --add-root",
+        "fi",
+        ""
+      ]
+    },
+    "ff5d47370d63": {
+      "checkTargetPhase": [
+        "info \"Reconciling managed $format file $target\"",
+        "if [[ -z $createIfMissing && ! -s $target ]]; then",
+        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
+        "  exit 0",
+        "fi",
+        ""
+      ],
+      "decodePhase": "",
+      "encodePhase": "",
+      "graftPhase": [
+        "",
+        "if [[ -n $changed ]]; then",
+        "  run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
+        "  ",
+        "fi",
+        ""
+      ],
+      "guardPhase": [
+        "if ((${#skipIfRunning[@]} > 0)); then",
+        "  skipStatus=0",
+        "  config-graft-running-apps skip --entry \"$target\" ${asUser:+--as-user \"$asUser\"} \\",
+        "    -- \"${skipIfRunning[@]}\" || skipStatus=$?",
+        "  if ((skipStatus == 1)); then",
+        "    exit 0",
+        "  elif ((skipStatus != 0)); then",
+        "    exit \"$skipStatus\"",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "postDecode": "",
+      "postEncode": "",
+      "postQuit": "",
+      "postRelease": "",
+      "preDecode": "",
+      "preEncode": "",
+      "preQuit": "",
+      "preRelease": "",
+      "quitPhase": [
+        "if ((${#restartIfChanged[@]} > 0)); then",
+        "  checkStatus=0",
+        "  if [[ -n $changed ]]; then",
+        "  checkStatus=0",
+        "  checkErrors=$(config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\" --check 2>&1 >/dev/null) || checkStatus=$?",
+        "  if ((checkStatus == 0)); then",
+        "    changed=",
+        "    if [[ -n $checkErrors ]]; then",
+        "      printf '%s\\n' \"$checkErrors\" >&2",
+        "    fi",
+        "  fi",
+        "fi",
+        "",
+        "  if ((checkStatus != 0 && checkStatus != 3)); then",
+        "    printf '%s\\n' \"$checkErrors\" >&2",
+        "    warn \"Leaving $target alone, and quitting no app: config-graft cannot merge it\"",
+        "    exit \"$checkStatus\"",
+        "  fi",
+        "fi",
+        "if ((${#restartIfChanged[@]} > 0)) && [[ -n $changed ]]; then",
+        "  quitList=$(mktemp)",
+        "  tempFiles+=(\"$quitList\")",
+        "  quitStatus=0",
+        "  config-graft-running-apps quit --entry \"$target\" ${asUser:+--as-user \"$asUser\"} \\",
+        "    --quit-timeout \"$quitTimeout\" --quit-list \"$quitList\" ${dryRun:+--dry-run} \\",
+        "    -- \"${restartIfChanged[@]}\" || quitStatus=$?",
+        "  if ((quitStatus == 1)); then",
+        "    exit 0",
+        "  elif ((quitStatus != 0)); then",
+        "    exit \"$quitStatus\"",
+        "  fi",
+        "  ",
+        "fi",
+        ""
+      ],
+      "releasePhase": [
+        "if [[ -n ${quitList:-} ]]; then",
+        "  config-graft-running-apps relaunch --entry \"$target\" ${asUser:+--as-user \"$asUser\"} --quit-list \"$quitList\"",
         "fi",
         ""
       ]

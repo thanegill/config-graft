@@ -19,7 +19,6 @@ let
     package
     pkgs
     systemConfig
-    whileRunning
     ;
 
   # An entry whose name holds characters a store path cannot (a space here): its
@@ -113,7 +112,6 @@ let
             manageRoot = false;
             noOwner = true;
             xattrs = "none";
-            whileRunning = whileRunning { };
           };
           target = "tree";
         }}
