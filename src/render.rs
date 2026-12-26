@@ -156,15 +156,21 @@ fn shows_bare(key: &str, sep: &str) -> bool {
 }
 
 /// A keyed record's selector, `[field=value]`, wherever a diagnostic names one: in
-/// a path, or as the identity a merge key matched. A field holding a bracket would
-/// read as the selector's own end, so it is quoted, as a key is, and so is one
-/// opening with `"`. `value` is a `--diff` token, whose strings are already quoted.
-pub(crate) fn render_selector(field: &str, value: impl fmt::Display) -> String {
-    let field = if field.contains(['[', ']']) || field.starts_with('"') {
-        quote_key(field)
-    } else {
-        escape_debug(field)
-    };
+/// a path, or as the identity a merge key matched. `field` is the key field's path
+/// from the record, its keys joined by `sep` as `--merge-key` takes them. A key
+/// holding a bracket would read as the selector's own end, so it is quoted, as a key
+/// in a path is, and so is one opening with `"`. `value` is a `--diff` token, whose
+/// strings are already quoted.
+pub(crate) fn render_selector(field: &[String], value: impl fmt::Display, sep: &str) -> String {
+    let field = fmt::from_fn(|f| {
+        write_separated(f, field, sep, |key| {
+            if key.contains(['[', ']']) || key.starts_with('"') {
+                quote_key(key)
+            } else {
+                escape_debug(key)
+            }
+        })
+    });
     let value = escape_debug_json(&value.to_string());
     format!("[{field}={value}]")
 }
@@ -198,7 +204,9 @@ impl DiagnosticPath {
                     }
                 }
                 Step::Index(index) => write!(out, "[{index}]").expect("writing to a String"),
-                Step::Selector { field, value } => out.push_str(&render_selector(field, value)),
+                Step::Selector { field, value } => {
+                    out.push_str(&render_selector(field, value, sep));
+                }
             }
         }
         out
@@ -372,7 +380,7 @@ mod tests {
     fn path_render_attaches_element_selector_to_the_preceding_key() {
         let mut p = keys(&["tags"]);
         p.prepend(Step::Selector {
-            field: "name".to_string(),
+            field: vec!["name".to_string()],
             value: "\"web\"".to_string(),
         });
         p.prepend(Step::Key("servers".to_string()));
@@ -481,7 +489,7 @@ mod tests {
         );
         let mut selector = keys(&["t"]);
         selector.prepend(Step::Selector {
-            field: "n".to_string(),
+            field: vec!["n".to_string()],
             value: format!("\"{acute}\""),
         });
         selector.prepend(Step::Key("s".to_string()));
@@ -500,7 +508,7 @@ mod tests {
         );
         let mut two_strings = keys(&["t"]);
         two_strings.prepend(Step::Selector {
-            field: "n".to_string(),
+            field: vec!["n".to_string()],
             value: format!("{{\"a{acute}\":\"{acute}\"}}"),
         });
         two_strings.prepend(Step::Key("s".to_string()));
@@ -531,7 +539,7 @@ mod tests {
 
         let mut selector = keys(&["tags"]);
         selector.prepend(Step::Selector {
-            field: format!("n{override_}"),
+            field: vec![format!("n{override_}")],
             value: format!("\"w{next_line}{}\"", char::from(0x7f_u8)),
         });
         selector.prepend(Step::Key("s".to_string()));
@@ -617,7 +625,7 @@ mod tests {
         let selector = |field: &str| {
             let mut p = keys(&["tags"]);
             p.prepend(Step::Selector {
-                field: field.to_string(),
+                field: vec![field.to_string()],
                 value: "1".to_string(),
             });
             p.prepend(Step::Key("s".to_string()));

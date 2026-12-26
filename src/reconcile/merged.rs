@@ -103,7 +103,7 @@ fn walk_below<L: Leaf, C>(
                         let (field, value) = identity;
                         Some((
                             Step::Selector {
-                                field: field.to_string(),
+                                field: field.to_vec(),
                                 value: value.to_string(),
                             },
                             *target_first.get(&identity)?,
@@ -145,8 +145,8 @@ fn walk_below<L: Leaf, C>(
 /// engine merges for it.
 fn first_index_by_key<'a, L: Leaf>(
     seen: &'a [Node<L>],
-    keys: &[String],
-) -> HashMap<(&'a str, &'a Node<L>), usize> {
+    keys: &'a [ManagedPath],
+) -> HashMap<(&'a [String], &'a Node<L>), usize> {
     let mut first = HashMap::new();
     for (index, element) in seen.iter().enumerate() {
         if let Some(identity) = key_of(element, keys) {

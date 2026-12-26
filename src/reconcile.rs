@@ -69,13 +69,14 @@ impl std::ops::Deref for ManagedPath {
 /// (the default behavior).
 #[derive(Clone, Default)]
 pub struct MergeKeys {
-    /// Candidate key fields applied to any keyable object-array.
-    global: Vec<String>,
+    /// Candidate key fields applied to any keyable object-array, each a path from
+    /// the record.
+    global: Vec<ManagedPath>,
     /// Per-path overrides: the array's full object-key path (from the reconcile
     /// root) -> candidate fields. Arrays are atomic in this path model, so a path
     /// addresses within one array-free subtree; a matched keyed record is its own
     /// subtree, so a scope anchors at the document root or the nearest such record.
-    scoped: HashMap<ManagedPath, Vec<String>>,
+    scoped: HashMap<ManagedPath, Vec<ManagedPath>>,
     /// Each scope's path beside its `PATH` as the user wrote it, in the order given,
     /// so a scope that names no array can be reported in the user's own words.
     scopes_as_given: Vec<(ManagedPath, String)>,
@@ -99,11 +100,11 @@ impl MergeKeys {
                 Some((k, f)) => (Some(k.trim()), f),
                 None => (None, spec.as_str()),
             };
-            let fields: Vec<String> = fields
+            let fields: Vec<ManagedPath> = fields
                 .split(',')
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .map(String::from)
+                .map(|field| std::iter::once(field.to_string()).collect())
                 .collect();
             if fields.is_empty() {
                 return Err(format!("{spec:?} names no FIELD"));
@@ -133,7 +134,7 @@ impl MergeKeys {
 
     /// The candidate key fields for an array at `path` (its full path from the
     /// reconcile root): the scoped rule whose path matches exactly, else `global`.
-    pub(crate) fn candidates(&self, path: &ManagedPath) -> &[String] {
+    pub(crate) fn candidates(&self, path: &ManagedPath) -> &[ManagedPath] {
         self.scoped
             .get(path)
             .map_or(self.global.as_slice(), Vec::as_slice)
@@ -147,18 +148,15 @@ impl MergeKeys {
     pub(crate) fn keyed_by(
         &self,
         scope: &ManagedPath,
-        every_element_carries: impl FnOnce(&[String]) -> bool,
-    ) -> Option<&[String]> {
+        every_element_carries: impl FnOnce(&[ManagedPath]) -> bool,
+    ) -> Option<&[ManagedPath]> {
         let keys = self.candidates(scope);
         (!keys.is_empty() && every_element_carries(keys)).then_some(keys)
     }
 
     /// Every candidate field, global and scoped, each as often as a spec names it.
-    pub(crate) fn fields(&self) -> impl Iterator<Item = &str> {
-        self.global
-            .iter()
-            .chain(self.scoped.values().flatten())
-            .map(String::as_str)
+    pub(crate) fn fields(&self) -> impl Iterator<Item = &ManagedPath> {
+        self.global.iter().chain(self.scoped.values().flatten())
     }
 
     /// The `PATH` of the scoped spec for `scope`, as the user wrote it, or `None`
