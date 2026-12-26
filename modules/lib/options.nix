@@ -393,6 +393,7 @@ in
             example = [
               "name"
               "spec${format.pathSeparator}containers=name"
+              "items=metadata${format.pathSeparator}name"
             ];
             description = ''
               Fields that identify the records of an array of objects, each passed
@@ -401,7 +402,9 @@ in
               first present wins) applies to every such array; `PATH=FIELD` only
               to the array at `PATH`, its full path from the document root (or,
               inside a matched record, from that record) with segments joined by
-              `${format.pathSeparator}`, each key written unquoted.${format.mergeKeysNote or ""}
+              `${format.pathSeparator}`, each key written unquoted. A field nested
+              inside each record is written as its path from the record, joined the
+              same way (`metadata${format.pathSeparator}name`).${format.mergeKeysNote or ""}
             '';
           };
 

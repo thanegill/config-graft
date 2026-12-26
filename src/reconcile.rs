@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 mod arrays;
 pub(crate) mod collapse;
 pub(crate) mod merged;
+mod uncarried;
 
 /// What the engine can address, and so manage: a sequence of object keys. Arrays
 /// and scalars are atomic leaves, so nothing inside an array is separately managed
@@ -69,13 +70,14 @@ impl std::ops::Deref for ManagedPath {
 /// (the default behavior).
 #[derive(Clone, Default)]
 pub struct MergeKeys {
-    /// Candidate key fields applied to any keyable object-array.
-    global: Vec<String>,
+    /// Candidate key fields applied to any keyable object-array, each a path from
+    /// the record.
+    global: Vec<ManagedPath>,
     /// Per-path overrides: the array's full object-key path (from the reconcile
     /// root) -> candidate fields. Arrays are atomic in this path model, so a path
     /// addresses within one array-free subtree; a matched keyed record is its own
     /// subtree, so a scope anchors at the document root or the nearest such record.
-    scoped: HashMap<ManagedPath, Vec<String>>,
+    scoped: HashMap<ManagedPath, Vec<ManagedPath>>,
     /// Each scope's path beside its `PATH` as the user wrote it, in the order given,
     /// so a scope that names no array can be reported in the user's own words.
     scopes_as_given: Vec<(ManagedPath, String)>,
@@ -84,27 +86,38 @@ pub struct MergeKeys {
 impl MergeKeys {
     /// Parse `--merge-key` specs. Each spec is `FIELD` / `f1,f2` (global candidates)
     /// or `PATH=FIELD` / `PATH=f1,f2` (scoped to the array at `PATH`). `PATH` is the
-    /// array's full path from the document root, its segments joined by `sep`, the
-    /// format's [`FormatKind::path_sep`](crate::format::FormatKind::path_sep).
-    /// Fields and segments are trimmed, and an empty field in a list is skipped.
+    /// array's full path from the document root and each field a path from the
+    /// record, both with their segments joined by `sep`, the format's
+    /// [`FormatKind::path_sep`](crate::format::FormatKind::path_sep). Segments are
+    /// trimmed, and an empty field in a list is skipped.
     ///
-    /// A spec that names no field, or whose `PATH` is empty or has an empty
-    /// segment, is refused with the reason, for the caller to report as a usage
-    /// error: ignoring it, or reading an empty `PATH` as no scope, would apply a key
-    /// the user did not ask for, or none, without a word.
+    /// A spec that names no field, or whose `PATH` is empty, or with an empty
+    /// segment in either, is refused with the reason, for the caller to report as a
+    /// usage error: ignoring it, or reading an empty `PATH` as no scope, would apply
+    /// a key the user did not ask for, or none, without a word.
     pub(crate) fn parse(specs: &[String], sep: &str) -> Result<MergeKeys, String> {
+        let split = |joined: &str| -> Option<ManagedPath> {
+            joined
+                .split(sep)
+                .map(|key| Some(key.trim().to_string()).filter(|key| !key.is_empty()))
+                .collect()
+        };
         let mut mk = MergeKeys::default();
         for spec in specs {
             let (scope, fields) = match spec.split_once('=') {
                 Some((k, f)) => (Some(k.trim()), f),
                 None => (None, spec.as_str()),
             };
-            let fields: Vec<String> = fields
+            let Some(fields) = fields
                 .split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(String::from)
-                .collect();
+                .filter(|field| !field.trim().is_empty())
+                .map(split)
+                .collect::<Option<Vec<ManagedPath>>>()
+            else {
+                return Err(format!(
+                    "{spec:?} has an empty key in its FIELD, which a merge key cannot name"
+                ));
+            };
             if fields.is_empty() {
                 return Err(format!("{spec:?} names no FIELD"));
             }
@@ -117,12 +130,11 @@ impl MergeKeys {
                     "{spec:?} has an empty PATH; give FIELD alone to key every array"
                 ));
             }
-            let path: ManagedPath = scope.split(sep).map(|k| k.trim().to_string()).collect();
-            if path.iter().any(String::is_empty) {
+            let Some(path) = split(scope) else {
                 return Err(format!(
                     "{spec:?} has an empty key in its PATH, which a scope cannot name"
                 ));
-            }
+            };
             if !mk.scoped.contains_key(&path) {
                 mk.scopes_as_given.push((path.clone(), scope.to_string()));
             }
@@ -133,7 +145,7 @@ impl MergeKeys {
 
     /// The candidate key fields for an array at `path` (its full path from the
     /// reconcile root): the scoped rule whose path matches exactly, else `global`.
-    pub(crate) fn candidates(&self, path: &ManagedPath) -> &[String] {
+    pub(crate) fn candidates(&self, path: &ManagedPath) -> &[ManagedPath] {
         self.scoped
             .get(path)
             .map_or(self.global.as_slice(), Vec::as_slice)
@@ -147,18 +159,15 @@ impl MergeKeys {
     pub(crate) fn keyed_by(
         &self,
         scope: &ManagedPath,
-        every_element_carries: impl FnOnce(&[String]) -> bool,
-    ) -> Option<&[String]> {
+        every_element_carries: impl FnOnce(&[ManagedPath]) -> bool,
+    ) -> Option<&[ManagedPath]> {
         let keys = self.candidates(scope);
         (!keys.is_empty() && every_element_carries(keys)).then_some(keys)
     }
 
     /// Every candidate field, global and scoped, each as often as a spec names it.
-    pub(crate) fn fields(&self) -> impl Iterator<Item = &str> {
-        self.global
-            .iter()
-            .chain(self.scoped.values().flatten())
-            .map(String::as_str)
+    pub(crate) fn fields(&self) -> impl Iterator<Item = &ManagedPath> {
+        self.global.iter().chain(self.scoped.values().flatten())
     }
 
     /// The `PATH` of the scoped spec for `scope`, as the user wrote it, or `None`

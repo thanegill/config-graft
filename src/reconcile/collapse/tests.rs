@@ -81,7 +81,6 @@ fn a_duplicate_is_reported_only_while_more_were_held_than_kept() {
         path: DiagnosticPath::new(),
         kind: WarningKind::DuplicateCollapsed {
             source: Source::Target,
-            identity: "1".to_string(),
             matched: Node::Leaf(JsonLeaf::Int(1)),
             key: None,
             held,
@@ -630,6 +629,66 @@ fn a_collapse_inside_a_keyed_record_is_reported_at_the_record() {
         "stderr was: {err}"
     );
     assert_eq!(repeats(&err), Vec::<&str>::new(), "stderr was: {err}");
+}
+
+#[test]
+fn a_collapse_under_a_nested_merge_key_is_judged_by_the_key() {
+    let fraction = |nanos| instant(1_000_000, nanos);
+    let record = |id, tags| {
+        pdict(vec![
+            ("m", pdict(vec![("id", id)])),
+            ("tags", plist::Value::Array(tags)),
+        ])
+    };
+    let records = |records| pdict(vec![("l", plist::Value::Array(records))]);
+    let tag = |id, v| pdict(vec![("k", pdict(vec![("id", id)])), ("v", pint(v))]);
+    let keyed_collapse = |array: &str, key: &str| {
+        format!(
+            "config-graft: warning: array `{array}` held 2 keys that normalizing made \
+             [{key}={FLOORED}], and records sharing a key are merged, so only 1 survived; \
+             {FLOOR}"
+        )
+    };
+
+    // Two nested keys floored to one, and the same key held twice, which is a
+    // repeat rather than a collapse.
+    let two = |first, second| {
+        xml_pass_warnings(
+            "nested-key",
+            records(vec![
+                record(fraction(first), vec![]),
+                record(fraction(second), vec![pint(1)]),
+            ]),
+            records(vec![record(instant(5, 0), vec![])]),
+            None,
+            &["--merge-key", "l=m:id"],
+        )
+    };
+    let err = two(300_000_000, 700_000_000);
+    assert_eq!(collapses(&err), [keyed_collapse("l", "m:id")], "{err}");
+    assert_eq!(repeats(&err), Vec::<&str>::new(), "{err}");
+    let err = two(300_000_000, 300_000_000);
+    assert_eq!(collapses(&err), Vec::<&str>::new(), "{err}");
+    assert_eq!(repeats(&err).len(), 1, "{err}");
+
+    // A nested scoped key inside a record matched by a nested one.
+    let web = || plist::Value::String("web".into());
+    let err = xml_pass_warnings(
+        "nested-scope",
+        records(vec![record(
+            web(),
+            vec![tag(fraction(100_000_000), 1), tag(fraction(700_000_000), 2)],
+        )]),
+        records(vec![record(web(), vec![tag(instant(5, 0), 3)])]),
+        None,
+        &["--merge-key", "l=m:id", "--merge-key", "tags=k:id"],
+    );
+    assert_eq!(
+        collapses(&err),
+        [keyed_collapse(r#"l[m:id="web"]:tags"#, "k:id")],
+        "{err}"
+    );
+    assert_eq!(repeats(&err), Vec::<&str>::new(), "{err}");
 }
 
 #[test]

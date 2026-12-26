@@ -443,6 +443,72 @@ fn a_list_path_with_an_empty_name_is_a_usage_error() {
 }
 
 #[test]
+fn a_nested_merge_key_names_a_child_an_attribute_or_text_below_the_record() {
+    for (key, app, mine) in [
+        ("r/f=t/id", "<t><id>a</id></t>", "<t><id>b</id></t>"),
+        ("r/f=t/@id", "<t id=\"a\"/>", "<t id=\"b\"/>"),
+        ("r/f=t/#text", "<t k=\"1\">a</t>", "<t k=\"1\">b</t>"),
+        ("r/f=x:t/@x:id", "<x:t x:id=\"a\"/>", "<x:t x:id=\"b\"/>"),
+        ("t/u/@id", "<t><u id=\"a\"/></t>", "<t><u id=\"b\"/></t>"),
+    ] {
+        let root = |records: &str| format!("<r xmlns:x=\"urn:x\">{records}</r>");
+        // A lone record on each side is still a list, and a matched one keeps what
+        // the app added to it.
+        assert_eq!(
+            reconciled(
+                &root(&format!("<f>{app}<up>1</up></f>")),
+                &root(&format!("<f>{mine}</f>")),
+                None,
+                &["--merge-key", key],
+            ),
+            root(&format!("<f>{app}<up>1</up></f><f>{mine}</f>")),
+            "{key}"
+        );
+        assert_eq!(
+            reconciled(
+                &root(&format!("<f>{app}<up>1</up><v>1</v></f>")),
+                &root(&format!("<f>{app}<v>2</v></f>")),
+                None,
+                &["--merge-key", key],
+            ),
+            root(&format!("<f>{app}<up>1</up><v>2</v></f>")),
+            "{key}"
+        );
+    }
+}
+
+#[test]
+fn a_nested_merge_key_is_named_with_a_slash() {
+    let fx = Fixture::new("xml");
+    let (target, desired) = (fx.target(), fx.desired());
+    let record = "<f><t id=\"a\"/></f>";
+    fs::write(&target, format!("<r>{record}{record}</r>")).unwrap();
+    fs::write(&desired, format!("<r>{record}</r>")).unwrap();
+    let paths = [target.to_str().unwrap(), desired.to_str().unwrap()];
+    let out = run(&["xml", "--merge-key", "r/f=t/@id", paths[0], paths[1]]);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "config-graft: warning: array `r/f` in TARGET holds [t/@id=\"a\"] 2 times; array \
+         membership is a set, so one is in the result\n"
+    );
+    fs::write(&target, "<r><f/></r>").unwrap();
+    let out = run(&["xml", "--merge-key", "r/f=t/@id,@n", paths[0], paths[1]]);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "config-graft: warning: --merge-key scope `r/f`: an element there carries none of \
+         `t/@id,@n`, so it is not keyed and merges field by field; --list makes it a list\n"
+    );
+    // Where the name is a list all the same, no element of it carries the key.
+    fs::write(&target, format!("<r>{record}<f/></r>")).unwrap();
+    let out = run(&["xml", "--merge-key", "r/f=t/@di", paths[0], paths[1]]);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "config-graft: warning: --merge-key scope `r/f`: no element of the array `r/f` in \
+         TARGET or DESIRED carries `t/@di`, so they are matched by whole value\n"
+    );
+}
+
+#[test]
 fn a_record_keyed_inside_a_record_merges_in_place() {
     let target = "<r><f id=\"a\"><d id=\"1\" v=\"old\"/></f><f id=\"b\"/></r>";
     let desired = "<r><f id=\"a\"><d id=\"1\" v=\"new\"/></f></r>";

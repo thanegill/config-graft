@@ -387,6 +387,98 @@ fn merge_key_scoped_path_uses_the_plist_separator() {
     assert_eq!(read_plist(&target), doc("new"));
 }
 
+/// A made-up macOS Dock tile, as the Dock rewrites one it has loaded: its own
+/// `GUID` beside the fields that name the app, one level down.
+fn dock_tile(guid: i64, id: &str) -> plist::Value {
+    let url = format!("file:///Applications/{id}.app/");
+    pdict(vec![
+        ("GUID", pint(guid)),
+        (
+            "tile-data",
+            pdict(vec![
+                ("bundle-identifier", plist::Value::String(id.into())),
+                (
+                    "file-data",
+                    pdict(vec![("_CFURLString", plist::Value::String(url))]),
+                ),
+                ("file-label", plist::Value::String(format!("{id} label"))),
+            ]),
+        ),
+    ])
+}
+
+/// The same tile as a user declares it, with only what names the app.
+fn declared_tile(id: &str) -> plist::Value {
+    pdict(vec![(
+        "tile-data",
+        pdict(vec![("bundle-identifier", plist::Value::String(id.into()))]),
+    )])
+}
+
+/// What a run over a Dock-shaped plist holding `target`'s tiles leaves in it.
+fn dock_apps(target: Vec<plist::Value>, desired: Vec<plist::Value>, key: &str) -> plist::Value {
+    let fx = Fixture::new("plist");
+    let doc = |tiles| pdict(vec![("persistent-apps", plist::Value::Array(tiles))]);
+    doc(target).to_file_binary(fx.target()).unwrap();
+    doc(desired).to_file_xml(fx.desired()).unwrap();
+    let out = run(&[
+        "plist",
+        "--merge-key",
+        key,
+        fx.target().to_str().unwrap(),
+        fx.desired().to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(out.stderr.is_empty(), "{out:?}");
+    let written = read_plist(&fx.target());
+    written.as_dictionary().unwrap()["persistent-apps"].clone()
+}
+
+#[test]
+fn a_declared_dock_tile_is_matched_to_the_one_the_dock_rewrote() {
+    let (mail, notes) = (dock_tile(1, "org.mail"), dock_tile(2, "org.notes"));
+    for key in [
+        "persistent-apps=tile-data:bundle-identifier",
+        "persistent-apps=tile-data:bundle-identifier,tile-data:file-data:_CFURLString",
+        "tile-data:bundle-identifier",
+    ] {
+        assert_eq!(
+            dock_apps(
+                vec![mail.clone(), notes.clone()],
+                vec![declared_tile("org.notes"), declared_tile("org.new")],
+                key,
+            ),
+            plist::Value::Array(vec![mail.clone(), notes.clone(), declared_tile("org.new")]),
+            "{key}"
+        );
+    }
+}
+
+#[test]
+fn dock_tiles_and_a_spacer_are_matched_by_different_candidates() {
+    let spacer = |guid| {
+        pdict(vec![
+            ("GUID", pint(guid)),
+            ("tile-type", plist::Value::String("spacer-tile".into())),
+        ])
+    };
+    // Its `GUID` is not the Dock's, but `tile-data` decides first, so it is still
+    // that tile.
+    let mut declared = declared_tile("org.mail");
+    declared
+        .as_dictionary_mut()
+        .unwrap()
+        .insert("GUID".into(), pint(9));
+    assert_eq!(
+        dock_apps(
+            vec![dock_tile(1, "org.mail"), spacer(7)],
+            vec![declared, spacer(7), spacer(8)],
+            "persistent-apps=tile-data:bundle-identifier,GUID",
+        ),
+        plist::Value::Array(vec![dock_tile(9, "org.mail"), spacer(7), spacer(8)])
+    );
+}
+
 /// A date carrying a sub-second component -- what a domain snapshotted with
 /// `defaults export` (a binary plist, dates as `f64` seconds since 2001) yields.
 fn fractional_date() -> plist::Value {

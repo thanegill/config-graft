@@ -23,7 +23,7 @@ fn j(node: &Node<JsonLeaf>) -> Value {
 fn options(global_keys: &[&str]) -> Options {
     Options {
         merge_keys: MergeKeys {
-            global: global_keys.iter().map(ToString::to_string).collect(),
+            global: fields(global_keys),
             scoped: HashMap::new(),
             ..MergeKeys::default()
         },
@@ -70,6 +70,11 @@ fn reconciled_keyed(
 /// A path of object keys.
 fn keys(segments: &[&str]) -> ManagedPath {
     segments.iter().map(|s| s.to_string()).collect()
+}
+
+/// Merge-key fields of one key each, by name.
+fn fields(names: &[&str]) -> Vec<ManagedPath> {
+    names.iter().map(|name| keys(&[name])).collect()
 }
 
 mod keyed {
@@ -162,6 +167,31 @@ mod keyed {
     }
 
     #[test]
+    fn a_nested_field_and_a_literal_one_are_different_keys() {
+        // `a.b` names `b` inside `a`, never a key spelled `a.b`, so the records here
+        // carry no key and are matched by value.
+        let opts = Options {
+            merge_keys: MergeKeys::parse(&["a.b".to_string()], ".").unwrap(),
+            ..Options::default()
+        };
+        let merged = |t, d| reconciled_with(t, d, None, &opts).0;
+        assert_eq!(
+            merged(
+                json!({"s": [{"a.b": 1, "v": 1}]}),
+                json!({"s": [{"a.b": 1, "v": 2}]})
+            ),
+            json!({"s": [{"a.b": 1, "v": 1}, {"a.b": 1, "v": 2}]})
+        );
+        assert_eq!(
+            merged(
+                json!({"s": [{"a": {"b": 1}, "v": 1}]}),
+                json!({"s": [{"a": {"b": 1}, "v": 2}]})
+            ),
+            json!({"s": [{"a": {"b": 1}, "v": 2}]})
+        );
+    }
+
+    #[test]
     fn keyed_inserts_desired_only_record() {
         // A keyed record present only in DESIRED is inserted.
         assert_eq!(
@@ -210,7 +240,7 @@ mod keyed {
         let opts = Options {
             merge_keys: MergeKeys {
                 global: Vec::new(),
-                scoped: HashMap::from([(keys(&["servers"]), vec!["name".to_string()])]),
+                scoped: HashMap::from([(keys(&["servers"]), fields(&["name"]))]),
                 ..MergeKeys::default()
             },
             ..Options::default()
@@ -235,7 +265,7 @@ mod keyed {
         let opts = Options {
             merge_keys: MergeKeys {
                 global: Vec::new(),
-                scoped: HashMap::from([(keys(&["a", "items"]), vec!["id".to_string()])]),
+                scoped: HashMap::from([(keys(&["a", "items"]), fields(&["id"]))]),
                 ..MergeKeys::default()
             },
             ..Options::default()
@@ -1188,15 +1218,15 @@ mod merge_keys {
     #[test]
     fn candidates_matches_exact_path_else_global() {
         let mk = MergeKeys {
-            global: vec!["gid".to_string()],
-            scoped: HashMap::from([(keys(&["a", "items"]), vec!["id".to_string()])]),
+            global: fields(&["gid"]),
+            scoped: HashMap::from([(keys(&["a", "items"]), fields(&["id"]))]),
             ..MergeKeys::default()
         };
         // Exact path -> the scope's fields.
-        assert_eq!(mk.candidates(&keys(&["a", "items"])), ["id".to_string()]);
+        assert_eq!(mk.candidates(&keys(&["a", "items"])), fields(&["id"]));
         // The same leaf name at another depth does NOT match the scope -> global.
-        assert_eq!(mk.candidates(&keys(&["items"])), ["gid".to_string()]);
-        assert_eq!(mk.candidates(&keys(&["b", "items"])), ["gid".to_string()]);
+        assert_eq!(mk.candidates(&keys(&["items"])), fields(&["gid"]));
+        assert_eq!(mk.candidates(&keys(&["b", "items"])), fields(&["gid"]));
     }
 
     #[test]
@@ -1207,21 +1237,21 @@ mod merge_keys {
     #[test]
     fn an_array_is_keyed_only_by_candidates_every_element_carries() {
         let mk = MergeKeys {
-            global: strings(&["gid"]),
-            scoped: HashMap::from([(keys(&["a"]), strings(&["id"]))]),
+            global: fields(&["gid"]),
+            scoped: HashMap::from([(keys(&["a"]), fields(&["id"]))]),
             ..MergeKeys::default()
         };
-        let carries = |fields: &[&str]| {
-            let fields = strings(fields);
-            move |candidates: &[String]| candidates == fields
+        let carries = |names: &[&str]| {
+            let fields = fields(names);
+            move |candidates: &[ManagedPath]| candidates == fields
         };
         assert_eq!(
             mk.keyed_by(&keys(&["a"]), carries(&["id"])),
-            Some(&strings(&["id"])[..])
+            Some(&fields(&["id"])[..])
         );
         assert_eq!(
             mk.keyed_by(&keys(&["b"]), carries(&["gid"])),
-            Some(&strings(&["gid"])[..])
+            Some(&fields(&["gid"])[..])
         );
         assert_eq!(mk.keyed_by(&keys(&["a"]), |_| false), None);
         assert_eq!(MergeKeys::default().keyed_by(&keys(&["a"]), |_| true), None);
@@ -1230,7 +1260,10 @@ mod merge_keys {
     /// `MergeKeys::parse` as `(global, scoped)`, with owned strings built from
     /// `&str` literals and each scope `ManagedPath` flattened to its keys, so the
     /// expectations stay readable.
-    fn parsed(specs: &[&str], sep: &str) -> (Vec<String>, HashMap<Vec<String>, Vec<String>>) {
+    fn parsed(
+        specs: &[&str],
+        sep: &str,
+    ) -> (Vec<ManagedPath>, HashMap<Vec<String>, Vec<ManagedPath>>) {
         let keys = MergeKeys::parse(&strings(specs), sep).unwrap();
         let scoped = keys
             .scoped
@@ -1247,7 +1280,7 @@ mod merge_keys {
     #[test]
     fn a_bare_field_list_is_global_and_trimmed() {
         let (global, scoped) = parsed(&[" name , id ", "a,,b"], ".");
-        assert_eq!(global, strings(&["name", "id", "a", "b"]));
+        assert_eq!(global, fields(&["name", "id", "a", "b"]));
         assert!(scoped.is_empty());
     }
 
@@ -1257,19 +1290,19 @@ mod merge_keys {
         assert!(global.is_empty());
         assert_eq!(
             scoped,
-            HashMap::from([(strings(&["spec", "containers"]), strings(&["name"]))])
+            HashMap::from([(strings(&["spec", "containers"]), fields(&["name"]))])
         );
 
         let (_, plist) = parsed(&["spec:containers=name"], ":");
         assert_eq!(
             plist,
-            HashMap::from([(strings(&["spec", "containers"]), strings(&["name"]))])
+            HashMap::from([(strings(&["spec", "containers"]), fields(&["name"]))])
         );
         // The other format's separator is part of the key, not a split.
         let (_, dotted) = parsed(&["spec:containers=name"], ".");
         assert_eq!(
             dotted,
-            HashMap::from([(strings(&["spec:containers"]), strings(&["name"]))])
+            HashMap::from([(strings(&["spec:containers"]), fields(&["name"]))])
         );
     }
 
@@ -1278,7 +1311,7 @@ mod merge_keys {
         let (_, scoped) = parsed(&[" a . b = f "], ".");
         assert_eq!(
             scoped,
-            HashMap::from([(strings(&["a", "b"]), strings(&["f"]))])
+            HashMap::from([(strings(&["a", "b"]), fields(&["f"]))])
         );
     }
 
@@ -1293,7 +1326,11 @@ mod merge_keys {
             (" =name", ":", "has an empty PATH"),
             (".=name", ".", "has an empty key"),
             ("a..b=name", ".", "has an empty key"),
-            ("a: :b=name", ":", "has an empty key"),
+            ("a: :b=name", ":", "has an empty key in its PATH"),
+            (".", ".", "has an empty key in its FIELD"),
+            ("name,meta.", ".", "has an empty key in its FIELD"),
+            ("a.b=meta..name", ".", "has an empty key in its FIELD"),
+            ("a=meta: :name", ":", "has an empty key in its FIELD"),
         ] {
             let error = MergeKeys::parse(&strings(&["id", spec]), sep)
                 .err()
@@ -1304,17 +1341,37 @@ mod merge_keys {
         let (_, scoped) = parsed(&[".=name"], ":");
         assert_eq!(
             scoped,
-            HashMap::from([(strings(&["."]), strings(&["name"]))])
+            HashMap::from([(strings(&["."]), fields(&["name"]))])
         );
+    }
+
+    #[test]
+    fn a_field_splits_on_the_format_separator() {
+        let (global, scoped) = parsed(&["meta.name, a . b .c,id", "l=x.y,z"], ".");
+        assert_eq!(
+            global,
+            [
+                keys(&["meta", "name"]),
+                keys(&["a", "b", "c"]),
+                keys(&["id"])
+            ]
+        );
+        assert_eq!(
+            scoped,
+            HashMap::from([(strings(&["l"]), vec![keys(&["x", "y"]), keys(&["z"])])])
+        );
+        // The other format's separator is part of the key, not a split.
+        let (dotted, _) = parsed(&["meta.name"], ":");
+        assert_eq!(dotted, [keys(&["meta.name"])]);
     }
 
     #[test]
     fn repeated_specs_extend_the_same_rule() {
         let (global, scoped) = parsed(&["servers=name", "id", "servers=id", "key"], ".");
-        assert_eq!(global, strings(&["id", "key"]));
+        assert_eq!(global, fields(&["id", "key"]));
         assert_eq!(
             scoped,
-            HashMap::from([(strings(&["servers"]), strings(&["name", "id"]))])
+            HashMap::from([(strings(&["servers"]), fields(&["name", "id"]))])
         );
     }
 }
