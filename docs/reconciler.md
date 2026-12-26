@@ -15,7 +15,7 @@ It is built as nixpkgs builds a Python package: by builders, each made with `lib
 
 A level's parameters are its builder's arguments (`asUser`, `unit`, `basePath`, ...), and they stay attributes, which the build reads back, so an `overrideAttrs` keeps the drop-in, the programs and the phases in step. Only the arguments no phase reads are not attributes: NixOS's `systemd`, `escapeSystemdExecArgs`, `baseRoot` and `desiredFrom` (the `settings` or `source` behind DESIRED, for [the restart trigger](#what-restarts-a-service)). A builder's own value for an attribute is a default the arguments replace, but for a list or set it adds to (`runtimeInputs`, the phase slots, `readonlyAttributes`, `passthru`), where the builder below comes first. A list of phases names only phases an attribute defines: one without its `<name>Phase` fails the build. The modules build an entry's reconciler with one call of its builder, then apply your `reconciler`.
 
-An entry's `decode`, `encode`, `preGraft` and `postGraft` options are its `decodePhase`, `encodePhase`, `preGraft` and `postGraft`. Its `reconciler` option, for what no option does, is a function applied last, with `overrideAttrs`, so `old` holds its attributes and phases, the options' text included. This one records when the entry last applied, once BASE is recorded:
+An entry's `decode`, `encode`, `preGraft`, `postGraft` and `onChange` options are its `decodePhase`, `encodePhase`, `preGraft`, `postGraft` and `onChange`. Its `reconciler` option, for what no option does, is a function applied last, with `overrideAttrs`, so `old` holds its attributes and phases, the options' text included. This one records when the entry last applied, once BASE is recorded:
 
 ```nix
 reconciler = _: {
@@ -69,11 +69,12 @@ Its phases, each a string of shell between its `pre*` and `post*` hook (`preGuar
 4. `base`;
 5. `graft`;
 6. `import`, for a domain, which imports the merge;
-7. `record`.
+7. `record`;
+8. `onChange`.
 
 The lists that hold this order (`phases`, `checkPhases`, `preGraftPhases`, ...) are the builders', for the phases only some entries have.
 
-To add a step, fill in the hook before or after the phase it belongs to: the `preGraft` and `postGraft` options, or any other (`postRecord`) in a `reconciler`. A hook runs only in an entry that runs its phase. `preCheckTarget`, `postCheckTarget`, and the hooks of `base`, `graft` and `record` run in every entry; `postGuard` never runs in a start path. To change a phase, set it, or extend `old`'s. `exit 0` in any phase or hook skips the rest of the run, so nothing after it is merged or recorded.
+To add a step, fill in the hook before or after the phase it belongs to: the `preGraft` and `postGraft` options, or any other (`postRecord`) in a `reconciler`. A hook runs only in an entry that runs its phase. `preCheckTarget`, `postCheckTarget`, and the hooks of `base`, `graft`, `record` and `onChange` run in every entry, `preOnChange` and `postOnChange` whether or not anything changed; `postGuard` never runs in a start path. To change a phase, set it, or extend `old`'s. `exit 0` in any phase or hook skips the rest of the run, so nothing after it is merged or recorded, but an [`onChange` the merge is owed](#an-onchange-the-merge-is-owed) still runs.
 
 Unlike stdenv, the driver runs each phase's `pre*` and `post*` hooks around it, so a phase never calls `runHook`, and replacing a phase keeps its hooks.
 
@@ -89,12 +90,25 @@ One bash runs them all under errexit, nounset and pipefail, so a phase sees what
 - `checkUnitPhase` (NixOS, an `"activation"` entry with `systemdService`): leave the entry alone while its service runs. It fails the entry when `systemctl` is not on `PATH`, rather than take the service for stopped. It warns when the entry is still not applied: when the link's `entry` is not this entry's hash, or, for a link without one (a start path's), when its `target` or `base` holds something else.
 - `checkTargetPhase`: whether to reconcile at all. A file entry leaves a missing or empty target alone without `createIfMissing`. A domain entry exports the domain here, and is skipped when the export fails or writes nothing; a directory entry that is `removing` is left alone when the target is not a directory.
 - `basePhase`: which BASE: the link's, when it was applied to this `target`. For a start-path entry, `basePath` when the link says that a DESIRED outside the store was applied last to this `target`, and `basePath` is a regular file, not a symlink. A `base` an earlier hook set stands.
-- `graftPhase`: the graft into the target (for a domain, into the export).
-- `importPhase`: a domain's `defaults import`, before `record`.
+- `graftPhase`: the graft into the target (for a domain, into the export). For an entry with `onChange`, it first asks `config-graft --check` whether the graft would change anything, and if not, clears `$changed` and grafts nothing. A check that fails counts as a change, so the graft runs and says what is wrong.
+- `importPhase`: a domain's `defaults import`, before `record`, unless `$changed` is empty.
 - `recordPhase`: pointing the BASE link at what was applied. A start-path entry runs as its service's user, who cannot, so it leaves `appliedMarker` for a second `ExecStartPre=`, run as root, that does; for a DESIRED outside the store, it first replaces `basePath` with a copy.
+- `onChangePhase`: the entry's `onChange`, as the shell function `runOnChange`, unless `$changed` is empty. A dry run only says that it would run.
 - `releasePhase` (Darwin): relaunching the apps `quitPhase` quit, from `exitHooks` and `failureHooks`, so when the run ends, after a failure too.
 
 A start-path entry has a `setupPhase` that reads DESIRED from the service's credential under umask 0077, so the files it creates are private, and a `recordPhase` of its own. On NixOS a reconciler tied to a service also holds that service's drop-in, `<service>.service.d/zz-config-graft-<format>-<BASE key>.conf`, whose `X-ConfigGraft-Triggers` [restarts the service](#what-restarts-a-service), and for a `"startPath"` entry adds its `ExecStartPre=` lines and credential. systemd reads a service's drop-ins in file-name order, so its `"startPath"` entries merge in the order of their format, then their name.
+
+### An `onChange` the merge is owed
+
+Once `graftPhase` (for a domain, `importPhase`) has changed the target, the run owes the entry its `onChange`, since the next run will find nothing to change. `$onChangeDue` says so until it starts. When the run ends before that, its exit trap runs `onChange` first, ahead of the exit or failure hooks, so before `releasePhase` relaunches any app. That is so after:
+
+- a later phase or hook that failed (`postGraft`, `recordPhase`, `preOnChange`); the run keeps that first failure's status, whatever `onChange` does;
+- an `exit 0`;
+- an interrupt (Ctrl-C, or a service manager's SIGTERM), after which the run still ends by that signal. One that comes during the merge itself owes nothing, even if the merge finished writing.
+
+It runs in a subshell then, so what it sets is gone afterwards, and without `preOnChange` and `postOnChange`. It is never run twice: one that failed or was interrupted is not run again. A dry run owes nothing.
+
+An override that replaces or wraps `onChangePhase` to leave `onChange` out has to clear `$onChangeDue` too, or the exit trap runs it after all. For an entry that should have none, set the `onChange` attribute to `""`.
 
 ## The variables a phase reads
 
@@ -110,6 +124,8 @@ Every phase runs in one bash under errexit, nounset and pipefail. These are the 
 | `baseLink` | the run | yes | the link `bin/reconcile` was given, or empty |
 | `baseRecord` | the base | yes | the store directory the link points at once DESIRED has applied, or empty when nothing is applied |
 | `base` | the run | no | the BASE `basePhase` chose; empty before it, unless a hook sets one |
+| `changed` | the run | no | `1`, until `graftPhase` finds that the graft would change nothing and empties it. One you replace should empty it too when it changes nothing, or `onChange` runs every time |
+| `onChangeDue` | the run | no | `1` from the moment the target is changed until `onChange` starts, for an entry that has one ([above](#an-onchange-the-merge-is-owed)); a `graftPhase` you replace should set it once it has written |
 | `dryRun` | the run | yes, from the start | `1` on a dry run, when `run` reports each command instead of running it |
 | `dryRunPrefix` | the base | no | what `run` prints before a command on a dry run |
 | `tempFiles` | the run | no | an array of files removed when the run ends |
@@ -159,7 +175,7 @@ It covers the commands a phase runs through `run`, as the built-in phases do for
 
 A NixOS service with an entry tied to it restarts on a switch that changes its drop-in, which holds one trigger per entry:
 
-- An `"activation"` entry's is a hash of what the entry says, worked out during evaluation: its `settings` with their `_keep` markers, or its `source`; its `args`, `target` and `format`; its `decode`, `encode`, `preGraft` and `postGraft`; and each attribute, phase and hook your `reconciler` changes. It is a hash of values, so the order of keys, comments and equal definitions merged from several files don't count, but `1` and `1.0` differ, as do two orders of a list. An update of config-graft, bash or coreutils changes none of it, and neither does another `package`, so none restarts the service, and the entry is next merged when something does, or at a boot.
+- An `"activation"` entry's is a hash of what the entry says, worked out during evaluation: its `settings` with their `_keep` markers, or its `source`; its `args`, `target` and `format`; its `decode`, `encode`, `preGraft`, `postGraft` and `onChange`; and each attribute, phase and hook your `reconciler` changes. It is a hash of values, so the order of keys, comments and equal definitions merged from several files don't count, but `1` and `1.0` differ, as do two orders of a list. An update of config-graft, bash or coreutils changes none of it, and neither does another `package`, so none restarts the service, and the entry is next merged when something does, or at a boot.
   - A store path counts as it is written. A `source` built by a derivation (`pkgs.runCommand`, `pkgs.formats.json`, ...) therefore restarts the service whenever its store path changes, which most nixpkgs updates do, even if it holds the same document. A path literal (`source = ./app.json`) counts by its contents. So does a tool named in the shell of `decode`, `encode`, a hook or your `reconciler` (`${lib.getExe pkgs.gzip}`), or a store path in `settings`: an update of it restarts the service.
   - What builds DESIRED from `settings` doesn't count. A generator that comes to write the same `settings` differently, or a change to only the entry's `format` generator, restarts nothing and gives no warning; the next merge applies it.
   - A config-graft release that changes a default phase your `reconciler` extends (`old.graftPhase + ...`) does restart it.

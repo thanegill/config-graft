@@ -107,8 +107,8 @@ let
     };
   };
 
-  # `preGraft` and `postGraft`, the same on every entry type: the hooks around the
-  # entry's merge, which `entryArgs` passes to its builder.
+  # `preGraft`, `postGraft` and `onChange`, the same on every entry type: the
+  # hooks around the entry's merge, which `entryArgs` passes to its builder.
   hookOptions =
     let
       hookOption =
@@ -158,6 +158,33 @@ let
             prunes against what was applied before. For a `cfprefsdDomain` entry it
             runs before the merged document is imported.
           '';
+
+      onChange = lib.mkOption {
+        type = lib.types.lines;
+        default = "";
+        example = "/usr/bin/killall Dock || true";
+        description = ''
+          Shell that runs once this entry's merge is done, only when it changed the
+          target, as home-manager's `home.file.<name>.onChange` does for a file: a
+          `cfprefsdDomain` is imported by then, and the merge is recorded as
+          applied. If a step in between fails, it still runs, since the next merge
+          would find nothing to change, and the entry fails with that first failure.
+          A change is one of the document's values, or of a `managedDirectory`'s
+          files and the attributes config-graft manages on them. An entry that is
+          skipped, or whose merge fails, does not run it, and a dry run only says
+          that it would.
+
+          One that fails fails the entry, but it is not run again: the merge is
+          already applied, so the next one changes nothing. On NixOS, a
+          `"startPath"` entry's runs before the merge is recorded as applied and
+          before the service starts, so one that fails keeps the service from
+          starting, until the next start finds nothing to change.
+
+          It runs in the merge's own shell, as the user the merge runs as, and
+          reads the same variables as {option}`postGraft`. Name each tool by its
+          path here too.
+        '';
+      };
     };
 
   # `reconciler`, the same on every entry type: a change to the derivation that
@@ -426,7 +453,7 @@ in
 
           whileRunning = whileRunningOption;
 
-          inherit (hookOptions) preGraft postGraft;
+          inherit (hookOptions) preGraft postGraft onChange;
 
           decode = mkOption {
             type = types.nullOr types.str;
@@ -584,7 +611,7 @@ in
 
           whileRunning = whileRunningOption;
 
-          inherit (hookOptions) preGraft postGraft;
+          inherit (hookOptions) preGraft postGraft onChange;
 
           reconciler = reconcilerOption;
 

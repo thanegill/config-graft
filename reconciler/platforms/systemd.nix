@@ -56,6 +56,19 @@ rec {
     }:
     let
       withSkip = drv: drv // { whileRunningSkip = drv.whileRunning.skip; };
+      # A reconciler no entry has set anything on, whose attributes and phases are
+      # the builder's own. It has a unit, since the phase lists go by whether there
+      # is one. `onChange` is wrapped in the builder's own shell, so it is set here, and
+      # hashed by itself.
+      defaultReconciler = mkSystemdReconciler {
+        systemd = null;
+        escapeSystemdExecArgs = null;
+        baseRoot = null;
+        desiredFrom = null;
+        unit = "";
+        credentialId = null;
+        inherit (finalAttrs) onChange;
+      };
       # What an activation entry is, as one hash made during evaluation: what its
       # DESIRED comes from (`desiredFrom`), or the DESIRED and next BASE an override
       # put in place of the arguments', and each attribute and phase the entry sets,
@@ -85,6 +98,7 @@ rec {
                 null
               else
                 lib.subtractLists finalAttrs.passthru.programFlags finalAttrs.decodeEncodeFlags;
+            inherit (finalAttrs) onChange;
             desired =
               if finalAttrs.desired == args.desired or null && finalAttrs.nextBase == args.nextBase or null then
                 desiredFrom
@@ -193,17 +207,6 @@ rec {
         entryHash = if finalAttrs.unit == null || finalAttrs.startPath then null else entryHash;
       };
     };
-
-  # A reconciler no entry has set anything on, whose attributes and phases are the
-  # builder's own. It has a unit, since the phase lists go by whether there is one.
-  defaultReconciler = mkSystemdReconciler {
-    systemd = null;
-    escapeSystemdExecArgs = null;
-    baseRoot = null;
-    desiredFrom = null;
-    unit = "";
-    credentialId = null;
-  };
 
   # A NixOS start-path entry, over `systemdActivation`: it runs as its unit's user
   # with the app stopped, so there is nothing to check first (no `checkPhases`).

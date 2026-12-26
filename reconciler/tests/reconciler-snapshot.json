@@ -47,7 +47,8 @@
         "checkTarget",
         "base",
         "graft",
-        "record"
+        "record",
+        "onChange"
       ]
     },
     "tools": [
@@ -77,7 +78,8 @@
         "checkTarget",
         "base",
         "graft",
-        "record"
+        "record",
+        "onChange"
       ],
       "quitTimeout": 10,
       "readonlyAttributes": [
@@ -128,7 +130,11 @@
         ""
       ],
       "graftPhase": [
-        "run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
+        "",
+        "if [[ -n $changed ]]; then",
+        "  run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
+        "  ",
+        "fi",
         ""
       ],
       "guardPhase": [
@@ -186,7 +192,8 @@
         "checkTarget",
         "base",
         "graft",
-        "record"
+        "record",
+        "onChange"
       ]
     },
     "tools": [
@@ -231,7 +238,11 @@
         ""
       ],
       "graftPhase": [
-        "run config-graft directory \"${configGraftArgs[@]}\" \"$target\" \"$desired\" \"$base\"",
+        "",
+        "if [[ -n $changed ]]; then",
+        "  run config-graft directory \"${configGraftArgs[@]}\" \"$target\" \"$desired\" \"$base\"",
+        "  ",
+        "fi",
         ""
       ],
       "guardPhase": [
@@ -262,7 +273,8 @@
         "checkTarget",
         "base",
         "graft",
-        "record"
+        "record",
+        "onChange"
       ]
     },
     "tools": [
@@ -282,7 +294,8 @@
         "base",
         "graft",
         "import",
-        "record"
+        "record",
+        "onChange"
       ],
       "postGraftPhases": [
         "import"
@@ -325,7 +338,8 @@
         ""
       ],
       "graftPhase": [
-        "if ! run config-graft plist \"$scratch\" \"$desired\" \"$base\" --plist-format binary \"${configGraftArgs[@]}\"; then",
+        "",
+        "if [[ -n $changed ]] && ! run config-graft plist \"$scratch\" \"$desired\" \"$base\" --plist-format binary \"${configGraftArgs[@]}\"; then",
         "  warn \"Skipping plist domain $target: config-graft failed, so it was left untouched\"",
         "  exit 1",
         "fi",
@@ -345,7 +359,10 @@
         ""
       ],
       "importPhase": [
-        "run defaults import \"$target\" \"$scratch\"",
+        "if [[ -n $changed ]]; then",
+        "  run defaults import \"$target\" \"$scratch\"",
+        "  ",
+        "fi",
         ""
       ],
       "recordPhase": [
@@ -364,7 +381,8 @@
         "base",
         "graft",
         "import",
-        "record"
+        "record",
+        "onChange"
       ]
     },
     "tools": [
@@ -405,7 +423,11 @@
         ""
       ],
       "graftPhase": [
-        "run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
+        "",
+        "if [[ -n $changed ]]; then",
+        "  run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
+        "  ",
+        "fi",
         ""
       ],
       "guardPhase": [
@@ -436,7 +458,8 @@
         "checkTarget",
         "base",
         "graft",
-        "record"
+        "record",
+        "onChange"
       ]
     },
     "tools": [
@@ -481,7 +504,11 @@
         ""
       ],
       "graftPhase": [
-        "run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
+        "",
+        "if [[ -n $changed ]]; then",
+        "  run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
+        "  ",
+        "fi",
         ""
       ],
       "guardPhase": [
@@ -512,7 +539,8 @@
         "checkTarget",
         "base",
         "graft",
-        "record"
+        "record",
+        "onChange"
       ]
     },
     "tools": [
@@ -538,7 +566,8 @@
         "checkTarget",
         "base",
         "graft",
-        "record"
+        "record",
+        "onChange"
       ],
       "runtimeInputs": [
         "/nix/store/<hash>-procps-4.0.6",
@@ -611,7 +640,11 @@
         ""
       ],
       "graftPhase": [
-        "run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
+        "",
+        "if [[ -n $changed ]]; then",
+        "  run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
+        "  ",
+        "fi",
         ""
       ],
       "guardPhase": [
@@ -643,7 +676,8 @@
         "checkTarget",
         "base",
         "graft",
-        "record"
+        "record",
+        "onChange"
       ]
     },
     "tools": [
@@ -666,7 +700,8 @@
         "checkTarget",
         "base",
         "graft",
-        "record"
+        "record",
+        "onChange"
       ],
       "prePhases": [
         "setup"
@@ -747,7 +782,11 @@
         ""
       ],
       "graftPhase": [
-        "run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
+        "",
+        "if [[ -n $changed ]]; then",
+        "  run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
+        "  ",
+        "fi",
         ""
       ],
       "guardPhase": [
@@ -795,7 +834,8 @@
         "checkTarget",
         "base",
         "graft",
-        "record"
+        "record",
+        "onChange"
       ]
     },
     "tools": [

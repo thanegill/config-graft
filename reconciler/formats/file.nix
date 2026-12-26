@@ -122,7 +122,11 @@ rec {
         '';
       graftPhase =
         args.graftPhase or ''
-          run config-graft "$format" "$target" "$desired" "$base" "''${configGraftArgs[@]}" "''${decodeEncodeFlags[@]}"
+          ${finalAttrs.passthru.detectChange}
+          if [[ -n $changed ]]; then
+            run ${finalAttrs.passthru.mergeCommand}
+            ${finalAttrs.passthru.afterChange}
+          fi
         '';
       buildCommand =
         lib.concatMapStrings refusedHooks programPhases
@@ -131,7 +135,11 @@ rec {
           exit 1
         ''
         + args.buildCommand or "";
-      passthru = args.passthru or { } // {
+      passthru = {
+        mergeCommand = ''config-graft "$format" "$target" "$desired" "$base" "''${configGraftArgs[@]}" "''${decodeEncodeFlags[@]}"'';
+      }
+      // args.passthru or { }
+      // {
         programFlags = lib.concatLists (
           lib.mapAttrsToList (program: drv: [
             "--${program}"

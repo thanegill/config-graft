@@ -32,6 +32,7 @@ let
       encode = null;
       preGraft = "";
       postGraft = "";
+      onChange = "";
       reconciler = null;
     }
     // overrides
@@ -214,6 +215,7 @@ let
         {
           preGraft = "";
           postGraft = "";
+          onChange = "";
           reconciler = null;
           # As the directory format record's options define it (`formats/`).
           args =

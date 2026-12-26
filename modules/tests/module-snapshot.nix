@@ -316,6 +316,9 @@ let
         postGraft = ''
           info "Merged $target"
         '';
+        onChange = ''
+          info "Changed $target"
+        '';
       };
       ".config/app/inert.json".followSymlinks = true;
       "/home/golden/.config/app/absolute.json".settings.a = 1;

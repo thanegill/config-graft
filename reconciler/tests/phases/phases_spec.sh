@@ -24,7 +24,8 @@ Describe 'reconciler phases'
   }
 
   # A stub config-graft logs its argv and appends the DESIRED it was given to the
-  # target, or fails for the DESIRED named by $STUB_FAILS. A stub systemctl
+  # target, or fails for the DESIRED named by $STUB_FAILS. With --check it logs to
+  # $CHECKS instead, prints $STUB_WARNING, and exits $STUB_CHECK. A stub systemctl
   # prints $STUB_STATE (if any) and exits $STUB_STATUS. A stub defaults answers
   # `read` with $STUB_READ, and `export` as $STUB_EXPORT says (fail, empty or
   # good), and fails `import` when $STUB_IMPORT is `fail`. A stub guard exits
@@ -35,19 +36,30 @@ Describe 'reconciler phases'
     rm -rf "$work"
     mkdir -p "$work/bin"
     cd "$work" || return
-    export CALLS=$work/calls.log
+    export CALLS=$work/calls.log CHECKS=$work/checks.log
     : >"$CALLS"
     export PATH="$work/bin:$SPEC_BASE_PATH"
     export STUB_STATUS=0 STUB_READ=0 STUB_EXPORT=good STUB_IMPORT=ok
-    export STUB_SKIP=0 STUB_QUIT=0 STUB_RELAUNCH=0
-    unset STUB_FAILS STUB_STATE CREDENTIALS_DIRECTORY RECONCILER_PRE_GUARD
-    tool config-graft <<'STUB'
+    export STUB_SKIP=0 STUB_QUIT=0 STUB_RELAUNCH=0 STUB_CHECK=3
+    unset STUB_FAILS STUB_STATE STUB_WARNING CREDENTIALS_DIRECTORY RECONCILER_PRE_GUARD RECONCILER_POST_GRAFT
+    unset RECONCILER_PRE_RECORD RECONCILER_ON_CHANGE
+    {
+      printf '#!%s\n' "$(command -v bash)"
+      cat <<'STUB'
+if [ "${*: -1}" = --check ]; then
+  echo "config-graft $*" >> "$CHECKS"
+  [ -z "${STUB_WARNING:-}" ] || echo "$STUB_WARNING" >&2
+  exit "$STUB_CHECK"
+fi
+echo "config-graft $*" >> "$CALLS"
 if [ "$3" = "${STUB_FAILS:-}" ]; then
   echo "stub: refused $2" >&2
   exit 3
 fi
 if [ "$1" != directory ]; then echo "$3" >> "$2"; fi
 STUB
+    } >"$work/bin/config-graft"
+    chmod +x "$work/bin/config-graft"
     tool systemctl <<'STUB'
 echo "Running in chroot, ignoring command 'is-active'" >&2
 [ -z "${STUB_STATE:-}" ] || echo "$STUB_STATE"
@@ -136,7 +148,8 @@ STUB
       The line 1 of output should equal 'config-graft: Reconciling managed json file app.json'
       The line 2 of output should equal "config-graft json app.json /desired.json link/base --merge-key=name"
       The line 3 of output should equal 'config-graft-base record --link link --base /record --add-root'
-      The lines of output should equal 3
+      The line 4 of output should equal 'config-graft: Would run onChange for app.json'
+      The lines of output should equal 4
       Assert test ! -s "$CALLS"
     End
 
@@ -493,6 +506,212 @@ STUB
     End
   End
 
+  Describe 'onChangePhase'
+    # Each probe, its target, and whether it is a start path's.
+    Parameters
+      file app.json ''
+      domain com.example.app ''
+      directory tree ''
+      unitFile app.json ''
+      startPath app.json 1
+      darwinFile app.json ''
+    End
+
+    entry() {
+      target=$1
+      if [ -n "$2" ]; then
+        credentialId=cred
+        export CREDENTIALS_DIRECTORY=$work/creds
+        appliedMarker=$work/.applied
+        mkdir creds
+        echo desired >creds/cred
+      fi
+      baseRecord=/record
+      export RECONCILER_ON_CHANGE='cp -- "$CALLS" on-change.log; ls -A >files'
+    }
+
+    # Whether what the merge leaves once it is done was there when `onChange` ran.
+    ran_last() {
+      grep -q '^config-graft ' on-change.log || return
+      case $1 in
+        startPath) grep -qx .applied files ;;
+        domain) grep -q '^defaults import' on-change.log && grep -q '^config-graft-base record' on-change.log ;;
+        *) grep -q '^config-graft-base record' on-change.log ;;
+      esac
+    }
+
+    It "runs onChange last when the $1 entry's merge changes the target"
+      entry "$2" "$3"
+      export STUB_WARNING='stub: a warning'
+      When run reconcile "$1" link
+      The status should be success
+      The output should include 'Reconciling'
+      Assert ran_last "$1"
+      Assert test "$(wc -l <"$CHECKS")" -eq 1
+    End
+
+    It "neither merges nor runs onChange when the $1 entry's merge would change nothing, and records it"
+      entry "$2" "$3"
+      export STUB_CHECK=0 STUB_WARNING='stub: a warning'
+      When run reconcile "$1" link
+      The status should be success
+      The output should include 'Reconciling'
+      The stderr should equal 'stub: a warning'
+      Assert not_called 'config-graft '
+      Assert not_called 'defaults import'
+      Assert test ! -e on-change.log
+      Assert [ "$1" = startPath -o -n "$(grep '^config-graft-base record' "$CALLS")" ]
+    End
+
+    It "merges the $1 entry, and runs onChange, when the check fails"
+      entry "$2" "$3"
+      export STUB_CHECK=1
+      When run reconcile "$1" link
+      The status should be success
+      The output should include 'Reconciling'
+      Assert ran_last "$1"
+    End
+
+    It "fails the $1 entry when its onChange, which runs last, fails"
+      entry "$2" "$3"
+      export RECONCILER_ON_CHANGE='cp -- "$CALLS" on-change.log; ls -A >files; exit 7'
+      When run reconcile "$1" link
+      The status should equal 7
+      The output should include 'Reconciling'
+      Assert ran_last "$1"
+    End
+
+    # Whether onChange ran, once.
+    ran_once() { [ "$(cat ran 2>/dev/null)" = ran ]; }
+
+    It "runs onChange when a step after the $1 entry's merge fails, and keeps that status"
+      entry "$2" "$3"
+      export RECONCILER_ON_CHANGE='echo ran >>ran; tempFiles+=("$PWD/temporary"); : >temporary; exit 7'
+      export RECONCILER_PRE_RECORD='exit 6'
+      When run reconcile "$1" link
+      The status should equal 6
+      The output should include 'Reconciling'
+      Assert ran_once
+      Assert test ! -e temporary
+    End
+
+    It "runs no onChange when the $1 entry's merge fails"
+      entry "$2" "$3"
+      export RECONCILER_ON_CHANGE='echo ran >>ran' STUB_FAILS=${desired}
+      [ -z "$3" ] || STUB_FAILS=$work/creds/cred
+      When run reconcile "$1" link
+      The status should be failure
+      The output should include 'Reconciling'
+      The stderr should include 'stub: refused'
+      Assert test ! -e ran
+    End
+
+    It "runs no onChange on a dry run of the $1 entry whose later step fails"
+      entry "$2" "$3"
+      export RECONCILER_ON_CHANGE='echo ran >>ran' RECONCILER_PRE_RECORD='exit 6'
+      When run reconcile "$1" link --dry-run
+      The status should equal 6
+      The output should include 'Reconciling'
+      Assert test ! -e ran
+    End
+
+    It "says on a dry run that the $1 entry would run onChange, only when it would"
+      entry "$2" "$3"
+      When run reconcile "$1" link --dry-run
+      The status should be success
+      The output should include "config-graft: Would run onChange for $2"
+      Assert test ! -e on-change.log
+    End
+
+    It "says nothing of onChange on a dry run that would change nothing for the $1 entry"
+      entry "$2" "$3"
+      export STUB_CHECK=0
+      When run reconcile "$1" link --dry-run
+      The status should be success
+      The output should not include 'onChange'
+      The output should not include 'config-graft plist'
+      The output should not include 'defaults import'
+    End
+  End
+
+  Describe 'an onChange owed to a merge'
+    owed() { export RECONCILER_ON_CHANGE='echo onChange >>"$CALLS"'; }
+    BeforeEach 'owed'
+
+    ran() { grep -c '^onChange$' "$CALLS"; }
+
+    It 'runs when postGraft fails'
+      export RECONCILER_POST_GRAFT='exit 4'
+      When run reconcile file
+      The status should equal 4
+      The output should include 'Reconciling'
+      Assert [ "$(ran)" = 1 ]
+    End
+
+    It 'runs when a hook ends the run early'
+      export RECONCILER_POST_GRAFT='exit 0'
+      When run reconcile file
+      The status should be success
+      The output should include 'Reconciling'
+      Assert [ "$(ran)" = 1 ]
+    End
+
+    It 'fails a run a hook ended early when it fails'
+      export RECONCILER_POST_GRAFT='exit 0' RECONCILER_ON_CHANGE='exit 7'
+      When run reconcile file
+      The status should equal 7
+      The output should include 'Reconciling'
+    End
+
+    It 'stops at its first failing command, as anywhere else'
+      export RECONCILER_POST_GRAFT='exit 4' RECONCILER_ON_CHANGE='false; echo onChange >>"$CALLS"'
+      When run reconcile file
+      The status should equal 4
+      The output should include 'Reconciling'
+      Assert [ "$(ran)" = 0 ]
+    End
+
+    It 'runs when the run is interrupted, which still ends by the signal'
+      export RECONCILER_POST_GRAFT='kill -TERM "$$"'
+      When run reconcile file
+      The status should equal 143
+      The output should include 'Reconciling'
+      The stderr should include 'Terminated'
+      Assert [ "$(ran)" = 1 ]
+    End
+
+    It 'does not run again when it was interrupted itself'
+      export RECONCILER_ON_CHANGE='echo onChange >>"$CALLS"; kill -TERM "$$"'
+      When run reconcile file
+      The status should equal 143
+      The output should include 'Reconciling'
+      The stderr should include 'Terminated'
+      Assert [ "$(ran)" = 1 ]
+    End
+
+    It 'does not run for a domain whose postGraft failed, which was not imported'
+      format=plist
+      target=com.example.app
+      export RECONCILER_POST_GRAFT='exit 4'
+      When run reconcile domain
+      The status should equal 4
+      The output should include 'Reconciling'
+      Assert [ "$(ran)" = 0 ]
+      Assert not_called 'defaults import'
+    End
+
+    It 'does not run for a domain whose import failed'
+      format=plist
+      target=com.example.app
+      export STUB_IMPORT=fail
+      When run reconcile domain
+      The status should equal 1
+      The output should include 'Reconciling'
+      The stderr should equal 'stub: import failed'
+      Assert [ "$(ran)" = 0 ]
+    End
+  End
+
   It 'fails an entry whose BASE cannot be recorded'
     baseRecord=/record
     tool config-graft-base <<<'exit 6'
@@ -751,7 +970,8 @@ STUB
     The line 1 of output should equal 'config-graft: Reconciling managed json file app.json'
     The line 2 of output should equal 'config-graft: would run config-graft json app.json /desired.json link/base'
     The line 3 of output should equal 'config-graft: would run config-graft-base record --link link --base /record'
-    The lines of output should equal 3
+    The line 4 of output should equal 'config-graft: Would run onChange for app.json'
+    The lines of output should equal 4
     Assert not_called 'config-graft '
   End
 

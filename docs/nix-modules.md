@@ -19,7 +19,7 @@ For a complete, working `flake.nix` per platform, start with [`examples/`](../ex
 - `package` is the config-graft build for this entry. The default for every entry is `home.managed.package` (or `environment.managed.package`), which defaults to this flake's own build.
 - `source` is a path literal (`./app.json`, which is copied into the store) or a path inside the Nix store, such as a derivation or a file in one. A string naming a path outside the store fails evaluation: BASE is a link to what was applied, and would be the live file itself, so nothing dropped from it would ever be pruned. A store symlink pointing out of the store, such as home-manager's `mkOutOfStoreSymlink` makes, has the same problem and is not caught. A NixOS entry with `systemdService` set and `mode = "startPath"` is the exception: its BASE is then a copy in a file beside the target, so it may name a runtime path.
 - `whileRunning` handles an app that rewrites its own configuration while it runs, whose write between config-graft's read and its write would otherwise be lost. See below.
-- `preGraft` and `postGraft` are shell run just before and just after the entry's merge ([below](#hooks-around-the-merge-pregraft-and-postgraft)).
+- `preGraft` and `postGraft` are shell run just before and just after the entry's merge ([below](#hooks-around-the-merge-pregraft-and-postgraft)), and `onChange` is shell run once a merge that changed the target is done ([below](#after-a-merge-that-changed-something-onchange)).
 - `reconciler` changes the derivation that reconciles the entry, for what no other option does ([below](#what-activation-runs-the-reconciler), and [reconciler.md](reconciler.md)).
 
 ### `whileRunning`
@@ -98,7 +98,7 @@ home.managedJson.".config/app/config.json" = {
 };
 ```
 
-This one keeps a copy of what each merge left, to compare with what the app writes later.
+This one keeps a copy of what each merge left, to compare with what the app writes later. What an app has to do after a change, such as reading its settings again, belongs in [`onChange`](#after-a-merge-that-changed-something-onchange).
 
 - Both run on every merge, whether or not it changes the file, and neither runs for an entry that is skipped (`whileRunning`, a running service, a missing target the app must create).
 - They run in the merge's own shell, under errexit, as the user the merge runs as: the activating user, or a `"startPath"` entry's service's. They can read `$target` and the other variables listed in [reconciler.md](reconciler.md#the-variables-a-phase-reads).
@@ -108,6 +108,18 @@ This one keeps a copy of what each merge left, to compare with what the app writ
 - For a `cfprefsdDomain` entry, `postGraft` runs before the merged domain is imported.
 - Name each tool by its store path, as above. Only coreutils and the entry's own tools are on `PATH`, and a tool that is missing there is found out only when the hook runs, not when it is built.
 - The hooks of an entry set in several files all run, in the order the module system merges them.
+
+### After a merge that changed something: `onChange`
+
+`onChange` is shell that runs once the entry's merge is done, only when the merge changed the target, as home-manager's `home.file.<name>.onChange` does for a file. Use it to tell an app to read its settings again.
+
+- It runs last: a `cfprefsdDomain` is imported by then, and the merge is recorded as applied.
+- If a step between the merge and `onChange` fails (your `postGraft`, or recording the merge), it still runs, since the next merge would find nothing to change. It runs before the apps `whileRunning.restart` quit are relaunched, and the entry fails with that first failure. An `exit 0` in `postGraft`, or an interrupt after the merge, doesn't lose it either.
+- It isn't run when the merge itself, or a domain's import, fails or is interrupted, nor for an entry that is skipped. A dry run only says that it would run.
+- A change is one of the document's values, not of its layout: a file that already has every value isn't written. For a `managedDirectory` it is a file's contents, or an attribute config-graft manages on it.
+- An entry with `onChange` is compared first (`config-graft --check`), and merged only if that finds a change. An app that saves between the two can at most make `onChange` run for a change the app has just made itself. When nothing would change, `preGraft` and `postGraft` still run, and BASE is recorded.
+- One that fails fails the entry, but isn't run again: the merge is applied, so the next one changes nothing. Put `|| true` after a command that may fail.
+- A `"startPath"` entry's runs as the service's user, before root records the merge as applied and before the service starts. One that fails keeps the service from starting and BASE as it was. The next start finds nothing to change, so it records the merge, without running `onChange`, and starts the service.
 
 ### `nixos-rebuild dry-activate` (NixOS)
 

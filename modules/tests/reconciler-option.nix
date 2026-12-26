@@ -1,16 +1,20 @@
-# An entry's `decode`, `encode`, `preGraft` and `postGraft` options, and its
-# `reconciler` on top of them: how the module applies it (a function over the
+# An entry's `decode`, `encode`, `preGraft`, `postGraft` and `onChange` options,
+# and its `reconciler` on top of them: how the module applies it (a function over the
 # module's reconciler, a start-path entry's included, one definition only), the
 # changes it refuses, the variables table in docs/reconciler.md, and `args`
 # refusing what the reconciler passes; then
 # `reconcilerOptionRun`, which runs a gzipped entry with hooks, an override of
 # them, an override's `configGraftArgs`, an `args`
 # element holding a comma, and a dry run of overrides that replace phases, through
-# the generated snippet and the real binary. The reconciler's own examples run
+# the generated snippet and the real binary; and `onChangeRun`, which finds what
+# counts as a change on each kind of entry. The reconciler's own examples run
 # without the modules (reconciler/tests/).
 { t }:
 let
   inherit (t)
+    directoryReconcile
+    domainEntry
+    domainScript
     entry
     failedAssertions
     fileReconcile
@@ -18,7 +22,9 @@ let
     lib
     package
     pkgs
+    scenario
     unitConfig
+    whileRunning
     ;
 
   gzipPrograms = (import ../../reconciler/tests/decode-encode.nix { inherit lib pkgs; }).gzip;
@@ -145,6 +151,93 @@ let
         echo "reconciler option ok" > $out
       '';
 
+  # `onChange` on a file, a domain and a tree, through the generated snippet and
+  # the real binary: it runs once the target holds the merge, not when the target
+  # has the merge's values already, whatever their layout, and for a tree when only
+  # a mode changes. A dry run says that it would run, and runs nothing.
+  onChangeRun =
+    let
+      onChange = held: ''
+        ${held}
+        echo "$format" >>changes
+      '';
+      scripts = lib.mapAttrs (name: scenario "on-change-${name}") {
+        json = fileReconcile {
+          inherit lib pkgs;
+          format.name = "json";
+          entry = entry {
+            inherit package;
+            format = pkgs.formats.json { };
+            settings.a = 1;
+            onChange = onChange "jq -e .a app.json >/dev/null";
+          };
+          target = "app.json";
+          honourDryRun = true;
+        };
+        plist = domainScript (domainEntry // { onChange = onChange "[[ -e $STUB_DIR/imported.plist ]]"; });
+        directory = directoryReconcile {
+          inherit lib pkgs;
+          entry = {
+            inherit package;
+            onChange = onChange "[[ -x tree/bin ]]";
+            source = pkgs.writeTextFile {
+              name = "on-change-tree";
+              text = "managed";
+              executable = true;
+              destination = "/bin";
+            };
+            manageRoot = false;
+            noOwner = true;
+            xattrs = "none";
+            whileRunning = whileRunning { };
+          };
+          target = "tree";
+        };
+      };
+    in
+    pkgs.runCommand "config-graft-module-on-change"
+      {
+        nativeBuildInputs = [
+          pkgs.jq
+          pkgs.libplist
+        ];
+      }
+      ''
+        export STRICT=1 STUB_DIR=$PWD STUB_LOG=$PWD/log STUB_EXPORT=existing
+        fail() { echo "$1"; cat out; exit 1; }
+        # Runs the `$1` entry, whose onChange must have run (`$2` is its name) or not.
+        expect() {
+          : >changes
+          "$1" >out 2>&1 || fail "$3 failed"
+          [ "$(cat changes)" = "$2" ] || fail "$3: onChange ran for '$(cat changes)'"
+        }
+
+        echo '{"app": true}' >app.json
+        DRY_RUN=1 expect ${scripts.json} "" "a dry run"
+        grep -q 'Would run onChange for app.json' out || fail "a dry run did not say onChange would run"
+        [ "$(cat app.json)" = '{"app": true}' ] || fail "a dry run wrote"
+        expect ${scripts.json} json "a merge that adds a key"
+        jq -c . app.json >compact.json && cp compact.json app.json
+        expect ${scripts.json} "" "a merge of equal values"
+        cmp -s compact.json app.json || fail "a merge of equal values wrote"
+        DRY_RUN=1 expect ${scripts.json} "" "a dry run of equal values"
+        ! grep -q onChange out || fail "a dry run said onChange would run"
+
+        echo '<plist version="1.0"><dict><key>appOwned</key><true/></dict></plist>' >existing.xml
+        plistutil -f bin -i existing.xml -o existing.plist
+        expect ${scripts.plist} plist "a domain that lacks a key"
+        mv imported.plist existing.plist
+        expect ${scripts.plist} "" "a domain that has every key"
+        [ ! -e imported.plist ] || fail "an unchanged domain was imported"
+
+        mkdir tree
+        expect ${scripts.directory} directory "a tree that lacks a file"
+        expect ${scripts.directory} "" "a tree that has every file"
+        chmod a-x tree/bin
+        expect ${scripts.directory} directory "a tree whose file lost its mode"
+        echo "onChange ok" >$out
+      '';
+
   # A home-manager entry's reconciler, as the module builds it.
   hmReconciler =
     overrides:
@@ -159,6 +252,7 @@ in
   inherit
     gzipPrograms
     reconcilerOptionRun
+    onChangeRun
     hmReconciler
     ;
 
@@ -257,20 +351,38 @@ in
         };
     }
     {
-      name = "`preGraft` and `postGraft` are on a domain and a directory entry too";
+      name = "`preGraft`, `postGraft` and `onChange` are on a domain and a directory entry too";
       expected = {
-        managedPlist = "info after";
-        managedDirectory = "info after";
+        managedPlist = [
+          "info before"
+          "info after"
+          "info changed"
+        ];
+        managedDirectory = [
+          "info before"
+          "info after"
+          "info changed"
+        ];
       };
       actual =
         lib.mapAttrs
           (
             option: entry:
-            (hmConfig {
-              ${option}.a = entry // {
-                postGraft = "info after";
-              };
-            }).home.managed.reconcilers.${option}.a.postGraft
+            let
+              reconciler =
+                (hmConfig {
+                  ${option}.a = entry // {
+                    preGraft = "info before";
+                    postGraft = "info after";
+                    onChange = "info changed";
+                  };
+                }).home.managed.reconcilers.${option}.a;
+            in
+            [
+              reconciler.preGraft
+              reconciler.postGraft
+              reconciler.onChange
+            ]
           )
           {
             managedPlist = {

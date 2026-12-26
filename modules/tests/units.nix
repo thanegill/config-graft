@@ -621,6 +621,7 @@ in
         encode = true;
         preGraft = true;
         postGraft = true;
+        onChange = true;
         args = true;
         phase = true;
         handedOver = true;
@@ -674,6 +675,7 @@ in
               encode = null;
               preGraft = "";
               postGraft = "";
+              onChange = "";
             }
           );
           settings = restarts written { settings.a = 1; };
@@ -683,6 +685,7 @@ in
           );
           preGraft = restarts written (written // { preGraft = "info merging"; });
           postGraft = restarts written (written // { postGraft = "info merged"; });
+          onChange = restarts written (written // { onChange = "info changed"; });
           args = restarts written (written // { args = [ "--indent=4" ]; });
           phase = restarts written (written // { reconciler = _: { postGraft = "info merged"; }; });
           handedOver = restarts written {

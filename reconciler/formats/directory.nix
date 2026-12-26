@@ -26,8 +26,16 @@ rec {
       '';
     graftPhase =
       args.graftPhase or ''
-        run config-graft directory "''${configGraftArgs[@]}" "$target" "$desired" "$base"
+        ${finalAttrs.passthru.detectChange}
+        if [[ -n $changed ]]; then
+          run ${finalAttrs.passthru.mergeCommand}
+          ${finalAttrs.passthru.afterChange}
+        fi
       '';
+    passthru = {
+      mergeCommand = ''config-graft directory "''${configGraftArgs[@]}" "$target" "$desired" "$base"'';
+    }
+    // args.passthru or { };
   };
 
   # A directory tree's reconciler builder: the base's with `directoryTree`.

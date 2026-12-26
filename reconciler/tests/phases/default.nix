@@ -6,8 +6,12 @@
 # path's (`mkStartPathReconciler`); and Darwin's acting as a user. Each ends with
 # `testExtension`:
 # no `runtimeInputs`, the `setup` phase, a `preSetup` that sources the
-# attributes an example sets from `$RECONCILER_ATTRS`, and a `preGuard` that
-# runs `$RECONCILER_PRE_GUARD`, for a hook that sets an attribute it must not.
+# attributes an example sets from `$RECONCILER_ATTRS`, a `preGuard` that runs
+# `$RECONCILER_PRE_GUARD`, for a hook that sets an attribute it must not, a
+# `postGraft`, a `preRecord` and an `onChange` that run `$RECONCILER_POST_GRAFT`,
+# `$RECONCILER_PRE_RECORD` and `$RECONCILER_ON_CHANGE`, and an `onChange`, a
+# `postOnChange` and a `postRelease` whose last command is false, which fails no
+# run.
 # Each is given no input but coreutils (`.override`), so the spec's stub tools on
 # PATH answer every call. phases_spec.sh runs each probe's own `bin/reconcile`,
 # copied into `probes` so kcov measures those files; on a Linux build it is held
@@ -44,11 +48,20 @@ let
     preGuard = ''
       eval "''${RECONCILER_PRE_GUARD-}"
     '';
-    postRecord = endsFalse;
+    postGraft = ''
+      eval "''${RECONCILER_POST_GRAFT-}"
+    '';
+    preRecord = ''
+      eval "''${RECONCILER_PRE_RECORD-}"
+    '';
+    onChange = ''
+      eval "''${RECONCILER_ON_CHANGE-}"
+      ${endsFalse}
+    '';
+    postOnChange = endsFalse;
     postRelease = endsFalse;
   };
 
-  # A hook whose last command is false, which fails no run.
   endsFalse = ''[[ -n ''${RECONCILER_UNSET-} ]] && echo "RECONCILER_UNSET is set"'';
 
   # A probe: what `builder` builds from `args`, with no input but coreutils,
@@ -103,7 +116,9 @@ let
     darwinFile = probe (withDarwin mkFileReconciler) { asUser = "alice"; };
   };
 
+  # An `onChange` holding only a comment builds too.
   programs = reconciler.mkReconciler {
+    onChange = "# Nothing to do.";
     decodePhase = ''
       [[ $1 == "$in" && $2 == "$original" && $1 == "$2" ]]
       echo "decode format=$format target=$target resolved=$targetResolved first=$firstApply desired=$desired"
