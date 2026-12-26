@@ -137,7 +137,7 @@ impl Format for Xml {
         let mut document = Shape::default();
         // BASE shapes the paths, but only TARGET and DESIRED decide whether a
         // merge key can key a list, as the merge decides it from those two.
-        let fields: Vec<&str> = merge_keys.fields().collect();
+        let fields: Vec<&ManagedPath> = merge_keys.fields().collect();
         document.observe(target, Some(&fields), Input::Target);
         document.observe(desired, Some(&fields), Input::Desired);
         if let Some(base) = base.as_deref() {
@@ -1537,7 +1537,7 @@ struct Shape {
 }
 
 impl Shape {
-    fn observe(&mut self, node: &Node<XmlLeaf>, fields: Option<&[&str]>, input: Input) {
+    fn observe(&mut self, node: &Node<XmlLeaf>, fields: Option<&[&ManagedPath]>, input: Input) {
         let Node::Map(map) = node else {
             return;
         };
@@ -1560,7 +1560,12 @@ impl Shape {
 
     /// Notes `element`, one held at this path, and what is below it. With no
     /// `fields`, as for BASE, it says nothing about keying.
-    fn observe_element(&mut self, element: &Node<XmlLeaf>, fields: Option<&[&str]>, input: Input) {
+    fn observe_element(
+        &mut self,
+        element: &Node<XmlLeaf>,
+        fields: Option<&[&ManagedPath]>,
+        input: Input,
+    ) {
         match input {
             Input::Target => {}
             Input::Desired => self.in_desired = true,
@@ -1569,7 +1574,7 @@ impl Shape {
         if let Some(fields) = fields {
             let carried = fields
                 .iter()
-                .map(|field| element.as_map().is_some_and(|map| map.contains_key(*field)))
+                .map(|field| element.get_path(field).is_some())
                 .collect();
             self.carried.insert(carried);
         }
@@ -1582,11 +1587,11 @@ impl Shape {
     /// Whether every element TARGET and DESIRED hold here carries one of
     /// `candidates`, as the merge asks of a list it keys. `fields` is the order
     /// the flags in `carried` follow.
-    fn carries(&self, candidates: &[String], fields: &[&str]) -> bool {
+    fn carries(&self, candidates: &[ManagedPath], fields: &[&ManagedPath]) -> bool {
         let wanted: Vec<usize> = fields
             .iter()
             .enumerate()
-            .filter(|(_, field)| candidates.iter().any(|candidate| candidate == *field))
+            .filter(|(_, field)| candidates.contains(field))
             .map(|(i, _)| i)
             .collect();
         !wanted.is_empty()
@@ -1630,8 +1635,9 @@ impl Shape {
             // a list, or one inside a list compared whole, is not.
             if merged_inside && !child.listed && !child.carried.is_empty() {
                 if let Some(given) = rules.merge_keys.scope_as_given(relative) {
-                    let candidates = rules.merge_keys.candidates(relative).join(",");
-                    rules.unkeyed_scopes.insert(given.to_owned(), candidates);
+                    let candidates = rules.merge_keys.candidates(relative);
+                    let fields = candidates.iter().map(|field| field.to_vec()).collect();
+                    rules.unkeyed_scopes.insert(given.to_owned(), fields);
                 }
             }
             if child.listed {
@@ -1727,12 +1733,12 @@ impl Shape {
 struct ListRules<'a> {
     merge_keys: &'a MergeKeys,
     /// Every `--merge-key` field, in the order `Shape::carried` follows.
-    fields: &'a [&'a str],
+    fields: &'a [&'a ManagedPath],
     /// The `--list` paths.
     lists: &'a [ManagedPath],
     /// Scopes, as the user wrote them, that some element they name lacks the
     /// field of, so the merge will not key them, with those fields.
-    unkeyed_scopes: BTreeMap<String, String>,
+    unkeyed_scopes: BTreeMap<String, Vec<Vec<String>>>,
 }
 
 /// Which input [`Shape::observe`] is noting.

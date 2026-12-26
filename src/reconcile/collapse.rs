@@ -10,7 +10,6 @@ use std::collections::{HashMap, HashSet};
 
 use super::arrays::{key_of, merge_key_fields};
 use super::{reconcile, ManagedPath, Options};
-use crate::render::render_selector;
 use crate::value::{Leaf, Node};
 use crate::warning::{DiagnosticPath, Source, Step, Warning, WarningKind};
 
@@ -111,7 +110,7 @@ fn judge<L: Leaf>(
 
 /// What the engine matched an array element by: `(None, element)` for its whole
 /// value, or `(Some(field), value)` for the merge-key field it carries.
-type Identity<'a, L> = (Option<&'a str>, &'a Node<L>);
+type Identity<'a, L> = (Option<&'a [String]>, &'a Node<L>);
 
 /// One input as the reconcile saw it, beside the same input as it was read and why
 /// normalization rewrote anything in it ([`RewriteReasons`]). Normalization rewrites
@@ -249,7 +248,7 @@ fn combined_arrays<'a, L: Leaf>(
     target: WalkedInput<'a, L>,
     desired: WalkedInput<'a, L>,
     result: &'a Node<L>,
-    opts: &Options,
+    opts: &'a Options,
 ) -> Vec<CombinedArray<'a, L>> {
     let mut found = Vec::new();
     collect_combined(
@@ -271,7 +270,7 @@ fn combined_arrays<'a, L: Leaf>(
 fn collect_combined<'a, L: Leaf>(
     [target, desired]: [WalkedInput<'a, L>; 2],
     result: &'a Node<L>,
-    opts: &Options,
+    opts: &'a Options,
     scope: &mut ManagedPath,
     path: &mut DiagnosticPath,
     positions: &mut [DiagnosticPath; 2],
@@ -322,7 +321,7 @@ fn collect_combined<'a, L: Leaf>(
                         let identity = identify(seen)?;
                         let original = match identity.0 {
                             None => read,
-                            Some(field) => read.as_map()?.get(field)?,
+                            Some(field) => read.get_path(field)?,
                         };
                         Some((identity, original))
                     })
@@ -342,7 +341,7 @@ fn collect_combined<'a, L: Leaf>(
 
             let Some(keys) = keys else { return };
             let first_index_by_key = |seen: &'a [Node<L>]| {
-                let mut first: HashMap<(&'a str, &'a Node<L>), usize> = HashMap::new();
+                let mut first: HashMap<(&'a [String], &'a Node<L>), usize> = HashMap::new();
                 for (index, element) in seen.iter().enumerate() {
                     if let Some(identity) = key_of(element, keys) {
                         first.entry(identity).or_insert(index);
@@ -370,7 +369,7 @@ fn collect_combined<'a, L: Leaf>(
                 };
                 let (field, value) = identity;
                 path.push(Step::Selector {
-                    field: field.to_string(),
+                    field: field.to_vec(),
                     value: value.to_string(),
                 });
                 positions[0].push(Step::Index(target_index));
@@ -412,8 +411,14 @@ fn collect_combined<'a, L: Leaf>(
 fn lossy_collapses<L: Leaf>(arrays: &[CombinedArray<'_, L>]) -> Vec<Warning<L>> {
     // Collected as plain fields so the sort key is total without matching on a
     // variant the list cannot hold.
-    let mut reported: Vec<(DiagnosticPath, Option<String>, usize, usize, &'static str)> =
-        Vec::new();
+    type Collapse = (
+        DiagnosticPath,
+        Option<(Vec<String>, String)>,
+        usize,
+        usize,
+        &'static str,
+    );
+    let mut reported: Vec<Collapse> = Vec::new();
     for array in arrays {
         let Some(because) = array.because else {
             continue;
@@ -432,7 +437,7 @@ fn lossy_collapses<L: Leaf>(arrays: &[CombinedArray<'_, L>]) -> Vec<Warning<L>> 
                 continue;
             }
             let (field, value) = identity;
-            let key = field.map(|field| render_selector(field, value));
+            let key = field.map(|field| (field.to_vec(), value.to_string()));
             reported.push((array.path.clone(), key, distinct.len(), kept, because));
         }
     }

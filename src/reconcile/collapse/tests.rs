@@ -81,7 +81,6 @@ fn a_duplicate_is_reported_only_while_more_were_held_than_kept() {
         path: DiagnosticPath::new(),
         kind: WarningKind::DuplicateCollapsed {
             source: Source::Target,
-            identity: "1".to_string(),
             matched: Node::Leaf(JsonLeaf::Int(1)),
             key: None,
             held,
