@@ -358,3 +358,36 @@ home.managedJson."Vault/.obsidian/app.json" = {
 - `skipIfRunning` is asked first. Obsidian saves its settings while it is open, so the entry is merged by a switch made while it is closed.
 - Obsidian counts as running whichever vault it has open.
 - A vault made later is merged by the next switch, whether or not the entry changed.
+
+### Chromium: ask the app's own lock whether it is running
+
+A `postGuard` for an app that `skipIfRunning` is too coarse for. Every Chromium has the same process name, so it couldn't tell this profile, started with `chromium --user-data-dir="$HOME/.config/chromium-work"`, from another that is open. The lock Chromium keeps in each data directory can.
+
+```nix
+home.managedJson.".config/chromium-work/Default/Preferences" = {
+  settings = {
+    bookmark_bar.show_on_all_tabs = true;
+    download.prompt_for_download = true;
+  };
+  reconciler = _: {
+    postGuard = ''
+      # A link to `<host>-<pid>`, which Chromium makes in the data directory it has
+      # open and a crash leaves behind.
+      lock=$(readlink "''${target%/Default/*}/SingletonLock" || true)
+      host=''${lock%-*} pid=''${lock##*-}
+      if [[ -n $lock && $host != "$(uname -n)" ]]; then
+        warn "Leaving $target alone: Chromium on $host has the profile open"
+        exit 0
+      elif [[ -n $lock ]] && kill -0 "$pid" 2>/dev/null; then
+        warn "Leaving $target alone: Chromium has the profile open, as process $pid"
+        exit 0
+      fi
+    '';
+  };
+};
+```
+
+- A lock from another host, on a home directory they share, always skips: its process can't be looked for from here. If that Chromium crashed, open the profile once and let Chromium unlock it.
+- After a crash or a reboot, another process may have the number in the lock. The entry is then skipped although Chromium is closed, until the profile is opened and closed again.
+- A Chromium that starts right after the check can still overwrite the merge.
+- On macOS and Windows, Chromium guards some preferences against changes from outside (the home page, startup pages, the search engine and extensions among them); on Linux it doesn't by default. Set those with a policy instead.

@@ -238,12 +238,71 @@ let
         [ "$(stat -c '%i %Y' Vault/.obsidian/app.json)" = "$merged" ] || fail "an unchanged merge wrote the file"
         echo "Obsidian example ok" > $out
       '';
+
+  chromium = import ./examples/chromium.nix { };
+
+  chromiumRun =
+    let
+      reconcile =
+        (reconciler.mkReconciler {
+          format = "json";
+          target = "work/Default/Preferences";
+          desired = (pkgs.formats.json { }).generate "Preferences" chromium.settings;
+        }).overrideAttrs
+          chromium.reconciler;
+    in
+    pkgs.runCommand "config-graft-reconciler-chromium" { nativeBuildInputs = [ pkgs.jq ]; } ''
+      set -euo pipefail
+      fail() { echo "$1"; cat out; exit 1; }
+      chromium() { ${reconcile}/bin/reconcile "$PWD/link" "$@" >out 2>&1 || fail "the run failed"; }
+      merged() { [ "$(jq -c '[.bookmark_bar, .app]' work/Default/Preferences)" = '[{"show_on_all_tabs":true},1]' ]; }
+      # A profile whose lock, when one is given, links to $1.
+      profile() {
+        rm -rf work link
+        mkdir -p work/Default
+        echo '{"app": 1, "bookmark_bar": {"show_on_all_tabs": false}}' >work/Default/Preferences
+        if [ -n "$1" ]; then ln -s "$1" work/SingletonLock; fi
+      }
+      # Runs under the lock $1, which must leave the profile alone, saying $2.
+      skips() {
+        profile "$1"
+        for dryRun in "" --dry-run; do
+          chromium $dryRun
+          grep -qF "warning: Leaving work/Default/Preferences alone: Chromium $2" out || fail "no warning under $1"
+          ! merged && [ ! -L link ] || fail "merged under $1"
+        done
+      }
+
+      host=$(uname -n)
+      sleep 0 &
+      dead=$!
+      wait "$dead"
+
+      skips "$host-$$" "has the profile open, as process $$"
+      skips "other-host-$dead" "on other-host has the profile open"
+
+      profile "$host-$dead"
+      chromium --dry-run
+      ! merged || fail "a dry run merged"
+      chromium
+      merged || fail "not merged under the lock a crash left"
+      [ -L work/SingletonLock ] || fail "the lock was removed"
+
+      profile ""
+      chromium
+      merged || fail "not merged with no lock"
+      written=$(stat -c '%i %Y' work/Default/Preferences)
+      chromium
+      [ "$(stat -c '%i %Y' work/Default/Preferences)" = "$written" ] || fail "an unchanged merge wrote the file"
+      echo "Chromium example ok" > $out
+    '';
 in
 {
   runs = [
     adguardhomeRun
     dockRun
     obsidianRun
+    chromiumRun
   ];
   cases = [
     (shown "adguardhome" [ "examples/nixos/flake.nix" ])
@@ -252,5 +311,6 @@ in
       "docs/nix-modules.md"
       "examples/home-manager/flake.nix"
     ])
+    (shown "chromium" [ "examples/home-manager/flake.nix" ])
   ];
 }

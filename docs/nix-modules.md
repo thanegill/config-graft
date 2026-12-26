@@ -49,7 +49,7 @@ On Darwin:
 On Linux:
 
 - Names are matched exactly, case included, as `pgrep -x` matches them, against every user's processes. The kernel keeps 15 bytes of a name, so a longer one is cut to match.
-- A name that nothing runs as goes unnoticed, so find it with `pgrep -l <part of the name>` while the app is open. Many Electron apps from nixpkgs share the name `electron`; for one of those, write a check of your own in a hook.
+- A name that nothing runs as goes unnoticed, so find it with `pgrep -l <part of the name>` while the app is open. Many Electron apps from nixpkgs share the name `electron`; for one of those, write a check of your own in a hook, as [this one for a Chromium profile](reconciler.md#chromium-ask-the-apps-own-lock-whether-it-is-running) does.
 - A `pgrep` that fails also skips the entry.
 
 On both:
