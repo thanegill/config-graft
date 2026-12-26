@@ -6,10 +6,11 @@
 # (decode-encode.nix) and an `args` element holding a comma through
 # `bin/reconcile`: a merge that keeps the app's own keys, a second run that
 # leaves the file alone and reports nothing but its check, a first apply, and
-# the example's own case; `exitRun` runs reconcilers whose `onChange` or last hook always
-# exits, written out so that shellcheck sees the `exit`. What config-graft does with `--decode` and `--encode`
-# is the Rust suite's, and what each phase does is the phases' spec's
-# (`phases/`).
+# the example's own case; `exitRun` runs reconcilers whose `onChange` or last
+# hook always exits, written out so that shellcheck sees the `exit`; and
+# examples.nix runs docs/reconciler.md's examples for real apps. What
+# config-graft does with `--decode` and `--encode` is the Rust suite's, and what
+# each phase does is the phases' spec's (`phases/`).
 {
   lib,
   pkgs,
@@ -29,6 +30,7 @@ let
       ;
   };
   examples = import ./decode-encode.nix { inherit lib pkgs; };
+  appExamples = import ./examples.nix { inherit lib pkgs reconciler; };
 
   json = name: settings: (pkgs.formats.json { }).generate name settings;
 
@@ -553,13 +555,15 @@ let
     }
   ];
 
-  failures = builtins.filter (c: c.actual != c.expected) cases;
+  failures = builtins.filter (c: c.actual != c.expected) (cases ++ appExamples.cases);
   report = c: "  ${c.name}: expected ${builtins.toJSON c.expected}, got ${builtins.toJSON c.actual}";
 in
 assert lib.assertMsg (failures == [ ]) (
   "reconciler assertions failed:\n" + lib.concatMapStringsSep "\n" report failures
 );
 pkgs.runCommand "config-graft-reconciler-tests" { } ''
-  echo "${toString (builtins.length cases)} reconciler assertions passed" > $out
-  cat ${examplesRun} ${dryRunRun} ${exitRun} ${triggerRun} >> $out
+  echo "${
+    toString (builtins.length (cases ++ appExamples.cases))
+  } reconciler assertions passed" > $out
+  cat ${examplesRun} ${dryRunRun} ${exitRun} ${triggerRun} ${toString appExamples.runs} >> $out
 ''

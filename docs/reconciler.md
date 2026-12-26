@@ -276,3 +276,41 @@ in
   };
 }
 ```
+
+## Examples
+
+Entries for real apps. Each is also in an [example flake](../examples/README.md), and the tests run it as written here.
+
+### AdGuard Home: check a merge before it is written
+
+A `preGraft` that has the app check the merge first, and leaves the file alone when the app refuses it.
+
+```nix
+services.adguardhome.enable = true;
+environment.managedYaml."/var/lib/AdGuardHome/AdGuardHome.yaml" = {
+  systemdService = "adguardhome";
+  mode = "startPath";
+  settings.dns.upstream_dns = [ "https://dns.quad9.net/dns-query" ];
+  preGraft = ''
+    # The merge as it will be written, in a private file that is removed when the
+    # run ends. AdGuard Home's check rewrites the file it reads, so it never gets
+    # the real one.
+    candidate=$(mktemp)
+    tempFiles+=("$candidate")
+    config-graft "$format" "$target" "$desired" "$base" "''${configGraftArgs[@]}" --stdout >"$candidate"
+
+    # `exit 0` skips the entry, so DNS keeps running on the old settings. `exit 1`
+    # would keep the service from starting instead.
+    if ! ${lib.getExe config.services.adguardhome.package} --check-config -c "$candidate"; then
+      warn "Leaving $target alone: AdGuard Home refuses the merged settings"
+      exit 0
+    fi
+  '';
+};
+```
+
+- Leave `services.adguardhome.settings` unset. With it set, the NixOS module writes the file itself at each start, before this merge.
+- A refusal is a warning in the service's journal (`journalctl -u adguardhome`). The service starts, so the switch reports nothing.
+- AdGuard Home rewrites the file from its web interface, so the merge is in its start path, and a change to the entry restarts it. The check runs there too, as the service's user and in its sandbox.
+- The check refuses a value of the wrong type (a `dns.port` that isn't a number) and a file from a newer AdGuard Home. It accepts an upstream address that doesn't work and a misspelt `upstream_mode`.
+- Before the setup page has been finished there is no file, and nothing is merged. The first merge is at the next start after it.

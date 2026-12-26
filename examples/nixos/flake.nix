@@ -141,6 +141,38 @@
               };
             }
           )
+
+          # config-graft (6): `preGraft`, shell that runs just before the merge. AdGuard
+          # Home rewrites its AdGuardHome.yaml from its web interface, so Nix sets only
+          # an upstream server, and `services.adguardhome.settings` stays unset, which
+          # leaves the file to the app. AdGuard Home checks each merge before it is
+          # written. See docs/reconciler.md, "Examples".
+          (
+            { config, lib, ... }:
+            {
+              services.adguardhome.enable = true;
+              environment.managedYaml."/var/lib/AdGuardHome/AdGuardHome.yaml" = {
+                systemdService = "adguardhome";
+                mode = "startPath";
+                settings.dns.upstream_dns = [ "https://dns.quad9.net/dns-query" ];
+                preGraft = ''
+                  # The merge as it will be written, in a private file that is removed when the
+                  # run ends. AdGuard Home's check rewrites the file it reads, so it never gets
+                  # the real one.
+                  candidate=$(mktemp)
+                  tempFiles+=("$candidate")
+                  config-graft "$format" "$target" "$desired" "$base" "''${configGraftArgs[@]}" --stdout >"$candidate"
+
+                  # `exit 0` skips the entry, so DNS keeps running on the old settings. `exit 1`
+                  # would keep the service from starting instead.
+                  if ! ${lib.getExe config.services.adguardhome.package} --check-config -c "$candidate"; then
+                    warn "Leaving $target alone: AdGuard Home refuses the merged settings"
+                    exit 0
+                  fi
+                '';
+              };
+            }
+          )
         ];
       };
     };

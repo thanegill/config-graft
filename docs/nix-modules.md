@@ -138,6 +138,7 @@ This one keeps a copy of what each merge left, to compare with what the app writ
 - They run on a dry run too, so put `run` in front of each command that changes something: a dry run then only reports it.
 - For a `cfprefsdDomain` entry, `postGraft` runs before the merged domain is imported.
 - Name each tool by its store path, as above. Only coreutils and the entry's own tools are on `PATH`, and a tool that is missing there is found out only when the hook runs, not when it is built.
+- [reconciler.md](reconciler.md#examples) has a `preGraft` that lets AdGuard Home refuse a merge before it is written.
 - The hooks of an entry set in several files all run, in the order the module system merges them.
 
 ### After a merge that changed something: `onChange`
