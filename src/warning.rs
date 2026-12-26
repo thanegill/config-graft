@@ -152,6 +152,20 @@ pub enum WarningKind<L: Leaf> {
     /// A scoped `--merge-key` whose path named no array in any input, so it applied
     /// to nothing. `scope` is the `PATH` as the user wrote it.
     UnusedMergeKeyScope { scope: String },
+    /// An array a scoped `--merge-key` names, none of whose elements carries any of
+    /// its `fields`, each a path from the record, so the merge matches them by whole
+    /// value. `scope` is the `PATH` as the user wrote it.
+    UncarriedMergeKey {
+        scope: String,
+        fields: Vec<Vec<String>>,
+    },
+    /// The arrays past the first few `UncarriedMergeKey` names for one scope, counted
+    /// rather than named: `scope` and `fields` are as there.
+    MoreUncarriedMergeKey {
+        scope: String,
+        fields: Vec<Vec<String>>,
+        more: usize,
+    },
     /// An XML scoped `--merge-key` whose path holds an element carrying none of
     /// its `fields`, each a path from the record, so the merge does not key it.
     /// `scope` is the `PATH` as the user wrote it.
@@ -279,6 +293,23 @@ impl<L: Leaf> Warning<L> {
                          (`x{sep}\"a{sep}b\"`), and "
                     )
                 }
+            ),
+            WarningKind::UncarriedMergeKey { scope, fields } => format!(
+                "--merge-key scope `{}`: no element of the array `{at}` in TARGET or \
+                 DESIRED carries `{}`, so they are matched by whole value",
+                as_typed(scope),
+                render_fields(fields, sep)
+            ),
+            WarningKind::MoreUncarriedMergeKey {
+                scope,
+                fields,
+                more,
+            } => format!(
+                "--merge-key scope `{}`: no element of {more} further array{} it names \
+                 carries `{}` either",
+                as_typed(scope),
+                if *more == 1 { "" } else { "s" },
+                render_fields(fields, sep)
             ),
             WarningKind::UnkeyedScope { scope, fields } => format!(
                 "--merge-key scope `{}`: an element there carries none of `{}`, so it is \

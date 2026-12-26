@@ -14,6 +14,7 @@ mod arrays;
 pub(crate) mod collapse;
 pub(crate) mod merged;
 mod path_spec;
+mod uncarried;
 
 use path_spec::{quoting_hint, scope_end, split_path};
 

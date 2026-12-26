@@ -256,10 +256,10 @@ fn merge_key_help(format: FormatKind) -> String {
          record, from that record) with segments joined by {joined_by}, as a warning or \
          --diff prints them. FIELD can name one nested in each record, its path from the \
          record written the same way (metadata{sep}name).{quoting} A PATH that names no \
-         array in TARGET, DESIRED or BASE is reported on stderr, and a spec with no FIELD, \
-         with an empty PATH, or with an empty key that is not quoted or a malformed quoted \
-         one in either, is a usage error.{note} Repeatable, e.g. --merge-key name \
-         --merge-key spec{sep}containers=name",
+         array in TARGET, DESIRED or BASE is reported on stderr, as is one whose array has \
+         no element carrying FIELD, and a spec with no FIELD, with an empty PATH, or with \
+         an empty key that is not quoted or a malformed quoted one in either, is a usage \
+         error.{note} Repeatable, e.g. --merge-key name --merge-key spec{sep}containers=name",
         joined_by = format.path_sep_words(),
         note = format.merge_key_note(),
     )

@@ -143,7 +143,7 @@ fn walk_below<L: Leaf, C>(
 
 /// Where each identity first appears among `seen`, which is the record the
 /// engine merges for it.
-fn first_index_by_key<'a, L: Leaf>(
+pub(super) fn first_index_by_key<'a, L: Leaf>(
     seen: &'a [Node<L>],
     keys: &'a [ManagedPath],
 ) -> HashMap<(&'a [String], &'a Node<L>), usize> {
