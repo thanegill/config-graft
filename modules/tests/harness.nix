@@ -366,7 +366,6 @@ let
               homeDirectory = lib.mkOption { type = lib.types.str; };
             };
             options.assertions = sink (lib.types.listOf lib.types.raw) [ ];
-            options.warnings = sink (lib.types.listOf lib.types.str) [ ];
             config._module.args.pkgs = pkgs;
           }
         ]

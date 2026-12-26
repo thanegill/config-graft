@@ -12,13 +12,6 @@ rec {
   directoryTree = finalAttrs: args: {
     format = args.format or "directory";
     removing = args.removing or false;
-    safetyPhases = {
-      graftPhase = "fails when the graft fails, so that BASE is recorded only after a graft that succeeded";
-    }
-    // lib.optionalAttrs finalAttrs.removing {
-      checkTargetPhase = "leaves a target that is not a directory alone, which a removal would otherwise create";
-    }
-    // args.safetyPhases or { };
     checkTargetPhase =
       args.checkTargetPhase or ''
         if [[ -z $removing ]]; then

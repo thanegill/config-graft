@@ -64,7 +64,7 @@ On NixOS, an `"activation"` entry with a `systemdService` that failed, or was sk
 
 Each entry is reconciled by a derivation of its own, its reconciler, built with your nixpkgs. Activation runs its `bin/reconcile`, handing it the entry's BASE link, and a `"startPath"` entry's service runs it as an `ExecStartPre=`. The reconciler holds the entry's settings as derivation attributes, under the options' own names but for `configGraftArgs`, and its steps as shell phases, and the entry's `reconciler` option can change any of them.
 
-The reconciler is its own part of config-graft, which the modules only build and run: [reconciler.md](reconciler.md) covers how it is built, its attributes and phases, the safety rules an override can break, and a file in a wrapper (`decodePhase` and `encodePhase`).
+The reconciler is its own part of config-graft, which the modules only build and run: [reconciler.md](reconciler.md) covers how it is built, its attributes and phases, the safety steps an override can turn off, and a file in a wrapper (`decodePhase` and `encodePhase`).
 
 `reconciler = old: { ... }` is applied with `overrideAttrs` to the reconciler the module builds, so `old` holds its attributes and phases. It takes only a function, and one that changes where the entry lives (`target`, `unit`, `startPath`, `baseKey` or `baseLinkPath`) fails the build: those come from the entry's own options. An entry takes one `reconciler`: a second definition fails the build, naming both files.
 

@@ -129,13 +129,6 @@ rec {
         args.graftPhase or ''
           run config-graft "$format" "$target" "$desired" "$base" "''${configGraftArgs[@]}" "''${decodeEncodeFlags[@]}"
         '';
-      safetyPhases = {
-        graftPhase = "fails when the graft fails, so that BASE is recorded only after a graft that succeeded";
-      }
-      // lib.optionalAttrs (!finalAttrs.createIfMissing) {
-        checkTargetPhase = "leaves a missing or empty target for the app to create";
-      }
-      // args.safetyPhases or { };
       buildCommand =
         lib.concatMapStrings refusedHooks programPhases
         + lib.optionalString (finalAttrs.decodePhase != "" && finalAttrs.encodePhase == "") ''

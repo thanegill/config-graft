@@ -1,7 +1,7 @@
 # An entry's `reconciler` option: how the module applies it (a function over the
 # module's reconciler, a start-path entry's included, one definition only), the
-# changes it refuses, the warning for a phase it replaces, the variables table in
-# docs/reconciler.md, and `args` refusing what the reconciler passes; then
+# changes it refuses, the variables table in docs/reconciler.md, and `args`
+# refusing what the reconciler passes; then
 # `reconcilerOptionRun`, which runs an override's `configGraftArgs`, an `args`
 # element holding a comma, and a dry run of overrides that replace phases, through
 # the generated snippet and the real binary. The reconciler's own examples run
@@ -103,16 +103,6 @@ let
         echo "reconciler option ok" > $out
       '';
 
-  # The warnings a home-manager entry's `reconciler` raises.
-  overrideWarnings =
-    reconciler:
-    (hmConfig {
-      managedJson."app.json" = {
-        settings.a = 1;
-        inherit reconciler;
-      };
-    }).warnings;
-
   # A home-manager entry's reconciler, as the module builds it.
   hmReconciler =
     overrides:
@@ -172,156 +162,6 @@ in
           inherit (drv) startPath;
           runsGuard = builtins.elem "guard" drv.phases;
           inherit (drv) postGraft;
-        };
-    }
-    {
-      name = "an override that replaces a phase carrying a safety rule warns, one that keeps it does not";
-      expected = {
-        replaced = true;
-        extended = [ ];
-        hooked = [ ];
-      };
-      actual = {
-        replaced = lib.any (lib.hasInfix "home.managedJson.\"app.json\".reconciler replaces `graftPhase`") (
-          overrideWarnings (_: {
-            graftPhase = "config-graft json \"$target\" \"$desired\"";
-          })
-        );
-        extended = overrideWarnings (old: {
-          graftPhase = old.graftPhase + "info merged";
-        });
-        hooked = overrideWarnings (_: {
-          postGraft = "info merged";
-        });
-      };
-    }
-    {
-      # In every list that ran it, whatever the text says.
-      name = "an override that takes a phase carrying a safety rule out of what runs warns";
-      expected = {
-        everything = [
-          "graftPhase"
-          "guardPhase"
-          "recordPhase"
-        ];
-        guard = [ "guardPhase" ];
-        systemdService = [ "checkUnitPhase" ];
-        added = [ ];
-      };
-      actual =
-        let
-          warned =
-            rules: warnings:
-            builtins.filter (
-              rule:
-              lib.any (lib.hasInfix ".reconciler no longer runs `${lib.removeSuffix "Phase" rule}`") warnings
-            ) rules;
-          rules = [
-            "checkUnitPhase"
-            "graftPhase"
-            "guardPhase"
-            "recordPhase"
-          ];
-        in
-        {
-          everything = warned rules (
-            overrideWarnings (_: {
-              phases = [ "checkTarget" ];
-            })
-          );
-          guard = warned rules (
-            overrideWarnings (old: {
-              checkPhases = lib.remove "guard" old.checkPhases;
-            })
-          );
-          systemdService =
-            warned rules
-              (unitConfig {
-                "/srv/a.json" = {
-                  systemdService = "app";
-                  settings.a = 1;
-                  reconciler = _: { checkPhases = [ "guard" ]; };
-                };
-              }).warnings;
-          added = warned rules (
-            overrideWarnings (old: {
-              checkPhases = old.checkPhases ++ [ "mine" ];
-              minePhase = "true";
-            })
-          );
-        };
-    }
-    {
-      name = "an override that takes the relaunch out of one exit list warns, naming the list";
-      expected = [ "`release` in `failureHooks`" ];
-      actual =
-        let
-          warnings =
-            (t.fileReconciler {
-              inherit lib;
-              pkgs = t.hostPkgs true;
-              format.name = "plist";
-              entry = entry {
-                target = "/target.plist";
-                reconciler = _: { failureHooks = [ ]; };
-              };
-            }).warnings;
-        in
-        lib.concatMap (lib.concatMap (match: if builtins.isList match then match else [ ])) (
-          map (builtins.split "no longer runs (`release` in `[A-Za-z]+`)") warnings
-        );
-    }
-    {
-      name = "every phase that carries a rule is listed, in each reconciler that runs it";
-      expected = {
-        darwin = [
-          "graftPhase"
-          "guardPhase"
-          "quitPhase"
-          "recordPhase"
-          "releasePhase"
-        ];
-        domain = [
-          "checkTargetPhase"
-          "graftPhase"
-          "guardPhase"
-          "importPhase"
-          "quitPhase"
-          "recordPhase"
-          "releasePhase"
-        ];
-        activation = [
-          "checkTargetPhase"
-          "checkUnitPhase"
-          "cleanupPhase"
-          "graftPhase"
-          "guardPhase"
-          "recordPhase"
-        ];
-        startPath = [
-          "checkTargetPhase"
-          "graftPhase"
-          "recordPhase"
-          "setupPhase"
-        ];
-      };
-      actual =
-        let
-          unitReconciler =
-            mode:
-            (unitConfig {
-              "/srv/a.json" = {
-                systemdService = "app";
-                inherit mode;
-                settings.a = 1;
-              };
-            }).environment.managed.reconcilers.managedJson."/srv/a.json";
-        in
-        lib.mapAttrs (_: drv: builtins.attrNames drv.safetyPhases) {
-          darwin = t.reconcilerOf { };
-          domain = t.reconcilerOf { cfprefsdDomain = "com.example.app"; };
-          activation = unitReconciler "activation";
-          startPath = unitReconciler "startPath";
         };
     }
     {

@@ -138,8 +138,8 @@ let
       `overrideAttrs`, so it may change any attribute or phase, or add to a hook,
       but for `target`, `unit`, `startPath`, `baseKey` and `baseLinkPath`, which
       say where the entry lives: changing one fails the build. Only one definition
-      is allowed. Replacing or removing a phase that carries a safety rule warns at
-      build time; docs/reconciler.md says what each rule protects.
+      is allowed. Replacing or removing a phase can turn off a safety step, and
+      nothing warns; docs/reconciler.md says what each one protects.
 
       Its phases run in one bash under errexit, nounset and pipefail. The shell
       variables a phase can read, which set them and which are read-only, are

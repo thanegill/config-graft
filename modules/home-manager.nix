@@ -307,8 +307,6 @@ in
       ]
     );
 
-    warnings = lib.concatMap (e: e.drv.warnings) activeEntries;
-
     assertions =
       lib.concatMap (
         group: lib.concatMap (drv: drv.reconcilerAssertions) (lib.attrValues group.declared)

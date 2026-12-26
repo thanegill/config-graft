@@ -12,10 +12,6 @@ rec {
           run config-graft-base record --link "$baseLink" --base "$baseRecord" --add-root
         fi
       '';
-    safetyPhases = {
-      recordPhase = "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away";
-    }
-    // args.safetyPhases or { };
   };
 
   # A reconciler builder under home-manager: `builder` (a platform's) with

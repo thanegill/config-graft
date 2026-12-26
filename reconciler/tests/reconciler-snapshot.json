@@ -92,13 +92,6 @@
         "/nix/store/<hash>-pgrep",
         "/nix/store/<hash>-defaults"
       ],
-      "safetyPhases": {
-        "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
-        "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
-        "quitPhase": "quits the `whileRunning.restart` apps first, and skips the entry when one does not exit",
-        "recordPhase": "records the next BASE only once the entry has applied DESIRED",
-        "releasePhase": "relaunches the apps `quitPhase` quit, after a failure too"
-      },
       "whileRunning": {
         "quitTimeout": 10,
         "restart": [],
@@ -201,12 +194,7 @@
   "directory": {
     "attributes": {
       "format": "directory",
-      "removing": false,
-      "safetyPhases": {
-        "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
-        "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
-        "recordPhase": "records the next BASE only once the entry has applied DESIRED"
-      }
+      "removing": false
     },
     "phases": {
       "basePhase": [
@@ -292,14 +280,7 @@
       ],
       "postGraftPhases": [
         "import"
-      ],
-      "safetyPhases": {
-        "checkTargetPhase": "skips the domain when `defaults export` fails or writes nothing, which the import would otherwise write over the whole domain (#59)",
-        "graftPhase": "fails when the graft fails, so that the export is imported only after a graft that succeeded",
-        "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
-        "importPhase": "imports the merged export, before BASE is recorded",
-        "recordPhase": "records the next BASE only once the entry has applied DESIRED"
-      }
+      ]
     },
     "phases": {
       "basePhase": [
@@ -387,12 +368,7 @@
   "file": {
     "attributes": {
       "createIfMissing": true,
-      "decodeEncodeFlags": [],
-      "safetyPhases": {
-        "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
-        "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
-        "recordPhase": "records the next BASE only once the entry has applied DESIRED"
-      }
+      "decodeEncodeFlags": []
     },
     "phases": {
       "basePhase": [
@@ -466,12 +442,7 @@
       "pgrepNameLimit": "15",
       "runtimeInputs": [
         "/nix/store/<hash>-procps-4.0.6"
-      ],
-      "safetyPhases": {
-        "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
-        "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
-        "recordPhase": "records the next BASE only once the entry has applied DESIRED, and registers its link with Nix, without which a garbage collection takes BASE away"
-      }
+      ]
     },
     "phases": {
       "basePhase": [
@@ -566,14 +537,6 @@
         "/nix/store/<hash>-procps-4.0.6",
         "/systemd"
       ],
-      "safetyPhases": {
-        "checkTargetPhase": "leaves a missing or empty target for the app to create",
-        "checkUnitPhase": "leaves the entry alone while its `systemdService` runs, whose app would overwrite the merge",
-        "cleanupPhase": "deletes a leftover `basePath`, which would stay BASE for good, once the graft has succeeded and its BASE is recorded",
-        "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
-        "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
-        "recordPhase": "records the next BASE only once the entry has applied DESIRED"
-      },
       "startPath": false,
       "unit": "app"
     },
@@ -705,13 +668,7 @@
       ],
       "runtimeInputs": [
         "/nix/store/<hash>-procps-4.0.6"
-      ],
-      "safetyPhases": {
-        "cleanupPhase": "deletes a leftover `basePath`, which would stay BASE for good, once the graft has succeeded and its BASE is recorded",
-        "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
-        "guardPhase": "leaves the entry alone while a `whileRunning.skip` process runs",
-        "recordPhase": "records the next BASE only once the entry has applied DESIRED"
-      }
+      ]
     },
     "phases": {
       "basePhase": [
@@ -815,12 +772,6 @@
         "/nix/store/<hash>-procps-4.0.6",
         "/systemd"
       ],
-      "safetyPhases": {
-        "checkTargetPhase": "leaves a missing or empty target for the app to create",
-        "graftPhase": "fails when the graft fails, so that BASE is recorded only after a graft that succeeded",
-        "recordPhase": "records DESIRED as BASE only once the graft has succeeded, so a failed start retries against the old BASE",
-        "setupPhase": "reads DESIRED from the unit's credential, and keeps what the merge writes private"
-      },
       "startPath": true,
       "unit": "app"
     },

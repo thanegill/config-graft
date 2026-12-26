@@ -25,10 +25,9 @@ in
   # (`platform.args`), and the entry's own `reconciler` option on top (null
   # keeps it, a function is applied with `overrideAttrs`). `option` and `name` say
   # which entry it is, and `target` the file, domain or tree. The result carries
-  # the entry's `assertions` and `warnings`, which the module collects for the
-  # active entries (a warning for each phase in `safetyPhases` the `reconciler`
-  # option no longer runs), and its `reconcilerAssertions`, for every declared one,
-  # since an inactive entry keeps its BASE link and its unit's drop-in.
+  # the entry's `assertions`, which the module collects for the active entries, and
+  # its `reconcilerAssertions`, for every declared one, since an inactive entry
+  # keeps its BASE link and its unit's drop-in.
   entryReconciler =
     {
       option,
@@ -67,15 +66,6 @@ in
         "baseKey"
         "baseLinkPath"
       ];
-      # The lists that ran a phase of the module's reconciler and no longer do.
-      droppedFrom =
-        phase:
-        builtins.filter (list: builtins.elem phase built.${list} && !builtins.elem phase reconciler.${list})
-          [
-            "phases"
-            "exitHooks"
-            "failureHooks"
-          ];
     in
     lib.extendDerivation true {
       reconcilerAssertions = lib.optional (entry.reconciler != null) {
@@ -92,35 +82,6 @@ in
           context = { inherit id entry reconciler; };
         in
         format.assertions context ++ (import ./options.nix { inherit lib pkgs; }).entryAssertions context;
-      # A phase still runs its default when the override's text holds it, as
-      # `old.graftPhase + ...` does.
-      warnings = lib.optionals (entry.reconciler != null) (
-        lib.concatLists (
-          lib.mapAttrsToList (
-            attr: rule:
-            let
-              phase = lib.removeSuffix "Phase" attr;
-              dropped = droppedFrom phase;
-            in
-            if dropped != [ ] then
-              [
-                ''
-                  ${id}.reconciler no longer runs ${
-                    lib.concatMapStringsSep " or " (list: "`${phase}` in `${list}`") dropped
-                  },
-                  which ${rule}.
-                  Make sure yours does too, or put it back.
-                ''
-              ]
-            else
-              lib.optional (!lib.hasInfix built.${attr} (reconciler.${attr} or "")) ''
-                ${id}.reconciler replaces `${attr}`, whose default ${rule}.
-                Make sure yours does too, or keep the default and add to it with
-                `old.${attr}` or a hook.
-              ''
-          ) built.safetyPhases
-        )
-      );
     } reconciler;
 
   # The activation snippet of an entry's reconciler: its `bin/reconcile`, given

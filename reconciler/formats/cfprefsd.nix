@@ -21,12 +21,6 @@ rec {
     postGraftPhases = [ "import" ] ++ args.postGraftPhases or [ ];
     preImport = args.preImport or "";
     postImport = args.postImport or "";
-    safetyPhases = {
-      checkTargetPhase = "skips the domain when `defaults export` fails or writes nothing, which the import would otherwise write over the whole domain (#59)";
-      graftPhase = "fails when the graft fails, so that the export is imported only after a graft that succeeded";
-      importPhase = "imports the merged export, before BASE is recorded";
-    }
-    // args.safetyPhases or { };
     checkTargetPhase =
       args.checkTargetPhase or ''
         info "Reconciling managed plist domain $target"

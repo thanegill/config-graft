@@ -42,10 +42,6 @@ rec {
             fi
           fi
         '';
-      safetyPhases = {
-        cleanupPhase = "deletes a leftover `basePath`, which would stay BASE for good, once the graft has succeeded and its BASE is recorded";
-      }
-      // args.safetyPhases or { };
     };
 
   # A file reconciler builder on NixOS: Linux's file builder with

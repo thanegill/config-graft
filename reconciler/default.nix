@@ -22,9 +22,8 @@
 #   `desired`, `whileRunning`, ...), but for its `args`, which are
 #   `configGraftArgs`, since `mkDerivation` passes `args` to its builder. A
 #   builder may add attributes of its own, and adds to `readonlyAttributes`
-#   (those no phase may change) and `safetyPhases` (those that carry a rule);
-#   docs/reconciler.md lists every variable a phase reads. The modules read them
-#   back, so the derivation is the entry's plan.
+#   (those no phase may change); docs/reconciler.md lists every variable a phase
+#   reads. The modules read them back, so the derivation is the entry's plan.
 # - Phases. As in stdenv, `phases` names what `bin/reconcile` runs, in order; by
 #   default the slot `prePhases`, `checkPhases` (`guard`, to which Darwin adds
 #   `quit` and a unit entry `checkUnit`), `checkTarget`, `base`, the slot
@@ -230,7 +229,6 @@ let
         "nextBase"
         "isDomain"
         "readonlyAttributes"
-        "safetyPhases"
         "runtimeInputs"
       ]
       ++ phaseLists
@@ -296,11 +294,9 @@ in
 # `__structuredAttrs` lets `whileRunning` be a set. The build only links its
 # programs and DESIRED, so it runs locally (`preferLocalBuild`) and is never
 # looked up in a binary cache (`allowSubstitutes = false`), which would hold
-# nothing for an entry's own derivation. `safetyPhases` names each phase that
-# carries a safety rule, and the rule, for the phases the reconciler runs: an
-# override that drops one of them is warned about (`modules/lib/entry.nix`).
-# Every attribute here is a default the arguments replace, but the lists and
-# sets each builder adds to, which take the arguments' after the base's own.
+# nothing for an entry's own derivation. Every attribute here is a default the
+# arguments replace, but the lists and sets each builder adds to, which take the
+# arguments' after the base's own.
 lib.extendMkDerivation {
   constructDrv = stdenvNoCC.mkDerivation;
   extendDrvArgs =
@@ -373,11 +369,6 @@ lib.extendMkDerivation {
         };
       }
       // finalAttrs.passthru.extraApps;
-      runs =
-        phase:
-        builtins.elem phase (
-          map (name: "${name}Phase") (finalAttrs.phases ++ finalAttrs.exitHooks ++ finalAttrs.failureHooks)
-        );
       undefinedPhases = lib.concatMap (
         list:
         map (phase: "`${phase}` in `${list}`") (
@@ -476,13 +467,6 @@ lib.extendMkDerivation {
         "baseRecord"
       ]
       ++ args.readonlyAttributes or [ ];
-      safetyPhases = lib.filterAttrs (phase: _: runs phase) (
-        {
-          guardPhase = "leaves the entry alone while a `whileRunning.skip` process runs";
-          recordPhase = "records the next BASE only once the entry has applied DESIRED";
-        }
-        // args.safetyPhases or { }
-      );
       __structuredAttrs = true;
       preferLocalBuild = true;
       allowSubstitutes = false;

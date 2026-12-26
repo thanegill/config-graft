@@ -130,10 +130,6 @@ rec {
         args.checkPhases or ([ "guard" ] ++ lib.optional (finalAttrs.unit != null) "checkUnit");
       preCheckUnit = args.preCheckUnit or "";
       postCheckUnit = args.postCheckUnit or "";
-      safetyPhases = {
-        checkUnitPhase = "leaves the entry alone while its `systemdService` runs, whose app would overwrite the merge";
-      }
-      // args.safetyPhases or { };
       checkUnitPhase =
         args.checkUnitPhase or ''
           if ! command -v systemctl >/dev/null; then
@@ -226,11 +222,6 @@ rec {
     postPhases = args.postPhases or [ ];
     preSetup = args.preSetup or "";
     postSetup = args.postSetup or "";
-    safetyPhases = {
-      setupPhase = "reads DESIRED from the unit's credential, and keeps what the merge writes private";
-      recordPhase = "records DESIRED as BASE only once the graft has succeeded, so a failed start retries against the old BASE";
-    }
-    // args.safetyPhases or { };
     setupPhase =
       args.setupPhase or ''
         if [[ -z ''${CREDENTIALS_DIRECTORY:-} ]]; then

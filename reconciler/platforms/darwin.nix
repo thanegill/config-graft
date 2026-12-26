@@ -56,11 +56,6 @@ rec {
       preRelease = args.preRelease or "";
       postRelease = args.postRelease or "";
       readonlyAttributes = [ "whileRunningRestart" ] ++ args.readonlyAttributes or [ ];
-      safetyPhases = {
-        quitPhase = "quits the `whileRunning.restart` apps first, and skips the entry when one does not exit";
-        releasePhase = "relaunches the apps `quitPhase` quit, after a failure too";
-      }
-      // args.safetyPhases or { };
       quitPhase =
         args.quitPhase or ''
           if ((''${#whileRunningRestart[@]} > 0)); then
