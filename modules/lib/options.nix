@@ -22,43 +22,63 @@ let
     }
   );
 
+  # What real apps' bundle ids hold: a few have no dot (`TeXShop`), an underscore or
+  # an inner space. Nothing in it can end or escape the AppleScript string it is put
+  # in.
+  bundleId = lib.types.strMatching "[A-Za-z0-9._-]+( +[A-Za-z0-9._-]+)*" // {
+    description = "macOS bundle id, such as md.obsidian";
+  };
+
   # `skipIfRunning`, `restartIfChanged` and `quitTimeout`, the same on every entry
   # type: what to do about an app that is running.
   runningAppOptions = {
     skipIfRunning = lib.mkOption {
-      type = lib.types.listOf lib.types.nonEmptyStr;
+      # Only a type may read `pkgs`: an option's name or existence that did would
+      # recurse.
+      type = lib.types.listOf (
+        if pkgs.stdenv.hostPlatform.isDarwin then bundleId else lib.types.nonEmptyStr
+      );
       default = [ ];
-      example = [ "MeetingBar" ];
+      example = [ "md.obsidian" ];
       description = ''
-        Process names that make activation skip this entry, with a warning,
-        while any of them is running, leaving it untouched. An app that rewrites
-        its own configuration while it runs can lose a write it makes between
-        config-graft's read and its write, and for a plist entry with
-        `cfprefsdDomain` set that includes keys this entry does not manage, since
-        {command}`defaults import` replaces the whole domain. This narrows the
-        window rather than closing it: an app that starts after the check, or
-        writes while the reconcile runs, can still race it.
+        Apps that make activation skip this entry, with a warning, while any of
+        them is running, leaving it untouched: bundle ids on Darwin, process
+        names on Linux. An app that rewrites its own configuration while it runs
+        can lose a write it makes between config-graft's read and its write, and
+        for a plist entry with `cfprefsdDomain` set that includes keys this entry
+        does not manage, since {command}`defaults import` replaces the whole
+        domain. This narrows the window rather than closing it: an app that starts
+        after the check, or writes while the reconcile runs, can still race it.
 
         A skipped entry keeps its BASE, what it last applied, so the next
         activation that reconciles it, one made while the app is closed, still
         prunes what was dropped from its settings in the meantime.
 
-        Each name is matched exactly, as {command}`pgrep -x` matches it,
-        against processes of every user. On Darwin that is the last component
-        of the process's `argv[0]`, normally the executable's file name
-        (`MeetingBar` for {file}`MeetingBar.app/Contents/MacOS/MeetingBar`),
-        in full. On Linux it is the kernel's command name, which keeps only
-        the first 15 bytes, so the name is cut the same way before matching;
-        a program wrapped by `wrapProgram` runs as `.<name>-wrapped`. Find
-        the name to use with {command}`pgrep -l <part of it>` (or
-        {command}`ps -o comm=` on Linux). If {command}`pgrep` itself fails,
-        the entry is skipped too; a non-ASCII name whose 15-byte cut splits a
-        character may do that on Linux.
+        On Darwin, find an app's bundle id with
+        {command}`osascript -e 'id of app "Obsidian"'`. Only the activating
+        user's own session is seen, and for a system (nix-darwin) entry that of
+        {option}`system.primaryUser`, which must be set. An id macOS does not
+        know (misspelt, the app's name in its place, an app that is not
+        installed, or a launchd service's label, which looks like one) gets a
+        warning at activation and counts as not running.
+        If there is no telling, as over ssh, where no app may be seen, the entry
+        is skipped. A command-line program has no bundle id: look for it in
+        {option}`preGraft` or a phase's hook.
+
+        On Linux, each name is matched exactly, as {command}`pgrep -x` matches
+        it, case included, against processes of every user, by the kernel's
+        command name. That keeps only the first 15 bytes, so the name is cut the
+        same way before matching; a program wrapped by `wrapProgram` runs as
+        `.<name>-wrapped`, and many Electron apps from nixpkgs all run as
+        `electron`. A name nothing ever runs as goes unnoticed, so find it with
+        {command}`pgrep -l <part of it>` while the app runs. If
+        {command}`pgrep` itself fails, the entry is skipped too; a non-ASCII name
+        whose 15-byte cut splits a character may do that.
       '';
     };
 
     restartIfChanged = lib.mkOption {
-      type = lib.types.listOf (lib.types.strMatching "[A-Za-z0-9.-]+");
+      type = lib.types.listOf bundleId;
       default = [ ];
       example = [ "leits.MeetingBar" ];
       description = ''
@@ -86,9 +106,10 @@ let
         prompt naming the app that runs the activation (your terminal, for
         example) and the app being quit. Until it is allowed under System
         Settings > Privacy & Security > Automation, the quit fails with error
-        -1743 and the entry is skipped. A listed app that is not installed
-        counts as not running; any other failure of the running check skips
-        the entry. In a system (nix-darwin) entry the app is quit and
+        -1743 and the entry is skipped. An id macOS does not know is treated as in
+        {option}`skipIfRunning`, and so is a running check that fails. A launchd
+        service is not an app: restart one that only reads its settings in
+        {option}`onChange`. In a system (nix-darwin) entry the app is quit and
         relaunched as {option}`system.primaryUser`, which must be set; a copy
         another logged-in user runs is not seen. A home-manager dry run only
         reports what it would quit, when the merge would change something.
@@ -223,8 +244,9 @@ let
       `overrideAttrs`, so it may change any attribute or phase, or add to a hook,
       but for `target`, `unit`, `startPath`, `baseKey`, `baseLinkPath` and
       `basePath`, which say where the entry lives: changing one fails the build.
-      Only one definition is allowed. Replacing or removing a phase can turn off a safety step, and
-      nothing warns; docs/reconciler.md says what each one protects.
+      Only one definition is allowed. Replacing or removing a phase can turn off a
+      safety step, and nothing warns; docs/reconciler.md says what each one
+      protects.
 
       Its phases run in one bash under errexit, nounset and pipefail. The shell
       variables a phase can read, which set them and which are read-only, are

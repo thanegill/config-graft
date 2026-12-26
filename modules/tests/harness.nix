@@ -419,7 +419,7 @@ let
   # The messages of the assertions that fail for a configuration.
   failedAssertions = config: map (a: a.message) (builtins.filter (a: !a.assertion) config.assertions);
 
-  # A `pgrep` answering `STUB_FIRST` for `MeetingBar` and `STUB_SECOND` for any
+  # Linux's `pgrep`, answering `STUB_FIRST` for `MeetingBar` and `STUB_SECOND` for any
   # other name, and logging each call.
   stubPgrep = pkgs.writeShellScriptBin "pgrep" ''
     echo "$*" >> "$STUB_DIR/pgrep.log"

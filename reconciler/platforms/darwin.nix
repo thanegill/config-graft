@@ -11,15 +11,10 @@ let
 in
 rec {
 
-  # Apple's `/usr/bin/pgrep` on PATH, which matches the whole basename of
-  # argv[0], and its `/usr/bin/defaults`, for a `cfprefsdDomain` entry's export
-  # and import.
+  # Apple's `/usr/bin/defaults` on PATH, for a `cfprefsdDomain` entry's export and
+  # import.
   darwinTools = _finalAttrs: args: {
-    runtimeInputs = [
-      (usrBin "pgrep")
-      (usrBin "defaults")
-    ]
-    ++ args.runtimeInputs or [ ];
+    runtimeInputs = [ (usrBin "defaults") ] ++ args.runtimeInputs or [ ];
   };
 
   # `restartIfChanged`, which only Darwin has: when the merge would change
@@ -88,8 +83,8 @@ rec {
     };
 
   # A reconciler builder on Darwin: `builder` (a format's) with Apple's
-  # `/usr/bin/pgrep` and `/usr/bin/defaults` on PATH and `restartIfChanged`,
-  # acting as `asUser` when one is given.
+  # `/usr/bin/defaults` on PATH and `restartIfChanged`, asking about apps as
+  # `asUser` when one is given.
   withDarwin =
     builder:
     lib.foldl' (below: extendDrvArgs: extendReconciler below { inherit extendDrvArgs; }) builder [

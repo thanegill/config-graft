@@ -32,14 +32,29 @@ An app that keeps its settings in memory writes them back over a merge made whil
 - [`onChange`](#after-a-merge-that-changed-something-onchange) for one that reads its settings again when told to, or that something else starts again, such as the Dock.
 - [`systemdService`](#entries-tied-to-a-service-nixos) for a service on NixOS.
 
-Both options are for apps. For a launchd service that only reads its settings, restart it in `onChange`: `/bin/launchctl kickstart -k "gui/$UID/<label>"` under home-manager, or `system/<label>` for a daemon under nix-darwin. That isn't safe for a service that writes its settings as it stops, since it stops after the merge.
+Both options are for apps, and on Darwin a launchd service isn't one. For a service that only reads its settings, restart it in `onChange`: `/bin/launchctl kickstart -k "gui/$UID/<label>"` under home-manager, or `system/<label>` for a daemon under nix-darwin. That isn't safe for a service that writes its settings as it stops, since it stops after the merge.
 
 #### `skipIfRunning`
 
-`skipIfRunning` is a list of process names. While any of them is running, activation skips the entry with a warning and leaves it untouched until the next activation.
+`skipIfRunning` is a list of apps, by bundle id on Darwin and by process name on Linux. While any of them is running, activation skips the entry with a warning and leaves it untouched until the next activation.
 
-- Names are matched exactly, as `pgrep -x` matches them, against every user's processes: on Darwin the basename of `argv[0]` in full (normally the executable's file name), on Linux the kernel's 15-byte command name, so a longer name is cut to match.
+On Darwin:
+
+- `osascript -e 'id of app "Obsidian"'` prints an app's bundle id. What no id holds, such as a quote or a slash, fails the build. The app's name in place of its id builds, and gets the warning below at activation.
+- Each app is asked about through AppleScript, which never opens it. Only the activating user's own apps are seen, and for a nix-darwin entry those of `system.primaryUser`, which must be set.
+- An id macOS doesn't know gets a warning, and the entry goes on as if the app weren't running: the id is misspelt or is the app's name, the app isn't installed, or it is a launchd service's label, which looks like a bundle id and isn't one. `restartIfChanged` does the same.
+- When there is no telling, the entry is skipped. That includes an activation over ssh or with nobody logged in at the screen, if it can't see any app.
+- A command-line program has no bundle id. Check for it in a [hook](#hooks-around-the-merge-pregraft-and-postgraft).
+
+On Linux:
+
+- Names are matched exactly, case included, as `pgrep -x` matches them, against every user's processes. The kernel keeps 15 bytes of a name, so a longer one is cut to match.
+- A name that nothing runs as goes unnoticed, so find it with `pgrep -l <part of the name>` while the app is open. Many Electron apps from nixpkgs share the name `electron`; for one of those, write a check of your own in a hook.
 - A `pgrep` that fails also skips the entry.
+
+On both:
+
+- A skip is checked for on every activation, whether or not the merge would change anything.
 - The check narrows the race rather than closing it: an app that starts after the check, or writes while the reconcile runs, can still lose a write.
 
 #### `restartIfChanged`
@@ -49,7 +64,7 @@ Both options are for apps. For a launchd service that only reads its settings, r
 - Each listed app that is running is asked to quit through AppleScript (`osascript`) and given `quitTimeout` seconds (default 10) to exit. The entry is reconciled, and the apps that were running are relaunched in the background, even when the reconcile fails.
 - The merge is tried first (`config-graft --check`). If it would change nothing, no app is quit and nothing is written, and the entry is recorded as applied. If the merge can't succeed (a target that doesn't parse, say), the entry fails there with config-graft's error, and no app is quit.
 - Only what the app has saved is compared. A setting changed in the app and not yet written to its file is put back by a later switch.
-- An app is never force-killed. If one doesn't exit in time, the quit fails, or the running check fails, the entry is skipped with a warning, and the apps it asked to quit that have exited are relaunched. One still running (behind a save dialog, say) is left alone, and isn't relaunched if it quits later. An app that isn't installed counts as not running.
+- An app is never force-killed. If one doesn't exit in time, the quit fails, or the running check fails, the entry is skipped with a warning, and the apps it asked to quit that have exited are relaunched. One still running (behind a save dialog, say) is left alone, and isn't relaunched if it quits later.
 - `skipIfRunning` is checked first and skips without quitting anything. A home-manager dry run only reports what it would quit, and only when the merge would change something.
 - The first quit asks for the Automation permission: Darwin prompts, naming the app that runs the activation (your terminal, say) and the app being quit. Until it is allowed under System Settings > Privacy & Security > Automation, the entry is skipped.
 - A nix-darwin entry quits and relaunches the app as `system.primaryUser`, which must be set. Setting `restartIfChanged` on a non-Darwin host fails the build.
@@ -73,7 +88,7 @@ Earlier releases kept BASE in the generation, and nothing migrates it: the first
 
 An entry that fails to reconcile fails the activation. Under home-manager the activation stops there. Under NixOS and nix-darwin every other entry is still reconciled first, and the activation then reports the failure.
 
-An entry that fails, or that the activation skips with a warning (a `skipIfRunning` match or a failed `pgrep`, a blocked `restartIfChanged`, a failed or empty `defaults export`), keeps its BASE as it was, and the entries that succeeded beside it record theirs. So the next activation that reconciles the entry still prunes what was dropped in the meantime.
+An entry that fails, or that the activation skips with a warning (an app in `skipIfRunning` that is running, or no telling whether it is, a blocked `restartIfChanged`, a failed or empty `defaults export`), keeps its BASE as it was, and the entries that succeeded beside it record theirs. So the next activation that reconciles the entry still prunes what was dropped in the meantime.
 
 On NixOS, an `"activation"` entry with a `systemdService` that failed, or was skipped, while the switch had its service stopped is left alone again at later switches, since nothing restarts the service for an entry that did not change. Those switches warn that it is still not applied and exit 0. Stop the service and switch again to apply it. The warning compares the entry with what its BASE link says was last applied, `args`, `reconciler` and `_keep` markers included, by [the hash that restarts the service](reconciler.md#what-restarts-a-service), so an update that restarts nothing brings none, and neither does an entry whose missing target its app has yet to create. It also shows, wrongly, for an entry with nothing to write (`settings = null`, or `settings` that only hand keys over) whose target was missing at its first switch: once the app creates the file, every switch warns until one finds the service stopped.
 

@@ -4,10 +4,11 @@
 # What an entry's `skipIfRunning` and `restartIfChanged` do about running apps,
 # which its reconciler calls around the merge:
 #
-#   skip      exits 0 while none of the processes runs, so the entry goes
-#             ahead, and 1, after a warning naming it, when one does or pgrep
-#             fails. Any other status (2 for a usage error) is the guard's own
-#             failure, which the snippet reports as the entry's.
+#   skip      exits 0 while none of the apps runs, so the entry goes ahead, and
+#             1, after a warning naming it, when one does or there is no telling.
+#             Any other status (2 for a usage error) is the script's own failure,
+#             which the reconciler reports as the entry's. The apps are bundle
+#             ids, or with --pgrep process names.
 #   quit      asks each running app to quit, writing it to the --quit-list file
 #             first, so that an interrupt while it replies still relaunches it, and
 #             taking it off when the request may not reach it; exits 0 once none is
@@ -20,23 +21,28 @@
 # Running is asked of AppleScript by bundle id, which never launches the app;
 # osascript exits 0 whether it prints `true` or `false`, so its output is what is
 # compared, stdout alone, so a warning on stderr cannot turn `true` into anything
-# else. An app that is not installed fails the question with -1728, which counts
-# as not running; any other failure is shown and blocks the entry. Error numbers
-# are matched, never the text, which Darwin localizes. The quit is sent only after
-# a `true`, since telling an app that is not running to quit can launch it, and
-# under `with timeout`, since the reply waits on the app (a save sheet holds it
-# for AppleScript's default two minutes); one deadline covers the reply and the
-# poll, and a reply timeout (-1712) leaves the poll to decide. `open` on a
-# running app sends it a reopen event, which can open a window, so only an app
-# that is no longer running is relaunched. Nothing is ever force-killed.
+# else. An id macOS does not know fails the question with -1728, which is warned
+# about and counts as not running; any other failure is shown and blocks the
+# entry. Error numbers are matched, never the text, which Darwin localizes. An
+# answer of not running counts only where apps can be seen at all, or an ssh
+# session would find none: loginwindow, which runs in every session at the screen,
+# must then be running. The quit is sent only after a `true`, since telling an app
+# that is not running to quit can launch it, and under `with timeout`, since the
+# reply waits on the app (a save sheet holds it for AppleScript's default two
+# minutes); one deadline covers the reply and the poll, and a reply timeout (-1712)
+# leaves the poll to decide. `open` on a running app sends it a reopen event, which
+# can open a window, so only an app that is no longer running is relaunched.
+# Nothing is ever force-killed.
 #
 # --as-user runs osascript and open as that user, nix-darwin's way of acting as
 # `system.primaryUser` from root's activation.
 
 usage() {
   cat >&2 <<'USAGE'
-usage: config-graft-running-apps skip --entry <entry> --pgrep <path>
-         [--name-limit <n>] -- <process>...
+usage: config-graft-running-apps skip --entry <entry> [--as-user <user>]
+         -- <bundle-id>...
+       config-graft-running-apps skip --entry <entry> --pgrep <path>
+         --name-limit <n> -- <process>...
        config-graft-running-apps quit --entry <entry> --quit-list <file>
          --quit-timeout <s> [--as-user <user>] [--dry-run] -- <bundle-id>...
        config-graft-running-apps relaunch --entry <entry> --quit-list <file>
@@ -101,16 +107,42 @@ asUser() {
 
 isRunning() { asUser "$OSASCRIPT" -e "application id \"$1\" is running"; }
 
+# Sets `running` to whether app $1 of option $2 runs: `true`, `false`, or empty,
+# after showing any error, when there is no telling.
+seesApps=""
+askRunning() {
+  local errors error
+  errors=$(mktemp)
+  running=$(isRunning "$1" 2>"$errors") || true
+  error=$(<"$errors")
+  rm -f "$errors"
+  if [[ $running == true ]]; then return; fi
+  if [[ $running != false && $error != *"(-1728)"* ]]; then
+    running=""
+    printf '%s\n' "$error" >&2
+    return
+  fi
+  if [[ -z $seesApps && "$(isRunning com.apple.loginwindow 2>/dev/null)" != true ]]; then
+    running=""
+    warn "No app can be seen from here; run the activation from a session at the screen, not over ssh"
+    return
+  fi
+  seesApps=1
+  if [[ $running != false ]]; then
+    running=false
+    warn "$entry: macOS knows no app $1, so it counts as not running: it is misspelt, not installed, or a launchd service's label ($2)"
+  fi
+}
+
 # The ERE `pgrep -x` matches a process name by, in `_pattern`: the name cut to
-# --name-limit bytes when given (Linux's pgrep matches the kernel's 15-byte comm,
-# Darwin's the whole basename of argv[0]), with each character `lib.escapeRegex`
-# escapes backslashed. Built byte by byte in the C locale, so a cut can split a
-# character as the kernel's does; the locale is local to the function, so pgrep
-# runs in the caller's. Built in place, not printed, so a trailing newline
-# survives.
+# --name-limit bytes (pgrep on Linux matches the kernel's 15-byte comm), with each
+# character `lib.escapeRegex` escapes backslashed. Built byte by byte in the C
+# locale, so a cut can split a character as the kernel's does; the locale is local
+# to the function, so pgrep runs in the caller's. Built in place, not printed, so a
+# trailing newline survives.
 pattern() {
   local LC_ALL=C name=$1 char k
-  if [[ -n $nameLimit ]]; then name=${name:0:nameLimit}; fi
+  name=${name:0:nameLimit}
   _pattern=""
   for ((k = 0; k < ${#name}; k++)); do
     char=${name:k:1}
@@ -125,17 +157,26 @@ pattern() {
 # entry. Its stderr is dropped, since procps warns on every miss for an escaped
 # pattern over 15 bytes; a real failure still shows in its status.
 skip() {
-  if [[ -z $pgrep ]] || (($# == 0)); then usage; fi
-  local name status
+  if [[ -n $pgrep && -z $nameLimit ]] || (($# == 0)); then usage; fi
+  local name status running
   for name in "$@"; do
-    pattern "$name"
-    status=0
-    "$pgrep" -x -- "$_pattern" >/dev/null 2>&1 || status=$?
-    if ((status == 0)); then
+    if [[ -n $pgrep ]]; then
+      pattern "$name"
+      status=0
+      "$pgrep" -x -- "$_pattern" >/dev/null 2>&1 || status=$?
+      case $status in
+        0) running=true ;;
+        1) running=false ;;
+        *) running="" ;;
+      esac
+    else
+      askRunning "$name" skipIfRunning
+    fi
+    if [[ $running == true ]]; then
       warn "Skipping $entry: $name is running (skipIfRunning)"
       exit 1
-    elif ((status != 1)); then
-      warn "Skipping $entry: pgrep exited $status looking for $name (skipIfRunning)"
+    elif [[ -z $running ]]; then
+      warn "Skipping $entry: could not tell whether $name is running${status:+: pgrep exited $status} (skipIfRunning)"
       exit 1
     fi
   done
@@ -143,17 +184,13 @@ skip() {
 
 quit() {
   if [[ -z $quitList || -z $quitTimeout ]] || (($# == 0)); then usage; fi
-  local id answer request reply deadline tries blocked="" errors seconds="$quitTimeout seconds"
+  local id running request reply deadline tries blocked="" seconds="$quitTimeout seconds"
   ((quitTimeout != 1)) || seconds="1 second"
-  errors=$(mktemp)
   for id in "$@"; do
-    if ! answer=$(isRunning "$id" 2>"$errors"); then
-      if [[ "$(<"$errors")" == *"(-1728)"* ]]; then answer=false; else answer=""; fi
-    fi
-    if [[ $answer != true && $answer != false ]]; then
-      cat "$errors" >&2
+    askRunning "$id" restartIfChanged
+    if [[ -z $running ]]; then
       blocked="could not tell whether $id is running"
-    elif [[ $answer == false ]]; then
+    elif [[ $running == false ]]; then
       continue
     elif [[ -n $dryRun ]]; then
       info "Would quit $id and relaunch it after the reconcile"
@@ -182,7 +219,6 @@ quit() {
     fi
     [[ -z $blocked ]] || break
   done
-  rm -f "$errors"
   if [[ -n $blocked ]]; then
     warn "Skipping $entry: $blocked (restartIfChanged)"
     exit 1

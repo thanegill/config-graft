@@ -22,8 +22,8 @@
       "guardPhase": [
         "if ((${#skipIfRunning[@]} > 0)); then",
         "  skipStatus=0",
-        "  config-graft-running-apps skip --entry \"$target\" --pgrep \"$(command -v pgrep)\" \\",
-        "    ${pgrepNameLimit:+--name-limit \"$pgrepNameLimit\"} -- \"${skipIfRunning[@]}\" || skipStatus=$?",
+        "  config-graft-running-apps skip --entry \"$target\" \\",
+        "    -- \"${skipIfRunning[@]}\" || skipStatus=$?",
         "  if ((skipStatus == 1)); then",
         "    exit 0",
         "  elif ((skipStatus != 0)); then",
@@ -93,7 +93,6 @@
       ],
       "restartIfChanged": [],
       "runtimeInputs": [
-        "/nix/store/<hash>-pgrep",
         "/nix/store/<hash>-defaults"
       ]
     },
@@ -134,8 +133,8 @@
       "guardPhase": [
         "if ((${#skipIfRunning[@]} > 0)); then",
         "  skipStatus=0",
-        "  config-graft-running-apps skip --entry \"$target\" --pgrep \"$(command -v pgrep)\" \\",
-        "    ${pgrepNameLimit:+--name-limit \"$pgrepNameLimit\"} -- \"${skipIfRunning[@]}\" || skipStatus=$?",
+        "  config-graft-running-apps skip --entry \"$target\" ${asUser:+--as-user \"$asUser\"} \\",
+        "    -- \"${skipIfRunning[@]}\" || skipStatus=$?",
         "  if ((skipStatus == 1)); then",
         "    exit 0",
         "  elif ((skipStatus != 0)); then",
@@ -262,8 +261,8 @@
       "guardPhase": [
         "if ((${#skipIfRunning[@]} > 0)); then",
         "  skipStatus=0",
-        "  config-graft-running-apps skip --entry \"$target\" --pgrep \"$(command -v pgrep)\" \\",
-        "    ${pgrepNameLimit:+--name-limit \"$pgrepNameLimit\"} -- \"${skipIfRunning[@]}\" || skipStatus=$?",
+        "  config-graft-running-apps skip --entry \"$target\" \\",
+        "    -- \"${skipIfRunning[@]}\" || skipStatus=$?",
         "  if ((skipStatus == 1)); then",
         "    exit 0",
         "  elif ((skipStatus != 0)); then",
@@ -363,8 +362,8 @@
       "guardPhase": [
         "if ((${#skipIfRunning[@]} > 0)); then",
         "  skipStatus=0",
-        "  config-graft-running-apps skip --entry \"$target\" --pgrep \"$(command -v pgrep)\" \\",
-        "    ${pgrepNameLimit:+--name-limit \"$pgrepNameLimit\"} -- \"${skipIfRunning[@]}\" || skipStatus=$?",
+        "  config-graft-running-apps skip --entry \"$target\" \\",
+        "    -- \"${skipIfRunning[@]}\" || skipStatus=$?",
         "  if ((skipStatus == 1)); then",
         "    exit 0",
         "  elif ((skipStatus != 0)); then",
@@ -448,8 +447,8 @@
       "guardPhase": [
         "if ((${#skipIfRunning[@]} > 0)); then",
         "  skipStatus=0",
-        "  config-graft-running-apps skip --entry \"$target\" --pgrep \"$(command -v pgrep)\" \\",
-        "    ${pgrepNameLimit:+--name-limit \"$pgrepNameLimit\"} -- \"${skipIfRunning[@]}\" || skipStatus=$?",
+        "  config-graft-running-apps skip --entry \"$target\" \\",
+        "    -- \"${skipIfRunning[@]}\" || skipStatus=$?",
         "  if ((skipStatus == 1)); then",
         "    exit 0",
         "  elif ((skipStatus != 0)); then",
@@ -529,8 +528,8 @@
       "guardPhase": [
         "if ((${#skipIfRunning[@]} > 0)); then",
         "  skipStatus=0",
-        "  config-graft-running-apps skip --entry \"$target\" --pgrep \"$(command -v pgrep)\" \\",
-        "    ${pgrepNameLimit:+--name-limit \"$pgrepNameLimit\"} -- \"${skipIfRunning[@]}\" || skipStatus=$?",
+        "  config-graft-running-apps skip --entry \"$target\" --pgrep \"$(command -v pgrep)\" --name-limit \"$pgrepNameLimit\" \\",
+        "    -- \"${skipIfRunning[@]}\" || skipStatus=$?",
         "  if ((skipStatus == 1)); then",
         "    exit 0",
         "  elif ((skipStatus != 0)); then",
@@ -665,8 +664,8 @@
       "guardPhase": [
         "if ((${#skipIfRunning[@]} > 0)); then",
         "  skipStatus=0",
-        "  config-graft-running-apps skip --entry \"$target\" --pgrep \"$(command -v pgrep)\" \\",
-        "    ${pgrepNameLimit:+--name-limit \"$pgrepNameLimit\"} -- \"${skipIfRunning[@]}\" || skipStatus=$?",
+        "  config-graft-running-apps skip --entry \"$target\" --pgrep \"$(command -v pgrep)\" --name-limit \"$pgrepNameLimit\" \\",
+        "    -- \"${skipIfRunning[@]}\" || skipStatus=$?",
         "  if ((skipStatus == 1)); then",
         "    exit 0",
         "  elif ((skipStatus != 0)); then",
@@ -807,8 +806,8 @@
       "guardPhase": [
         "if ((${#skipIfRunning[@]} > 0)); then",
         "  skipStatus=0",
-        "  config-graft-running-apps skip --entry \"$target\" --pgrep \"$(command -v pgrep)\" \\",
-        "    ${pgrepNameLimit:+--name-limit \"$pgrepNameLimit\"} -- \"${skipIfRunning[@]}\" || skipStatus=$?",
+        "  config-graft-running-apps skip --entry \"$target\" --pgrep \"$(command -v pgrep)\" --name-limit \"$pgrepNameLimit\" \\",
+        "    -- \"${skipIfRunning[@]}\" || skipStatus=$?",
         "  if ((skipStatus == 1)); then",
         "    exit 0",
         "  elif ((skipStatus != 0)); then",

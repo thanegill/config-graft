@@ -239,7 +239,6 @@
               "removing": true,
               "restartIfChanged": [],
               "runtimeInputs": [
-                "/nix/store/<hash>-pgrep",
                 "/nix/store/<hash>-defaults"
               ],
               "target": "/home/golden/.config/app/old-plugins"
@@ -299,7 +298,6 @@
                 "com.example.Plugins"
               ],
               "runtimeInputs": [
-                "/nix/store/<hash>-pgrep",
                 "/nix/store/<hash>-defaults"
               ],
               "target": "/home/golden/.config/app/root"
@@ -359,7 +357,6 @@
               ],
               "restartIfChanged": [],
               "runtimeInputs": [
-                "/nix/store/<hash>-pgrep",
                 "/nix/store/<hash>-defaults"
               ],
               "target": "/home/golden/.config/app/config.json"
@@ -417,7 +414,6 @@
               ],
               "restartIfChanged": [],
               "runtimeInputs": [
-                "/nix/store/<hash>-pgrep",
                 "/nix/store/<hash>-defaults"
               ],
               "target": "/home/golden/.config/app/forced.json"
@@ -476,7 +472,6 @@
               ],
               "restartIfChanged": [],
               "runtimeInputs": [
-                "/nix/store/<hash>-pgrep",
                 "/nix/store/<hash>-defaults"
               ],
               "target": "/home/golden/.config/app/indent.json"
@@ -530,7 +525,6 @@
               ],
               "restartIfChanged": [],
               "runtimeInputs": [
-                "/nix/store/<hash>-pgrep",
                 "/nix/store/<hash>-defaults"
               ],
               "target": "/home/golden/.config/app/literal.json"
@@ -588,7 +582,6 @@
               ],
               "restartIfChanged": [],
               "runtimeInputs": [
-                "/nix/store/<hash>-pgrep",
                 "/nix/store/<hash>-defaults"
               ],
               "target": "/home/golden/.config/app/override.json"
@@ -642,7 +635,6 @@
               ],
               "restartIfChanged": [],
               "runtimeInputs": [
-                "/nix/store/<hash>-pgrep",
                 "/nix/store/<hash>-defaults"
               ],
               "target": "/home/golden/.config/app/package.json"
@@ -696,7 +688,6 @@
               ],
               "restartIfChanged": [],
               "runtimeInputs": [
-                "/nix/store/<hash>-pgrep",
                 "/nix/store/<hash>-defaults"
               ],
               "target": "/home/golden/.config/app/removed.json"
@@ -762,7 +753,6 @@
               ],
               "restartIfChanged": [],
               "runtimeInputs": [
-                "/nix/store/<hash>-pgrep",
                 "/nix/store/<hash>-defaults"
               ],
               "target": "/home/golden/.mozilla/firefox/default/search.json.mozlz4"
@@ -816,7 +806,6 @@
               ],
               "restartIfChanged": [],
               "runtimeInputs": [
-                "/nix/store/<hash>-pgrep",
                 "/nix/store/<hash>-defaults"
               ],
               "target": "/home/golden/.config/app/absolute.json"
@@ -876,7 +865,6 @@
               ],
               "restartIfChanged": [],
               "runtimeInputs": [
-                "/nix/store/<hash>-pgrep",
                 "/nix/store/<hash>-defaults"
               ],
               "target": "/home/golden/Library/Preferences/com.example.binary.plist"
@@ -930,7 +918,6 @@
               ],
               "restartIfChanged": [],
               "runtimeInputs": [
-                "/nix/store/<hash>-pgrep",
                 "/nix/store/<hash>-defaults"
               ],
               "target": "/home/golden/Library/Preferences/com.example.format.plist"
@@ -994,7 +981,6 @@
                 "com.example.Restart"
               ],
               "runtimeInputs": [
-                "/nix/store/<hash>-pgrep",
                 "/nix/store/<hash>-defaults"
               ],
               "target": "com.example.domain"
@@ -1056,7 +1042,6 @@
               ],
               "restartIfChanged": [],
               "runtimeInputs": [
-                "/nix/store/<hash>-pgrep",
                 "/nix/store/<hash>-defaults"
               ],
               "target": "/home/golden/.config/app/config.xml"
@@ -1112,7 +1097,6 @@
               ],
               "restartIfChanged": [],
               "runtimeInputs": [
-                "/nix/store/<hash>-pgrep",
                 "/nix/store/<hash>-defaults"
               ],
               "target": "/home/golden/.config/app/config.yaml"
@@ -1166,9 +1150,9 @@
       "home.managedJson.<name>.preGraft: strings concatenated with \"\\n\" = \"\"",
       "home.managedJson.<name>.quitTimeout: positive integer, meaning >0 = 10",
       "home.managedJson.<name>.reconciler: null or (function that evaluates to a(n) (attribute set)) = null",
-      "home.managedJson.<name>.restartIfChanged: list of string matching the pattern [A-Za-z0-9.-]+ = [ ]",
+      "home.managedJson.<name>.restartIfChanged: list of macOS bundle id, such as md.obsidian = [ ]",
       "home.managedJson.<name>.settings: null or JSON value = { }",
-      "home.managedJson.<name>.skipIfRunning: list of non-empty string = [ ]",
+      "home.managedJson.<name>.skipIfRunning: list of macOS bundle id, such as md.obsidian = [ ]",
       "home.managedJson.<name>.source: null or path literal or path in the Nix store = null",
       "home.managedJson.<name>.target: string",
       "home.managedXml: attribute set of (submodule) = { }",
@@ -1185,9 +1169,9 @@
       "home.managedXml.<name>.preGraft: strings concatenated with \"\\n\" = \"\"",
       "home.managedXml.<name>.quitTimeout: positive integer, meaning >0 = 10",
       "home.managedXml.<name>.reconciler: null or (function that evaluates to a(n) (attribute set)) = null",
-      "home.managedXml.<name>.restartIfChanged: list of string matching the pattern [A-Za-z0-9.-]+ = [ ]",
+      "home.managedXml.<name>.restartIfChanged: list of macOS bundle id, such as md.obsidian = [ ]",
       "home.managedXml.<name>.settings: null or XML value = { }",
-      "home.managedXml.<name>.skipIfRunning: list of non-empty string = [ ]",
+      "home.managedXml.<name>.skipIfRunning: list of macOS bundle id, such as md.obsidian = [ ]",
       "home.managedXml.<name>.source: null or path literal or path in the Nix store = null",
       "home.managedXml.<name>.target: string"
     ],
@@ -1239,7 +1223,7 @@
               ],
               "target": "/home/golden/.config/app/config.json"
             },
-            "phases": "441da74cbdba",
+            "phases": "f5400ae46e51",
             "tools": [
               "coreutils",
               "config-graft",
@@ -1260,8 +1244,8 @@
       "failedAssertions": [
         [
           "environment.managedPlist.\"com.example.app\".restartIfChanged is set, but",
-          "system.primaryUser is not: a system entry quits and relaunches the",
-          "app as that user. Set system.primaryUser.",
+          "system.primaryUser is not: a system entry asks about, quits and",
+          "relaunches an app as that user. Set system.primaryUser.",
           ""
         ],
         [
@@ -1380,12 +1364,11 @@
               ],
               "restartIfChanged": [],
               "runtimeInputs": [
-                "/nix/store/<hash>-pgrep",
                 "/nix/store/<hash>-defaults"
               ],
               "target": "/Library/Preferences/com.example.file.plist"
             },
-            "phases": "e2f053bca6f4",
+            "phases": "ff5d47370d63",
             "tools": [
               "coreutils",
               "config-graft",
@@ -1440,12 +1423,11 @@
               ],
               "restartIfChanged": [],
               "runtimeInputs": [
-                "/nix/store/<hash>-pgrep",
                 "/nix/store/<hash>-defaults"
               ],
               "target": "/Library/Preferences/com.example.path"
             },
-            "phases": "d8b7cad7ba4d",
+            "phases": "3450ecfa011d",
             "tools": [
               "coreutils",
               "config-graft",
@@ -1505,12 +1487,11 @@
                 "com.example.App"
               ],
               "runtimeInputs": [
-                "/nix/store/<hash>-pgrep",
                 "/nix/store/<hash>-defaults"
               ],
               "target": "/Library/Preferences/com.example.app"
             },
-            "phases": "d8b7cad7ba4d",
+            "phases": "3450ecfa011d",
             "tools": [
               "coreutils",
               "config-graft",
@@ -1565,12 +1546,11 @@
               ],
               "restartIfChanged": [],
               "runtimeInputs": [
-                "/nix/store/<hash>-pgrep",
                 "/nix/store/<hash>-defaults"
               ],
               "target": "/Library/Preferences/com.example.removed"
             },
-            "phases": "d8b7cad7ba4d",
+            "phases": "3450ecfa011d",
             "tools": [
               "coreutils",
               "config-graft",
@@ -1804,7 +1784,7 @@
       "environment.managedDirectory.<name>.preGraft: strings concatenated with \"\\n\" = \"\"",
       "environment.managedDirectory.<name>.quitTimeout: positive integer, meaning >0 = 10",
       "environment.managedDirectory.<name>.reconciler: null or (function that evaluates to a(n) (attribute set)) = null",
-      "environment.managedDirectory.<name>.restartIfChanged: list of string matching the pattern [A-Za-z0-9.-]+ = [ ]",
+      "environment.managedDirectory.<name>.restartIfChanged: list of macOS bundle id, such as md.obsidian = [ ]",
       "environment.managedDirectory.<name>.skipIfRunning: list of non-empty string = [ ]",
       "environment.managedDirectory.<name>.source: null or path literal or path in the Nix store = null",
       "environment.managedDirectory.<name>.target: string",
@@ -1826,7 +1806,7 @@
       "environment.managedPlist.<name>.preGraft: strings concatenated with \"\\n\" = \"\"",
       "environment.managedPlist.<name>.quitTimeout: positive integer, meaning >0 = 10",
       "environment.managedPlist.<name>.reconciler: null or (function that evaluates to a(n) (attribute set)) = null",
-      "environment.managedPlist.<name>.restartIfChanged: list of string matching the pattern [A-Za-z0-9.-]+ = [ ]",
+      "environment.managedPlist.<name>.restartIfChanged: list of macOS bundle id, such as md.obsidian = [ ]",
       "environment.managedPlist.<name>.settings: null or Property list (plist) value = { }",
       "environment.managedPlist.<name>.skipIfRunning: list of non-empty string = [ ]",
       "environment.managedPlist.<name>.source: null or absolute path = null",
@@ -1909,7 +1889,7 @@
               ],
               "target": "/etc/app/plugins"
             },
-            "phases": "c61c63921b73",
+            "phases": "beeabe878a0f",
             "tools": [
               "coreutils",
               "config-graft",
@@ -1939,7 +1919,7 @@
               ],
               "target": "/etc/app/config.json"
             },
-            "phases": "e9b40708e1fd",
+            "phases": "a140c8785c8c",
             "tools": [
               "coreutils",
               "config-graft",
@@ -1986,7 +1966,7 @@
               "target": "/etc/app/packed.json.gz",
               "unit": "app"
             },
-            "phases": "5558f9a2fe39",
+            "phases": "f507b3ac6c45",
             "tools": [
               "coreutils",
               "config-graft",
@@ -2031,7 +2011,7 @@
               "target": "/etc/app/start-keep.json",
               "unit": "app"
             },
-            "phases": "0595b7a046a4",
+            "phases": "50ac2acbbdee",
             "tools": [
               "coreutils",
               "config-graft",
@@ -2073,7 +2053,7 @@
               "target": "/etc/app/start-removed.json",
               "unit": "app"
             },
-            "phases": "0595b7a046a4",
+            "phases": "50ac2acbbdee",
             "tools": [
               "coreutils",
               "config-graft",
@@ -2119,7 +2099,7 @@
               "target": "/etc/app/start.json",
               "unit": "app"
             },
-            "phases": "0595b7a046a4",
+            "phases": "50ac2acbbdee",
             "tools": [
               "coreutils",
               "config-graft",
@@ -2165,7 +2145,7 @@
               "target": "/etc/app/unit.json",
               "unit": "app"
             },
-            "phases": "8da63264a917",
+            "phases": "3be219bf83a2",
             "tools": [
               "coreutils",
               "config-graft",
@@ -2208,7 +2188,7 @@
               "target": "/var/lib/worker/config.json",
               "unit": "worker"
             },
-            "phases": "0595b7a046a4",
+            "phases": "50ac2acbbdee",
             "tools": [
               "coreutils",
               "config-graft",
@@ -2256,7 +2236,7 @@
               "target": "/etc/app/start.plist",
               "unit": "app"
             },
-            "phases": "0595b7a046a4",
+            "phases": "50ac2acbbdee",
             "tools": [
               "coreutils",
               "config-graft",
@@ -2304,7 +2284,7 @@
               "target": "/etc/app/start.xml",
               "unit": "app"
             },
-            "phases": "0595b7a046a4",
+            "phases": "50ac2acbbdee",
             "tools": [
               "coreutils",
               "config-graft",
@@ -2428,115 +2408,6 @@
     }
   },
   "reconcilerPhases": {
-    "0595b7a046a4": {
-      "basePhase": [
-        "if [[ -z $base && -f $basePath && ! -L $basePath && -L $baseLink && ! -e $baseLink/base ]]; then",
-        "  if [[ \"$(cat -- \"$baseLink/target\" 2>/dev/null)\" == \"$target\" ]]; then",
-        "    base=$basePath",
-        "  fi",
-        "fi",
-        "if [[ -z $base && -L $baseLink ]]; then",
-        "  baseTarget=",
-        "  IFS= read -r -d '' baseTarget 2>/dev/null <\"$baseLink/target\" || true",
-        "  baseTarget=${baseTarget%$'\\n'}",
-        "  if [[ ! -e $baseLink ]]; then",
-        "    warn \"Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store\"",
-        "  elif [[ $baseTarget != \"$target\" ]]; then",
-        "    info \"Starting fresh on $target: this entry last applied to ${baseTarget:-another target}\"",
-        "  elif [[ ! -e $baseLink/base ]]; then",
-        "    info \"Pruning nothing from $target: what was last applied came from outside the Nix store\"",
-        "  else",
-        "    base=$baseLink/base",
-        "  fi",
-        "fi",
-        ""
-      ],
-      "checkTargetPhase": [
-        "info \"Reconciling managed $format file $target\"",
-        "if [[ -z $createIfMissing && ! -s $target ]]; then",
-        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
-        "  exit 0",
-        "fi",
-        ""
-      ],
-      "checkUnitPhase": [
-        "if ! command -v systemctl >/dev/null; then",
-        "  warn \"Leaving $target alone: systemctl is not on PATH, so whether $unit is running is unknown\"",
-        "  exit 1",
-        "fi",
-        "unitState=$(systemctl is-active \"$unit.service\" 2>/dev/null) || true",
-        "case $unitState in",
-        "  active | activating | deactivating | reloading | refreshing)",
-        "    recordOf() {",
-        "      if [[ -e $baseLink/entry ]]; then",
-        "        cat -- \"$1/entry\"",
-        "      else",
-        "        cat -- \"$1/target\" \"$1/base\" 2>/dev/null | sha256sum || true",
-        "      fi",
-        "    }",
-        "    notApplied=",
-        "    if [[ -n $baseLink && -n $baseRecord && (-n $createIfMissing || -s $target) ]]; then",
-        "      recorded=$(recordOf \"$baseLink\")",
-        "      if [[ $recorded != \"$(recordOf \"$baseRecord\")\" ]]; then",
-        "        notApplied=1",
-        "      fi",
-        "    fi",
-        "    if [[ -n $notApplied && -n $dryRun ]]; then",
-        "      info \"Leaving $target alone: $unit is running, and this entry is not applied yet. A switch stops $unit first if the entry changed; otherwise stop it before you switch.\"",
-        "    elif [[ -n $notApplied ]]; then",
-        "      warn \"Leaving $target alone: $unit is running, so this entry is still not applied. Stop $unit and switch again to apply it.\"",
-        "    elif [[ -n $dryRun ]]; then",
-        "      info \"Leaving $target alone: $unit is running; a switch stops it first if this entry changed\"",
-        "    else",
-        "      info \"Leaving $target alone: $unit is running, and this entry did not change\"",
-        "    fi",
-        "    exit 0",
-        "    ;;",
-        "esac",
-        ""
-      ],
-      "decodePhase": "",
-      "encodePhase": "",
-      "graftPhase": [
-        "",
-        "if [[ -n $changed ]]; then",
-        "  run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
-        "  ",
-        "fi",
-        ""
-      ],
-      "postCheckUnit": "",
-      "postDecode": "",
-      "postEncode": "",
-      "postSetup": "",
-      "preCheckUnit": "",
-      "preDecode": "",
-      "preEncode": "",
-      "preSetup": "",
-      "recordPhase": [
-        "if [[ -z $dryRun ]]; then",
-        "  if [[ -n $basePath ]]; then",
-        "    baseCopy=$(mktemp \"$basePath.XXXXXX\")",
-        "    if ! { cat -- \"$desired\" >\"$baseCopy\" && mv -fT -- \"$baseCopy\" \"$basePath\"; }; then",
-        "      rm -f -- \"$baseCopy\"",
-        "      exit 1",
-        "    fi",
-        "  fi",
-        "  : >\"$appliedMarker\"",
-        "fi",
-        ""
-      ],
-      "setupPhase": [
-        "if [[ -z ${CREDENTIALS_DIRECTORY:-} ]]; then",
-        "  echo \"config-graft: CREDENTIALS_DIRECTORY is not set; this runs as its unit's ExecStartPre\" >&2",
-        "  exit 2",
-        "fi",
-        "umask 077",
-        "desired=$CREDENTIALS_DIRECTORY/$credentialId",
-        "run rm -f -- \"$appliedMarker\"",
-        ""
-      ]
-    },
     "290a4f991174": {
       "checkTargetPhase": [
         "info \"Reconciling managed $format file $target\"",
@@ -2645,13 +2516,155 @@
         ""
       ]
     },
-    "441da74cbdba": {
+    "3450ecfa011d": {
+      "checkTargetPhase": [
+        "info \"Reconciling managed plist domain $target\"",
+        "if [[ -z $createIfMissing ]] && ! defaults read \"$target\" >/dev/null 2>&1; then",
+        "  info \"Leaving plist domain $target alone: it does not exist\"",
+        "  exit 0",
+        "fi",
+        "scratch=$(mktemp)",
+        "tempFiles+=(\"$scratch\")",
+        "if ! defaults export \"$target\" \"$scratch\"; then",
+        "  warn \"Skipping plist domain $target: defaults export failed, so it was left untouched\"",
+        "  exit 0",
+        "fi",
+        "if [[ ! -s $scratch ]]; then",
+        "  warn \"Skipping plist domain $target: defaults export wrote nothing, so it was left untouched\"",
+        "  exit 0",
+        "fi",
+        "",
+        ""
+      ],
+      "graftPhase": [
+        "",
+        "if [[ -n $changed ]] && ! run config-graft plist \"$scratch\" \"$desired\" \"$base\" --plist-format binary \"${configGraftArgs[@]}\"; then",
+        "  warn \"Skipping plist domain $target: config-graft failed, so it was left untouched\"",
+        "  exit 1",
+        "fi",
+        ""
+      ],
+      "guardPhase": [
+        "if ((${#skipIfRunning[@]} > 0)); then",
+        "  skipStatus=0",
+        "  config-graft-running-apps skip --entry \"$target\" ${asUser:+--as-user \"$asUser\"} \\",
+        "    -- \"${skipIfRunning[@]}\" || skipStatus=$?",
+        "  if ((skipStatus == 1)); then",
+        "    exit 0",
+        "  elif ((skipStatus != 0)); then",
+        "    exit \"$skipStatus\"",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "importPhase": [
+        "if [[ -n $changed ]]; then",
+        "  run defaults import \"$target\" \"$scratch\"",
+        "  ",
+        "fi",
+        ""
+      ],
+      "postImport": "",
+      "postQuit": "",
+      "postRelease": "",
+      "preImport": "",
+      "preQuit": "",
+      "preRelease": "",
+      "quitPhase": [
+        "if ((${#restartIfChanged[@]} > 0)); then",
+        "  checkStatus=0",
+        "  if [[ -n $changed ]]; then",
+        "  checkStatus=0",
+        "  checkErrors=$(config-graft plist \"$scratch\" \"$desired\" \"$base\" --plist-format binary \"${configGraftArgs[@]}\" --check 2>&1 >/dev/null) || checkStatus=$?",
+        "  if ((checkStatus == 0)); then",
+        "    changed=",
+        "    if [[ -n $checkErrors ]]; then",
+        "      printf '%s\\n' \"$checkErrors\" >&2",
+        "    fi",
+        "  fi",
+        "fi",
+        "",
+        "  if ((checkStatus != 0 && checkStatus != 3)); then",
+        "    printf '%s\\n' \"$checkErrors\" >&2",
+        "    warn \"Leaving $target alone, and quitting no app: config-graft cannot merge it\"",
+        "    exit \"$checkStatus\"",
+        "  fi",
+        "fi",
+        "if ((${#restartIfChanged[@]} > 0)) && [[ -n $changed ]]; then",
+        "  quitList=$(mktemp)",
+        "  tempFiles+=(\"$quitList\")",
+        "  quitStatus=0",
+        "  config-graft-running-apps quit --entry \"$target\" ${asUser:+--as-user \"$asUser\"} \\",
+        "    --quit-timeout \"$quitTimeout\" --quit-list \"$quitList\" ${dryRun:+--dry-run} \\",
+        "    -- \"${restartIfChanged[@]}\" || quitStatus=$?",
+        "  if ((quitStatus == 1)); then",
+        "    exit 0",
+        "  elif ((quitStatus != 0)); then",
+        "    exit \"$quitStatus\"",
+        "  fi",
+        "  if ! defaults export \"$target\" \"$scratch\"; then",
+        "  warn \"Skipping plist domain $target: defaults export failed, so it was left untouched\"",
+        "  exit 0",
+        "fi",
+        "if [[ ! -s $scratch ]]; then",
+        "  warn \"Skipping plist domain $target: defaults export wrote nothing, so it was left untouched\"",
+        "  exit 0",
+        "fi",
+        "",
+        "",
+        "fi",
+        ""
+      ],
+      "releasePhase": [
+        "if [[ -n ${quitList:-} ]]; then",
+        "  config-graft-running-apps relaunch --entry \"$target\" ${asUser:+--as-user \"$asUser\"} --quit-list \"$quitList\"",
+        "fi",
+        ""
+      ]
+    },
+    "3be219bf83a2": {
       "checkTargetPhase": [
         "info \"Reconciling managed $format file $target\"",
         "if [[ -z $createIfMissing && ! -s $target ]]; then",
         "  info \"Leaving $target alone: it does not exist yet or is empty\"",
         "  exit 0",
         "fi",
+        ""
+      ],
+      "checkUnitPhase": [
+        "if ! command -v systemctl >/dev/null; then",
+        "  warn \"Leaving $target alone: systemctl is not on PATH, so whether $unit is running is unknown\"",
+        "  exit 1",
+        "fi",
+        "unitState=$(systemctl is-active \"$unit.service\" 2>/dev/null) || true",
+        "case $unitState in",
+        "  active | activating | deactivating | reloading | refreshing)",
+        "    recordOf() {",
+        "      if [[ -e $baseLink/entry ]]; then",
+        "        cat -- \"$1/entry\"",
+        "      else",
+        "        cat -- \"$1/target\" \"$1/base\" 2>/dev/null | sha256sum || true",
+        "      fi",
+        "    }",
+        "    notApplied=",
+        "    if [[ -n $baseLink && -n $baseRecord && (-n $createIfMissing || -s $target) ]]; then",
+        "      recorded=$(recordOf \"$baseLink\")",
+        "      if [[ $recorded != \"$(recordOf \"$baseRecord\")\" ]]; then",
+        "        notApplied=1",
+        "      fi",
+        "    fi",
+        "    if [[ -n $notApplied && -n $dryRun ]]; then",
+        "      info \"Leaving $target alone: $unit is running, and this entry is not applied yet. A switch stops $unit first if the entry changed; otherwise stop it before you switch.\"",
+        "    elif [[ -n $notApplied ]]; then",
+        "      warn \"Leaving $target alone: $unit is running, so this entry is still not applied. Stop $unit and switch again to apply it.\"",
+        "    elif [[ -n $dryRun ]]; then",
+        "      info \"Leaving $target alone: $unit is running; a switch stops it first if this entry changed\"",
+        "    else",
+        "      info \"Leaving $target alone: $unit is running, and this entry did not change\"",
+        "    fi",
+        "    exit 0",
+        "    ;;",
+        "esac",
         ""
       ],
       "decodePhase": "",
@@ -2664,18 +2677,27 @@
         "fi",
         ""
       ],
-      "postDecode": "",
-      "postEncode": "",
-      "preDecode": "",
-      "preEncode": "",
-      "recordPhase": [
-        "if [[ -n $baseLink && -n $baseRecord ]]; then",
-        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\" --add-root",
+      "guardPhase": [
+        "if ((${#skipIfRunning[@]} > 0)); then",
+        "  skipStatus=0",
+        "  config-graft-running-apps skip --entry \"$target\" --pgrep \"$(command -v pgrep)\" --name-limit \"$pgrepNameLimit\" \\",
+        "    -- \"${skipIfRunning[@]}\" || skipStatus=$?",
+        "  if ((skipStatus == 1)); then",
+        "    exit 0",
+        "  elif ((skipStatus != 0)); then",
+        "    exit \"$skipStatus\"",
+        "  fi",
         "fi",
         ""
-      ]
+      ],
+      "postCheckUnit": "",
+      "postDecode": "",
+      "postEncode": "",
+      "preCheckUnit": "",
+      "preDecode": "",
+      "preEncode": ""
     },
-    "5558f9a2fe39": {
+    "50ac2acbbdee": {
       "basePhase": [
         "if [[ -z $base && -f $basePath && ! -L $basePath && -L $baseLink && ! -e $baseLink/base ]]; then",
         "  if [[ \"$(cat -- \"$baseLink/target\" 2>/dev/null)\" == \"$target\" ]]; then",
@@ -2742,19 +2764,26 @@
         "esac",
         ""
       ],
-      "decodePhase": [
-        "/nix/store/<hash>-gzip-1.14/bin/gzip -dc \"$in\" >\"$out\"",
-        ""
-      ],
-      "encodePhase": [
-        "/nix/store/<hash>-gzip-1.14/bin/gzip -cn \"$in\" >\"$out\"",
-        ""
-      ],
+      "decodePhase": "",
+      "encodePhase": "",
       "graftPhase": [
         "",
         "if [[ -n $changed ]]; then",
         "  run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
         "  ",
+        "fi",
+        ""
+      ],
+      "guardPhase": [
+        "if ((${#skipIfRunning[@]} > 0)); then",
+        "  skipStatus=0",
+        "  config-graft-running-apps skip --entry \"$target\" --pgrep \"$(command -v pgrep)\" --name-limit \"$pgrepNameLimit\" \\",
+        "    -- \"${skipIfRunning[@]}\" || skipStatus=$?",
+        "  if ((skipStatus == 1)); then",
+        "    exit 0",
+        "  elif ((skipStatus != 0)); then",
+        "    exit \"$skipStatus\"",
+        "  fi",
         "fi",
         ""
       ],
@@ -2870,49 +2899,13 @@
         ""
       ]
     },
-    "8da63264a917": {
+    "a140c8785c8c": {
       "checkTargetPhase": [
         "info \"Reconciling managed $format file $target\"",
         "if [[ -z $createIfMissing && ! -s $target ]]; then",
         "  info \"Leaving $target alone: it does not exist yet or is empty\"",
         "  exit 0",
         "fi",
-        ""
-      ],
-      "checkUnitPhase": [
-        "if ! command -v systemctl >/dev/null; then",
-        "  warn \"Leaving $target alone: systemctl is not on PATH, so whether $unit is running is unknown\"",
-        "  exit 1",
-        "fi",
-        "unitState=$(systemctl is-active \"$unit.service\" 2>/dev/null) || true",
-        "case $unitState in",
-        "  active | activating | deactivating | reloading | refreshing)",
-        "    recordOf() {",
-        "      if [[ -e $baseLink/entry ]]; then",
-        "        cat -- \"$1/entry\"",
-        "      else",
-        "        cat -- \"$1/target\" \"$1/base\" 2>/dev/null | sha256sum || true",
-        "      fi",
-        "    }",
-        "    notApplied=",
-        "    if [[ -n $baseLink && -n $baseRecord && (-n $createIfMissing || -s $target) ]]; then",
-        "      recorded=$(recordOf \"$baseLink\")",
-        "      if [[ $recorded != \"$(recordOf \"$baseRecord\")\" ]]; then",
-        "        notApplied=1",
-        "      fi",
-        "    fi",
-        "    if [[ -n $notApplied && -n $dryRun ]]; then",
-        "      info \"Leaving $target alone: $unit is running, and this entry is not applied yet. A switch stops $unit first if the entry changed; otherwise stop it before you switch.\"",
-        "    elif [[ -n $notApplied ]]; then",
-        "      warn \"Leaving $target alone: $unit is running, so this entry is still not applied. Stop $unit and switch again to apply it.\"",
-        "    elif [[ -n $dryRun ]]; then",
-        "      info \"Leaving $target alone: $unit is running; a switch stops it first if this entry changed\"",
-        "    else",
-        "      info \"Leaving $target alone: $unit is running, and this entry did not change\"",
-        "    fi",
-        "    exit 0",
-        "    ;;",
-        "esac",
         ""
       ],
       "decodePhase": "",
@@ -2925,10 +2918,21 @@
         "fi",
         ""
       ],
-      "postCheckUnit": "",
+      "guardPhase": [
+        "if ((${#skipIfRunning[@]} > 0)); then",
+        "  skipStatus=0",
+        "  config-graft-running-apps skip --entry \"$target\" --pgrep \"$(command -v pgrep)\" --name-limit \"$pgrepNameLimit\" \\",
+        "    -- \"${skipIfRunning[@]}\" || skipStatus=$?",
+        "  if ((skipStatus == 1)); then",
+        "    exit 0",
+        "  elif ((skipStatus != 0)); then",
+        "    exit \"$skipStatus\"",
+        "  fi",
+        "fi",
+        ""
+      ],
       "postDecode": "",
       "postEncode": "",
-      "preCheckUnit": "",
       "preDecode": "",
       "preEncode": ""
     },
@@ -3004,6 +3008,41 @@
       "releasePhase": [
         "if [[ -n ${quitList:-} ]]; then",
         "  config-graft-running-apps relaunch --entry \"$target\" --quit-list \"$quitList\"",
+        "fi",
+        ""
+      ]
+    },
+    "beeabe878a0f": {
+      "checkTargetPhase": [
+        "if [[ -z $removing ]]; then",
+        "  info \"Reconciling managed directory tree $target\"",
+        "else",
+        "  info \"Removing what was last applied to managed directory tree $target\"",
+        "  if [[ ! -d $target ]]; then",
+        "    info \"Nothing to remove from $target: it is not a directory\"",
+        "    exit 0",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "graftPhase": [
+        "",
+        "if [[ -n $changed ]]; then",
+        "  run config-graft directory \"${configGraftArgs[@]}\" \"$target\" \"$desired\" \"$base\"",
+        "  ",
+        "fi",
+        ""
+      ],
+      "guardPhase": [
+        "if ((${#skipIfRunning[@]} > 0)); then",
+        "  skipStatus=0",
+        "  config-graft-running-apps skip --entry \"$target\" --pgrep \"$(command -v pgrep)\" --name-limit \"$pgrepNameLimit\" \\",
+        "    -- \"${skipIfRunning[@]}\" || skipStatus=$?",
+        "  if ((skipStatus == 1)); then",
+        "    exit 0",
+        "  elif ((skipStatus != 0)); then",
+        "    exit \"$skipStatus\"",
+        "  fi",
         "fi",
         ""
       ]
@@ -3181,122 +3220,135 @@
         ""
       ]
     },
-    "c61c63921b73": {
-      "checkTargetPhase": [
-        "if [[ -z $removing ]]; then",
-        "  info \"Reconciling managed directory tree $target\"",
-        "else",
-        "  info \"Removing what was last applied to managed directory tree $target\"",
-        "  if [[ ! -d $target ]]; then",
-        "    info \"Nothing to remove from $target: it is not a directory\"",
-        "    exit 0",
+    "f507b3ac6c45": {
+      "basePhase": [
+        "if [[ -z $base && -f $basePath && ! -L $basePath && -L $baseLink && ! -e $baseLink/base ]]; then",
+        "  if [[ \"$(cat -- \"$baseLink/target\" 2>/dev/null)\" == \"$target\" ]]; then",
+        "    base=$basePath",
+        "  fi",
+        "fi",
+        "if [[ -z $base && -L $baseLink ]]; then",
+        "  baseTarget=",
+        "  IFS= read -r -d '' baseTarget 2>/dev/null <\"$baseLink/target\" || true",
+        "  baseTarget=${baseTarget%$'\\n'}",
+        "  if [[ ! -e $baseLink ]]; then",
+        "    warn \"Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store\"",
+        "  elif [[ $baseTarget != \"$target\" ]]; then",
+        "    info \"Starting fresh on $target: this entry last applied to ${baseTarget:-another target}\"",
+        "  elif [[ ! -e $baseLink/base ]]; then",
+        "    info \"Pruning nothing from $target: what was last applied came from outside the Nix store\"",
+        "  else",
+        "    base=$baseLink/base",
         "  fi",
         "fi",
         ""
       ],
-      "graftPhase": [
-        "",
-        "if [[ -n $changed ]]; then",
-        "  run config-graft directory \"${configGraftArgs[@]}\" \"$target\" \"$desired\" \"$base\"",
-        "  ",
-        "fi",
-        ""
-      ]
-    },
-    "d8b7cad7ba4d": {
       "checkTargetPhase": [
-        "info \"Reconciling managed plist domain $target\"",
-        "if [[ -z $createIfMissing ]] && ! defaults read \"$target\" >/dev/null 2>&1; then",
-        "  info \"Leaving plist domain $target alone: it does not exist\"",
+        "info \"Reconciling managed $format file $target\"",
+        "if [[ -z $createIfMissing && ! -s $target ]]; then",
+        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
         "  exit 0",
         "fi",
-        "scratch=$(mktemp)",
-        "tempFiles+=(\"$scratch\")",
-        "if ! defaults export \"$target\" \"$scratch\"; then",
-        "  warn \"Skipping plist domain $target: defaults export failed, so it was left untouched\"",
-        "  exit 0",
-        "fi",
-        "if [[ ! -s $scratch ]]; then",
-        "  warn \"Skipping plist domain $target: defaults export wrote nothing, so it was left untouched\"",
-        "  exit 0",
-        "fi",
-        "",
         ""
       ],
-      "graftPhase": [
-        "",
-        "if [[ -n $changed ]] && ! run config-graft plist \"$scratch\" \"$desired\" \"$base\" --plist-format binary \"${configGraftArgs[@]}\"; then",
-        "  warn \"Skipping plist domain $target: config-graft failed, so it was left untouched\"",
+      "checkUnitPhase": [
+        "if ! command -v systemctl >/dev/null; then",
+        "  warn \"Leaving $target alone: systemctl is not on PATH, so whether $unit is running is unknown\"",
         "  exit 1",
         "fi",
+        "unitState=$(systemctl is-active \"$unit.service\" 2>/dev/null) || true",
+        "case $unitState in",
+        "  active | activating | deactivating | reloading | refreshing)",
+        "    recordOf() {",
+        "      if [[ -e $baseLink/entry ]]; then",
+        "        cat -- \"$1/entry\"",
+        "      else",
+        "        cat -- \"$1/target\" \"$1/base\" 2>/dev/null | sha256sum || true",
+        "      fi",
+        "    }",
+        "    notApplied=",
+        "    if [[ -n $baseLink && -n $baseRecord && (-n $createIfMissing || -s $target) ]]; then",
+        "      recorded=$(recordOf \"$baseLink\")",
+        "      if [[ $recorded != \"$(recordOf \"$baseRecord\")\" ]]; then",
+        "        notApplied=1",
+        "      fi",
+        "    fi",
+        "    if [[ -n $notApplied && -n $dryRun ]]; then",
+        "      info \"Leaving $target alone: $unit is running, and this entry is not applied yet. A switch stops $unit first if the entry changed; otherwise stop it before you switch.\"",
+        "    elif [[ -n $notApplied ]]; then",
+        "      warn \"Leaving $target alone: $unit is running, so this entry is still not applied. Stop $unit and switch again to apply it.\"",
+        "    elif [[ -n $dryRun ]]; then",
+        "      info \"Leaving $target alone: $unit is running; a switch stops it first if this entry changed\"",
+        "    else",
+        "      info \"Leaving $target alone: $unit is running, and this entry did not change\"",
+        "    fi",
+        "    exit 0",
+        "    ;;",
+        "esac",
         ""
       ],
-      "importPhase": [
+      "decodePhase": [
+        "/nix/store/<hash>-gzip-1.14/bin/gzip -dc \"$in\" >\"$out\"",
+        ""
+      ],
+      "encodePhase": [
+        "/nix/store/<hash>-gzip-1.14/bin/gzip -cn \"$in\" >\"$out\"",
+        ""
+      ],
+      "graftPhase": [
+        "",
         "if [[ -n $changed ]]; then",
-        "  run defaults import \"$target\" \"$scratch\"",
+        "  run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
         "  ",
         "fi",
         ""
       ],
-      "postImport": "",
-      "postQuit": "",
-      "postRelease": "",
-      "preImport": "",
-      "preQuit": "",
-      "preRelease": "",
-      "quitPhase": [
-        "if ((${#restartIfChanged[@]} > 0)); then",
-        "  checkStatus=0",
-        "  if [[ -n $changed ]]; then",
-        "  checkStatus=0",
-        "  checkErrors=$(config-graft plist \"$scratch\" \"$desired\" \"$base\" --plist-format binary \"${configGraftArgs[@]}\" --check 2>&1 >/dev/null) || checkStatus=$?",
-        "  if ((checkStatus == 0)); then",
-        "    changed=",
-        "    if [[ -n $checkErrors ]]; then",
-        "      printf '%s\\n' \"$checkErrors\" >&2",
-        "    fi",
-        "  fi",
-        "fi",
-        "",
-        "  if ((checkStatus != 0 && checkStatus != 3)); then",
-        "    printf '%s\\n' \"$checkErrors\" >&2",
-        "    warn \"Leaving $target alone, and quitting no app: config-graft cannot merge it\"",
-        "    exit \"$checkStatus\"",
-        "  fi",
-        "fi",
-        "if ((${#restartIfChanged[@]} > 0)) && [[ -n $changed ]]; then",
-        "  quitList=$(mktemp)",
-        "  tempFiles+=(\"$quitList\")",
-        "  quitStatus=0",
-        "  config-graft-running-apps quit --entry \"$target\" ${asUser:+--as-user \"$asUser\"} \\",
-        "    --quit-timeout \"$quitTimeout\" --quit-list \"$quitList\" ${dryRun:+--dry-run} \\",
-        "    -- \"${restartIfChanged[@]}\" || quitStatus=$?",
-        "  if ((quitStatus == 1)); then",
+      "guardPhase": [
+        "if ((${#skipIfRunning[@]} > 0)); then",
+        "  skipStatus=0",
+        "  config-graft-running-apps skip --entry \"$target\" --pgrep \"$(command -v pgrep)\" --name-limit \"$pgrepNameLimit\" \\",
+        "    -- \"${skipIfRunning[@]}\" || skipStatus=$?",
+        "  if ((skipStatus == 1)); then",
         "    exit 0",
-        "  elif ((quitStatus != 0)); then",
-        "    exit \"$quitStatus\"",
+        "  elif ((skipStatus != 0)); then",
+        "    exit \"$skipStatus\"",
         "  fi",
-        "  if ! defaults export \"$target\" \"$scratch\"; then",
-        "  warn \"Skipping plist domain $target: defaults export failed, so it was left untouched\"",
-        "  exit 0",
-        "fi",
-        "if [[ ! -s $scratch ]]; then",
-        "  warn \"Skipping plist domain $target: defaults export wrote nothing, so it was left untouched\"",
-        "  exit 0",
-        "fi",
-        "",
-        "",
         "fi",
         ""
       ],
-      "releasePhase": [
-        "if [[ -n ${quitList:-} ]]; then",
-        "  config-graft-running-apps relaunch --entry \"$target\" ${asUser:+--as-user \"$asUser\"} --quit-list \"$quitList\"",
+      "postCheckUnit": "",
+      "postDecode": "",
+      "postEncode": "",
+      "postSetup": "",
+      "preCheckUnit": "",
+      "preDecode": "",
+      "preEncode": "",
+      "preSetup": "",
+      "recordPhase": [
+        "if [[ -z $dryRun ]]; then",
+        "  if [[ -n $basePath ]]; then",
+        "    baseCopy=$(mktemp \"$basePath.XXXXXX\")",
+        "    if ! { cat -- \"$desired\" >\"$baseCopy\" && mv -fT -- \"$baseCopy\" \"$basePath\"; }; then",
+        "      rm -f -- \"$baseCopy\"",
+        "      exit 1",
+        "    fi",
+        "  fi",
+        "  : >\"$appliedMarker\"",
         "fi",
+        ""
+      ],
+      "setupPhase": [
+        "if [[ -z ${CREDENTIALS_DIRECTORY:-} ]]; then",
+        "  echo \"config-graft: CREDENTIALS_DIRECTORY is not set; this runs as its unit's ExecStartPre\" >&2",
+        "  exit 2",
+        "fi",
+        "umask 077",
+        "desired=$CREDENTIALS_DIRECTORY/$credentialId",
+        "run rm -f -- \"$appliedMarker\"",
         ""
       ]
     },
-    "e2f053bca6f4": {
+    "f5400ae46e51": {
       "checkTargetPhase": [
         "info \"Reconciling managed $format file $target\"",
         "if [[ -z $createIfMissing && ! -s $target ]]; then",
@@ -3312,6 +3364,62 @@
         "if [[ -n $changed ]]; then",
         "  run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
         "  ",
+        "fi",
+        ""
+      ],
+      "guardPhase": [
+        "if ((${#skipIfRunning[@]} > 0)); then",
+        "  skipStatus=0",
+        "  config-graft-running-apps skip --entry \"$target\" --pgrep \"$(command -v pgrep)\" --name-limit \"$pgrepNameLimit\" \\",
+        "    -- \"${skipIfRunning[@]}\" || skipStatus=$?",
+        "  if ((skipStatus == 1)); then",
+        "    exit 0",
+        "  elif ((skipStatus != 0)); then",
+        "    exit \"$skipStatus\"",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "postDecode": "",
+      "postEncode": "",
+      "preDecode": "",
+      "preEncode": "",
+      "recordPhase": [
+        "if [[ -n $baseLink && -n $baseRecord ]]; then",
+        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\" --add-root",
+        "fi",
+        ""
+      ]
+    },
+    "ff5d47370d63": {
+      "checkTargetPhase": [
+        "info \"Reconciling managed $format file $target\"",
+        "if [[ -z $createIfMissing && ! -s $target ]]; then",
+        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
+        "  exit 0",
+        "fi",
+        ""
+      ],
+      "decodePhase": "",
+      "encodePhase": "",
+      "graftPhase": [
+        "",
+        "if [[ -n $changed ]]; then",
+        "  run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
+        "  ",
+        "fi",
+        ""
+      ],
+      "guardPhase": [
+        "if ((${#skipIfRunning[@]} > 0)); then",
+        "  skipStatus=0",
+        "  config-graft-running-apps skip --entry \"$target\" ${asUser:+--as-user \"$asUser\"} \\",
+        "    -- \"${skipIfRunning[@]}\" || skipStatus=$?",
+        "  if ((skipStatus == 1)); then",
+        "    exit 0",
+        "  elif ((skipStatus != 0)); then",
+        "    exit \"$skipStatus\"",
+        "  fi",
         "fi",
         ""
       ],
@@ -3365,30 +3473,6 @@
         "fi",
         ""
       ]
-    },
-    "e9b40708e1fd": {
-      "checkTargetPhase": [
-        "info \"Reconciling managed $format file $target\"",
-        "if [[ -z $createIfMissing && ! -s $target ]]; then",
-        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
-        "  exit 0",
-        "fi",
-        ""
-      ],
-      "decodePhase": "",
-      "encodePhase": "",
-      "graftPhase": [
-        "",
-        "if [[ -n $changed ]]; then",
-        "  run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
-        "  ",
-        "fi",
-        ""
-      ],
-      "postDecode": "",
-      "postEncode": "",
-      "preDecode": "",
-      "preEncode": ""
     }
   }
 }

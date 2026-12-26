@@ -89,14 +89,18 @@ let
       attr: lib.optionalString ((attrs.${attr} or "") != "") (lib.removeSuffix "\n" attrs.${attr} + "\n")
     ) (hooksOf phase);
 
-  # `skipIfRunning`: skip the entry while a listed process runs (the guard's
-  # exit 1). `pgrepNameLimit` cuts each name to what the platform's pgrep
-  # matches; empty, as here, cuts none.
-  guardPhase = ''
+  # `skipIfRunning`: skip the entry while a listed app runs (the guard's exit 1).
+  # Linux finds it by process name, cut to what its pgrep matches
+  # (`pgrepNameLimit`); Darwin asks for a bundle id, nix-darwin as `asUser`.
+  guardPhase = finalAttrs: ''
     if ((''${#skipIfRunning[@]} > 0)); then
       skipStatus=0
-      config-graft-running-apps skip --entry "$target" --pgrep "$(command -v pgrep)" \
-        ''${pgrepNameLimit:+--name-limit "$pgrepNameLimit"} -- "''${skipIfRunning[@]}" || skipStatus=$?
+      config-graft-running-apps skip --entry "$target"${
+        lib.optionalString (
+          finalAttrs ? pgrepNameLimit
+        ) " --pgrep \"$(command -v pgrep)\" --name-limit \"$pgrepNameLimit\""
+      }${lib.optionalString (finalAttrs.asUser or null != null) " \${asUser:+--as-user \"$asUser\"}"} \
+        -- "''${skipIfRunning[@]}" || skipStatus=$?
       if ((skipStatus == 1)); then
         exit 0
       elif ((skipStatus != 0)); then
@@ -465,12 +469,11 @@ lib.extendMkDerivation {
             '';
       configGraftArgs = args.configGraftArgs or [ ];
       skipIfRunning = args.skipIfRunning or [ ];
-      pgrepNameLimit = args.pgrepNameLimit or "";
       dryRunPrefix = args.dryRunPrefix or "";
       active = args.active or true;
       baseKey = args.baseKey or null;
       baseLinkPath = args.baseLinkPath or null;
-      guardPhase = args.guardPhase or guardPhase;
+      guardPhase = args.guardPhase or (guardPhase finalAttrs);
       preGuard = args.preGuard or "";
       postGuard = args.postGuard or "";
       preCheckTarget = args.preCheckTarget or "";

@@ -92,12 +92,12 @@ rec {
             ) (_: null)) finalAttrs
           )
           // {
+            inherit (finalAttrs) onChange;
             decodeEncodeFlags =
               if finalAttrs.decodeEncodeFlags == finalAttrs.passthru.programFlags then
                 null
               else
                 lib.subtractLists finalAttrs.passthru.programFlags finalAttrs.decodeEncodeFlags;
-            inherit (finalAttrs) onChange;
             desired =
               if finalAttrs.desired == args.desired or null && finalAttrs.nextBase == args.nextBase or null then
                 desiredFrom

@@ -17,10 +17,12 @@ let
     fileReconciler
     fileReconcile
     formatsByName
+    homeModuleEval
     hostPkgs
     lib
     package
     pkgs
+    realNixosConfig
     reconcilerOf
     reconcilerOn
     scenario
@@ -46,11 +48,14 @@ let
       restartUser = user;
     };
 
-  # The messages of the `restartIfChanged` assertions that fail for one entry
-  # that sets it: its reconciler's own, and under `needsUser` those of darwin.nix,
-  # with `system.primaryUser` set to `restartUser`.
-  restartFailures =
+  # The messages of the assertions that fail for one entry with `apps` set: its
+  # reconciler's own, and under `needsUser` those of darwin.nix, with
+  # `system.primaryUser` set to `restartUser`.
+  appFailures =
     {
+      apps ? {
+        restartIfChanged = [ "com.example.First" ];
+      },
       darwin ? true,
       needsUser ? false,
       restartUser ? null,
@@ -69,8 +74,8 @@ let
               environment.managedPlist.probe = {
                 target = "/target.plist";
                 settings.a = 1;
-                restartIfChanged = [ "com.example.First" ];
-              };
+              }
+              // apps;
               system.primaryUser = restartUser;
             }
           ];
@@ -80,7 +85,7 @@ let
           inherit lib;
           pkgs = hostPackages;
           format = formatsByName.plist;
-          entry = entry { restartIfChanged = [ "com.example.First" ]; };
+          entry = entry apps;
           target = "/target.plist";
         }).assertions;
     in
@@ -88,13 +93,10 @@ let
       builtins.filter (a: !a.assertion) (if needsUser then systemAssertions else entryAssertions)
     );
 
-  # `skipIfRunning` on each kind of entry, against the stub `pgrep`: 0 (a
-  # match) or 2 (pgrep failed) for either name must skip the entry, leave its
-  # target alone and name the process that decided it; 1 (no match) for both
-  # must reconcile it.
+  # Names that Linux takes as process names and Darwin as bundle ids.
   watched = [
     "MeetingBar"
-    "Other App"
+    "OtherApp"
   ];
 
   fileScenario = scenario "running-file-scenario" (fileReconcile {
@@ -132,10 +134,10 @@ let
     commands.pgrep = stubPgrep;
   });
 
-  # Each kind of entry with `skipIfRunning`, against the stub `pgrep`: a
-  # match (0) for the first name must skip the entry, leave its target alone and
-  # warn; no match (1) for both must reconcile it; and the script goes on to the
-  # next entry either way, with and without errexit.
+  # Each kind of entry with `skipIfRunning`, against the host platform's stub,
+  # `pgrep` or `osascript`: the first app running must skip the entry, leave its
+  # target alone and warn; neither running must reconcile it; and the script goes
+  # on to the next entry either way, with and without errexit.
   runningRuns =
     pkgs.runCommand "config-graft-module-skip-if-running"
       {
@@ -143,14 +145,17 @@ let
       }
       ''
         export STUB_DIR=$PWD STUB_LOG=$PWD/log STUB_EXPORT=existing STUB_SECOND=1
+        export CONFIG_GRAFT_OSASCRIPT=${stubOsascript}
+        echo false > app.OtherApp
         printf '<plist version="1.0"><dict><key>appOwned</key><string>x</string></dict></plist>' > existing.xml
         plistutil -f bin -i existing.xml -o existing.plist
 
-        fail() { echo "$1 (pgrep=$STUB_FIRST strict=$STRICT)"; cat out; exit 1; }
+        fail() { echo "$1 (first=$STUB_FIRST strict=$STRICT)"; cat out; exit 1; }
         for STRICT in 1 0; do
           for STUB_FIRST in 0 1; do
             export STRICT STUB_FIRST
-            rm -rf target.json target-dir imported.plist log pgrep.log out
+            if [ "$STUB_FIRST" = 0 ]; then echo true > app.MeetingBar; else echo false > app.MeetingBar; fi
+            rm -rf target.json target-dir imported.plist log pgrep.log osascript.log out
             echo '{"app": true}' > target.json
             mkdir target-dir
             echo app > target-dir/app.txt
@@ -166,7 +171,10 @@ let
               grep -q '"a"' target.json || fail "the file entry was not reconciled"
               [ -e imported.plist ] || fail "the domain entry was not reconciled"
               [ -e target-dir/managed.txt ] || fail "the directory entry was not reconciled"
-              [ "$(grep -c -- '-x -- Other App' pgrep.log)" = 3 ] || fail "not every name was looked for"
+              [ "$(cat ${
+                if pkgs.stdenv.hostPlatform.isDarwin then "osascript.log" else "pgrep.log"
+              } | grep -c OtherApp)" = 3 ] \
+                || fail "not every app was asked about"
             else
               [ "$(cat target.json)" = '{"app": true}' ] || fail "the file entry was touched"
               [ ! -e log ] || fail "defaults ran for a skipped domain entry"
@@ -183,13 +191,15 @@ let
   # running state is a file the stubs share: `osascript` answers `is running` from
   # it and, told to quit, clears it (`ok`) or leaves it set (`stuck`), per app,
   # after running `on-quit`, if there is one, which saves as the app would; `open`
-  # sets it again and logs the relaunch.
+  # sets it again and logs the relaunch. loginwindow, which says that apps can be
+  # seen, always runs.
   stubOsascript = pkgs.writeShellScript "stub-osascript" ''
     script="$*"
     id=''${script#*application id \"}
     id=''${id%%\"*}
     echo "$script" >> "$STUB_DIR/osascript.log"
     case "$id" in
+      com.apple.loginwindow) echo true; exit ;;
       com.example.First) mode=$STUB_QUIT_FIRST ;;
       *) mode=$STUB_QUIT_SECOND ;;
     esac
@@ -225,7 +235,6 @@ let
     };
     desired = pkgs.writeText "desired.json" ''{"a": 1}'';
     target = "target.json";
-    commands.pgrep = stubPgrep;
     honourDryRun = true;
   });
 
@@ -241,7 +250,6 @@ let
       restartIfChanged = [ "com.example.First" ];
     };
     target = "target-dir";
-    commands.pgrep = stubPgrep;
   });
 
   # What runs around the reconcile, one case per line: name, each app's state
@@ -262,14 +270,14 @@ let
         nativeBuildInputs = [ pkgs.jq ];
       }
       ''
-        export STUB_DIR=$PWD STUB_FIRST=1 STUB_SECOND=1
+        export STUB_DIR=$PWD
         export CONFIG_GRAFT_OSASCRIPT=${stubOsascript} CONFIG_GRAFT_OPEN=${stubOpen}
         export CONFIG_GRAFT_SLEEP=${pkgs.writeShellScript "stub-sleep" ":"}
         fail() { echo "$1 ($case strict=$STRICT)"; cat out; exit 1; }
         while read -r case first second quitFirst quitSecond target grafted relaunched warning; do
           for STRICT in 1 0; do
             export STRICT STUB_QUIT_FIRST=$quitFirst STUB_QUIT_SECOND=$quitSecond
-            rm -f osascript.log open.log pgrep.log out
+            rm -f osascript.log open.log out
             echo "$first" > app.com.example.First
             echo "$second" > app.com.example.Second
             rm -f on-quit
@@ -283,7 +291,7 @@ let
               same) echo '{"a": 1, "app": true}' > target.json ;;
               bad) echo 'not json' > target.json ;;
             esac
-            [ "$case" = skip ] && export STUB_FIRST=0 || export STUB_FIRST=1
+            [ "$case" = skip ] && echo true > app.MeetingBar || echo false > app.MeetingBar
             case "$case" in dry*) export DRY_RUN=1 ;; *) unset DRY_RUN ;; esac
 
             status=0
@@ -348,8 +356,8 @@ let
         echo "restartIfChanged ok" > $out
       '';
   # darwin.nix's system script for the MeetingBar entry docs/nix-modules.md and
-  # examples/nix-darwin show, its reconciler given the stub `defaults` and
-  # `pgrep` ahead of the tools on PATH by its `reconciler` option.
+  # examples/nix-darwin show, its reconciler given the stub `defaults`
+  # ahead of the tools on PATH by its `reconciler` option.
   meetingBarScript =
     let
       darwinPkgs = hostPkgs true;
@@ -374,7 +382,6 @@ let
             reconciler = old: {
               runtimeInputs = [
                 stubDefaults
-                stubPgrep
               ]
               ++ old.runtimeInputs;
             };
@@ -444,7 +451,7 @@ in
     stubOpen
     stubOsascript
     restartReconciler
-    restartFailures
+    appFailures
     watched
     fileScenario
     runningDomainScenario
@@ -526,7 +533,7 @@ in
       # Once, for the platform: NixOS has no system.primaryUser to point at.
       name = "restart on a non-Darwin host is rejected";
       expected = 1;
-      actual = builtins.length (restartFailures {
+      actual = builtins.length (appFailures {
         darwin = false;
         needsUser = true;
       });
@@ -534,14 +541,14 @@ in
     {
       name = "a system restart without system.primaryUser is rejected";
       expected = 1;
-      actual = builtins.length (restartFailures {
+      actual = builtins.length (appFailures {
         needsUser = true;
       });
     }
     {
       name = "a system restart with system.primaryUser is accepted";
       expected = 0;
-      actual = builtins.length (restartFailures {
+      actual = builtins.length (appFailures {
         needsUser = true;
         restartUser = "alice";
       });
@@ -549,7 +556,7 @@ in
     {
       name = "a home-manager restart needs no user";
       expected = 0;
-      actual = builtins.length (restartFailures { });
+      actual = builtins.length (appFailures { });
     }
     {
       # The running-apps spec writes out the patterns `lib.escapeRegex` gives for
@@ -571,19 +578,18 @@ in
       ];
     }
     {
-      # What each pattern holds is the running-apps spec's to check; this is which
-      # pgrep, and the 15-byte cut on Linux alone.
-      name = "Darwin runs /usr/bin/pgrep on whole names and Linux procps' pgrep on 15 bytes";
+      # What each does with the names is the running-apps spec's to check.
+      name = "Linux finds an app by process name with procps' pgrep on 15 bytes, Darwin by bundle id";
       expected = {
         darwin = {
-          pgrep = "pgrep";
-          pgrepNameLimit = "";
-          skipIfRunning = [ "App" ];
+          pgrep = false;
+          pgrepNameLimit = null;
+          skipIfRunning = [ "com.example.First" ];
         };
         linux = {
-          pgrep = "procps";
+          pgrep = true;
           pgrepNameLimit = "15";
-          skipIfRunning = [ "App" ];
+          skipIfRunning = [ "com.example.First" ];
         };
       };
       actual =
@@ -591,21 +597,149 @@ in
           (_: drv: {
             pgrepNameLimit = drv.pgrepNameLimit or null;
             inherit (drv) skipIfRunning;
-            # The package on PATH that provides pgrep: Darwin's is a wrapper of that
-            # name around /usr/bin/pgrep.
-            pgrep = lib.getName (
-              lib.findFirst (
-                input:
-                builtins.elem (lib.getName input) [
-                  "pgrep"
-                  "procps"
-                ]
-              ) null drv.runtimeInputs
-            );
+            pgrep = lib.any (input: lib.getName input == "procps") drv.runtimeInputs;
           })
           {
-            darwin = reconcilerOn true { skipIfRunning = [ "App" ]; };
-            linux = reconcilerOn false { skipIfRunning = [ "App" ]; };
+            darwin = reconcilerOn true { skipIfRunning = [ "com.example.First" ]; };
+            linux = reconcilerOn false { skipIfRunning = [ "com.example.First" ]; };
+          };
+    }
+    {
+      # `md.obsidian` may be a process's name on Linux too, as `org.gnome.Decibels`.
+      name = "only Darwin's skipIfRunning refuses what no bundle id holds, and restartIfChanged always does";
+      expected =
+        let
+          ids = [
+            "md.obsidian"
+            "TeXShop"
+            "com.example.Some_App"
+            "com.example.Some App"
+          ];
+          every = [
+            "a\"b"
+            "a\\b"
+            "a\nb"
+            "a/b"
+            " a"
+          ]
+          ++ ids;
+        in
+        {
+          home = {
+            darwin = ids;
+            linux = every;
+          };
+          system = {
+            darwin = ids;
+            linux = every;
+          };
+          nixos = every;
+          restart = ids;
+        };
+      actual =
+        let
+          # The names `config`, a module evaluation given an entry, takes.
+          taken =
+            option: config:
+            builtins.filter
+              (
+                app:
+                let
+                  managed = config {
+                    settings.a = 1;
+                    ${option} = [ app ];
+                  };
+                in
+                (builtins.tryEval (builtins.deepSeq managed."/target.json".${option} true)).success
+              )
+              [
+                "a\"b"
+                "a\\b"
+                "a\nb"
+                "a/b"
+                " a"
+                "md.obsidian"
+                "TeXShop"
+                "com.example.Some_App"
+                "com.example.Some App"
+              ];
+          home =
+            darwin: entry:
+            (homeModuleEval {
+              pkgs = hostPkgs darwin;
+              self = null;
+              modules = [ { home.managedJson."/target.json" = entry; } ];
+            }).config.home.managedJson;
+          system =
+            darwin: entry:
+            (systemSinkEval {
+              pkgs = hostPkgs darwin;
+              platformSinks = darwinSinks;
+              modules = [
+                (import ../darwin.nix { self = null; })
+                { environment.managedJson."/target.json" = entry; }
+              ];
+            }).config.environment.managedJson;
+          nixos =
+            entry:
+            (realNixosConfig { environment.managedJson."/target.json" = entry; }).environment.managedJson;
+        in
+        {
+          home = {
+            darwin = taken "skipIfRunning" (home true);
+            linux = taken "skipIfRunning" (home false);
+          };
+          system = {
+            darwin = taken "skipIfRunning" (system true);
+            linux = taken "skipIfRunning" (system false);
+          };
+          nixos = taken "skipIfRunning" nixos;
+          restart = taken "restartIfChanged" (home true);
+        };
+    }
+    {
+      name = "an entry whose skipIfRunning reads the module's own options evaluates";
+      expected = [ "md.obsidian" ];
+      actual =
+        (homeModuleEval {
+          pkgs = hostPkgs true;
+          self = null;
+          modules = [
+            (
+              { config, ... }:
+              {
+                home.managedJson."/a.json" = {
+                  settings.a = 1;
+                  skipIfRunning = [ "md.obsidian" ];
+                };
+                home.managedJson."/b.json" = {
+                  settings.a = 1;
+                  inherit (config.home.managedJson."/a.json") skipIfRunning;
+                };
+              }
+            )
+          ];
+        }).config.home.managedJson."/b.json".skipIfRunning;
+    }
+    {
+      name = "a system skipIfRunning needs system.primaryUser on Darwin";
+      expected = {
+        noUser = 1;
+        alice = 0;
+      };
+      actual =
+        lib.mapAttrs
+          (
+            _: restartUser:
+            builtins.length (appFailures {
+              needsUser = true;
+              inherit restartUser;
+              apps.skipIfRunning = [ "md.obsidian" ];
+            })
+          )
+          {
+            noUser = null;
+            alice = "alice";
           };
     }
   ];
