@@ -50,7 +50,7 @@ in
       entryArgs = {
         name = lib.strings.sanitizeDerivationName "config-graft-reconciler-${name}";
         inherit target baseKey;
-        inherit (entry) whileRunning;
+        inherit (entry) whileRunning preGraft postGraft;
         configGraftArgs = entry.args;
         inherit baseLinkPath;
       }

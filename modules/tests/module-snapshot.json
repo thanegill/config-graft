@@ -805,8 +805,7 @@
               ],
               "runtimeInputs": [
                 "/nix/store/<hash>-pgrep",
-                "/nix/store/<hash>-defaults",
-                "/nix/store/<hash>-mozlz4a-2022-03-19"
+                "/nix/store/<hash>-defaults"
               ],
               "target": "/home/golden/.mozilla/firefox/default/search.json.mozlz4",
               "whileRunning": {
@@ -816,7 +815,7 @@
               },
               "whileRunningRestart": []
             },
-            "phases": "f7ab93593199",
+            "phases": "b328f10f1a00",
             "tools": [
               "coreutils",
               "config-graft",
@@ -1236,10 +1235,14 @@
     "entryOptions": [
       "home.managedJson: attribute set of (submodule) = { }",
       "home.managedJson.<name>.args: list of string = [ ]",
+      "home.managedJson.<name>.decode: null or string = null",
+      "home.managedJson.<name>.encode: null or string = null",
       "home.managedJson.<name>.followSymlinks: boolean = false",
       "home.managedJson.<name>.format: raw value = pkgs.formats.json { }",
       "home.managedJson.<name>.mergeKeys: list of non-empty string = [ ]",
       "home.managedJson.<name>.package: package = config.home.managed.package",
+      "home.managedJson.<name>.postGraft: strings concatenated with \"\\n\" = \"\"",
+      "home.managedJson.<name>.preGraft: strings concatenated with \"\\n\" = \"\"",
       "home.managedJson.<name>.reconciler: null or (function that evaluates to a(n) (attribute set)) = null",
       "home.managedJson.<name>.settings: null or JSON value = { }",
       "home.managedJson.<name>.source: null or path literal or path in the Nix store = null",
@@ -1250,11 +1253,15 @@
       "home.managedJson.<name>.whileRunning.skip: list of non-empty string = [ ]",
       "home.managedXml: attribute set of (submodule) = { }",
       "home.managedXml.<name>.args: list of string = [ ]",
+      "home.managedXml.<name>.decode: null or string = null",
+      "home.managedXml.<name>.encode: null or string = null",
       "home.managedXml.<name>.followSymlinks: boolean = false",
       "home.managedXml.<name>.format: raw value = pkgs.formats.xml { }",
       "home.managedXml.<name>.lists: list of non-empty string = [ ]",
       "home.managedXml.<name>.mergeKeys: list of non-empty string = [ ]",
       "home.managedXml.<name>.package: package = config.home.managed.package",
+      "home.managedXml.<name>.postGraft: strings concatenated with \"\\n\" = \"\"",
+      "home.managedXml.<name>.preGraft: strings concatenated with \"\\n\" = \"\"",
       "home.managedXml.<name>.reconciler: null or (function that evaluates to a(n) (attribute set)) = null",
       "home.managedXml.<name>.settings: null or XML value = { }",
       "home.managedXml.<name>.source: null or path literal or path in the Nix store = null",
@@ -1925,6 +1932,8 @@
       "environment.managedDirectory.<name>.manageRoot: boolean = false",
       "environment.managedDirectory.<name>.noOwner: boolean = false",
       "environment.managedDirectory.<name>.package: package = config.environment.managed.package",
+      "environment.managedDirectory.<name>.postGraft: strings concatenated with \"\\n\" = \"\"",
+      "environment.managedDirectory.<name>.preGraft: strings concatenated with \"\\n\" = \"\"",
       "environment.managedDirectory.<name>.reconciler: null or (function that evaluates to a(n) (attribute set)) = null",
       "environment.managedDirectory.<name>.source: null or path literal or path in the Nix store = null",
       "environment.managedDirectory.<name>.target: string",
@@ -1939,11 +1948,15 @@
       "environment.managedPlist.<name>.binary: boolean = config.cfprefsdDomain != null",
       "environment.managedPlist.<name>.cfprefsdDomain: null or string = null",
       "environment.managedPlist.<name>.createIfMissing: boolean = systemdService == null",
+      "environment.managedPlist.<name>.decode: null or string = null",
+      "environment.managedPlist.<name>.encode: null or string = null",
       "environment.managedPlist.<name>.followSymlinks: boolean = false",
       "environment.managedPlist.<name>.format: raw value = pkgs.formats.plist { }",
       "environment.managedPlist.<name>.mergeKeys: list of non-empty string = [ ]",
       "environment.managedPlist.<name>.mode: one of \"activation\", \"startPath\" = \"activation\"",
       "environment.managedPlist.<name>.package: package = config.environment.managed.package",
+      "environment.managedPlist.<name>.postGraft: strings concatenated with \"\\n\" = \"\"",
+      "environment.managedPlist.<name>.preGraft: strings concatenated with \"\\n\" = \"\"",
       "environment.managedPlist.<name>.reconciler: null or (function that evaluates to a(n) (attribute set)) = null",
       "environment.managedPlist.<name>.settings: null or Property list (plist) value = { }",
       "environment.managedPlist.<name>.source: null or absolute path = null",
@@ -2122,8 +2135,7 @@
               ],
               "runtimeInputs": [
                 "/nix/store/<hash>-procps-4.0.6",
-                "/nix/store/<hash>-systemd-260.1",
-                "/nix/store/<hash>-gzip-1.14"
+                "/nix/store/<hash>-systemd-260.1"
               ],
               "startPath": true,
               "target": "/etc/app/packed.json.gz",
@@ -2134,7 +2146,7 @@
                 "skip": []
               }
             },
-            "phases": "d632ff1c2e58",
+            "phases": "be7d10a2d0e9",
             "tools": [
               "coreutils",
               "config-graft",
@@ -3108,6 +3120,72 @@
         ""
       ]
     },
+    "b328f10f1a00": {
+      "checkTargetPhase": [
+        "info \"Reconciling managed $format file $target\"",
+        "if [[ -z $createIfMissing && ! -s $target ]]; then",
+        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
+        "  exit 0",
+        "fi",
+        ""
+      ],
+      "decodePhase": [
+        "/nix/store/<hash>-mozlz4a-2022-03-19/bin/mozlz4a -d \"$in\" \"$out\"",
+        ""
+      ],
+      "encodePhase": [
+        "/nix/store/<hash>-mozlz4a-2022-03-19/bin/mozlz4a \"$in\" \"$out\"",
+        ""
+      ],
+      "graftPhase": [
+        "run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
+        ""
+      ],
+      "postDecode": "",
+      "postEncode": "",
+      "postGraft": [
+        "info \"Merged $target\"",
+        ""
+      ],
+      "postQuit": "",
+      "postRelease": "",
+      "preDecode": "",
+      "preEncode": "",
+      "preGraft": [
+        "info \"Merging $target\"",
+        ""
+      ],
+      "preQuit": "",
+      "preRelease": "",
+      "quitPhase": [
+        "if ((${#whileRunningRestart[@]} > 0)); then",
+        "  quitList=$(mktemp)",
+        "  tempFiles+=(\"$quitList\")",
+        "  quitStatus=0",
+        "  config-graft-while-running quit --entry \"$target\" \\",
+        "    --quit-timeout \"$quitTimeout\" --quit-list \"$quitList\" ${dryRun:+--dry-run} \\",
+        "    -- \"${whileRunningRestart[@]}\" || quitStatus=$?",
+        "  if ((quitStatus == 1)); then",
+        "    exit 0",
+        "  elif ((quitStatus != 0)); then",
+        "    exit \"$quitStatus\"",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "recordPhase": [
+        "if [[ -n $baseLink && -n $baseRecord ]]; then",
+        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\" --add-root",
+        "fi",
+        ""
+      ],
+      "releasePhase": [
+        "if [[ -n ${quitList:-} ]]; then",
+        "  config-graft-while-running relaunch --entry \"$target\" --quit-list \"$quitList\"",
+        "fi",
+        ""
+      ]
+    },
     "b868715a056a": {
       "checkTargetPhase": [
         "info \"Reconciling managed $format file $target\"",
@@ -3160,7 +3238,7 @@
         ""
       ]
     },
-    "d632ff1c2e58": {
+    "be7d10a2d0e9": {
       "basePhase": [
         "if [[ -z $base && -f $basePath && ! -L $basePath ]]; then",
         "  base=$basePath",
@@ -3227,11 +3305,11 @@
         ""
       ],
       "decodePhase": [
-        "gzip -dc \"$in\" >\"$out\"",
+        "/nix/store/<hash>-gzip-1.14/bin/gzip -dc \"$in\" >\"$out\"",
         ""
       ],
       "encodePhase": [
-        "gzip -cn \"$in\" >\"$out\"",
+        "/nix/store/<hash>-gzip-1.14/bin/gzip -cn \"$in\" >\"$out\"",
         ""
       ],
       "graftPhase": [
@@ -3326,64 +3404,6 @@
       "releasePhase": [
         "if [[ -n ${quitList:-} ]]; then",
         "  config-graft-while-running relaunch --entry \"$target\" ${asUser:+--as-user \"$asUser\"} --quit-list \"$quitList\"",
-        "fi",
-        ""
-      ]
-    },
-    "f7ab93593199": {
-      "checkTargetPhase": [
-        "info \"Reconciling managed $format file $target\"",
-        "if [[ -z $createIfMissing && ! -s $target ]]; then",
-        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
-        "  exit 0",
-        "fi",
-        ""
-      ],
-      "decodePhase": [
-        "mozlz4a -d \"$in\" \"$out\"",
-        ""
-      ],
-      "encodePhase": [
-        "mozlz4a \"$in\" \"$out\"",
-        ""
-      ],
-      "graftPhase": [
-        "run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
-        ""
-      ],
-      "postDecode": "",
-      "postEncode": "",
-      "postQuit": "",
-      "postRelease": "",
-      "preDecode": "",
-      "preEncode": "",
-      "preQuit": "",
-      "preRelease": "",
-      "quitPhase": [
-        "if ((${#whileRunningRestart[@]} > 0)); then",
-        "  quitList=$(mktemp)",
-        "  tempFiles+=(\"$quitList\")",
-        "  quitStatus=0",
-        "  config-graft-while-running quit --entry \"$target\" \\",
-        "    --quit-timeout \"$quitTimeout\" --quit-list \"$quitList\" ${dryRun:+--dry-run} \\",
-        "    -- \"${whileRunningRestart[@]}\" || quitStatus=$?",
-        "  if ((quitStatus == 1)); then",
-        "    exit 0",
-        "  elif ((quitStatus != 0)); then",
-        "    exit \"$quitStatus\"",
-        "  fi",
-        "fi",
-        ""
-      ],
-      "recordPhase": [
-        "if [[ -n $baseLink && -n $baseRecord ]]; then",
-        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\" --add-root",
-        "fi",
-        ""
-      ],
-      "releasePhase": [
-        "if [[ -n ${quitList:-} ]]; then",
-        "  config-graft-while-running relaunch --entry \"$target\" --quit-list \"$quitList\"",
         "fi",
         ""
       ]

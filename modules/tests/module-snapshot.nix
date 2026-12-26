@@ -304,15 +304,18 @@ let
       ".mozilla/firefox/default/search.json.mozlz4" = {
         settings.engines = [ { id = "bing"; } ];
         mergeKeys = [ "engines=id" ];
-        reconciler = old: {
-          runtimeInputs = old.runtimeInputs ++ [ darwinPkgs.mozlz4a ];
-          decodePhase = ''
-            mozlz4a -d "$in" "$out"
-          '';
-          encodePhase = ''
-            mozlz4a "$in" "$out"
-          '';
-        };
+        decode = ''
+          ${lib.getExe darwinPkgs.mozlz4a} -d "$in" "$out"
+        '';
+        encode = ''
+          ${lib.getExe darwinPkgs.mozlz4a} "$in" "$out"
+        '';
+        preGraft = ''
+          info "Merging $target"
+        '';
+        postGraft = ''
+          info "Merged $target"
+        '';
       };
       ".config/app/inert.json".followSymlinks = true;
       "/home/golden/.config/app/absolute.json".settings.a = 1;
@@ -421,15 +424,12 @@ let
         systemdService = "app";
         mode = "startPath";
         settings.a = 1;
-        reconciler = old: {
-          runtimeInputs = old.runtimeInputs ++ [ linuxPkgs.gzip ];
-          decodePhase = ''
-            gzip -dc "$in" >"$out"
-          '';
-          encodePhase = ''
-            gzip -cn "$in" >"$out"
-          '';
-        };
+        decode = ''
+          ${lib.getExe linuxPkgs.gzip} -dc "$in" >"$out"
+        '';
+        encode = ''
+          ${lib.getExe linuxPkgs.gzip} -cn "$in" >"$out"
+        '';
       };
     };
     environment.managedPlist."/etc/app/start.plist" = {

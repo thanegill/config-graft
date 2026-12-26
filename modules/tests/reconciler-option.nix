@@ -1,8 +1,10 @@
-# An entry's `reconciler` option: how the module applies it (a function over the
+# An entry's `decode`, `encode`, `preGraft` and `postGraft` options, and its
+# `reconciler` on top of them: how the module applies it (a function over the
 # module's reconciler, a start-path entry's included, one definition only), the
 # changes it refuses, the variables table in docs/reconciler.md, and `args`
 # refusing what the reconciler passes; then
-# `reconcilerOptionRun`, which runs an override's `configGraftArgs`, an `args`
+# `reconcilerOptionRun`, which runs a gzipped entry with hooks, an override of
+# them, an override's `configGraftArgs`, an `args`
 # element holding a comma, and a dry run of overrides that replace phases, through
 # the generated snippet and the real binary. The reconciler's own examples run
 # without the modules (reconciler/tests/).
@@ -19,7 +21,7 @@ let
     unitConfig
     ;
 
-  gzipReconciler = (import ../../reconciler/tests/decode-encode.nix { inherit pkgs; }).gzip;
+  gzipPrograms = (import ../../reconciler/tests/decode-encode.nix { inherit lib pkgs; }).gzip;
 
   # The activation snippet of a `format` entry on `target` with `overrides`.
   reconcilerScript =
@@ -100,6 +102,46 @@ let
             (_: { phases = [ "graft" ]; })
           ]
         }
+        unset DRY_RUN
+
+        echo '{"app": 1}' | gzip -n > packed.json.gz
+        {
+        ${reconcilerScript "json" "packed.json.gz" (
+          gzipPrograms
+          // {
+            settings.a = 1;
+            preGraft = ''
+              cp -- "$target" before.gz
+            '';
+            postGraft = ''
+              gzip -dc "$target" >after.json
+            '';
+            reconciler = old: {
+              runtimeInputs = old.runtimeInputs ++ [ pkgs.gzip ];
+              encodePhase = old.encodePhase + ''
+                echo "encoded $target" >&2
+              '';
+              postGraft = old.postGraft + ''
+                info "Merged $target"
+              '';
+            };
+          }
+        )}
+        } > packed.log 2>&1
+        [ "$(gzip -dc before.gz)" = '{"app": 1}' ] || fail "preGraft did not run before the graft"
+        [ "$(jq -cS . after.json)" = '{"a":1,"app":1}' ] || fail "postGraft did not run after the graft"
+        grep -q '^encoded /.*/packed.json.gz$' packed.log && grep -q 'Merged packed.json.gz' packed.log \
+          || fail "reconciler did not apply on top of encode and postGraft: $(cat packed.log)"
+
+        if (
+          ${reconcilerScript "json" "failed.json" {
+            settings.a = 1;
+            postGraft = "false";
+          }}
+        ); then
+          fail "a failing postGraft did not fail the entry"
+        fi
+
         echo "reconciler option ok" > $out
       '';
 
@@ -115,28 +157,128 @@ let
 in
 {
   inherit
-    gzipReconciler
+    gzipPrograms
     reconcilerOptionRun
     hmReconciler
     ;
 
   cases = [
     {
-      name = "a function reconciler is applied to the module's, which keeps the entry's attributes";
+      name = "a function reconciler is applied to the module's, which keeps the entry's attributes and options";
       expected = {
         target = "/home/probe/app.json";
         format = "json";
-        decodePhase = "gzip -dc \"$in\" >\"$out\"\n";
-        postDecode = "";
+        decodePhase = gzipPrograms.decode;
+        encodePhase = gzipPrograms.encode + "true\n";
+        preGraft = "info before\n";
+        postGraft = "info after";
       };
       actual = {
-        inherit (hmReconciler { reconciler = gzipReconciler; })
+        inherit
+          (hmReconciler (
+            gzipPrograms
+            // {
+              preGraft = "info before";
+              postGraft = "info after";
+              reconciler = old: {
+                encodePhase = old.encodePhase + "true\n";
+                preGraft = old.preGraft + "\n";
+              };
+            }
+          ))
           target
           format
           decodePhase
-          postDecode
+          encodePhase
+          preGraft
+          postGraft
           ;
       };
+    }
+    {
+      name = "two files that set `decode` differently fail the build, and their `postGraft`s both run";
+      expected = {
+        decode = false;
+        postGraft = "info one\ninfo two";
+      };
+      actual =
+        let
+          both =
+            one: two:
+            (hmConfig (_: {
+              imports = [
+                {
+                  home.managedJson."app.json" = one // {
+                    settings.a = 1;
+                  };
+                }
+                { home.managedJson."app.json" = two; }
+              ];
+            })).home.managed.reconcilers.managedJson."app.json";
+        in
+        {
+          decode =
+            (builtins.tryEval (both gzipPrograms (gzipPrograms // { decode = "cat"; })).drvPath).success;
+          inherit (both { postGraft = "info one"; } { postGraft = "info two"; }) postGraft;
+        };
+    }
+    {
+      name = "`decode` and `encode`, set as options or in `reconciler`, are refused where a graft passes none";
+      expected = {
+        domain = true;
+        domainReconciler = true;
+        directoryReconciler = true;
+        directory = false;
+        file = false;
+      };
+      actual =
+        let
+          refused =
+            option: entry:
+            lib.any (lib.hasInfix "sets `decode` or `encode`") (
+              failedAssertions (hmConfig {
+                ${option}.a = entry;
+              })
+            );
+          domain = {
+            settings.a = 1;
+            cfprefsdDomain = "com.example.app";
+          };
+          directory.source = pkgs.emptyDirectory;
+          reconciler = _: { encodePhase = "true"; };
+        in
+        {
+          domain = refused "managedPlist" (domain // { inherit (gzipPrograms) decode encode; });
+          domainReconciler = refused "managedPlist" (domain // { inherit reconciler; });
+          directoryReconciler = refused "managedDirectory" (directory // { inherit reconciler; });
+          directory =
+            (builtins.tryEval (refused "managedDirectory" (directory // { encode = "true"; }))).success;
+          file = refused "managedJson" (gzipPrograms // { settings.a = 1; });
+        };
+    }
+    {
+      name = "`preGraft` and `postGraft` are on a domain and a directory entry too";
+      expected = {
+        managedPlist = "info after";
+        managedDirectory = "info after";
+      };
+      actual =
+        lib.mapAttrs
+          (
+            option: entry:
+            (hmConfig {
+              ${option}.a = entry // {
+                postGraft = "info after";
+              };
+            }).home.managed.reconcilers.${option}.a.postGraft
+          )
+          {
+            managedPlist = {
+              settings.a = 1;
+              cfprefsdDomain = "com.example.app";
+            };
+            managedDirectory.source = pkgs.emptyDirectory;
+          };
     }
     {
       # One override for both: it applies on top of the start-path reconciler.

@@ -28,6 +28,10 @@ let
       followSymlinks = false;
       mergeKeys = [ ];
       lists = [ ];
+      decode = null;
+      encode = null;
+      preGraft = "";
+      postGraft = "";
       reconciler = null;
     }
     // overrides
@@ -208,6 +212,8 @@ let
           given = args.entry;
         in
         {
+          preGraft = "";
+          postGraft = "";
           reconciler = null;
           # As the directory format record's options define it (`formats/`).
           args =

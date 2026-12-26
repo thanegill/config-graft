@@ -107,6 +107,59 @@ let
     };
   };
 
+  # `preGraft` and `postGraft`, the same on every entry type: the hooks around the
+  # entry's merge, which `entryArgs` passes to its builder.
+  hookOptions =
+    let
+      hookOption =
+        example: when:
+        lib.mkOption {
+          type = lib.types.lines;
+          default = "";
+          inherit example;
+          description = when + ''
+
+            It runs on every merge, whether or not the merge changes anything, as
+            the user the merge runs as: the activating user, or for a NixOS
+            `"startPath"` entry its service's. An entry that is skipped does not
+            run it. A dry run runs it, so put `run` in front of each command that
+            changes something (`run systemctl reload app.service`): `run` only
+            reports the command then. `$target` and the other variables it can
+            read are listed in docs/reconciler.md, "The variables a phase reads".
+
+            Name each tool by its store path (`''${lib.getExe pkgs.jq}`), since
+            only coreutils and the entry's own tools are on `PATH`. A tool that is
+            missing there is found out only when the shell runs.
+          '';
+        };
+    in
+    {
+      preGraft =
+        hookOption
+          ''
+            if [[ -e $target && ! -e $target.before-config-graft ]]; then
+              run cp -- "$target" "$target.before-config-graft"
+            fi
+          ''
+          ''
+            Shell that runs just before this entry's merge. One that fails fails the
+            entry, and nothing is merged. `exit 0` skips the entry instead: nothing
+            is merged or recorded as applied, and the next run tries again.
+          '';
+
+      postGraft =
+        hookOption
+          ''
+            info "Merged $target"
+          ''
+          ''
+            Shell that runs just after this entry's merge. One that fails fails the
+            entry: the merge stays, but it is not recorded as applied, so the next one
+            prunes against what was applied before. For a `cfprefsdDomain` entry it
+            runs before the merged document is imported.
+          '';
+    };
+
   # `reconciler`, the same on every entry type: a change to the derivation that
   # reconciles the entry, which `entryReconciler` applies. `types.uniq`, so a
   # second definition fails the build naming both files, since two overrides
@@ -115,24 +168,29 @@ let
     type = lib.types.uniq (lib.types.nullOr (lib.types.functionTo lib.types.attrs));
     default = null;
     example = lib.literalExpression ''
-      old: {
-        configGraftArgs = old.configGraftArgs ++ [ "--indent" "4" ];
+      _: {
+        preCheckTarget = '''
+          if [[ ! -d /srv/data ]]; then
+            warn "Skipping $target: /srv/data is not mounted"
+            exit 0
+          fi
+        ''';
       }
     '';
     description = ''
-      A function that changes the derivation that reconciles this entry, whose
-      `bin/reconcile` the activation runs (and, for a NixOS `"startPath"` entry,
-      the service's `ExecStartPre`). The module builds it from the entry's other
-      options: its
-      attributes are the entry's under the options' names (`target`, `desired`,
-      `configGraftArgs`, `whileRunning`, ...), and its phases are the shell that
-      runs, each between its `pre*` and `post*` hooks: `guardPhase` and the
+      A function that changes the derivation that reconciles this entry, for what
+      no other option does: a check of your own, a hook of another phase, a
+      changed phase. The activation runs its `bin/reconcile` (and, for a NixOS
+      `"startPath"` entry, the service's `ExecStartPre`). The module builds it
+      from the entry's other options: its attributes are the entry's under the
+      options' names (`target`, `desired`, `whileRunning`, ...), but for
+      {option}`args`, which is `configGraftArgs`, and its phases are the shell
+      that runs, each between its `pre*` and `post*` hooks: `guardPhase` and the
       platform's other checks, then `checkTargetPhase`, `basePhase`,
-      `graftPhase` and `recordPhase`, with what the entry's format, kind and
-      platform add. A file entry's `decodePhase` and `encodePhase`, when set, are
-      built into the programs its graft passes as `--decode` and `--encode`, for a
-      file the app wraps in something config-graft can't parse (compression, a
-      banner, a version header).
+      `graftPhase` (between {option}`preGraft` and {option}`postGraft`) and
+      `recordPhase`, with what the entry's format, kind and platform add. A file
+      entry's {option}`decode` and {option}`encode` are its `decodePhase` and
+      `encodePhase`.
 
       `null` leaves it as it is. A function `old: { ... }` is applied to it with
       `overrideAttrs`, so it may change any attribute or phase, or add to a hook,
@@ -168,8 +226,9 @@ let
       {option}`settings` hands to the app (`{ _keep = true; }`) is passed
       beside this list, whatever it holds. The module passes `--base`,
       `--check`, `--diff`, `--no-prune` and `--stdout` itself where it needs
-      them, and {option}`reconciler` `--decode` and `--encode`, so an entry
-      holding one fails the build, as does one holding `--help` or `--version`.
+      them, and `--decode` and `--encode` for the {option}`decode` and
+      {option}`encode` options, so an entry holding one fails the build, as does
+      one holding `--help` or `--version`.
     '';
   };
 
@@ -225,8 +284,8 @@ let
         assertion = decodeEncodeHeld == [ ];
         message = ''
           ${id}.args holds ${quoted decodeEncodeHeld}, which
-          the entry's reconciler passes for its `decodePhase` and
-          `encodePhase`. Set those in `reconciler` instead.
+          the module passes for the `decode` and `encode` options. Set those
+          instead.
         '';
       }
       {
@@ -367,6 +426,56 @@ in
 
           whileRunning = whileRunningOption;
 
+          inherit (hookOptions) preGraft postGraft;
+
+          decode = mkOption {
+            type = types.nullOr types.str;
+            default = null;
+            example = literalExpression ''
+              '''
+                ''${lib.getExe pkgs.gzip} -dc "$in" >"$out"
+              '''
+            '';
+            description = ''
+              Shell that unwraps {option}`target` before it is merged, for a file
+              the app wraps in something config-graft can't parse, such as
+              compression, a banner or a version header. It reads the file's bytes
+              from `$in` and writes the plain ${format.name} document to `$out`.
+              docs/reconciler.md, "A file in a wrapper", lists what else it can
+              read.
+
+              It needs {option}`encode`, or the build fails, since a merge would
+              replace the wrapped file with the plain document. It runs again on
+              what {option}`encode` wrote, and the file is left as it is unless
+              that gives back the merged document (`--no-encode-check` in
+              {option}`args` turns that off). A `cfprefsdDomain` entry takes
+              neither.
+
+              Name each tool by its store path, as the example does. Only
+              coreutils and the entry's own tools are on `PATH`, and a bare `gzip`
+              does not fail the build: the merge fails when it runs, and leaves the
+              file as it is.
+            '';
+          };
+
+          encode = mkOption {
+            type = types.nullOr types.str;
+            default = null;
+            example = literalExpression ''
+              '''
+                ''${lib.getExe pkgs.gzip} -cn "$in" >"$out"
+              '''
+            '';
+            description = ''
+              Shell that wraps the merged document again, the other half of
+              {option}`decode`. It reads the document from `$in` and writes the
+              bytes {option}`target` is to hold to `$out`; `$original` is the file
+              as it was, for what {option}`decode` set aside, and empty when
+              `$firstApply` is `1`. It runs only for a merge that changes the file.
+              Name each tool by its store path, as for {option}`decode`.
+            '';
+          };
+
           reconciler = reconcilerOption;
 
           followSymlinks = mkOption {
@@ -474,6 +583,8 @@ in
           };
 
           whileRunning = whileRunningOption;
+
+          inherit (hookOptions) preGraft postGraft;
 
           reconciler = reconcilerOption;
 

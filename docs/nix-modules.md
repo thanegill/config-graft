@@ -19,7 +19,8 @@ For a complete, working `flake.nix` per platform, start with [`examples/`](../ex
 - `package` is the config-graft build for this entry. The default for every entry is `home.managed.package` (or `environment.managed.package`), which defaults to this flake's own build.
 - `source` is a path literal (`./app.json`, which is copied into the store) or a path inside the Nix store, such as a derivation or a file in one. A string naming a path outside the store fails evaluation: BASE is a link to what was applied, and would be the live file itself, so nothing dropped from it would ever be pruned. A store symlink pointing out of the store, such as home-manager's `mkOutOfStoreSymlink` makes, has the same problem and is not caught. A NixOS entry with `systemdService` set and `mode = "startPath"` is the exception: its BASE is then a copy in a file beside the target, so it may name a runtime path.
 - `whileRunning` handles an app that rewrites its own configuration while it runs, whose write between config-graft's read and its write would otherwise be lost. See below.
-- `reconciler` changes the derivation that reconciles the entry ([below](#what-activation-runs-the-reconciler), and [reconciler.md](reconciler.md)).
+- `preGraft` and `postGraft` are shell run just before and just after the entry's merge ([below](#hooks-around-the-merge-pregraft-and-postgraft)).
+- `reconciler` changes the derivation that reconciles the entry, for what no other option does ([below](#what-activation-runs-the-reconciler), and [reconciler.md](reconciler.md)).
 
 ### `whileRunning`
 
@@ -64,27 +65,53 @@ On NixOS, an `"activation"` entry with a `systemdService` that failed, or was sk
 
 Each entry is reconciled by a derivation of its own, its reconciler, built with your nixpkgs. Activation runs its `bin/reconcile`, handing it the entry's BASE link, and a `"startPath"` entry's service runs it as an `ExecStartPre=`. The reconciler holds the entry's settings as derivation attributes, under the options' own names but for `configGraftArgs`, and its steps as shell phases, and the entry's `reconciler` option can change any of them.
 
-The reconciler is its own part of config-graft, which the modules only build and run: [reconciler.md](reconciler.md) covers how it is built, its attributes and phases, the safety steps an override can turn off, and a file in a wrapper (`decodePhase` and `encodePhase`).
+The reconciler is its own part of config-graft, which the modules only build and run: [reconciler.md](reconciler.md) covers how it is built, its attributes and phases, the safety steps an override can turn off, and a file in a wrapper (`decode` and `encode`).
 
-`reconciler = old: { ... }` is applied with `overrideAttrs` to the reconciler the module builds, so `old` holds its attributes and phases. It takes only a function, and one that changes where the entry lives (`target`, `unit`, `startPath`, `baseKey` or `baseLinkPath`) fails the build: those come from the entry's own options. An entry takes one `reconciler`: a second definition fails the build, naming both files.
+`reconciler = old: { ... }` is applied with `overrideAttrs` to the reconciler the module builds from the entry's other options, so `old` holds its attributes and phases (`old.postGraft` is the `postGraft` option's text). Use it for what no option does, such as a check of your own that skips the entry: every phase has a `pre*` and a `post*` hook to fill in, and may be changed itself. It takes only a function, and one that changes where the entry lives (`target`, `unit`, `startPath`, `baseKey` or `baseLinkPath`) fails the build: those come from the entry's own options. An entry takes one `reconciler`: a second definition fails the build, naming both files.
 
 ```nix
 home.managedJson.".config/app/config.json" = {
   settings.theme = "dark";
-  reconciler = old: {
-    configGraftArgs = old.configGraftArgs ++ [ "--indent" "4" ];
-    postGraft = ''
-      info "Reconciled $target"
+  reconciler = _: {
+    preCheckTarget = ''
+      if [[ ! -d /Volumes/Data ]]; then
+        warn "Skipping $target: /Volumes/Data is not mounted"
+        exit 0
+      fi
     '';
   };
 };
 ```
 
+`preCheckTarget` runs in every entry, a `"startPath"` one included. On Darwin it runs after `whileRunning.restart` has quit its apps, which are then relaunched; for such an entry use `postGuard`, which comes before the quit, and which a `"startPath"` entry never runs.
+
 The guard reads `CONFIG_GRAFT_OSASCRIPT`, `CONFIG_GRAFT_OPEN`, `CONFIG_GRAFT_LAUNCHCTL`, `CONFIG_GRAFT_SUDO`, `CONFIG_GRAFT_ID` and `CONFIG_GRAFT_SLEEP` to locate the tools it runs. home-manager's activation runs in your environment, so leave these unset: one set in your shell replaces that tool for the whole activation. Every message starts with `config-graft:`, under home-manager too, and warnings go to stderr.
+
+### Hooks around the merge: `preGraft` and `postGraft`
+
+```nix
+home.managedJson.".config/app/config.json" = {
+  settings.theme = "dark";
+  postGraft = ''
+    run install -D -m 600 -- "$target" "$HOME/.local/state/app/last-merged.json"
+  '';
+};
+```
+
+This one keeps a copy of what each merge left, to compare with what the app writes later.
+
+- Both run on every merge, whether or not it changes the file, and neither runs for an entry that is skipped (`whileRunning`, a running service, a missing target the app must create).
+- They run in the merge's own shell, under errexit, as the user the merge runs as: the activating user, or a `"startPath"` entry's service's. They can read `$target` and the other variables listed in [reconciler.md](reconciler.md#the-variables-a-phase-reads).
+- A `preGraft` that fails fails the entry before anything is merged. A `postGraft` that fails fails it after the merge, whose BASE is then not recorded, so the next merge prunes against what was applied before.
+- `exit 0` in `preGraft` skips the entry: nothing is merged or recorded, the activation or the service's start goes on, and the next run tries again. In `postGraft` it is no skip, since the merge is already written, but it leaves BASE unrecorded as a failure does.
+- They run on a dry run too, so put `run` in front of each command that changes something: a dry run then only reports it.
+- For a `cfprefsdDomain` entry, `postGraft` runs before the merged domain is imported.
+- Name each tool by its store path, as above. Only coreutils and the entry's own tools are on `PATH`, and a tool that is missing there is found out only when the hook runs, not when it is built.
+- The hooks of an entry set in several files all run, in the order the module system merges them.
 
 ### `nixos-rebuild dry-activate` (NixOS)
 
-`nixos-rebuild dry-activate` runs config-graft's activation too, and it changes nothing: each entry is checked as a switch would check it, and every write, link or delete is reported instead, as `config-graft: would run ...` (the graft, the BASE it would record, a leftover `basePath`'s removal), and each link of a removed entry as `config-graft: would remove ...`. An entry whose service is running is reported as left alone, and as not applied yet if BASE says so; a real switch stops the service first if the entry changed, and merges it. A command in a phase of your own is reported only when it goes through `run` ([reconciler.md](reconciler.md#a-dry-run)). nix-darwin has no dry activation, and a `"startPath"` entry's merge runs only when its service starts.
+`nixos-rebuild dry-activate` runs config-graft's activation too, and it changes nothing: each entry is checked as a switch would check it, and every write, link or delete is reported instead, as `config-graft: would run ...` (the graft, the BASE it would record, a leftover `basePath`'s removal), and each link of a removed entry as `config-graft: would remove ...`. An entry whose service is running is reported as left alone, and as not applied yet if BASE says so; a real switch stops the service first if the entry changed, and merges it. A command in a hook or a phase you set is reported only when it goes through `run` ([reconciler.md](reconciler.md#a-dry-run)). nix-darwin has no dry activation, and a `"startPath"` entry's merge runs only when its service starts.
 
 ### Removing an entry
 
@@ -113,6 +140,7 @@ Each JSON, plist, YAML, TOML or XML entry takes:
 - `format`: a `pkgs.formats`-style generator used to build `settings`, for a validating or specially configured type. It defaults to `pkgs.formats.<format>`, except for YAML, which defaults to `pkgs.formats.yaml_1_2`: config-graft reads YAML 1.2, and nixpkgs' `yaml` writes 1.1, which leaves a string such as `"1e3"` or `"0o17"` unquoted, so it would reach the target as a number.
 - `followSymlinks`: when the target is a symlink, write the file it resolves to (`--follow-symlinks`), for a target linked to a file kept elsewhere, such as a dotfiles checkout. Without it, an activation that would change a symlinked target fails rather than replacing the link; one with nothing to change still succeeds. A link into `/nix/store` can't be written through even with it set. It is ignored for a `cfprefsdDomain` entry.
 - `mergeKeys`: a list of `--merge-key` specs, so the records of an array of objects are matched by a field and merged in place, rather than an edited record being kept beside DESIRED's copy ([Keyed lists](arrays.md#keyed-lists---merge-key)). `"name"` keys every array of objects that has one; `"servers=name"` only the array at that path, written with the format's separator (`:` for plist, `/` for XML). A `cfprefsdDomain` entry passes them too.
+- `decode` and `encode`: shell that unwraps the file before the merge and wraps it again after, for an app that compresses its file or writes a banner or header config-graft can't parse ([reconciler.md](reconciler.md#a-file-in-a-wrapper-decode-and-encode)). A `cfprefsdDomain` entry takes neither.
 - `args`: the config-graft flags every merge of the entry passes, one argument per element, as `config-graft <format> --help` lists them ([Flags: `args`](#flags-args)).
 
 ```nix
@@ -181,7 +209,7 @@ home.managedJson.".config/app/config.json" = {
 };
 ```
 
-That entry passes `--merge-key=plugins=name --indent 4`; its reconciler holds the list as `configGraftArgs`. `lib.mkForce [ ... ]` replaces the whole list, the options' flags included, but not the `--keep` of each key `settings` hands to the app ([Keys config-graft never removes](#keys-config-graft-never-removes-_keep)), which is passed beside it. The module passes `--base`, `--check`, `--diff`, `--no-prune` and `--stdout` itself where it needs them, and the reconciler `--decode` and `--encode` for its `decodePhase` and `encodePhase`; `--help`, `-h`, `--version` and `-V` would print instead of merging. An entry whose `args` holds one of these fails the build. A `cfprefsdDomain` entry gets no flag from `binary` or `followSymlinks`, since its merge writes a scratch file the module exports and imports as a binary plist and passes `--plist-format binary` itself; `--plist-format` or `--follow-symlinks` in its `args` fails the build.
+That entry passes `--merge-key=plugins=name --indent 4`; its reconciler holds the list as `configGraftArgs`. `lib.mkForce [ ... ]` replaces the whole list, the options' flags included, but not the `--keep` of each key `settings` hands to the app ([Keys config-graft never removes](#keys-config-graft-never-removes-_keep)), which is passed beside it. The module passes `--base`, `--check`, `--diff`, `--no-prune` and `--stdout` itself where it needs them, and `--decode` and `--encode` for the `decode` and `encode` options; `--help`, `-h`, `--version` and `-V` would print instead of merging. An entry whose `args` holds one of these fails the build. A `cfprefsdDomain` entry gets no flag from `binary` or `followSymlinks`, since its merge writes a scratch file the module exports and imports as a binary plist and passes `--plist-format binary` itself; `--plist-format` or `--follow-symlinks` in its `args` fails the build.
 
 ## Entries tied to a service (NixOS)
 

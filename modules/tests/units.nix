@@ -10,7 +10,7 @@ let
     fileReconcile
     fileReconciler
     formatsByName
-    gzipReconciler
+    gzipPrograms
     hmConfig
     lib
     nixosConfig
@@ -55,7 +55,7 @@ let
 
   # The drop-ins a unit gets from five start-path entries: one active, one emptied
   # (inactive) while its BASE is still on disk, one with `mergeKeys`
-  # under `quotedName`, a gzipped one, whose reconciler's programs run in the start
+  # under `quotedName`, a gzipped one, whose `decode` and `encode` run in the start
   # path too, and one whose source is outside the store. Targets are relative, so
   # they land in the build directory.
   unitStartConfig = nixosConfig (_: {
@@ -67,9 +67,7 @@ let
         mode = "startPath";
       };
       ${quotedName} = mergeKeyUnitEntry;
-      "packed.json.gz" = startPathEntry // {
-        reconciler = gzipReconciler;
-      };
+      "packed.json.gz" = startPathEntry // gzipPrograms;
       "runtime.json" = {
         systemdService = "app";
         mode = "startPath";
