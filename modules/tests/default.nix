@@ -41,7 +41,7 @@ let
     ./flags.nix
     ./plist.nix
     ./cfprefsd.nix
-    ./while-running.nix
+    ./running-apps.nix
     ./removal.nix
     ./keep.nix
     ./activation.nix

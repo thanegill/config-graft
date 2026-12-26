@@ -19,7 +19,7 @@
 #   Each attribute, phase and tool lives in the latest builder that has what it
 #   needs; the base holds only what every entry has.
 # - Attributes. The entry's attributes under its options' own names (`target`,
-#   `desired`, `whileRunning`, ...), but for its `args`, which are
+#   `desired`, `skipIfRunning`, ...), but for its `args`, which are
 #   `configGraftArgs`, since `mkDerivation` passes `args` to its builder. A
 #   builder may add attributes of its own, and adds to `readonlyAttributes`
 #   (those no phase may change); docs/reconciler.md lists every variable a phase
@@ -59,7 +59,7 @@
   stdenvNoCC,
   writeShellApplication,
   coreutils,
-  config-graft-while-running,
+  config-graft-running-apps,
   config-graft-base,
   config-graft ? null,
   runCommandLocal,
@@ -89,14 +89,14 @@ let
       attr: lib.optionalString ((attrs.${attr} or "") != "") (lib.removeSuffix "\n" attrs.${attr} + "\n")
     ) (hooksOf phase);
 
-  # `whileRunning.skip`: skip the entry while a listed process runs (the guard's
+  # `skipIfRunning`: skip the entry while a listed process runs (the guard's
   # exit 1). `pgrepNameLimit` cuts each name to what the platform's pgrep
   # matches; empty, as here, cuts none.
   guardPhase = ''
-    if ((''${#whileRunningSkip[@]} > 0)); then
+    if ((''${#skipIfRunning[@]} > 0)); then
       skipStatus=0
-      config-graft-while-running skip --entry "$target" --pgrep "$(command -v pgrep)" \
-        ''${pgrepNameLimit:+--name-limit "$pgrepNameLimit"} -- "''${whileRunningSkip[@]}" || skipStatus=$?
+      config-graft-running-apps skip --entry "$target" --pgrep "$(command -v pgrep)" \
+        ''${pgrepNameLimit:+--name-limit "$pgrepNameLimit"} -- "''${skipIfRunning[@]}" || skipStatus=$?
       if ((skipStatus == 1)); then
         exit 0
       elif ((skipStatus != 0)); then
@@ -161,10 +161,8 @@ let
   # What `bin/reconcile` sets before its text, through
   # `writeShellApplication`'s `runtimeEnv`: every attribute but the phases,
   # those only the modules and the build read, and stdenv's own
-  # (`stdenvAttributes`), then `whileRunning.skip` as `whileRunningSkip`
-  # (`toShellVar` would make the set an associative array, whose values cannot be
-  # lists). `desired` is the file the run reads: DESIRED's own store path, or a
-  # DESIRED outside the store where it is.
+  # (`stdenvAttributes`). `desired` is the file the run reads: DESIRED's own store
+  # path, or a DESIRED outside the store where it is.
   #
   # Of stdenv's, by nixpkgs' manual, a phase would find the build's value under a
   # name it may use itself (`src`, `out`), and every tool of `nativeBuildInputs`
@@ -256,10 +254,8 @@ let
       ]
       ++ phaseLists
       ++ phaseAttrsOf attrs
-      ++ [ "whileRunning" ]
     )
     // {
-      whileRunningSkip = attrs.whileRunning.skip;
       # Interpolated, so a path literal is copied into the store.
       desired = if attrs.desired == null then null else "${attrs.desired}";
     };
@@ -312,12 +308,12 @@ let
   tools = builtins.filter (tool: tool != null) [
     coreutils
     config-graft
-    config-graft-while-running
+    config-graft-running-apps
     config-graft-base
   ];
 
 in
-# `__structuredAttrs` lets `whileRunning` be a set. The build only links its
+# `__structuredAttrs` lets an attribute be a list. The build only links its
 # programs and DESIRED, so it runs locally (`preferLocalBuild`) and is never
 # looked up in a binary cache (`allowSubstitutes = false`), which would hold
 # nothing for an entry's own derivation. Every attribute here is a default the
@@ -468,10 +464,7 @@ lib.extendMkDerivation {
               ${lib.optionalString (entryHash != null) ''printf '%s\n' "$entryHash" >"$out/entry"''}
             '';
       configGraftArgs = args.configGraftArgs or [ ];
-      whileRunning = {
-        skip = [ ];
-      }
-      // args.whileRunning or { };
+      skipIfRunning = args.skipIfRunning or [ ];
       pgrepNameLimit = args.pgrepNameLimit or "";
       dryRunPrefix = args.dryRunPrefix or "";
       active = args.active or true;
@@ -536,7 +529,7 @@ lib.extendMkDerivation {
         "format"
         "desired"
         "configGraftArgs"
-        "whileRunningSkip"
+        "skipIfRunning"
         "baseLink"
         "baseRecord"
       ]

@@ -433,7 +433,7 @@ let
     managedPlist."com.example.app.plist" = {
       cfprefsdDomain = "com.example.app";
       settings.a = 1;
-      whileRunning.skip = [ "MeetingBar" ];
+      skipIfRunning = [ "MeetingBar" ];
       reconciler = old: {
         runtimeInputs = [
           stubPgrep

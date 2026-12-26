@@ -24,7 +24,6 @@ let
     pkgs
     scenario
     unitConfig
-    whileRunning
     ;
 
   gzipPrograms = (import ../../reconciler/tests/decode-encode.nix { inherit lib pkgs; }).gzip;
@@ -189,7 +188,6 @@ let
             manageRoot = false;
             noOwner = true;
             xattrs = "none";
-            whileRunning = whileRunning { };
           };
           target = "tree";
         };

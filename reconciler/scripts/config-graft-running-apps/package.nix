@@ -6,7 +6,7 @@
 }:
 
 writeShellspecApplication {
-  name = "config-graft-while-running";
+  name = "config-graft-running-apps";
   src = ./.;
   inherit runSpecs;
   specHelpers = [ ../spec_helper.sh ];
@@ -17,5 +17,5 @@ writeShellspecApplication {
     gnused
   ];
 
-  meta.description = "An entry's whileRunning guards: skip while a process runs, quit and relaunch apps";
+  meta.description = "An entry's running apps: skip while a process runs, quit and relaunch apps";
 }

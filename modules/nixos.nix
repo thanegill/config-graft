@@ -57,7 +57,7 @@ let
               ({file}`<name>.service.d/zz-config-graft-<format>-<entry>.conf`)
               the entry's reconciler holds.
               A missing target is left for the app to create unless
-              {option}`createIfMissing` is set, and {option}`whileRunning` does
+              {option}`createIfMissing` is set, and {option}`skipIfRunning` does
               not apply. A name NixOS does not define gets a drop-in for no
               service, and the build warns. See the module docs for what moving
               an entry into or out of `"startPath"`, `reloadIfChanged`,
@@ -390,11 +390,11 @@ in
             '';
           }
           {
-            assertion = e.drv.whileRunning.skip == [ ];
+            assertion = e.drv.skipIfRunning == [ ];
             message = ''
               ${e.option}."${e.name}" sets both `systemdService` and
-              `whileRunning.skip`; such an entry is merged while its app is
-              stopped. Drop `whileRunning.skip`.
+              `skipIfRunning`; such an entry is merged while its app is
+              stopped. Drop `skipIfRunning`.
             '';
           }
         ]) (builtins.filter (e: unitOf e != null) activeEntries)

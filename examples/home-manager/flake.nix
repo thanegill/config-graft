@@ -107,7 +107,7 @@
                 ];
                 mergeKeys = [ "engines=id" ];
                 # nixpkgs' wrapper makes Firefox run as `.firefox-wrapped`.
-                whileRunning.skip = [
+                skipIfRunning = [
                   "firefox"
                   ".firefox-wrapped"
                 ];
@@ -152,7 +152,7 @@
               };
               # The import replaces the whole domain, so a write the running app
               # makes mid-switch would be lost; skip the domain while it runs.
-              whileRunning.skip = [ "ExampleApp" ];
+              skipIfRunning = [ "ExampleApp" ];
             };
           }
 

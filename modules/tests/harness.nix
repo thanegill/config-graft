@@ -33,20 +33,10 @@ let
       preGraft = "";
       postGraft = "";
       onChange = "";
-      reconciler = null;
-    }
-    // overrides
-    // {
-      whileRunning = whileRunning (overrides.whileRunning or { });
-    };
-
-  # `whileRunning` as the submodule would fill it in.
-  whileRunning =
-    overrides:
-    {
-      skip = [ ];
-      restart = [ ];
+      skipIfRunning = [ ];
+      restartIfChanged = [ ];
       quitTimeout = 10;
+      reconciler = null;
     }
     // overrides;
 
@@ -93,7 +83,7 @@ let
     // lib.optionalAttrs (args ? desired) { source = args.desired; };
 
   # The test platform's builder over a format's: home-manager's, as
-  # home-manager.nix builds it (Darwin's with `whileRunning.restart` as
+  # home-manager.nix builds it (Darwin's with `restartIfChanged` as
   # `restartUser`, as darwin.nix's, or Linux's; then home-manager's), then the
   # stub `defaults` (never the real one) and `commands.pgrep` ahead of the tools
   # on PATH, put there by an `overrideAttrs` on each result, since a builder
@@ -216,6 +206,9 @@ let
           preGraft = "";
           postGraft = "";
           onChange = "";
+          skipIfRunning = [ ];
+          restartIfChanged = [ ];
+          quitTimeout = 10;
           reconciler = null;
           # As the directory format record's options define it (`formats/`).
           args =
@@ -655,7 +648,6 @@ in
   inherit
     configGraftLib
     entry
-    whileRunning
     filledEntry
     testPlatform
     fileReconciler

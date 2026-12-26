@@ -46,18 +46,22 @@ in
       # Where its BASE link goes under the platform's BASE root.
       baseLinkPath = "${format.name}/${baseKey}";
       # The entry's options as the builder's arguments: those every entry has,
-      # then its format record's (`attributes`).
+      # those only Darwin's
+      # builder has, then its format record's (`attributes`).
       entryArgs = {
         name = lib.strings.sanitizeDerivationName "config-graft-reconciler-${name}";
         inherit target baseKey;
         inherit (entry)
-          whileRunning
+          skipIfRunning
           preGraft
           postGraft
           onChange
           ;
         configGraftArgs = entry.args;
         inherit baseLinkPath;
+      }
+      // lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
+        inherit (entry) restartIfChanged quitTimeout;
       }
       // format.attributes { inherit name entry; };
       built = (platform.builder.override { config-graft = entry.package; }) (entryArgs // platform.args);

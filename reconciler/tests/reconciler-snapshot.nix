@@ -20,7 +20,7 @@ let
         pkgs = linuxPkgs;
         runSpecs = false;
       })
-      config-graft-while-running
+      config-graft-running-apps
       config-graft-base
       ;
   };

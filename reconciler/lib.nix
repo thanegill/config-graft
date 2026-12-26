@@ -2,7 +2,7 @@
 # `lib.extendMkDerivation` over the one below, as nixpkgs' `buildPythonPackage`
 # is over `stdenv.mkDerivation`:
 # - `mkBaseReconciler` (`default.nix`, through `pkgs.callPackage`, given the
-#   packaged scripts `config-graft-while-running` and `config-graft-base`);
+#   packaged scripts `config-graft-running-apps` and `config-graft-base`);
 # - a format's over it (`formats/`): `mkFileReconciler`, `mkCfprefsdReconciler`,
 #   `mkDirectoryReconciler`;
 # - a platform's over a format's (`platforms/`): `withLinux` and `withDarwin`
@@ -20,7 +20,7 @@
   lib,
   pkgs,
   config-graft ? null,
-  config-graft-while-running,
+  config-graft-running-apps,
   config-graft-base,
 }:
 let
@@ -34,7 +34,7 @@ let
     };
 
   mkBaseReconciler = pkgs.callPackage ./. {
-    inherit config-graft config-graft-while-running config-graft-base;
+    inherit config-graft config-graft-running-apps config-graft-base;
   };
 
   file = import ./formats/file.nix {

@@ -20,7 +20,7 @@ let
     defaultPackage = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
     # Every entry's builder: Darwin's over its format's, with Apple's
     # `/usr/bin/pgrep` and `/usr/bin/defaults` on PATH and
-    # `whileRunning.restart`, as the logged-in user nix-darwin's own launchd and
+    # `restartIfChanged`, as the logged-in user nix-darwin's own launchd and
     # defaults modules act as.
     platformBuilder =
       { format, ... }:

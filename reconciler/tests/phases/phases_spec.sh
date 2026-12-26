@@ -74,7 +74,7 @@ case $1:$STUB_EXPORT in
   import:*) [ "$STUB_IMPORT" = ok ] || { echo "stub: import failed" >&2; exit 1; } ;;
 esac
 STUB
-    tool config-graft-while-running <<'STUB'
+    tool config-graft-running-apps <<'STUB'
 case $1 in
   skip) exit "$STUB_SKIP" ;;
   quit)
@@ -102,8 +102,8 @@ STUB
     asUser=
     pgrepNameLimit=
     configGraftArgs=()
-    whileRunningSkip=()
-    whileRunningRestart=()
+    skipIfRunning=()
+    restartIfChanged=()
     decodeEncodeFlags=()
   }
   BeforeEach 'setup'
@@ -134,7 +134,7 @@ STUB
     shift
     declare -p format target desired createIfMissing removing unit base basePath \
       baseRecord appliedMarker credentialId quitTimeout asUser pgrepNameLimit configGraftArgs \
-      whileRunningSkip whileRunningRestart decodeEncodeFlags >"$work/attrs.sh"
+      skipIfRunning restartIfChanged decodeEncodeFlags >"$work/attrs.sh"
     RECONCILER_ATTRS=$work/attrs.sh "$root/$probe" "$@"
   }
 
@@ -219,7 +219,7 @@ STUB
     End
 
     It 'removes the quit list once it exits'
-      whileRunningRestart=(com.example.App)
+      restartIfChanged=(com.example.App)
       When run reconcile darwinFile
       The status should be success
       The output should include 'Reconciling'
@@ -228,33 +228,33 @@ STUB
   End
 
   Describe 'guardPhase, and on Darwin quitPhase and releasePhase'
-    It 'looks for no process and quits nothing without whileRunning'
+    It 'looks for no process and quits nothing for an entry that names none'
       When run reconcile file
       The status should be success
       The output should include 'Reconciling'
-      Assert not_called config-graft-while-running
+      Assert not_called config-graft-running-apps
     End
 
     It 'reconciles while no listed process runs'
-      whileRunningSkip=('Other App' MeetingBar)
+      skipIfRunning=('Other App' MeetingBar)
       When run reconcile file
       The status should be success
       The output should include 'Reconciling'
-      Assert called "config-graft-while-running skip --entry app.json --pgrep $work/bin/pgrep -- Other App MeetingBar"
+      Assert called "config-graft-running-apps skip --entry app.json --pgrep $work/bin/pgrep -- Other App MeetingBar"
       Assert called 'config-graft json'
     End
 
     It 'cuts names on a platform with a name limit'
-      whileRunningSkip=(MeetingBar)
+      skipIfRunning=(MeetingBar)
       pgrepNameLimit=15
       When run reconcile unitFile
       The status should be success
       The output should include 'Reconciling'
-      Assert called "config-graft-while-running skip --entry app.json --pgrep $work/bin/pgrep --name-limit 15 -- MeetingBar"
+      Assert called "config-graft-running-apps skip --entry app.json --pgrep $work/bin/pgrep --name-limit 15 -- MeetingBar"
     End
 
     It 'skips the entry, with success, while one runs'
-      whileRunningSkip=(MeetingBar)
+      skipIfRunning=(MeetingBar)
       export STUB_SKIP=1
       When run reconcile file
       The status should be success
@@ -262,7 +262,7 @@ STUB
     End
 
     It "fails the entry on the guard's own failure"
-      whileRunningSkip=(MeetingBar)
+      skipIfRunning=(MeetingBar)
       export STUB_SKIP=2
       When run reconcile file
       The status should equal 2
@@ -270,40 +270,40 @@ STUB
     End
 
     It 'quits the listed apps, reconciles, and relaunches them'
-      whileRunningRestart=(com.example.App com.example.Other)
+      restartIfChanged=(com.example.App com.example.Other)
       quitTimeout=5
       When run reconcile darwinFile
       The status should be success
       The output should include 'Reconciling'
-      Assert called "config-graft-while-running quit --entry app.json --quit-timeout 5 --quit-list "
+      Assert called "config-graft-running-apps quit --entry app.json --quit-timeout 5 --quit-list "
       Assert called '-- com.example.App com.example.Other'
       Assert called 'config-graft json'
-      Assert called "config-graft-while-running relaunch --entry app.json --quit-list "
+      Assert called "config-graft-running-apps relaunch --entry app.json --quit-list "
     End
 
     It 'quits and relaunches as asUser, and quits nothing on a dry run'
-      whileRunningRestart=(com.example.App)
+      restartIfChanged=(com.example.App)
       asUser=alice
       When run reconcile darwinFile "" --dry-run
       The status should be success
       The output should include 'Reconciling'
-      Assert called "config-graft-while-running quit --entry app.json --as-user alice --quit-timeout 10 --quit-list "
+      Assert called "config-graft-running-apps quit --entry app.json --as-user alice --quit-timeout 10 --quit-list "
       Assert called ' --dry-run -- com.example.App'
-      Assert called "config-graft-while-running relaunch --entry app.json --as-user alice --quit-list "
+      Assert called "config-graft-running-apps relaunch --entry app.json --as-user alice --quit-list "
     End
 
     It 'relaunches after a failed graft, and fails with the graft'
-      whileRunningRestart=(com.example.App)
+      restartIfChanged=(com.example.App)
       export STUB_FAILS=/desired.json
       When run reconcile darwinFile
       The status should equal 3
       The output should include 'Reconciling'
       The stderr should equal 'stub: refused app.json'
-      Assert called 'config-graft-while-running relaunch'
+      Assert called 'config-graft-running-apps relaunch'
     End
 
     It 'fails an entry whose relaunch fails'
-      whileRunningRestart=(com.example.App)
+      restartIfChanged=(com.example.App)
       export STUB_RELAUNCH=5
       When run reconcile darwinFile
       The status should equal 5
@@ -311,13 +311,13 @@ STUB
     End
 
     It "keeps a failed graft's status when the relaunch after it fails too"
-      whileRunningRestart=(com.example.App)
+      restartIfChanged=(com.example.App)
       export STUB_FAILS=/desired.json STUB_RELAUNCH=5
       When run reconcile darwinFile
       The status should equal 3
       The output should include 'Reconciling'
       The stderr should equal 'stub: refused app.json'
-      Assert called 'config-graft-while-running relaunch'
+      Assert called 'config-graft-running-apps relaunch'
     End
 
     It 'names the relaunch under CONFIG_GRAFT_DEBUG, as the failure hook after a failed graft'
@@ -342,7 +342,7 @@ STUB
       format=$1
       target=$2
       baseRecord=/record
-      whileRunningRestart=(com.example.App)
+      restartIfChanged=(com.example.App)
     }
 
     # The stubs' calls in order, each by its name and first argument, an export
@@ -368,7 +368,7 @@ STUB
       When run reconcile "$1" link
       The status should be success
       The output should include 'Reconciling'
-      Assert test "$(steps | cut -d, -f1-2)" = "config-graft-while-running quit,config-graft $2"
+      Assert test "$(steps | cut -d, -f1-2)" = "config-graft-running-apps quit,config-graft $2"
       Assert test "$(wc -l <"$CHECKS")" -eq 2
     End
 
@@ -391,7 +391,7 @@ STUB
       The output should include 'Reconciling'
       Assert not_called 'config-graft '
       Assert not_called config-graft-base
-      Assert called 'config-graft-while-running relaunch'
+      Assert called 'config-graft-running-apps relaunch'
     End
 
     It "fails the $1 entry when a quit fails, after the relaunch"
@@ -401,7 +401,7 @@ STUB
       The status should equal 4
       The output should include 'Reconciling'
       Assert not_called 'config-graft '
-      Assert called 'config-graft-while-running relaunch'
+      Assert called 'config-graft-running-apps relaunch'
     End
   End
 
@@ -414,7 +414,7 @@ STUB
     It "is exported again, and skipped when that export $1"
       format=plist
       target=com.example.app
-      whileRunningRestart=(com.example.App)
+      restartIfChanged=(com.example.App)
       tool defaults <<STUB
 if [ "\$1" = export ]; then
   if [ -e quit ]; then $2; fi
@@ -428,7 +428,7 @@ STUB
       The stderr should include "$3"
       Assert not_called 'config-graft '
       Assert not_called 'defaults import'
-      Assert called 'config-graft-while-running relaunch'
+      Assert called 'config-graft-running-apps relaunch'
     End
   End
 
@@ -437,7 +437,7 @@ STUB
   It 'keeps what an app saved to a domain just before it exited by itself'
     format=plist
     target=com.example.app
-    whileRunningRestart=(com.example.App)
+    restartIfChanged=(com.example.App)
     echo before >stored
     tool defaults <<'STUB'
 case $1 in
@@ -445,7 +445,7 @@ case $1 in
   import) cp "$3" stored ;;
 esac
 STUB
-    tool config-graft-while-running <<<'[ "$1" != quit ] || echo saved >stored'
+    tool config-graft-running-apps <<<'[ "$1" != quit ] || echo saved >stored'
     When run reconcile domain
     The status should be success
     The output should include 'Reconciling'
@@ -463,15 +463,15 @@ STUB
     End
 
     It "runs the $1 entry's guard before the merge"
-      whileRunningSkip=(MeetingBar)
+      skipIfRunning=(MeetingBar)
       When run reconcile "$1"
       The status should be success
       The output should include 'Reconciling'
-      Assert called 'config-graft-while-running skip'
+      Assert called 'config-graft-running-apps skip'
     End
 
     It "skips the $1 entry, with success, while a process runs"
-      whileRunningSkip=(MeetingBar)
+      skipIfRunning=(MeetingBar)
       export STUB_SKIP=1
       When run reconcile "$1"
       The status should be success
@@ -479,7 +479,7 @@ STUB
     End
 
     It "fails the $1 entry on the guard's own failure"
-      whileRunningSkip=(MeetingBar)
+      skipIfRunning=(MeetingBar)
       export STUB_SKIP=2
       When run reconcile "$1"
       The status should equal 2
@@ -592,7 +592,7 @@ STUB
 
     It "record nothing for the $1 entry when it is skipped"
       baseRecord=/record
-      whileRunningSkip=(MeetingBar)
+      skipIfRunning=(MeetingBar)
       export STUB_SKIP=1
       When run reconcile "$1" link
       The status should be success
@@ -816,12 +816,12 @@ STUB
     End
 
     It 'runs before the apps are relaunched'
-      whileRunningRestart=(com.example.App)
+      restartIfChanged=(com.example.App)
       export RECONCILER_POST_GRAFT='exit 4'
       When run reconcile darwinFile
       The status should equal 4
       The output should include 'Reconciling'
-      Assert [ "$(grep -n '^onChange$' "$CALLS" | cut -d: -f1)" -lt "$(grep -n 'while-running relaunch' "$CALLS" | cut -d: -f1)" ]
+      Assert [ "$(grep -n '^onChange$' "$CALLS" | cut -d: -f1)" -lt "$(grep -n 'running-apps relaunch' "$CALLS" | cut -d: -f1)" ]
     End
   End
 
@@ -1100,15 +1100,15 @@ STUB
     BeforeEach 'credentials'
 
     It 'looks for no process and leaves a missing target alone without createIfMissing'
-      whileRunningSkip=(MeetingBar)
-      whileRunningRestart=(com.example.App)
+      skipIfRunning=(MeetingBar)
+      restartIfChanged=(com.example.App)
       createIfMissing=
       When run reconcile startPath
       The status should be success
       The output should equal "$(printf '%s\n' \
         'config-graft: Reconciling managed json file app.json' \
         'config-graft: Leaving app.json alone: it does not exist yet or is empty')"
-      Assert not_called config-graft-while-running
+      Assert not_called config-graft-running-apps
       Assert test ! -e .base
       Assert test ! -e .applied
     End

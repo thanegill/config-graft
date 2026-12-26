@@ -22,92 +22,86 @@ let
     }
   );
 
-  # `whileRunning`, the same on every entry type.
-  whileRunningOption = lib.mkOption {
-    default = { };
-    description = ''
-      What to do about an app that is running when this entry is reconciled. An
-      app that rewrites its own configuration while it runs can lose a write it
-      makes between config-graft's read and its write, and for a plist entry
-      with `cfprefsdDomain` set that includes keys this entry does not manage,
-      since {command}`defaults import` replaces the whole domain.
+  # `skipIfRunning`, `restartIfChanged` and `quitTimeout`, the same on every entry
+  # type: what to do about an app that is running.
+  runningAppOptions = {
+    skipIfRunning = lib.mkOption {
+      type = lib.types.listOf lib.types.nonEmptyStr;
+      default = [ ];
+      example = [ "MeetingBar" ];
+      description = ''
+        Process names that make activation skip this entry, with a warning,
+        while any of them is running, leaving it untouched. An app that rewrites
+        its own configuration while it runs can lose a write it makes between
+        config-graft's read and its write, and for a plist entry with
+        `cfprefsdDomain` set that includes keys this entry does not manage, since
+        {command}`defaults import` replaces the whole domain. This narrows the
+        window rather than closing it: an app that starts after the check, or
+        writes while the reconcile runs, can still race it.
 
-      This narrows the window rather than closing it: an app that starts after
-      the check, or writes while the reconcile runs, can still race it.
+        A skipped entry keeps its BASE, what it last applied, so the next
+        activation that reconciles it, one made while the app is closed, still
+        prunes what was dropped from its settings in the meantime.
 
-      An entry that is skipped or fails keeps its BASE, what it last applied, so
-      the next activation that reconciles it still prunes what was dropped from
-      its settings in the meantime.
-    '';
-    type = lib.types.submodule {
-      options.skip = lib.mkOption {
-        type = lib.types.listOf lib.types.nonEmptyStr;
-        default = [ ];
-        example = [ "MeetingBar" ];
-        description = ''
-          Process names that make activation skip this entry, with a warning,
-          while any of them is running, leaving it untouched.
+        Each name is matched exactly, as {command}`pgrep -x` matches it,
+        against processes of every user. On Darwin that is the last component
+        of the process's `argv[0]`, normally the executable's file name
+        (`MeetingBar` for {file}`MeetingBar.app/Contents/MacOS/MeetingBar`),
+        in full. On Linux it is the kernel's command name, which keeps only
+        the first 15 bytes, so the name is cut the same way before matching;
+        a program wrapped by `wrapProgram` runs as `.<name>-wrapped`. Find
+        the name to use with {command}`pgrep -l <part of it>` (or
+        {command}`ps -o comm=` on Linux). If {command}`pgrep` itself fails,
+        the entry is skipped too; a non-ASCII name whose 15-byte cut splits a
+        character may do that on Linux.
+      '';
+    };
 
-          Each name is matched exactly, as {command}`pgrep -x` matches it,
-          against processes of every user. On Darwin that is the last component
-          of the process's `argv[0]`, normally the executable's file name
-          (`MeetingBar` for {file}`MeetingBar.app/Contents/MacOS/MeetingBar`),
-          in full. On Linux it is the kernel's command name, which keeps only
-          the first 15 bytes, so the name is cut the same way before matching;
-          a program wrapped by `wrapProgram` runs as `.<name>-wrapped`. Find
-          the name to use with {command}`pgrep -l <part of it>` (or
-          {command}`ps -o comm=` on Linux). If {command}`pgrep` itself fails,
-          the entry is skipped too; a non-ASCII name whose 15-byte cut splits a
-          character may do that on Linux.
-        '';
-      };
+    restartIfChanged = lib.mkOption {
+      type = lib.types.listOf (lib.types.strMatching "[A-Za-z0-9.-]+");
+      default = [ ];
+      example = [ "leits.MeetingBar" ];
+      description = ''
+        Bundle ids of apps to quit before this entry is reconciled and to
+        relaunch afterwards, when the merge would change something (Darwin only;
+        a build-time assertion rejects it on any other host). Checked after
+        {option}`skipIfRunning`, which still skips without quitting anything.
 
-      options.restart = lib.mkOption {
-        type = lib.types.listOf (lib.types.strMatching "[A-Za-z0-9.-]+");
-        default = [ ];
-        example = [ "leits.MeetingBar" ];
-        description = ''
-          Bundle ids of apps to quit before this entry is reconciled and to
-          relaunch afterwards, when the merge would change something (Darwin only;
-          a build-time assertion rejects it on any other host). Checked after
-          {option}`skip`, which still skips without quitting anything.
+        When the merge would change nothing, the apps are left running and
+        nothing is written. Only what an app has saved is compared, so a change
+        it has not saved yet is not seen until a later activation.
 
-          When the merge would change nothing, the apps are left running and
-          nothing is written. Only what an app has saved is compared, so a change
-          it has not saved yet is not seen until a later activation.
+        Each listed app that is running is asked to quit through AppleScript
+        ({command}`osascript`, `tell application id ... to quit`) and given
+        {option}`quitTimeout` seconds to exit; it is never force-killed. If
+        one does not exit in time, or the quit fails, the entry is skipped
+        with a warning, as {option}`skipIfRunning` would, and every app the quit was
+        sent to and that has exited is relaunched. One still running then
+        (behind a save dialog, say) is left alone, and is not relaunched if it
+        quits later. Otherwise the entry is reconciled and the apps that were
+        running are relaunched in the background ({command}`open -g -b`), even
+        when the reconcile fails.
 
-          Each listed app that is running is asked to quit through AppleScript
-          ({command}`osascript`, `tell application id ... to quit`) and given
-          {option}`quitTimeout` seconds to exit; it is never force-killed. If
-          one does not exit in time, or the quit fails, the entry is skipped
-          with a warning, as {option}`skip` would, and every app the quit was
-          sent to and that has exited is relaunched. One still running then
-          (behind a save dialog, say) is left alone, and is not relaunched if it
-          quits later. Otherwise the entry is reconciled and the apps that were
-          running are relaunched in the background ({command}`open -g -b`), even
-          when the reconcile fails.
+        The first quit asks for the Automation permission: Darwin shows a
+        prompt naming the app that runs the activation (your terminal, for
+        example) and the app being quit. Until it is allowed under System
+        Settings > Privacy & Security > Automation, the quit fails with error
+        -1743 and the entry is skipped. A listed app that is not installed
+        counts as not running; any other failure of the running check skips
+        the entry. In a system (nix-darwin) entry the app is quit and
+        relaunched as {option}`system.primaryUser`, which must be set; a copy
+        another logged-in user runs is not seen. A home-manager dry run only
+        reports what it would quit, when the merge would change something.
+      '';
+    };
 
-          The first quit asks for the Automation permission: Darwin shows a
-          prompt naming the app that runs the activation (your terminal, for
-          example) and the app being quit. Until it is allowed under System
-          Settings > Privacy & Security > Automation, the quit fails with error
-          -1743 and the entry is skipped. A listed app that is not installed
-          counts as not running; any other failure of the running check skips
-          the entry. In a system (nix-darwin) entry the app is quit and
-          relaunched as {option}`system.primaryUser`, which must be set; a copy
-          another logged-in user runs is not seen. A home-manager dry run only
-          reports what it would quit, when the merge would change something.
-        '';
-      };
-
-      options.quitTimeout = lib.mkOption {
-        type = lib.types.ints.positive;
-        default = 10;
-        description = ''
-          Seconds to wait for each app in {option}`restart` to exit after
-          being asked to quit, before giving up and skipping the entry.
-        '';
-      };
+    quitTimeout = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 10;
+      description = ''
+        Seconds to wait for each app in {option}`restartIfChanged` to exit after
+        being asked to quit, before giving up and skipping the entry.
+      '';
     };
   };
 
@@ -149,7 +143,7 @@ let
             Shell that runs just before this entry's merge. One that fails fails the
             entry, and nothing is merged. `exit 0` skips the entry instead: nothing
             is merged or recorded as applied, and the next run tries again. The apps
-            in {option}`whileRunning.restart` have quit by then, so put a check that
+            in {option}`restartIfChanged` have quit by then, so put a check that
             skips such an entry in `preCheckTarget`, through {option}`reconciler`.
           '';
 
@@ -216,7 +210,7 @@ let
       changed phase. The activation runs its `bin/reconcile` (and, for a NixOS
       `"startPath"` entry, the service's `ExecStartPre`). The module builds it
       from the entry's other options: its attributes are the entry's under the
-      options' names (`target`, `desired`, `whileRunning`, ...), but for
+      options' names (`target`, `desired`, `skipIfRunning`, ...), but for
       {option}`args`, which is `configGraftArgs`, and its phases are the shell
       that runs, each between its `pre*` and `post*` hooks: `guardPhase` and the
       platform's other checks, then `checkTargetPhase`, `basePhase`,
@@ -280,7 +274,7 @@ let
   # format record's (a directory entry has no `settings`):
   # `settings`/`source` are exclusive; `args` holds no flag the module or the
   # reconciler passes itself, nor one that stops config-graft before it
-  # reconciles; `whileRunning.restart` drives osascript and open,
+  # reconciles; `restartIfChanged` drives osascript and open,
   # which only Darwin has.
   entryAssertions =
     { id, entry, ... }:
@@ -337,14 +331,14 @@ let
         '';
       }
     ]
-    ++ lib.optionals (entry.whileRunning.restart != [ ]) [
+    ++ lib.optionals (entry.restartIfChanged != [ ]) [
       {
         assertion = pkgs.stdenv.hostPlatform.isDarwin;
         message = ''
-          ${id}.whileRunning.restart is set, but
+          ${id}.restartIfChanged is set, but
           quitting and relaunching an app uses osascript and open, which
           exist only on Darwin (this configuration targets
-          ${pkgs.stdenv.hostPlatform.system}). Use whileRunning.skip instead.
+          ${pkgs.stdenv.hostPlatform.system}). Use skipIfRunning instead.
         '';
       }
     ];
@@ -457,7 +451,7 @@ in
             '';
           };
 
-          whileRunning = whileRunningOption;
+          inherit (runningAppOptions) skipIfRunning restartIfChanged quitTimeout;
 
           inherit (hookOptions) preGraft postGraft onChange;
 
@@ -615,7 +609,7 @@ in
             '';
           };
 
-          whileRunning = whileRunningOption;
+          inherit (runningAppOptions) skipIfRunning restartIfChanged quitTimeout;
 
           inherit (hookOptions) preGraft postGraft onChange;
 

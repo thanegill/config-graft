@@ -826,9 +826,9 @@ in
           } ".mode is \"startPath\" without";
           skip = fails {
             "/srv/a.json" = unitEntry // {
-              whileRunning.skip = [ "app" ];
+              skipIfRunning = [ "app" ];
             };
-          } "whileRunning.skip";
+          } "skipIfRunning";
           suffix = fails {
             "/srv/a.json" = unitEntry // {
               systemdService = "app.service";
