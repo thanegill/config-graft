@@ -333,3 +333,28 @@ home.managedPlist."com.apple.dock" = {
 - The Dock reads these preferences as it starts, and macOS starts it again as soon as it quits. That is also why this isn't a `restartIfChanged`, which waits to see the app closed and could time out waiting.
 - `|| true` is for a session with no Dock, over ssh say, where `killall` fails and would fail the activation.
 - A setting changed in System Settings that the entry doesn't manage stays as it is.
+
+### Obsidian: leave a vault that isn't there alone
+
+A `preCheckTarget`, a hook only `reconciler` reaches, that skips the entry when the folder the app's file belongs in is missing: not synced yet, or on a disk that isn't mounted. Without it the merge would create the folders and the file, and leave something that looks like an empty vault.
+
+```nix
+home.managedJson."Vault/.obsidian/app.json" = {
+  settings.alwaysUpdateLinks = true;
+  skipIfRunning = [ "md.obsidian" ];
+  reconciler = _: {
+    preCheckTarget = ''
+      vault=''${target%/.obsidian/*}
+      if [[ ! -d $vault ]]; then
+        warn "Leaving $target alone: there is no vault at $vault"
+        exit 0
+      fi
+    '';
+  };
+};
+```
+
+- This entry is for macOS. On Linux `skipIfRunning` takes process names, and nixpkgs' Obsidian runs as `electron`, as many other apps do.
+- `skipIfRunning` is asked first. Obsidian saves its settings while it is open, so the entry is merged by a switch made while it is closed.
+- Obsidian counts as running whichever vault it has open.
+- A vault made later is merged by the next switch, whether or not the entry changed.

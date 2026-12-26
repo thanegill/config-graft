@@ -101,12 +101,14 @@ The reconciler is its own part of config-graft, which the modules only build and
 `reconciler = old: { ... }` is applied with `overrideAttrs` to the reconciler the module builds from the entry's other options, so `old` holds its attributes and phases (`old.postGraft` is the `postGraft` option's text). Use it for what no option does, such as a check of your own that skips the entry: every phase has a `pre*` and a `post*` hook to fill in, and may be changed itself. It takes only a function, and one that changes where the entry lives (`target`, `unit`, `startPath`, `baseKey`, `baseLinkPath` or `basePath`) fails the build: those come from the entry's own options. An entry takes one `reconciler`: a second definition fails the build, naming both files.
 
 ```nix
-home.managedJson.".config/app/config.json" = {
-  settings.theme = "dark";
+home.managedJson."Vault/.obsidian/app.json" = {
+  settings.alwaysUpdateLinks = true;
+  skipIfRunning = [ "md.obsidian" ];
   reconciler = _: {
     preCheckTarget = ''
-      if [[ ! -d /Volumes/Data ]]; then
-        warn "Skipping $target: /Volumes/Data is not mounted"
+      vault=''${target%/.obsidian/*}
+      if [[ ! -d $vault ]]; then
+        warn "Leaving $target alone: there is no vault at $vault"
         exit 0
       fi
     '';
@@ -114,7 +116,7 @@ home.managedJson.".config/app/config.json" = {
 };
 ```
 
-`preCheckTarget` runs in every entry, a `"startPath"` one included, and before `restartIfChanged` quits anything.
+This one, for macOS, skips an Obsidian vault that isn't there, which a merge would otherwise create. (On Linux `skipIfRunning` takes process names, and nixpkgs' Obsidian runs as `electron`.) `preCheckTarget` runs in every entry, a `"startPath"` one included, and before `restartIfChanged` quits anything. [reconciler.md](reconciler.md#examples) has more entries for real apps.
 
 The guard reads `CONFIG_GRAFT_OSASCRIPT`, `CONFIG_GRAFT_OPEN`, `CONFIG_GRAFT_LAUNCHCTL`, `CONFIG_GRAFT_SUDO`, `CONFIG_GRAFT_ID` and `CONFIG_GRAFT_SLEEP` to locate the tools it runs. home-manager's activation runs in your environment, so leave these unset: one set in your shell replaces that tool for the whole activation. Every message starts with `config-graft:`, under home-manager too, and warnings go to stderr.
 

@@ -1,6 +1,6 @@
 # docs/reconciler.md's examples for real apps, run as an entry's builder would run
 # them, with the real binary: each entry's options are in examples/, and `shown`
-# holds the page's copy and the example flake's to them. Each run also sees its
+# holds the copies in the docs and the example flake to them. Each run also sees its
 # hook decide, so an example whose hook stopped working fails.
 {
   lib,
@@ -17,16 +17,12 @@ let
       lib.last (lib.splitString ":\n{\n" (lib.replaceStrings [ ": {\n" ] [ ":\n{\n" ] (textOf file)))
     );
 
-  shown = app: flake: {
-    name = "docs/reconciler.md and ${flake} show ${app}'s entry as it is tested";
+  shown = app: files: {
+    name = "docs/reconciler.md and ${toString files} show ${app}'s entry as it is tested";
     expected = [ ];
-    actual =
-      builtins.filter
-        (file: !lib.hasInfix (optionsText (./examples + "/${app}.nix")) (textOf (../.. + "/${file}")))
-        [
-          "docs/reconciler.md"
-          flake
-        ];
+    actual = builtins.filter (
+      file: !lib.hasInfix (optionsText (./examples + "/${app}.nix")) (textOf (../.. + "/${file}"))
+    ) ([ "docs/reconciler.md" ] ++ files);
   };
 
   # Darwin's build sandbox does not let AdGuard Home read /etc/hosts, which it
@@ -188,14 +184,73 @@ let
       expect "$(calls)" "export com.apple.dock" "a merge that changes nothing"
       echo "Dock example ok" > $out
     '';
+
+  obsidian = import ./examples/obsidian.nix { };
+
+  # Obsidian is running when a stub `osascript` says so.
+  obsidianRun =
+    let
+      reconcile =
+        (reconciler.withDarwin reconciler.mkFileReconciler {
+          format = "json";
+          target = "Vault/.obsidian/app.json";
+          desired = (pkgs.formats.json { }).generate "app.json" obsidian.settings;
+          inherit (obsidian) skipIfRunning;
+        }).overrideAttrs
+          obsidian.reconciler;
+    in
+    pkgs.runCommand "config-graft-reconciler-obsidian"
+      {
+        nativeBuildInputs = [ pkgs.jq ];
+        env.CONFIG_GRAFT_OSASCRIPT = pkgs.writeShellScript "stub-osascript" ''
+          case "$*" in
+            *com.apple.loginwindow*) echo true ;;
+            *md.obsidian*) echo "$OBSIDIAN_RUNS" ;;
+            *) exit 1 ;;
+          esac
+        '';
+      }
+      ''
+        set -euo pipefail
+        fail() { echo "$1"; cat out; exit 1; }
+        export OBSIDIAN_RUNS=false
+        obsidian() { ${reconcile}/bin/reconcile "$PWD/link" "$@" >out 2>&1 || fail "the run failed"; }
+
+        for dryRun in "" --dry-run; do
+          obsidian $dryRun
+          grep -q 'warning: Leaving Vault/.obsidian/app.json alone: there is no vault at Vault' out \
+            || fail "no warning about the missing vault"
+          [ ! -e Vault ] && [ ! -L link ] || fail "a vault was made up"
+        done
+
+        mkdir -p Vault/.obsidian
+        echo '{"alwaysUpdateLinks": false, "spellcheck": true}' >Vault/.obsidian/app.json
+        OBSIDIAN_RUNS=true obsidian
+        grep -q 'md.obsidian is running (skipIfRunning)' out || fail "no warning about the open app"
+        obsidian --dry-run
+        [ "$(jq -c . Vault/.obsidian/app.json)" = '{"alwaysUpdateLinks":false,"spellcheck":true}' ] \
+          || fail "merged under the open app, or on a dry run"
+
+        obsidian
+        [ "$(jq -c . Vault/.obsidian/app.json)" = '{"alwaysUpdateLinks":true,"spellcheck":true}' ] || fail "not merged"
+        merged=$(stat -c '%i %Y' Vault/.obsidian/app.json)
+        obsidian
+        [ "$(stat -c '%i %Y' Vault/.obsidian/app.json)" = "$merged" ] || fail "an unchanged merge wrote the file"
+        echo "Obsidian example ok" > $out
+      '';
 in
 {
   runs = [
     adguardhomeRun
     dockRun
+    obsidianRun
   ];
   cases = [
-    (shown "adguardhome" "examples/nixos/flake.nix")
-    (shown "dock" "examples/home-manager/flake.nix")
+    (shown "adguardhome" [ "examples/nixos/flake.nix" ])
+    (shown "dock" [ "examples/home-manager/flake.nix" ])
+    (shown "obsidian" [
+      "docs/nix-modules.md"
+      "examples/home-manager/flake.nix"
+    ])
   ];
 }
