@@ -27,9 +27,10 @@
 # - Phases. As in stdenv, `phases` names what `bin/reconcile` runs, in order; by
 #   default the slot `prePhases`, `checkPhases` (`guard`, to which Darwin adds
 #   `quit` and a unit entry `checkUnit`), `checkTarget`, `base`, the slot
-#   `preGraftPhases`, `graft`, the slot `postGraftPhases`, `record` and the slot
-#   `postPhases`. Its EXIT trap runs `exitHooks` after a run that succeeded and
-#   `failureHooks` after one that failed, as stdenv's `exitHandler` does. Each
+#   `preGraftPhases`, `graft`, the slot `postGraftPhases`, `record`, `onChange` when
+#   its phase is set, and the slot `postPhases`. Its EXIT trap runs `exitHooks`
+#   after a run that succeeded and `failureHooks` after one that failed, as
+#   stdenv's `exitHandler` does. Each
 #   builder adds its own phases to a slot, or sets `checkPhases` as a whole, and
 #   defines the phase and its empty `pre*`/`post*` hooks, which the driver runs
 #   around it (a phase never calls `runHook`); a phase is skipped by taking it
@@ -121,6 +122,22 @@ let
         info "Pruning nothing from $target: what was last applied came from outside the Nix store"
       else
         base=$baseLink/base
+      fi
+    fi
+  '';
+
+  # Clears `changed` when the merge would change nothing, as a graft phase does
+  # first for an entry with an `onChangePhase`, which then skips the graft, so that
+  # an app saving in between cannot make the graft change what the check did not. A
+  # check that fails is no answer: `changed` stays set, and the graft fails by
+  # itself. Its warnings are printed only when there is no graft to print them.
+  detectChange = mergeCommand: ''
+    checkStatus=0
+    checkWarnings=$(${mergeCommand} --check 2>&1 >/dev/null) || checkStatus=$?
+    if ((checkStatus == 0)); then
+      changed=
+      if [[ -n $checkWarnings ]]; then
+        printf '%s\n' "$checkWarnings" >&2
       fi
     fi
   '';
@@ -249,6 +266,8 @@ let
   # What `bin/reconcile` starts with, `$1` being the link it keeps BASE in, or
   # nothing, and `$2` `--dry-run` on a dry run. Anything else is refused, or a
   # lone `--dry-run`, taken as the link, or a misspelt one would be a real run.
+  # `changed` is whether the merge changes the target, until a phase finds that it
+  # does not.
   # Then the helpers every phase may call, `info`, `warn` and `run`, which runs a
   # command, or on a dry run prints it after `dryRunPrefix`; and the header line
   # before each phase, printed only under `CONFIG_GRAFT_DEBUG`.
@@ -259,12 +278,13 @@ let
     fi
     baseLink=''${1-}
     base=
+    changed=1
     dryRun=
     if [[ ''${2-} == --dry-run ]]; then
       dryRun=1
     fi
     readonly dryRun
-    export base baseLink dryRun
+    export base baseLink changed dryRun
     info() { printf 'config-graft: %s\n' "$1"; }
     warn() { printf 'config-graft: warning: %s\n' "$1" >&2; }
     run() {
@@ -305,6 +325,23 @@ lib.extendMkDerivation {
   extendDrvArgs =
     finalAttrs: args:
     let
+      # An entry whose `onChangePhase` is empty does not run the phase, so its merge
+      # looks for no change either.
+      runsOnChange = builtins.elem "onChange" finalAttrs.phases;
+      # `onChangePhase` runs only once the target changed, and the EXIT trap may have
+      # to run it, so it is the function `runOnChange`, and this is in its place.
+      phaseTextOf = runPhaseText (
+        finalAttrs
+        // {
+          onChangePhase = ''
+            if [[ -n $changed && -n $dryRun ]]; then
+              info "Would run onChange for $target"
+            elif [[ -n $changed ]]; then
+              runOnChange
+            fi
+          '';
+        }
+      );
       # The reconciler's programs, each a `writeShellApplication`: `reconcile`
       # always, then the builders' `extraApps`. `reconcile` starts with the
       # attributes, through `runtimeEnv`, whose values are data shellcheck would
@@ -326,7 +363,10 @@ lib.extendMkDerivation {
         # which keeps its own status, as stdenv's `exitHandler` does. Each hook
         # runs whatever an earlier one did, and what fails one is what errexit
         # would stop at, which is when an ERR trap runs: never a last command that
-        # is a false `&&`, for which the phases end in `:` too. The attributes turn
+        # is a false `&&`, for which the phases end in `:` too. Before them, an
+        # `onChangePhase` the run still owes (`onChangeDue`) runs, whatever ended
+        # the run, since the next one sees no change: in a subshell, for errexit to
+        # end it alone, whose temporary files are its own. The attributes turn
         # read-only after the `prePhases`.
         reconcile = writeShellApplication {
           name = "${finalAttrs.name}-reconcile";
@@ -342,17 +382,37 @@ lib.extendMkDerivation {
           text = ''
             ${preamble}
             tempFiles=()
-            # To shellcheck, a last hook that always exits keeps the trap, and what
-            # follows the hook, from ever running.
+            # To shellcheck, an `onChangePhase` or last hook that always exits keeps
+            # what follows it, and the trap, from ever running.
+            ${lib.optionalString runsOnChange ''
+              runOnChange() {
+                onChangeDue=
+                ${finalAttrs.onChangePhase}
+                # shellcheck disable=SC2317
+                :
+              }
+              # shellcheck disable=SC2329
+              ownTempFiles() {
+                tempFiles=()
+                trap 'rm -f -- "''${tempFiles[@]}"' EXIT
+              }
+            ''}
             # shellcheck disable=SC2329
             finish() {
               local exitStatus=$? hookStatus=0
               set +e
+              ${lib.optionalString runsOnChange ''
+                if [[ -n ''${onChangeDue-} && -z $dryRun ]]; then
+                  runningPhase onChange
+                  (ownTempFiles; set -e; runOnChange)
+                  exitStatus=$((exitStatus ? exitStatus : $?))
+                fi
+              ''}
               trap 'hookStatus=$((hookStatus ? hookStatus : $?))' ERR
               ${
                 let
-                  onExit = lib.concatMapStrings (runPhaseText finalAttrs) finalAttrs.exitHooks;
-                  onFailure = lib.concatMapStrings (runPhaseText finalAttrs) finalAttrs.failureHooks;
+                  onExit = lib.concatMapStrings phaseTextOf finalAttrs.exitHooks;
+                  onFailure = lib.concatMapStrings phaseTextOf finalAttrs.failureHooks;
                 in
                 lib.optionalString (onExit != "") "if ((exitStatus == 0)); then\n${onExit}fi\n"
                 + lib.optionalString (onFailure != "") "if ((exitStatus != 0)); then\n${onFailure}fi\n"
@@ -362,12 +422,12 @@ lib.extendMkDerivation {
               exit "$exitStatus"
             }
             trap finish EXIT
-            ${lib.concatMapStrings (runPhaseText finalAttrs) (
+            ${lib.concatMapStrings phaseTextOf (
               builtins.filter (phase: builtins.elem phase finalAttrs.prePhases) finalAttrs.phases
             )}
             readonly ${lib.concatStringsSep " " finalAttrs.readonlyAttributes}
 
-            ${lib.concatMapStrings (runPhaseText finalAttrs) (
+            ${lib.concatMapStrings phaseTextOf (
               builtins.filter (phase: !builtins.elem phase finalAttrs.prePhases) finalAttrs.phases
             )}
             # shellcheck disable=SC2317
@@ -449,6 +509,9 @@ lib.extendMkDerivation {
       postRecord = args.postRecord or "";
       preGraft = args.preGraft or "";
       postGraft = args.postGraft or "";
+      onChangePhase = args.onChangePhase or "";
+      preOnChange = args.preOnChange or "";
+      postOnChange = args.postOnChange or "";
       prePhases = args.prePhases or [ ];
       checkPhases = args.checkPhases or [ "guard" ];
       preGraftPhases = args.preGraftPhases or [ ];
@@ -466,6 +529,7 @@ lib.extendMkDerivation {
           ++ [ "graft" ]
           ++ finalAttrs.postGraftPhases
           ++ [ "record" ]
+          ++ lib.optional (finalAttrs.onChangePhase != "") "onChange"
           ++ finalAttrs.postPhases
         );
       exitHooks = args.exitHooks or [ ];
@@ -494,6 +558,10 @@ lib.extendMkDerivation {
           linkedBasePhase
           config-graft-base
           ;
+        # What a graft phase starts with.
+        detectChange = lib.optionalString runsOnChange (detectChange finalAttrs.passthru.mergeCommand);
+        # What the phase that changes the target does right after it.
+        afterChange = lib.optionalString runsOnChange "onChangeDue=1";
         extraApps = { };
         exportedAttributes = builtins.attrNames (runtimeEnvOf finalAttrs);
       }

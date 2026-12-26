@@ -127,17 +127,18 @@ let
     description = ''
       A function that changes the derivation that reconciles this entry, for what
       no other option does: shell that runs just before or after the merge
-      (`preGraft`, `postGraft`), a check of your own, a changed phase. The
-      activation runs its `bin/reconcile` (and, for a NixOS `"startPath"` entry,
-      the service's `ExecStartPre`). The module builds it from the entry's other
-      options: its attributes are the entry's under the options' names
-      (`target`, `desired`, `whileRunning`, ...), but for {option}`args`, which
-      is `configGraftArgs`, and its phases are the shell that runs, each between
-      its `pre*` and `post*` hooks: `guardPhase` and the platform's other checks,
-      then `checkTargetPhase`, `basePhase`, `graftPhase` and `recordPhase`, with
-      what the entry's format, kind and platform add. A file entry's
-      {option}`decode` and {option}`encode` are its `decodePhase` and
-      `encodePhase`.
+      (`preGraft`, `postGraft`), or once a merge that changed the target is done
+      (`onChangePhase`), a check of your own, a changed phase. The activation runs
+      its `bin/reconcile` (and, for a NixOS `"startPath"` entry, the service's
+      `ExecStartPre`). The module builds it from the entry's other options: its
+      attributes are the entry's under the options' names (`target`, `desired`,
+      `whileRunning`, ...), but for {option}`args`, which is `configGraftArgs`, and
+      its phases are the shell that runs, each between its `pre*` and `post*`
+      hooks: `guardPhase` and the platform's other checks, then
+      `checkTargetPhase`, `basePhase`, `graftPhase`, `recordPhase` and
+      `onChangePhase`, with what the entry's format, kind and platform add. A
+      file entry's {option}`decode` and {option}`encode` are its `decodePhase`
+      and `encodePhase`.
 
       `null` leaves it as it is. A function `old: { ... }` is applied to it with
       `overrideAttrs`, so it may change any attribute or phase, or add to a hook,

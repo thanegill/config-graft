@@ -69,11 +69,12 @@ Its phases, each a string of shell between its `pre*` and `post*` hook (`preGuar
 4. `base`;
 5. `graft`;
 6. `import`, for a domain, which imports the merge;
-7. `record`.
+7. `record`;
+8. `onChange`, when its phase is set.
 
 The lists that hold this order (`phases`, `checkPhases`, `preGraftPhases`, ...) are the builders', for the phases only some entries have.
 
-To add a step, fill in the hook before or after the phase it belongs to. A hook runs only in an entry that runs its phase. `preCheckTarget`, `postCheckTarget`, and the hooks of `base`, `graft` and `record` run in every entry; `postGuard` never runs in a start path. To change a phase, set it, or extend `old`'s. `exit 0` in any phase or hook skips the rest of the run, so nothing after it is merged or recorded.
+To add a step, fill in the hook before or after the phase it belongs to. A hook runs only in an entry that runs its phase. `preCheckTarget`, `postCheckTarget`, and the hooks of `base`, `graft` and `record` run in every entry; `postGuard` never runs in a start path, and `preOnChange` and `postOnChange` only with an `onChangePhase`, whether or not anything changed. To change a phase, set it, or extend `old`'s. `exit 0` in any phase or hook skips the rest of the run, so nothing after it is merged or recorded, but an [`onChangePhase` the merge is owed](#an-onchangephase-the-merge-is-owed) still runs.
 
 Unlike stdenv, the driver runs each phase's `pre*` and `post*` hooks around it, so a phase never calls `runHook`, and replacing a phase keeps its hooks.
 
@@ -89,9 +90,10 @@ One bash runs them all under errexit, nounset and pipefail, so a phase sees what
 - `checkUnitPhase` (NixOS, an `"activation"` entry with `systemdService`): leave the entry alone while its service runs. It fails the entry when `systemctl` is not on `PATH`, rather than take the service for stopped. It warns when the entry is still not applied: when the link's `entry` is not this entry's hash, or, for a link without one (a start path's), when its `target` or `base` holds something else.
 - `checkTargetPhase`: whether to reconcile at all. A file entry leaves a missing or empty target alone without `createIfMissing`. A domain entry exports the domain here, and is skipped when the export fails or writes nothing; a directory entry that is `removing` is left alone when the target is not a directory.
 - `basePhase`: which BASE: the link's, when it was applied to this `target`. For a start-path entry, `basePath` when the link says that a DESIRED outside the store was applied last to this `target`, and `basePath` is a regular file, not a symlink. A `base` an earlier hook set stands.
-- `graftPhase`: the graft into the target (for a domain, into the export).
-- `importPhase`: a domain's `defaults import`, before `record`.
+- `graftPhase`: the graft into the target (for a domain, into the export). For an entry with an `onChangePhase`, it first asks `config-graft --check` whether the graft would change anything, and if not, clears `$changed` and grafts nothing. A check that fails counts as a change, so the graft runs and says what is wrong.
+- `importPhase`: a domain's `defaults import`, before `record`, unless `$changed` is empty.
 - `recordPhase`: pointing the BASE link at what was applied. A start-path entry runs as its service's user, who cannot, so it leaves `appliedMarker` for a second `ExecStartPre=`, run as root, that does; for a DESIRED outside the store, it first replaces `basePath` with a copy.
+- `onChangePhase`: empty, for you to fill in ([below](#after-a-merge-that-changed-something-onchangephase)). It runs as the shell function `runOnChange`, unless `$changed` is empty.
 - `releasePhase` (Darwin): relaunching the apps `quitPhase` quit, from `exitHooks` and `failureHooks`, so when the run ends, after a failure too.
 
 A start-path entry has a `setupPhase` that reads DESIRED from the service's credential under umask 0077, so the files it creates are private, and a `recordPhase` of its own. On NixOS a reconciler tied to a service also holds that service's drop-in, `<service>.service.d/zz-config-graft-<format>-<BASE key>.conf`, whose `X-ConfigGraft-Triggers` [restarts the service](#what-restarts-a-service), and for a `"startPath"` entry adds its `ExecStartPre=` lines and credential. systemd reads a service's drop-ins in file-name order, so its `"startPath"` entries merge in the order of their format, then their name.
@@ -109,13 +111,38 @@ home.managedJson.".config/app/config.json" = {
 };
 ```
 
-This one keeps a copy of what each merge left, to compare with what the app writes later.
+This one keeps a copy of what each merge left, to compare with what the app writes later. What an app has to do after a change, such as reading its settings again, belongs in [`onChangePhase`](#after-a-merge-that-changed-something-onchangephase).
 
 - Both run on every merge, whether or not it changes the file, and neither runs for an entry that is skipped (`whileRunning`, a running service, a missing target the app must create). They run on [a dry run](#a-dry-run) too.
 - They run as the user the merge runs as: the activating user, or a `"startPath"` entry's service's.
 - A `preGraft` that fails fails the entry before anything is merged. A `postGraft` that fails fails it after the merge, whose BASE is then not recorded, so the next merge prunes against what was applied before.
 - `exit 0` in `preGraft` skips the entry: nothing is merged or recorded, the activation or the service's start goes on, and the next run tries again. In `postGraft` it is no skip, since the merge is already written, but it leaves BASE unrecorded as a failure does.
 - For a `cfprefsdDomain` entry, `postGraft` runs before the merged domain is imported.
+
+### After a merge that changed something: `onChangePhase`
+
+```nix
+reconciler = _: { onChangePhase = "/usr/bin/killall Dock || true"; };
+```
+
+`onChangePhase` runs once the entry's merge is done, only when the merge changed the target, as home-manager's `home.file.<name>.onChange` does for a file. Use it to tell an app to read its settings again.
+
+- It runs last: a `cfprefsdDomain` is imported by then, and the merge is recorded as applied.
+- It isn't run when the merge itself, or a domain's import, fails or is interrupted, nor for an entry that is skipped. A dry run only says that it would run.
+- A change is one of the document's values, not of its layout: a file that already has every value isn't written. For a `managedDirectory` it is a file's contents, or an attribute config-graft manages on it.
+- An entry with one is compared first (`config-graft --check`), and merged only if that finds a change. An app that saves between the two can at most make `onChangePhase` run for a change the app has just made itself. When nothing would change, the hooks still run, `preGraft` and `postGraft` included, and BASE is recorded.
+- One that fails fails the entry, but isn't run again: the merge is applied, so the next one changes nothing. Put `|| true` after a command that may fail.
+- A `"startPath"` entry's runs as the service's user, before root records the merge as applied and before the service starts. One that fails keeps the service from starting and BASE as it was. The next start finds nothing to change, so it records the merge, without running `onChangePhase`, and starts the service.
+
+### An `onChangePhase` the merge is owed
+
+Once `graftPhase` (for a domain, `importPhase`) has changed the target, the run owes the entry its `onChangePhase`, since the next run will find nothing to change. `$onChangeDue` says so until it starts. When the run ends before that, its exit trap runs `onChangePhase` first, ahead of the exit or failure hooks, so before `releasePhase` relaunches any app. That is so after:
+
+- a later phase or hook that failed (`postGraft`, `recordPhase`, `preOnChange`); the run keeps that first failure's status, whatever `onChangePhase` does;
+- an `exit 0`;
+- an interrupt (Ctrl-C, or a service manager's SIGTERM), after which the run still ends by that signal. One that comes during the merge itself owes nothing, even if the merge finished writing.
+
+It runs in a subshell then, so what it sets is gone afterwards, and without `preOnChange` and `postOnChange`. It is never run twice: one that failed or was interrupted is not run again. A dry run owes nothing.
 
 ## The variables a phase reads
 
@@ -131,6 +158,8 @@ Every phase runs in one bash under errexit, nounset and pipefail. These are the 
 | `baseLink` | the run | yes | the link `bin/reconcile` was given, or empty |
 | `baseRecord` | the base | yes | the store directory the link points at once DESIRED has applied, or empty when nothing is applied |
 | `base` | the run | no | the BASE `basePhase` chose; empty before it, unless a hook sets one |
+| `changed` | the run | no | `1`, until `graftPhase` finds that the graft would change nothing and empties it. One you replace should empty it too when it changes nothing, or `onChangePhase` runs every time |
+| `onChangeDue` | the run | no | `1` from the moment the target is changed until `onChangePhase` starts, for an entry that has one ([above](#an-onchangephase-the-merge-is-owed)); a `graftPhase` you replace should set it once it has written |
 | `dryRun` | the run | yes, from the start | `1` on a dry run, when `run` reports each command instead of running it |
 | `dryRunPrefix` | the base | no | what `run` prints before a command on a dry run |
 | `tempFiles` | the run | no | an array of files removed when the run ends |

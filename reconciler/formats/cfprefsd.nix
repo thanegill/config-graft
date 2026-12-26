@@ -14,7 +14,7 @@ rec {
   # graft never reaches the import, which would rewrite the domain from a stale
   # export. `defaults` comes from the platform, the one that has it, and
   # `cfprefsdDomain` from the module.
-  cfprefsdExportImport = _finalAttrs: args: {
+  cfprefsdExportImport = finalAttrs: args: {
     format = args.format or "plist";
     isDomain = args.isDomain or true;
     createIfMissing = args.createIfMissing or true;
@@ -41,15 +41,23 @@ rec {
       '';
     graftPhase =
       args.graftPhase or ''
-        if ! run config-graft plist "$scratch" "$desired" "$base" --plist-format binary "''${configGraftArgs[@]}"; then
+        ${finalAttrs.passthru.detectChange}
+        if [[ -n $changed ]] && ! run ${finalAttrs.passthru.mergeCommand}; then
           warn "Skipping plist domain $target: config-graft failed, so it was left untouched"
           exit 1
         fi
       '';
     importPhase =
       args.importPhase or ''
-        run defaults import "$target" "$scratch"
+        if [[ -n $changed ]]; then
+          run defaults import "$target" "$scratch"
+          ${finalAttrs.passthru.afterChange}
+        fi
       '';
+    passthru = {
+      mergeCommand = ''config-graft plist "$scratch" "$desired" "$base" --plist-format binary "''${configGraftArgs[@]}"'';
+    }
+    // args.passthru or { };
   };
 
   # A `cfprefsdDomain`'s reconciler builder: the base's with

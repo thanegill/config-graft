@@ -6,8 +6,8 @@
 # (decode-encode.nix) and an `args` element holding a comma through
 # `bin/reconcile`: a merge that keeps the app's own keys, a second run that
 # leaves the file alone and reports nothing but its check, a first apply, and
-# the example's own case; `exitRun` runs reconcilers whose last hook always exits,
-# written out so that shellcheck sees the `exit`. What config-graft does with `--decode` and `--encode`
+# the example's own case; `exitRun` runs reconcilers whose `onChangePhase` or last hook always
+# exits, written out so that shellcheck sees the `exit`. What config-graft does with `--decode` and `--encode`
 # is the Rust suite's, and what each phase does is the phases' spec's
 # (`phases/`).
 {
@@ -289,18 +289,28 @@ let
 
   exitRun = pkgs.runCommand "config-graft-reconciler-exit" { } (
     lib.concatStrings (
-      lib.mapAttrsToList (name: hooks: ''
-        ${
-          reconciler.mkReconciler (
-            {
-              format = "json";
-              target = "${name}.json";
-              desired = json "exit.json" { theme = "dark"; };
-            }
-            // hooks
-          )
-        }/bin/reconcile "" && [ -e ${name}.json ] || { echo "${name}: failed or merged nothing"; exit 1; }
-      '') { postRecord.postRecord = "exit 0"; }
+      lib.mapAttrsToList
+        (name: hooks: ''
+          ${
+            reconciler.mkReconciler (
+              {
+                format = "json";
+                target = "${name}.json";
+                desired = json "exit.json" { theme = "dark"; };
+              }
+              // hooks
+            )
+          }/bin/reconcile "" && [ -e ${name}.json ] || { echo "${name}: failed or merged nothing"; exit 1; }
+        '')
+        {
+          onChange.onChangePhase = "exit 0";
+          branches.onChangePhase = "if [[ -n $target ]]; then exit 0; else exit 1; fi";
+          postRecord.postRecord = "exit 0";
+          both = {
+            onChangePhase = "info changed";
+            postOnChange = "exit 0";
+          };
+        }
     )
     + "touch $out"
   );
@@ -497,6 +507,37 @@ let
           updated = updated.entryHash == entry.entryHash;
           updatedOverride = (unchecked updated).entryHash == (unchecked entry).entryHash;
           dropped = (entry.overrideAttrs { decodeEncodeFlags = [ ]; }).entryHash == entry.entryHash;
+        };
+    }
+    {
+      name = "an entry runs `onChange` and its hooks, and looks for a change, only once `onChangePhase` is set";
+      expected = {
+        unset = false;
+        hooksAlone = false;
+        set = true;
+        emptied = false;
+      };
+      actual =
+        let
+          plain = reconciler.mkReconciler { };
+          set = plain.overrideAttrs (old: {
+            onChangePhase = old.onChangePhase + "info changed";
+          });
+          looksForChange =
+            drv:
+            assert lib.hasInfix "--check" drv.graftPhase == builtins.elem "onChange" drv.phases;
+            builtins.elem "onChange" drv.phases;
+        in
+        {
+          unset = looksForChange plain;
+          hooksAlone = looksForChange (
+            plain.overrideAttrs {
+              preOnChange = "info before";
+              postOnChange = "info after";
+            }
+          );
+          set = looksForChange set;
+          emptied = looksForChange (set.overrideAttrs { onChangePhase = ""; });
         };
     }
     {

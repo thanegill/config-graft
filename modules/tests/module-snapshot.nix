@@ -317,6 +317,9 @@ let
           postGraft = ''
             info "Merged $target"
           '';
+          onChangePhase = ''
+            info "Changed $target"
+          '';
         };
       };
       ".config/app/inert.json".followSymlinks = true;

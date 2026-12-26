@@ -12,8 +12,8 @@
 # `caseRenameRun`, `movedBasePathRun`, `spacedSourceRun`,
 # `removeRuns`, `unitRun`, `createRuns`, `guardRun`, `enterRun`, `seriesRuns`,
 # `dryActivateRun`, `keepRun`, `keepSkippedRun`,
-# `keepSourceRun`, `keepStartRun`, `keepDomainRun`, `spacedNameRun` and
-# `reconcilerOptionRun` are the exceptions: they run the generated script (for
+# `keepSourceRun`, `keepStartRun`, `keepDomainRun`, `spacedNameRun`,
+# `reconcilerOptionRun` and `onChangeRun` are the exceptions: they run the generated script (for
 # `unitRun`, `seriesRuns`, `keepSourceRun` and `keepStartRun`, the drop-in's
 # `ExecStartPre=` lines), with the real binary, against files the builder makes. `yamlDefaultRun` runs the real binary
 # itself, on the DESIRED the module generates. A `systemdService` entry inside
@@ -117,4 +117,5 @@ pkgs.runCommand "config-graft-module-tests" { } ''
   cat ${t.keepStartRun} >> $out
   cat ${t.keepDomainRun} >> $out
   cat ${t.reconcilerOptionRun} >> $out
+  cat ${t.onChangeRun} >> $out
 ''

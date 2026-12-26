@@ -621,6 +621,7 @@ in
         encode = true;
         preGraft = true;
         postGraft = true;
+        onChangePhase = true;
         args = true;
         phase = true;
         handedOver = true;
@@ -675,6 +676,7 @@ in
               reconciler = _: {
                 preGraft = "";
                 postGraft = "";
+                onChangePhase = "";
               };
             }
           );
@@ -685,6 +687,9 @@ in
           );
           preGraft = restarts written (written // { reconciler = _: { preGraft = "info merging"; }; });
           postGraft = restarts written (written // { reconciler = _: { postGraft = "info merged"; }; });
+          onChangePhase = restarts written (
+            written // { reconciler = _: { onChangePhase = "info changed"; }; }
+          );
           args = restarts written (written // { args = [ "--indent=4" ]; });
           phase = restarts written (
             written // { reconciler = old: { graftPhase = old.graftPhase + "info merged"; }; }
