@@ -183,8 +183,9 @@ let
   # `whileRunning.restart` against stub `osascript`, `open` and `sleep` (never the
   # real ones), reached through the guard's `CONFIG_GRAFT_*` variables. Each app's
   # running state is a file the stubs share: `osascript` answers `is running` from
-  # it and, told to quit, clears it (`ok`) or leaves it set (`stuck`), per app;
-  # `open` sets it again and logs the relaunch.
+  # it and, told to quit, clears it (`ok`) or leaves it set (`stuck`), per app,
+  # after running `on-quit`, if there is one, which saves as the app would; `open`
+  # sets it again and logs the relaunch.
   stubOsascript = pkgs.writeShellScript "stub-osascript" ''
     script="$*"
     id=''${script#*application id \"}
@@ -196,7 +197,10 @@ let
     esac
     case "$script" in
       *"is running"*) cat "$STUB_DIR/app.$id" ;;
-      *"to quit"*) if [ "$mode" = ok ]; then echo false > "$STUB_DIR/app.$id"; fi ;;
+      *"to quit"*)
+        if [ -e "$STUB_DIR/on-quit" ]; then . "$STUB_DIR/on-quit"; fi
+        if [ "$mode" = ok ]; then echo false > "$STUB_DIR/app.$id"; fi
+        ;;
     esac
   '';
 
@@ -229,13 +233,33 @@ let
     honourDryRun = true;
   });
 
+  restartDirectoryScenario = scenario "restart-directory-scenario" (directoryReconcile {
+    inherit lib;
+    pkgs = hostPkgs true;
+    entry = {
+      inherit package;
+      source = pkgs.writeTextDir "managed.txt" "managed";
+      manageRoot = false;
+      noOwner = true;
+      xattrs = "none";
+      whileRunning = whileRunning { restart = [ "com.example.First" ]; };
+    };
+    target = "target-dir";
+    commands.pgrep = stubPgrep;
+  });
+
   # What runs around the reconcile, one case per line: name, each app's state
   # before the run and how it answers a quit, then what must happen. `relaunched`
   # lists the apps `open` must be called for, `grafted` whether the target was
   # reconciled, and `warning` a substring the skip warning must carry (`-` for no
-  # warning). A failed reconcile must still relaunch, then fail the activation
-  # under errexit and let the next entry run without it. A dry run quits nothing
-  # and grafts nothing, as home-manager hands its `DRY_RUN` to both scripts.
+  # warning). `target` is `good`, `bad` (no JSON), `breaks` (an app leaves it so as
+  # it quits) or `same` (what the merge would make it); no app is quit for `bad` or
+  # `same`. An app saves a key as it quits, which the merge must keep. A reconcile
+  # that fails after the quit must still relaunch, and any that fails must fail the
+  # activation under errexit and let the next entry run without it. A dry run quits
+  # nothing and grafts nothing, as home-manager hands its `DRY_RUN` to both
+  # scripts, and says what it would quit only when it would. Then the same for a
+  # tree, which a second run leaves alone.
   restartRuns =
     pkgs.runCommand "config-graft-module-restart"
       {
@@ -252,13 +276,23 @@ let
             rm -f osascript.log open.log pgrep.log out
             echo "$first" > app.com.example.First
             echo "$second" > app.com.example.Second
-            if [ "$target" = bad ]; then echo 'not json' > target.json; else echo '{"app": true}' > target.json; fi
+            rm -f on-quit
+            [ "$case" != quits ] || echo "echo '{\"app\": true, \"saved\": 1}' > target.json" > on-quit
+            case "$target" in
+              good) echo '{"app": true}' > target.json ;;
+              breaks)
+                echo '{"app": true}' > target.json
+                echo "echo 'not json' > target.json" > on-quit
+                ;;
+              same) echo '{"a": 1, "app": true}' > target.json ;;
+              bad) echo 'not json' > target.json ;;
+            esac
             [ "$case" = skip ] && export STUB_FIRST=0 || export STUB_FIRST=1
-            [ "$case" = dryRun ] && export DRY_RUN=1 || unset DRY_RUN
+            case "$case" in dry*) export DRY_RUN=1 ;; *) unset DRY_RUN ;; esac
 
             status=0
             ${restartScenario} > out 2>&1 || status=$?
-            if [ "$target" = bad ] && [ "$STRICT" = 1 ]; then
+            if [[ $target == b* && $STRICT = 1 ]]; then
               [ "$status" != 0 ] || fail "a failed reconcile did not fail the activation"
             else
               [ "$status" = 0 ] || fail "the scenario exited $status"
@@ -267,6 +301,9 @@ let
 
             if [ "$grafted" = yes ]; then
               [ "$(jq -r .a target.json)" = 1 ] || fail "the entry was not reconciled"
+              grep -q saved target.json || fail "what an app saved as it quit was lost"
+            elif [ "$target" = same ]; then
+              [ "$(cat target.json)" = '{"a": 1, "app": true}' ] || fail "an unchanged entry was written"
             elif [ "$target" = good ]; then
               [ "$(cat target.json)" = '{"app": true}' ] || fail "a skipped entry was reconciled"
             fi
@@ -281,16 +318,37 @@ let
               grep -qF "''${warning//_/ }" out || fail "no warning carrying \"''${warning//_/ }\""
             fi
             case "$case" in
-              skip | dryRun) ! grep -q "to quit" osascript.log 2>/dev/null || fail "asked an app to quit" ;;
+              quits | timesOut | graftFails) ;;
+              *) ! grep -q "to quit" osascript.log 2>/dev/null || fail "asked an app to quit" ;;
             esac
+            if [ "$case" = dryRun ]; then
+              grep -q "Would quit com.example.First" out || fail "a dry run did not say what it would quit"
+            else
+              ! grep -q "Would quit" out || fail "said it would quit an app"
+            fi
           done
         done <<'CASES'
         quits true true ok ok good yes First,Second -
         timesOut true true ok stuck good no First com.example.Second_did_not_quit_within_1_second
-        graftFails true false ok ok bad no First -
+        graftFails true false ok ok breaks no First -
+        cannotMerge true true ok ok bad no - Leaving_target.json_alone,_and_quitting_no_app
         skip true true ok ok good no - MeetingBar_is_running
         dryRun true true ok ok good no - -
+        unchanged true true ok ok same no - -
+        dryUnchanged true true ok ok same no - -
         CASES
+
+        unset DRY_RUN
+        export case=tree STRICT=1
+        mkdir target-dir
+        for relaunched in 1 0; do
+          rm -f osascript.log open.log
+          echo true > app.com.example.First
+          ${restartDirectoryScenario} > out 2>&1 || fail "the tree was not reconciled"
+          touch open.log
+          [ -e target-dir/managed.txt ] || fail "the tree lacks its file"
+          [ "$(grep -c First open.log)" = "$relaunched" ] || fail "relaunched $(cat open.log), not $relaunched time(s)"
+        done
         echo "whileRunning.restart ok" > $out
       '';
   # darwin.nix's system script for the MeetingBar entry docs/nix-modules.md and
@@ -355,6 +413,9 @@ let
         printf '<plist version="1.0"><dict><key>appOwned</key><string>x</string></dict></plist>' > existing.xml
         plistutil -f bin -i existing.xml -o existing.plist
         echo true > app.leits.MeetingBar
+        printf '<plist version="1.0"><dict><key>appOwned</key><string>x</string><key>saved</key><true/></dict></plist>' > saved.xml
+        plistutil -f bin -i saved.xml -o saved.plist
+        echo 'cp saved.plist existing.plist' > on-quit
 
         ${meetingBarScript} > out 2>&1 || fail "the activation failed"
         grep -qx 'export /Library/Preferences/leits.MeetingBar .*' defaults.log \
@@ -363,10 +424,17 @@ let
         grep -A1 '<key>showEventDetails</key>' imported.xml | grep -q '<true/>' || fail "showEventDetails was not merged"
         grep -A1 '<key>menuEventTitleLength</key>' imported.xml | grep -q '<integer>60</integer>' || fail "menuEventTitleLength was not merged"
         grep -q '<key>appOwned</key>' imported.xml || fail "the app's own key was dropped"
+        grep -q '<key>saved</key>' imported.xml || fail "what the app saved as it quit was lost"
         grep -q 'application id "leits.MeetingBar" to quit' osascript.log || fail "MeetingBar was not asked to quit"
         grep -q '^asuser 501 ' launchctl.log && grep -q -- '--user=alice' sudo.log \
           || fail "MeetingBar was not quit as system.primaryUser"
         [ "$(cat open.log)" = '-g -b leits.MeetingBar' ] || fail "MeetingBar was not relaunched: $(cat open.log)"
+
+        mv imported.plist existing.plist
+        rm osascript.log open.log
+        ${meetingBarScript} > out 2>&1 || fail "the second activation failed"
+        [ ! -e osascript.log ] && [ ! -e open.log ] || fail "MeetingBar was asked about though nothing would change"
+        [ ! -e imported.plist ] || fail "an unchanged domain was imported under the running app"
         echo "MeetingBar ok" > $out
       '';
 in
@@ -384,6 +452,7 @@ in
     directoryScenario
     runningRuns
     restartScenario
+    restartDirectoryScenario
     restartRuns
     ;
 

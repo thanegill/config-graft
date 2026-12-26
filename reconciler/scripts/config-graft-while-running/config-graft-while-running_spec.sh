@@ -18,7 +18,8 @@ Describe 'config-graft-while-running'
   # exits at the first check not preceded by a sleep (`late`: after the poll gives
   # up, by either bound), refuses with the Automation error (`denied`, -1743, or
   # `consent`, -1744), replies only after two seconds and stays up (`slowstuck`),
-  # or exits and then fails every check after the poll's (`vanishes`), per app;
+  # or exits and then fails every check after the poll's (`vanishes`), per app; it
+  # keeps the quit list as it was when an app was asked, in `listed.<id>`;
   # `open` sets it again, or fails with $STUB_OPEN_FAILS. `sleep` only marks that
   # a sleep happened. `pgrep` logs each pattern, warns on stderr as procps does,
   # and matches $PGREP_RUNNING, or fails on $PGREP_FAILS.
@@ -63,6 +64,7 @@ case "$script" in
     cat "$STUB_DIR/app.$id"
     ;;
   *"to quit"*)
+    cp "$STUB_DIR/quit-list" "$STUB_DIR/listed.$id" 2>/dev/null || : > "$STUB_DIR/listed.$id"
     case "$mode" in
       ok) echo false > "$STUB_DIR/app.$id" ;;
       stuck) ;;
@@ -311,6 +313,30 @@ STUB
       When call cycle
       The status should be success
       The stderr should include 'config-graft: warning: Could not relaunch com.example.First after app.json (whileRunning.restart)'
+    End
+
+    # An interrupt while it replies would otherwise leave it closed.
+    It 'lists an app before it asks it to quit'
+      echo true > "$STUB_DIR/app.com.example.First"
+      When call while_running quit --entry app.json --quit-list "$QUIT_LIST" --quit-timeout 1 -- com.example.First
+      The status should be success
+      The contents of file "$STUB_DIR/listed.com.example.First" should equal com.example.First
+      The contents of file "$QUIT_LIST" should equal com.example.First
+    End
+
+    Describe 'an app it may not ask'
+      Parameters:value denied consent
+
+      It "is off the list again when $1, which keeps the ones before it"
+        echo true > "$STUB_DIR/app.com.example.First"
+        echo true > "$STUB_DIR/app.com.example.Second"
+        export STUB_QUIT_SECOND=$1
+        When call while_running quit --entry app.json --quit-list "$QUIT_LIST" --quit-timeout 1 \
+          -- com.example.First com.example.Second
+        The status should equal 1
+        The stderr should include 'not allowed to ask com.example.Second to quit'
+        The contents of file "$QUIT_LIST" should equal com.example.First
+      End
     End
 
     It 'relaunches nothing when quit never ran'

@@ -1,11 +1,11 @@
 # `checks.<system>.reconciler-phases`: the reconcilers' phases under shellspec.
 # A probe is built by one of the reconciler's builders (`reconciler/lib.nix`),
 # for each set of extensions a phase comes from, as the modules pick them: a
-# file, `cfprefsdDomain` and directory reconciler under the build host's and
-# home-manager's; a NixOS file reconciler (`mkSystemdReconciler`), and the start
-# path's (`mkStartPathReconciler`); and Darwin's acting as a user. Each ends with
-# `testExtension`:
-# no `runtimeInputs`, the `setup` phase, a `preSetup` that sources the
+# file and directory reconciler under the build host's and home-manager's, and a
+# `cfprefsdDomain`'s under Darwin's and home-manager's; a NixOS file reconciler
+# (`mkSystemdReconciler`), and the start path's (`mkStartPathReconciler`); and
+# Darwin's acting as a user. Each ends with `testExtension`: no `runtimeInputs`,
+# the `setup` phase, a `preSetup` that sources the
 # attributes an example sets from `$RECONCILER_ATTRS`, a `preGuard` that runs
 # `$RECONCILER_PRE_GUARD`, for a hook that sets an attribute it must not, a
 # `postGraft`, a `preRecord` and an `onChange` that run `$RECONCILER_POST_GRAFT`,
@@ -103,7 +103,7 @@ let
 
   probes = {
     file = probe (host mkFileReconciler) { };
-    domain = probe (host mkCfprefsdReconciler) { };
+    domain = probe (withHomeManager (withDarwin mkCfprefsdReconciler)) { };
     directory = probe (host mkDirectoryReconciler) { };
     unitFile = probe mkSystemdReconciler nixosFileArgs;
     startPath = probe mkStartPathReconciler (

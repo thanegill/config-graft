@@ -22,11 +22,16 @@ rec {
     ++ args.runtimeInputs or [ ];
   };
 
-  # `whileRunning.restart`, which only Darwin has: quit the listed apps before the
-  # merge, and relaunch the ones the quit reached once the run ends, after a
-  # failure too. nix-darwin passes `asUser`, the user it quits and relaunches an
-  # app as. `whileRunning.restart` and `quitTimeout` default here, the entry's
-  # own taking their place.
+  # `whileRunning.restart`, which only Darwin has: when the merge would change
+  # something, quit the listed apps before it, and relaunch the ones the quit
+  # reached once the run ends, after a failure too. An app saves as it quits, and
+  # one may have quit by itself since, so what the run has read of the target by
+  # then (a domain's export, `readTarget`) is read again; BASE is the link's, which
+  # no app writes. When the merge would change nothing, no app is quit and nothing
+  # is grafted either, since an app still running may have saved since the check. A
+  # merge that cannot succeed fails the entry with no app quit. nix-darwin passes
+  # `asUser`, the user it quits and relaunches an app as. `whileRunning.restart` and
+  # `quitTimeout` default here, the entry's own taking their place.
   whileRunningRestart =
     finalAttrs: args:
     let
@@ -43,11 +48,7 @@ rec {
       // args.whileRunning or { };
       whileRunningRestart = finalAttrs.whileRunning.restart;
       inherit (finalAttrs.whileRunning) quitTimeout;
-      checkPhases =
-        args.checkPhases or [
-          "guard"
-          "quit"
-        ];
+      preGraftPhases = [ "quit" ] ++ args.preGraftPhases or [ ];
       preQuit = args.preQuit or "";
       postQuit = args.postQuit or "";
       # Both, so the apps `quitPhase` quit are relaunched however the run ends.
@@ -59,6 +60,15 @@ rec {
       quitPhase =
         args.quitPhase or ''
           if ((''${#whileRunningRestart[@]} > 0)); then
+            checkStatus=0
+            ${finalAttrs.passthru.detectChange}
+            if ((checkStatus != 0 && checkStatus != 3)); then
+              printf '%s\n' "$checkErrors" >&2
+              warn "Leaving $target alone, and quitting no app: config-graft cannot merge it"
+              exit "$checkStatus"
+            fi
+          fi
+          if ((''${#whileRunningRestart[@]} > 0)) && [[ -n $changed ]]; then
             quitList=$(mktemp)
             tempFiles+=("$quitList")
             quitStatus=0
@@ -70,6 +80,9 @@ rec {
             elif ((quitStatus != 0)); then
               exit "$quitStatus"
             fi
+            ${lib.optionalString (finalAttrs.passthru ? readTarget) ''
+              ${finalAttrs.passthru.readTarget}
+            ''}
           fi
         '';
       releasePhase =

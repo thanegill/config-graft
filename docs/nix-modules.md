@@ -30,11 +30,13 @@ For a complete, working `flake.nix` per platform, start with [`examples/`](../ex
 - A `pgrep` that fails also skips the entry.
 - The check narrows the race rather than closing it: an app that starts after the check, or writes while the reconcile runs, can still lose a write.
 
-On Darwin, `whileRunning.restart` takes bundle ids and quits the app instead of skipping:
+On Darwin, `whileRunning.restart` takes bundle ids and quits the app instead of skipping, when the merge would change something:
 
 - Each listed app that is running is asked to quit through AppleScript (`osascript`) and given `whileRunning.quitTimeout` seconds (default 10) to exit. The entry is reconciled, and the apps that were running are relaunched in the background, even when the reconcile fails.
+- The merge is tried first (`config-graft --check`). If it would change nothing, no app is quit and nothing is written, and the entry is recorded as applied. If the merge can't succeed (a target that doesn't parse, say), the entry fails there with config-graft's error, and no app is quit.
+- Only what the app has saved is compared. A setting changed in the app and not yet written to its file is put back by a later switch.
 - An app is never force-killed. If one doesn't exit in time, the quit fails, or the running check fails, the entry is skipped with a warning, and the apps it asked to quit that have exited are relaunched. One still running (behind a save dialog, say) is left alone, and isn't relaunched if it quits later. An app that isn't installed counts as not running.
-- `skip` is checked first and skips without quitting anything. A home-manager dry run only reports what it would quit.
+- `skip` is checked first and skips without quitting anything. A home-manager dry run only reports what it would quit, and only when the merge would change something.
 - The first quit asks for the Automation permission: Darwin prompts, naming the app that runs the activation (your terminal, say) and the app being quit. Until it is allowed under System Settings > Privacy & Security > Automation, the entry is skipped.
 - A nix-darwin entry quits and relaunches the app as `system.primaryUser`, which must be set. Setting `restart` on a non-Darwin host fails the build.
 
@@ -83,7 +85,7 @@ home.managedJson.".config/app/config.json" = {
 };
 ```
 
-`preCheckTarget` runs in every entry, a `"startPath"` one included. On Darwin it runs after `whileRunning.restart` has quit its apps, which are then relaunched; for such an entry use `postGuard`, which comes before the quit, and which a `"startPath"` entry never runs.
+`preCheckTarget` runs in every entry, a `"startPath"` one included, and before `whileRunning.restart` quits anything.
 
 The guard reads `CONFIG_GRAFT_OSASCRIPT`, `CONFIG_GRAFT_OPEN`, `CONFIG_GRAFT_LAUNCHCTL`, `CONFIG_GRAFT_SUDO`, `CONFIG_GRAFT_ID` and `CONFIG_GRAFT_SLEEP` to locate the tools it runs. home-manager's activation runs in your environment, so leave these unset: one set in your shell replaces that tool for the whole activation. Every message starts with `config-graft:`, under home-manager too, and warnings go to stderr.
 
@@ -103,7 +105,7 @@ This one keeps a copy of what each merge left, to compare with what the app writ
 - Both run on every merge, whether or not it changes the file, and neither runs for an entry that is skipped (`whileRunning`, a running service, a missing target the app must create).
 - They run in the merge's own shell, under errexit, as the user the merge runs as: the activating user, or a `"startPath"` entry's service's. They can read `$target` and the other variables listed in [reconciler.md](reconciler.md#the-variables-a-phase-reads).
 - A `preGraft` that fails fails the entry before anything is merged. A `postGraft` that fails fails it after the merge, whose BASE is then not recorded, so the next merge prunes against what was applied before.
-- `exit 0` in `preGraft` skips the entry: nothing is merged or recorded, the activation or the service's start goes on, and the next run tries again. In `postGraft` it is no skip, since the merge is already written, but it leaves BASE unrecorded as a failure does.
+- `exit 0` in `preGraft` skips the entry: nothing is merged or recorded, the activation or the service's start goes on, and the next run tries again. By then `whileRunning.restart` has quit its apps, which are relaunched, so put a check that skips such an entry in `preCheckTarget`, a [`reconciler`](#what-activation-runs-the-reconciler) hook that runs before them. In `postGraft` it is no skip, since the merge is already written, but it leaves BASE unrecorded as a failure does.
 - They run on a dry run too, so put `run` in front of each command that changes something: a dry run then only reports it.
 - For a `cfprefsdDomain` entry, `postGraft` runs before the merged domain is imported.
 - Name each tool by its store path, as above. Only coreutils and the entry's own tools are on `PATH`, and a tool that is missing there is found out only when the hook runs, not when it is built.

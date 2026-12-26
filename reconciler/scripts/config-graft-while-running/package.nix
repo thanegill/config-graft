@@ -1,6 +1,7 @@
 {
   writeShellspecApplication,
   coreutils,
+  gnused,
   runSpecs ? true,
 }:
 
@@ -11,7 +12,10 @@ writeShellspecApplication {
   specHelpers = [ ../spec_helper.sh ];
   coverageFloor = 100;
 
-  runtimeInputs = [ coreutils ];
+  runtimeInputs = [
+    coreutils
+    gnused
+  ];
 
   meta.description = "An entry's whileRunning guards: skip while a process runs, quit and relaunch apps";
 }

@@ -68,9 +68,13 @@ let
         example = [ "leits.MeetingBar" ];
         description = ''
           Bundle ids of apps to quit before this entry is reconciled and to
-          relaunch afterwards (Darwin only; a build-time assertion rejects it
-          on any other host). Checked after {option}`skip`, which still skips
-          without quitting anything.
+          relaunch afterwards, when the merge would change something (Darwin only;
+          a build-time assertion rejects it on any other host). Checked after
+          {option}`skip`, which still skips without quitting anything.
+
+          When the merge would change nothing, the apps are left running and
+          nothing is written. Only what an app has saved is compared, so a change
+          it has not saved yet is not seen until a later activation.
 
           Each listed app that is running is asked to quit through AppleScript
           ({command}`osascript`, `tell application id ... to quit`) and given
@@ -92,7 +96,7 @@ let
           the entry. In a system (nix-darwin) entry the app is quit and
           relaunched as {option}`system.primaryUser`, which must be set; a copy
           another logged-in user runs is not seen. A home-manager dry run only
-          reports what it would quit.
+          reports what it would quit, when the merge would change something.
         '';
       };
 
@@ -144,7 +148,9 @@ let
           ''
             Shell that runs just before this entry's merge. One that fails fails the
             entry, and nothing is merged. `exit 0` skips the entry instead: nothing
-            is merged or recorded as applied, and the next run tries again.
+            is merged or recorded as applied, and the next run tries again. The apps
+            in {option}`whileRunning.restart` have quit by then, so put a check that
+            skips such an entry in `preCheckTarget`, through {option}`reconciler`.
           '';
 
       postGraft =

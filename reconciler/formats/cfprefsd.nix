@@ -30,18 +30,11 @@ rec {
         fi
         scratch=$(mktemp)
         tempFiles+=("$scratch")
-        if ! defaults export "$target" "$scratch"; then
-          warn "Skipping plist domain $target: defaults export failed, so it was left untouched"
-          exit 0
-        fi
-        if [[ ! -s $scratch ]]; then
-          warn "Skipping plist domain $target: defaults export wrote nothing, so it was left untouched"
-          exit 0
-        fi
+        ${finalAttrs.passthru.readTarget}
       '';
     graftPhase =
       args.graftPhase or ''
-        ${finalAttrs.passthru.detectChange}
+        ${finalAttrs.passthru.beforeGraft}
         if [[ -n $changed ]] && ! run ${finalAttrs.passthru.mergeCommand}; then
           warn "Skipping plist domain $target: config-graft failed, so it was left untouched"
           exit 1
@@ -55,6 +48,16 @@ rec {
         fi
       '';
     passthru = {
+      readTarget = ''
+        if ! defaults export "$target" "$scratch"; then
+          warn "Skipping plist domain $target: defaults export failed, so it was left untouched"
+          exit 0
+        fi
+        if [[ ! -s $scratch ]]; then
+          warn "Skipping plist domain $target: defaults export wrote nothing, so it was left untouched"
+          exit 0
+        fi
+      '';
       mergeCommand = ''config-graft plist "$scratch" "$desired" "$base" --plist-format binary "''${configGraftArgs[@]}"'';
     }
     // args.passthru or { };

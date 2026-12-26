@@ -60,10 +60,6 @@
   "darwin": {
     "attributes": {
       "asUser": "alice",
-      "checkPhases": [
-        "guard",
-        "quit"
-      ],
       "createIfMissing": true,
       "decodeEncodeFlags": [],
       "exitHooks": [
@@ -74,12 +70,15 @@
       ],
       "phases": [
         "guard",
-        "quit",
         "checkTarget",
         "base",
+        "quit",
         "graft",
         "record",
         "onChange"
+      ],
+      "preGraftPhases": [
+        "quit"
       ],
       "quitTimeout": 10,
       "readonlyAttributes": [
@@ -152,6 +151,25 @@
       ],
       "quitPhase": [
         "if ((${#whileRunningRestart[@]} > 0)); then",
+        "  checkStatus=0",
+        "  if [[ -n $changed ]]; then",
+        "  checkStatus=0",
+        "  checkErrors=$(config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\" --check 2>&1 >/dev/null) || checkStatus=$?",
+        "  if ((checkStatus == 0)); then",
+        "    changed=",
+        "    if [[ -n $checkErrors ]]; then",
+        "      printf '%s\\n' \"$checkErrors\" >&2",
+        "    fi",
+        "  fi",
+        "fi",
+        "",
+        "  if ((checkStatus != 0 && checkStatus != 3)); then",
+        "    printf '%s\\n' \"$checkErrors\" >&2",
+        "    warn \"Leaving $target alone, and quitting no app: config-graft cannot merge it\"",
+        "    exit \"$checkStatus\"",
+        "  fi",
+        "fi",
+        "if ((${#whileRunningRestart[@]} > 0)) && [[ -n $changed ]]; then",
         "  quitList=$(mktemp)",
         "  tempFiles+=(\"$quitList\")",
         "  quitStatus=0",
@@ -163,6 +181,7 @@
         "  elif ((quitStatus != 0)); then",
         "    exit \"$quitStatus\"",
         "  fi",
+        "  ",
         "fi",
         ""
       ],
@@ -188,9 +207,9 @@
       ],
       "reconcile": [
         "guard",
-        "quit",
         "checkTarget",
         "base",
+        "quit",
         "graft",
         "record",
         "onChange"
@@ -335,6 +354,7 @@
         "  warn \"Skipping plist domain $target: defaults export wrote nothing, so it was left untouched\"",
         "  exit 0",
         "fi",
+        "",
         ""
       ],
       "graftPhase": [

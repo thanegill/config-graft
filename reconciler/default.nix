@@ -25,10 +25,10 @@
 #   (those no phase may change); docs/reconciler.md lists every variable a phase
 #   reads. The modules read them back, so the derivation is the entry's plan.
 # - Phases. As in stdenv, `phases` names what `bin/reconcile` runs, in order; by
-#   default the slot `prePhases`, `checkPhases` (`guard`, to which Darwin adds
-#   `quit` and a unit entry `checkUnit`), `checkTarget`, `base`, the slot
-#   `preGraftPhases`, `graft`, the slot `postGraftPhases`, `record`, `onChange` and
-#   the slot `postPhases`. Its EXIT trap runs `exitHooks` after a run that succeeded and
+#   default the slot `prePhases`, `checkPhases` (`guard`, to which a unit entry
+#   adds `checkUnit`), `checkTarget`, `base`, the slot `preGraftPhases` (Darwin's
+#   `quit`), `graft`, the slot `postGraftPhases`, `record`, `onChange` and the slot
+#   `postPhases`. Its EXIT trap runs `exitHooks` after a run that succeeded and
 #   `failureHooks` after one that failed, as stdenv's `exitHandler` does. Each
 #   builder adds its own phases to a slot, or sets `checkPhases` as a whole, and
 #   defines the phase and its empty `pre*`/`post*` hooks, which the driver runs
@@ -125,18 +125,21 @@ let
     fi
   '';
 
-  # Clears `changed` when the merge would change nothing, as a graft phase does
-  # first for an entry with `onChange`, which then skips the graft, so that an app
-  # saving in between cannot make the graft change what the check did not. A check
-  # that fails is no answer: `changed` stays set, and the graft fails by itself.
-  # Its warnings are printed only when there is no graft to print them.
+  # Clears `changed` when the merge would change nothing. The graft is skipped
+  # then, so that an app saving in between cannot make it change what the check did
+  # not, and a later check never sets `changed` again. A check that fails (neither
+  # 0 nor 3) is no answer: `changed` stays set, and the graft fails by itself,
+  # unless the phase goes by `checkStatus` first (Darwin's `quitPhase`). What it
+  # printed is shown only when there is no graft to print it.
   detectChange = mergeCommand: ''
-    checkStatus=0
-    checkWarnings=$(${mergeCommand} --check 2>&1 >/dev/null) || checkStatus=$?
-    if ((checkStatus == 0)); then
-      changed=
-      if [[ -n $checkWarnings ]]; then
-        printf '%s\n' "$checkWarnings" >&2
+    if [[ -n $changed ]]; then
+      checkStatus=0
+      checkErrors=$(${mergeCommand} --check 2>&1 >/dev/null) || checkStatus=$?
+      if ((checkStatus == 0)); then
+        changed=
+        if [[ -n $checkErrors ]]; then
+          printf '%s\n' "$checkErrors" >&2
+        fi
       fi
     fi
   '';
@@ -551,10 +554,9 @@ lib.extendMkDerivation {
           linkedBasePhase
           config-graft-base
           ;
+        detectChange = detectChange finalAttrs.passthru.mergeCommand;
         # What a graft phase starts with.
-        detectChange = lib.optionalString (finalAttrs.onChange != "") (
-          detectChange finalAttrs.passthru.mergeCommand
-        );
+        beforeGraft = lib.optionalString (finalAttrs.onChange != "") finalAttrs.passthru.detectChange;
         # What the phase that changes the target does right after it.
         afterChange = lib.optionalString (finalAttrs.onChange != "") "onChangeDue=1";
         extraApps = { };

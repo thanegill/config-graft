@@ -64,13 +64,14 @@ Its phases, each a string of shell between its `pre*` and `post*` hook (`preGuar
 `bin/reconcile` runs them in this order:
 
 1. `setup`, for a start path;
-2. the checks of whether this run may touch the target now: `guard`, then `quit` on Darwin, or `checkUnit` for a NixOS `"activation"` entry with `systemdService`. A start path has none, since it runs with the app stopped;
+2. the checks of whether this run may touch the target now: `guard`, and `checkUnit` for a NixOS `"activation"` entry with `systemdService`. A start path has none, since it runs with the app stopped;
 3. `checkTarget`;
 4. `base`;
-5. `graft`;
-6. `import`, for a domain, which imports the merge;
-7. `record`;
-8. `onChange`.
+5. `quit`, on Darwin;
+6. `graft`;
+7. `import`, for a domain, which imports the merge;
+8. `record`;
+9. `onChange`.
 
 The lists that hold this order (`phases`, `checkPhases`, `preGraftPhases`, ...) are the builders', for the phases only some entries have.
 
@@ -86,11 +87,11 @@ One bash runs them all under errexit, nounset and pipefail, so a phase sees what
 
 - `setupPhase` (a start path): DESIRED from the service's credentials, before anything else.
 - `guardPhase`: `whileRunning.skip`: skip the entry while a listed process runs.
-- `quitPhase` (Darwin): `whileRunning.restart`: quit the listed apps, and skip the entry when one does not exit.
 - `checkUnitPhase` (NixOS, an `"activation"` entry with `systemdService`): leave the entry alone while its service runs. It fails the entry when `systemctl` is not on `PATH`, rather than take the service for stopped. It warns when the entry is still not applied: when the link's `entry` is not this entry's hash, or, for a link without one (a start path's), when its `target` or `base` holds something else.
 - `checkTargetPhase`: whether to reconcile at all. A file entry leaves a missing or empty target alone without `createIfMissing`. A domain entry exports the domain here, and is skipped when the export fails or writes nothing; a directory entry that is `removing` is left alone when the target is not a directory.
 - `basePhase`: which BASE: the link's, when it was applied to this `target`. For a start-path entry, `basePath` when the link says that a DESIRED outside the store was applied last to this `target`, and `basePath` is a regular file, not a symlink. A `base` an earlier hook set stands.
-- `graftPhase`: the graft into the target (for a domain, into the export). For an entry with `onChange`, it first asks `config-graft --check` whether the graft would change anything, and if not, clears `$changed` and grafts nothing. A check that fails counts as a change, so the graft runs and says what is wrong.
+- `quitPhase` (Darwin): `whileRunning.restart`: ask `config-graft --check` whether the graft would change anything, and if so, quit the listed apps, skip the entry when one does not exit, and export a domain again, since an app saves as it quits. If the merge can't succeed, it fails the entry with config-graft's error and quits nothing. If nothing would change, it clears `$changed` and quits nothing, and nothing is grafted either: an app that keeps running may have saved since the check. BASE is recorded all the same, since DESIRED can change without changing the target.
+- `graftPhase`: the graft into the target (for a domain, into the export). For an entry with `onChange`, it asks the same question first, and grafts nothing when `$changed` is empty. A check that fails here counts as a change, so the graft runs and says what is wrong.
 - `importPhase`: a domain's `defaults import`, before `record`, unless `$changed` is empty.
 - `recordPhase`: pointing the BASE link at what was applied. A start-path entry runs as its service's user, who cannot, so it leaves `appliedMarker` for a second `ExecStartPre=`, run as root, that does; for a DESIRED outside the store, it first replaces `basePath` with a copy.
 - `onChangePhase`: the entry's `onChange`, as the shell function `runOnChange`, unless `$changed` is empty. A dry run only says that it would run.
@@ -124,7 +125,7 @@ Every phase runs in one bash under errexit, nounset and pipefail. These are the 
 | `baseLink` | the run | yes | the link `bin/reconcile` was given, or empty |
 | `baseRecord` | the base | yes | the store directory the link points at once DESIRED has applied, or empty when nothing is applied |
 | `base` | the run | no | the BASE `basePhase` chose; empty before it, unless a hook sets one |
-| `changed` | the run | no | `1`, until `graftPhase` finds that the graft would change nothing and empties it. One you replace should empty it too when it changes nothing, or `onChange` runs every time |
+| `changed` | the run | no | `1`, until `quitPhase` or `graftPhase` finds that the graft would change nothing and empties it. A `graftPhase` you replace should empty it too when it changes nothing, or `onChange` runs every time; with `whileRunning.restart`, `quitPhase` may have emptied it already, and yours should then merge nothing, since it runs [while the app is open](#what-an-override-can-break) |
 | `onChangeDue` | the run | no | `1` from the moment the target is changed until `onChange` starts, for an entry that has one ([above](#an-onchange-the-merge-is-owed)); a `graftPhase` you replace should set it once it has written |
 | `dryRun` | the run | yes, from the start | `1` on a dry run, when `run` reports each command instead of running it |
 | `dryRunPrefix` | the base | no | what `run` prints before a command on a dry run |
@@ -159,7 +160,7 @@ An override may change anything but a dry run, including what the module's own r
 - `checkTargetPhase` keeps a file only the app may create from being created, and a failed or empty `defaults export` from being imported over the whole domain ([#59](https://github.com/thanegill/config-graft/issues/59)).
 - `checkUnitPhase` keeps an `"activation"` merge from running under the live service. It reads the service's state from what `systemctl is-active` prints, never from its exit status: in the systemd initrd's chroot, systemctl prints nothing and exits 0.
 - `basePhase` decides what is pruned. A BASE that is not what was last applied to this target prunes keys the app owns, or never prunes.
-- `graftPhase` must fail when its graft fails: what follows imports a domain and records the next BASE, which only a merge that succeeded may.
+- `graftPhase` must fail when its graft fails: what follows imports a domain and records the next BASE, which only a merge that succeeded may. It must also merge nothing when `$changed` is empty: `quitPhase` has then found nothing to change and left the `whileRunning.restart` apps open, and the phase runs all the same.
 - `releasePhase` is the only thing that relaunches an app `quitPhase` quit.
 - Under home-manager, `recordPhase` registers BASE's link with Nix. A link Nix does not know loses its BASE to a garbage collection, and what you drop from the entry afterwards is no longer pruned.
 
