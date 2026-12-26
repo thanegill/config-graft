@@ -28,31 +28,33 @@ let
       config-graft-base
       ;
   };
-  examples = import ./decode-encode.nix { inherit pkgs; };
+  examples = import ./decode-encode.nix { inherit lib pkgs; };
 
   json = name: settings: (pkgs.formats.json { }).generate name settings;
 
   # `bin/reconcile` of a file reconciler for `format` on `target` with DESIRED
-  # `desired`, `configGraftArgs` and `extension`.
+  # `desired`, `configGraftArgs` and `phases`, a `decode` and `encode` pair.
   reconcile =
     {
       format ? "json",
       target,
       desired,
       configGraftArgs ? [ ],
-      extension ? _: { },
+      phases ? { },
     }:
     "${
-      (reconciler.mkReconciler {
-        name = lib.strings.sanitizeDerivationName "config-graft-reconciler-${target}";
-        inherit
-          format
-          target
-          desired
-          configGraftArgs
-          ;
-      }).overrideAttrs
-        extension
+      reconciler.mkReconciler (
+        {
+          name = lib.strings.sanitizeDerivationName "config-graft-reconciler-${target}";
+          inherit
+            format
+            target
+            desired
+            configGraftArgs
+            ;
+        }
+        // lib.mapAttrs' (phase: lib.nameValuePair "${phase}Phase") phases
+      )
     }/bin/reconcile ''";
 
   examplesRun =
@@ -91,7 +93,7 @@ let
               ];
             };
             configGraftArgs = [ "--merge-key=engines=id" ];
-            extension = examples.firefox;
+            phases = examples.firefox;
           }}
         }
         echo '{"version": 14, "engines": [{"id": "bing", "_isConfigEngine": true, "_metaData": {"order": 2}}], "metaData": {"useSavedOrder": false}}' \
@@ -110,7 +112,7 @@ let
           ${reconcile {
             target = "config.json.gz";
             desired = json "config.json" { theme = "dark"; };
-            extension = examples.gzip;
+            phases = examples.gzip;
           }}
         }
         echo '{"app": 1}' | gzip -n > config.json.gz
@@ -126,7 +128,7 @@ let
           ${reconcile {
             target = "app.json";
             desired = json "app.json" { theme = "dark"; };
-            extension = examples.banner;
+            phases = examples.banner;
           }}
         }
         printf '// written by app 2.1 -- do not edit\n{"app": 1}\n' > app.json
@@ -148,7 +150,7 @@ let
             format = "toml";
             target = "backup.toml.gz";
             desired = examples.backupSource;
-            extension = examples.gzip;
+            phases = examples.gzip;
           }}
         }
         printf '# kept by the app\nretention = 7\n\n[window]\nstart = 2025-06-01T00:00:00Z\n' | gzip -n > backup.toml.gz
@@ -172,7 +174,9 @@ let
                   target = "unwrapped.json";
                   desired = json "unwrapped.json" { theme = "dark"; };
                   inherit configGraftArgs;
-                  extension = old: examples.gzip old // { encodePhase = "cat -- \"$in\" >\"$out\""; };
+                  phases = examples.gzip // {
+                    encode = "cat -- \"$in\" >\"$out\"";
+                  };
                 }}
               }
             '')
@@ -218,7 +222,7 @@ let
         grep -q 'preDecode or postDecode is set without decodePhase' ${
           pkgs.testers.testBuildFailure (reconciler.mkReconciler { preDecode = "true"; })
         }/testBuildFailure.log || fail "a hook without its program did not fail the build"
-        grep -q 'decodePhase is set without encodePhase.*cat -- "$in" >"$out".*--no-encode-check' ${
+        grep -q '`decode` is set without `encode`.*cat -- "$in" >"$out".*--no-encode-check' ${
           pkgs.testers.testBuildFailure (reconciler.mkReconciler { decodePhase = "true"; })
         }/testBuildFailure.log || fail "a decode without an encode did not fail the build"
         test -x ${reconciler.mkReconciler { encodePhase = "true"; }}/bin/encode

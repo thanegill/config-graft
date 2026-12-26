@@ -28,6 +28,8 @@ let
       followSymlinks = false;
       mergeKeys = [ ];
       lists = [ ];
+      decode = null;
+      encode = null;
       reconciler = null;
     }
     // overrides

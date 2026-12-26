@@ -132,7 +132,7 @@ rec {
       buildCommand =
         lib.concatMapStrings refusedHooks programPhases
         + lib.optionalString (finalAttrs.decodePhase != "" && finalAttrs.encodePhase == "") ''
-          echo 'decodePhase is set without encodePhase, so a write would replace the wrapped file with the plain document. Set encodePhase, or to write that document on purpose, set it to: cat -- "$in" >"$out" and add --no-encode-check to args' >&2
+          echo '`decode` is set without `encode` (decodePhase without encodePhase), so a write would replace the wrapped file with the plain document. Set `encode`, or to write that document on purpose, set it to: cat -- "$in" >"$out" and add --no-encode-check to args' >&2
           exit 1
         ''
         + args.buildCommand or "";
