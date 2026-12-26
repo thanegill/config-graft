@@ -1,8 +1,8 @@
 # Run under writeShellApplication, which supplies the shebang and errexit/nounset/
 # pipefail -- do not repeat them here.
 #
-# An entry's `whileRunning` guards, which an activation snippet calls around the
-# entry's reconcile:
+# What an entry's `skipIfRunning` and `restartIfChanged` do about running apps,
+# which its reconciler calls around the merge:
 #
 #   skip      exits 0 while none of the processes runs, so the entry goes
 #             ahead, and 1, after a warning naming it, when one does or pgrep
@@ -35,11 +35,11 @@
 
 usage() {
   cat >&2 <<'USAGE'
-usage: config-graft-while-running skip --entry <entry> --pgrep <path>
+usage: config-graft-running-apps skip --entry <entry> --pgrep <path>
          [--name-limit <n>] -- <process>...
-       config-graft-while-running quit --entry <entry> --quit-list <file>
+       config-graft-running-apps quit --entry <entry> --quit-list <file>
          --quit-timeout <s> [--as-user <user>] [--dry-run] -- <bundle-id>...
-       config-graft-while-running relaunch --entry <entry> --quit-list <file>
+       config-graft-running-apps relaunch --entry <entry> --quit-list <file>
          [--as-user <user>]
 USAGE
   exit 2
@@ -132,10 +132,10 @@ skip() {
     status=0
     "$pgrep" -x -- "$_pattern" >/dev/null 2>&1 || status=$?
     if ((status == 0)); then
-      warn "Skipping $entry: $name is running (whileRunning.skip)"
+      warn "Skipping $entry: $name is running (skipIfRunning)"
       exit 1
     elif ((status != 1)); then
-      warn "Skipping $entry: pgrep exited $status looking for $name (whileRunning.skip)"
+      warn "Skipping $entry: pgrep exited $status looking for $name (skipIfRunning)"
       exit 1
     fi
   done
@@ -184,7 +184,7 @@ quit() {
   done
   rm -f "$errors"
   if [[ -n $blocked ]]; then
-    warn "Skipping $entry: $blocked (whileRunning.restart)"
+    warn "Skipping $entry: $blocked (restartIfChanged)"
     exit 1
   fi
 }
@@ -195,7 +195,7 @@ relaunch() {
   [[ -e $quitList ]] && mapfile -t ids <"$quitList"
   for id in "${ids[@]}"; do
     if [[ "$(isRunning "$id" 2>/dev/null)" != true ]]; then
-      asUser "$OPEN" -g -b "$id" || warn "Could not relaunch $id after $entry (whileRunning.restart)"
+      asUser "$OPEN" -g -b "$id" || warn "Could not relaunch $id after $entry (restartIfChanged)"
     fi
   done
 }

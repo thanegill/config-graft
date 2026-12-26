@@ -363,10 +363,8 @@ let
         cfprefsdDomain = "com.example.domain";
         settings.items = [ { name = "a"; } ];
         mergeKeys = [ "items=name" ];
-        whileRunning = {
-          restart = [ "com.example.Restart" ];
-          quitTimeout = 5;
-        };
+        restartIfChanged = [ "com.example.Restart" ];
+        quitTimeout = 5;
       };
     };
     home.managedDirectory = {
@@ -375,7 +373,7 @@ let
         manageRoot = true;
         noOwner = false;
         xattrs = "safe";
-        whileRunning.restart = [ "com.example.Plugins" ];
+        restartIfChanged = [ "com.example.Plugins" ];
       };
       ".config/app/old-plugins" = {
         source = null;
@@ -451,7 +449,7 @@ let
       source = pluginsTree linuxPkgs;
       manageRoot = true;
       noOwner = true;
-      whileRunning.skip = [ "app" ];
+      skipIfRunning = [ "app" ];
     };
   };
 
@@ -462,7 +460,7 @@ let
         cfprefsdDomain = "com.example.app";
         settings.items = [ { name = "a"; } ];
         mergeKeys = [ "items=name" ];
-        whileRunning.restart = [ "com.example.App" ];
+        restartIfChanged = [ "com.example.App" ];
       };
       "by-path" = {
         cfprefsdDomain = "/Library/Preferences/com.example.path";
@@ -509,7 +507,7 @@ let
   homeLinuxEvaluation = homeConfig linuxPkgs {
     home.managedJson.".config/app/config.json" = {
       settings.a = 1;
-      whileRunning.skip = [ "a-very-long-process-name" ];
+      skipIfRunning = [ "a-very-long-process-name" ];
     };
   };
 
@@ -609,11 +607,11 @@ let
             home.managedPlist."com.example.app" = {
               cfprefsdDomain = "com.example.app";
               settings.a = 1;
-              whileRunning.restart = [ "com.example.App" ];
+              restartIfChanged = [ "com.example.App" ];
             };
             home.managedDirectory.".config/app/plugins" = {
               source = linuxPkgs.emptyDirectory;
-              whileRunning.restart = [ "com.example.Plugins" ];
+              restartIfChanged = [ "com.example.Plugins" ];
             };
           }
         );
@@ -654,7 +652,7 @@ let
           };
           "/etc/app/skip.json" = {
             systemdService = "app";
-            whileRunning.skip = [ "app" ];
+            skipIfRunning = [ "app" ];
             settings.a = 1;
           };
           "/var/lib/worker/state.json" = {
@@ -690,7 +688,7 @@ let
           "/etc/app/domain.plist" = {
             cfprefsdDomain = "com.example.app";
             settings.a = 1;
-            whileRunning.restart = [ "com.example.App" ];
+            restartIfChanged = [ "com.example.App" ];
           };
         };
         systemd.services.app = {
@@ -727,7 +725,7 @@ let
           "com.example.app" = {
             cfprefsdDomain = "com.example.app";
             settings.a = 1;
-            whileRunning.restart = [ "com.example.App" ];
+            restartIfChanged = [ "com.example.App" ];
           };
           "relative-domain" = {
             cfprefsdDomain = "Library/com.example.relative";

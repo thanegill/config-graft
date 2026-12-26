@@ -1,7 +1,7 @@
-# `whileRunning.skip` and `whileRunning.restart` as the reconcilers wire them:
+# `skipIfRunning` and `restartIfChanged` as the reconcilers wire them:
 # what each entry's reconciler is given, and what runs around the reconcile,
 # against stub `pgrep`, `osascript` and `open`. What the guard itself decides is
-# its spec's (reconciler/scripts/config-graft-while-running/), and what the guard
+# its spec's (reconciler/scripts/config-graft-running-apps/), and what the guard
 # and release phases do with its statuses is theirs (reconciler/tests/phases/).
 { t }:
 let
@@ -29,10 +29,9 @@ let
     systemSinkEval
     testBaseLink
     testBaseRoot
-    whileRunning
     ;
 
-  # A file entry's reconciler with `whileRunning.restart` set, as `user` would run
+  # A file entry's reconciler with `restartIfChanged` set, as `user` would run
   # it (null for home-manager), on Darwin, whose extension holds the restart.
   restartReconciler =
     user:
@@ -42,12 +41,12 @@ let
       format = {
         name = "plist";
       };
-      entry = entry { whileRunning.restart = [ "com.example.First" ]; };
+      entry = entry { restartIfChanged = [ "com.example.First" ]; };
       target = "/target.plist";
       restartUser = user;
     };
 
-  # The messages of the `whileRunning.restart` assertions that fail for one entry
+  # The messages of the `restartIfChanged` assertions that fail for one entry
   # that sets it: its reconciler's own, and under `needsUser` those of darwin.nix,
   # with `system.primaryUser` set to `restartUser`.
   restartFailures =
@@ -58,7 +57,6 @@ let
     }:
     let
       hostPackages = hostPkgs darwin;
-      restart = [ "com.example.First" ];
       systemAssertions =
         (systemSinkEval {
           pkgs = hostPackages;
@@ -71,7 +69,7 @@ let
               environment.managedPlist.probe = {
                 target = "/target.plist";
                 settings.a = 1;
-                whileRunning = { inherit restart; };
+                restartIfChanged = [ "com.example.First" ];
               };
               system.primaryUser = restartUser;
             }
@@ -82,7 +80,7 @@ let
           inherit lib;
           pkgs = hostPackages;
           format = formatsByName.plist;
-          entry = entry { whileRunning = { inherit restart; }; };
+          entry = entry { restartIfChanged = [ "com.example.First" ]; };
           target = "/target.plist";
         }).assertions;
     in
@@ -90,7 +88,7 @@ let
       builtins.filter (a: !a.assertion) (if needsUser then systemAssertions else entryAssertions)
     );
 
-  # `whileRunning.skip` on each kind of entry, against the stub `pgrep`: 0 (a
+  # `skipIfRunning` on each kind of entry, against the stub `pgrep`: 0 (a
   # match) or 2 (pgrep failed) for either name must skip the entry, leave its
   # target alone and name the process that decided it; 1 (no match) for both
   # must reconcile it.
@@ -106,7 +104,7 @@ let
     };
     entry = entry {
       inherit package;
-      whileRunning.skip = watched;
+      skipIfRunning = watched;
     };
     desired = pkgs.writeText "desired.json" ''{"a": 1}'';
     target = "target.json";
@@ -114,7 +112,7 @@ let
   });
 
   runningDomainScenario = scenario "running-cfprefsd-scenario" (
-    domainScript (domainEntry // { whileRunning = whileRunning { skip = watched; }; })
+    domainScript (domainEntry // { skipIfRunning = watched; })
   );
 
   directoryScenario = scenario "running-directory-scenario" (directoryReconcile {
@@ -128,18 +126,18 @@ let
       manageRoot = false;
       noOwner = true;
       xattrs = "none";
-      whileRunning = whileRunning { skip = watched; };
+      skipIfRunning = watched;
     };
     target = "target-dir";
     commands.pgrep = stubPgrep;
   });
 
-  # Each kind of entry with `whileRunning.skip`, against the stub `pgrep`: a
+  # Each kind of entry with `skipIfRunning`, against the stub `pgrep`: a
   # match (0) for the first name must skip the entry, leave its target alone and
   # warn; no match (1) for both must reconcile it; and the script goes on to the
   # next entry either way, with and without errexit.
   runningRuns =
-    pkgs.runCommand "config-graft-module-skip-while-running"
+    pkgs.runCommand "config-graft-module-skip-if-running"
       {
         nativeBuildInputs = [ pkgs.libplist ];
       }
@@ -173,14 +171,14 @@ let
               [ "$(cat target.json)" = '{"app": true}' ] || fail "the file entry was touched"
               [ ! -e log ] || fail "defaults ran for a skipped domain entry"
               [ ! -e target-dir/managed.txt ] || fail "the directory entry was touched"
-              [ "$(grep -c "MeetingBar is running (whileRunning.skip)" out)" = 3 ] || fail "a skip went unreported"
+              [ "$(grep -c "MeetingBar is running (skipIfRunning)" out)" = 3 ] || fail "a skip went unreported"
             fi
           done
         done
-        echo "whileRunning.skip ok" > $out
+        echo "skipIfRunning ok" > $out
       '';
 
-  # `whileRunning.restart` against stub `osascript`, `open` and `sleep` (never the
+  # `restartIfChanged` against stub `osascript`, `open` and `sleep` (never the
   # real ones), reached through the guard's `CONFIG_GRAFT_*` variables. Each app's
   # running state is a file the stubs share: `osascript` answers `is running` from
   # it and, told to quit, clears it (`ok`) or leaves it set (`stuck`), per app,
@@ -218,14 +216,12 @@ let
     };
     entry = entry {
       inherit package;
-      whileRunning = {
-        skip = [ "MeetingBar" ];
-        restart = [
-          "com.example.First"
-          "com.example.Second"
-        ];
-        quitTimeout = 1;
-      };
+      skipIfRunning = [ "MeetingBar" ];
+      restartIfChanged = [
+        "com.example.First"
+        "com.example.Second"
+      ];
+      quitTimeout = 1;
     };
     desired = pkgs.writeText "desired.json" ''{"a": 1}'';
     target = "target.json";
@@ -242,7 +238,7 @@ let
       manageRoot = false;
       noOwner = true;
       xattrs = "none";
-      whileRunning = whileRunning { restart = [ "com.example.First" ]; };
+      restartIfChanged = [ "com.example.First" ];
     };
     target = "target-dir";
     commands.pgrep = stubPgrep;
@@ -349,18 +345,21 @@ let
           [ -e target-dir/managed.txt ] || fail "the tree lacks its file"
           [ "$(grep -c First open.log)" = "$relaunched" ] || fail "relaunched $(cat open.log), not $relaunched time(s)"
         done
-        echo "whileRunning.restart ok" > $out
+        echo "restartIfChanged ok" > $out
       '';
   # darwin.nix's system script for the MeetingBar entry docs/nix-modules.md and
   # examples/nix-darwin show, its reconciler given the stub `defaults` and
   # `pgrep` ahead of the tools on PATH by its `reconciler` option.
   meetingBarScript =
+    let
+      darwinPkgs = hostPkgs true;
+    in
     (systemSinkEval {
-      inherit pkgs;
+      pkgs = darwinPkgs;
       platformSinks = darwinSinks;
       modules = [
         (import ../darwin.nix {
-          self.packages.${pkgs.stdenv.hostPlatform.system}.default = package;
+          self.packages.${darwinPkgs.stdenv.hostPlatform.system}.default = package;
         })
         testBaseRoot
         {
@@ -371,7 +370,7 @@ let
               showEventDetails = true;
               menuEventTitleLength = 60;
             };
-            whileRunning.restart = [ "leits.MeetingBar" ];
+            restartIfChanged = [ "leits.MeetingBar" ];
             reconciler = old: {
               runtimeInputs = [
                 stubDefaults
@@ -458,13 +457,13 @@ in
 
   cases = [
     {
-      name = "an entry without whileRunning looks for no process and quits nothing";
+      name = "an entry that names no app looks for no process and quits nothing";
       expected = {
         file = [ ];
         domain = [ ];
         directory = [ ];
       };
-      actual = lib.mapAttrs (_: drv: drv.whileRunning.skip ++ drv.whileRunning.restart) {
+      actual = lib.mapAttrs (_: drv: drv.skipIfRunning ++ drv.restartIfChanged or [ ]) {
         file = reconcilerOf { };
         domain = reconcilerOf { cfprefsdDomain = "com.example.app"; };
         directory = directoryReconciler {
@@ -475,7 +474,6 @@ in
             manageRoot = false;
             noOwner = false;
             xattrs = "all";
-            whileRunning = whileRunning { };
           };
           target = "/target";
         };
@@ -488,13 +486,13 @@ in
       name = "a system restart acts as system.primaryUser, a home-manager one as the user";
       expected = {
         system = {
-          restart = [ "com.example.First" ];
+          restartIfChanged = [ "com.example.First" ];
           asUser = "alice";
           quitTimeout = 10;
           dryRun = false;
         };
         home = {
-          restart = [ "com.example.First" ];
+          restartIfChanged = [ "com.example.First" ];
           asUser = null;
           quitTimeout = 10;
           dryRun = true;
@@ -508,7 +506,7 @@ in
               reconciler = restartReconciler user;
             in
             {
-              inherit (reconciler.whileRunning) restart quitTimeout;
+              inherit (reconciler) restartIfChanged quitTimeout;
               asUser = reconciler.asUser or null;
               dryRun = lib.hasInfix "DRY_RUN" (
                 configGraftLib.activationLine {
@@ -554,9 +552,9 @@ in
       actual = builtins.length (restartFailures { });
     }
     {
-      # The while-running spec writes out the patterns `lib.escapeRegex` gives for
+      # The running-apps spec writes out the patterns `lib.escapeRegex` gives for
       # its names; this holds nixpkgs' `escapeRegex` to them.
-      name = "lib.escapeRegex still gives the patterns the while-running spec writes out";
+      name = "lib.escapeRegex still gives the patterns the running-apps spec writes out";
       expected = [
         "Long\\.Process-Name\\.App"
         "a\\\\b\\[c\\{d\\(e\\)f\\^g\\$h\\?i\\*j\\+k\\|l\\.m]n}o"
@@ -573,26 +571,26 @@ in
       ];
     }
     {
-      # What each pattern holds is the while-running spec's to check; this is which
+      # What each pattern holds is the running-apps spec's to check; this is which
       # pgrep, and the 15-byte cut on Linux alone.
       name = "Darwin runs /usr/bin/pgrep on whole names and Linux procps' pgrep on 15 bytes";
       expected = {
         darwin = {
           pgrep = "pgrep";
           pgrepNameLimit = "";
-          skip = [ "App" ];
+          skipIfRunning = [ "App" ];
         };
         linux = {
           pgrep = "procps";
           pgrepNameLimit = "15";
-          skip = [ "App" ];
+          skipIfRunning = [ "App" ];
         };
       };
       actual =
         lib.mapAttrs
           (_: drv: {
             pgrepNameLimit = drv.pgrepNameLimit or null;
-            inherit (drv.whileRunning) skip;
+            inherit (drv) skipIfRunning;
             # The package on PATH that provides pgrep: Darwin's is a wrapper of that
             # name around /usr/bin/pgrep.
             pgrep = lib.getName (
@@ -606,8 +604,8 @@ in
             );
           })
           {
-            darwin = reconcilerOn true { whileRunning.skip = [ "App" ]; };
-            linux = reconcilerOn false { whileRunning.skip = [ "App" ]; };
+            darwin = reconcilerOn true { skipIfRunning = [ "App" ]; };
+            linux = reconcilerOn false { skipIfRunning = [ "App" ]; };
           };
     }
   ];

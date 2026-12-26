@@ -16,7 +16,6 @@ let
     setBase
     systemConfig
     testBaseLink
-    whileRunning
     ;
 
   removalScript =
@@ -71,7 +70,6 @@ let
           manageRoot = true;
           noOwner = true;
           xattrs = "none";
-          whileRunning = whileRunning { };
         };
         target = "tree";
       };

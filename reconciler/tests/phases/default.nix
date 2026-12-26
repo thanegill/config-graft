@@ -23,7 +23,7 @@ let
   inherit (pkgs) lib;
   reconciler = import ../../lib.nix {
     inherit lib pkgs;
-    config-graft-while-running = null;
+    config-graft-running-apps = null;
     config-graft-base = null;
   };
   inherit (reconciler)
@@ -71,7 +71,7 @@ let
     (
       (builder.override {
         config-graft = null;
-        config-graft-while-running = null;
+        config-graft-running-apps = null;
         config-graft-base = null;
       })
       args

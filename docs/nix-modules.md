@@ -18,26 +18,40 @@ For a complete, working `flake.nix` per platform, start with [`examples/`](../ex
 - The modules define nothing in `home.file` or `environment.etc`, so an entry's `settings` or `source` may read `config.home.file` (or `config.environment.etc`).
 - `package` is the config-graft build for this entry. The default for every entry is `home.managed.package` (or `environment.managed.package`), which defaults to this flake's own build.
 - `source` is a path literal (`./app.json`, which is copied into the store) or a path inside the Nix store, such as a derivation or a file in one. A string naming a path outside the store fails evaluation: BASE is a link to what was applied, and would be the live file itself, so nothing dropped from it would ever be pruned. A store symlink pointing out of the store, such as home-manager's `mkOutOfStoreSymlink` makes, has the same problem and is not caught. A NixOS entry with `systemdService` set and `mode = "startPath"` is the exception: its BASE is then a copy in a file beside the target, so it may name a runtime path.
-- `whileRunning` handles an app that rewrites its own configuration while it runs, whose write between config-graft's read and its write would otherwise be lost. See below.
+- `skipIfRunning` and `restartIfChanged` handle an app that rewrites its own configuration while it runs, whose write between config-graft's read and its write would otherwise be lost. See below.
 - `reconciler` changes the derivation that reconciles the entry, for what no other option does ([below](#what-activation-runs-the-reconciler), and [reconciler.md](reconciler.md)).
 
-### `whileRunning`
+### An app that is running: `skipIfRunning` and `restartIfChanged`
 
-`whileRunning.skip` is a list of process names. While any of them is running, activation skips the entry with a warning and leaves it untouched until the next activation.
+An app that keeps its settings in memory writes them back over a merge made while it runs, or never reads it. Which option to set depends on the app:
+
+- `restartIfChanged` (Darwin) for an app nothing is lost by quitting and opening again, such as MeetingBar.
+- `skipIfRunning` for one you don't want closed, such as an editor or a browser, and for desktop apps on Linux. A skipped entry is merged only by a later switch made while the app is closed.
+- Neither for an app that watches its file and loads what changes.
+- An [`onChangePhase`](reconciler.md#after-a-merge-that-changed-something-onchangephase) in the entry's `reconciler` for one that reads its settings again when told to, or that something else starts again, such as the Dock.
+- [`systemdService`](#entries-tied-to-a-service-nixos) for a service on NixOS.
+
+Both options are for apps. For a launchd service that only reads its settings, restart it in `onChangePhase`: `/bin/launchctl kickstart -k "gui/$UID/<label>"` under home-manager, or `system/<label>` for a daemon under nix-darwin. That isn't safe for a service that writes its settings as it stops, since it stops after the merge.
+
+#### `skipIfRunning`
+
+`skipIfRunning` is a list of process names. While any of them is running, activation skips the entry with a warning and leaves it untouched until the next activation.
 
 - Names are matched exactly, as `pgrep -x` matches them, against every user's processes: on Darwin the basename of `argv[0]` in full (normally the executable's file name), on Linux the kernel's 15-byte command name, so a longer name is cut to match.
 - A `pgrep` that fails also skips the entry.
 - The check narrows the race rather than closing it: an app that starts after the check, or writes while the reconcile runs, can still lose a write.
 
-On Darwin, `whileRunning.restart` takes bundle ids and quits the app instead of skipping, when the merge would change something:
+#### `restartIfChanged`
 
-- Each listed app that is running is asked to quit through AppleScript (`osascript`) and given `whileRunning.quitTimeout` seconds (default 10) to exit. The entry is reconciled, and the apps that were running are relaunched in the background, even when the reconcile fails.
+`restartIfChanged` takes bundle ids and quits the app instead of skipping, when the merge would change something. It is Darwin only: macOS has one way to ask any app to quit and to open it again, and Linux has none that every app supports.
+
+- Each listed app that is running is asked to quit through AppleScript (`osascript`) and given `quitTimeout` seconds (default 10) to exit. The entry is reconciled, and the apps that were running are relaunched in the background, even when the reconcile fails.
 - The merge is tried first (`config-graft --check`). If it would change nothing, no app is quit and nothing is written, and the entry is recorded as applied. If the merge can't succeed (a target that doesn't parse, say), the entry fails there with config-graft's error, and no app is quit.
 - Only what the app has saved is compared. A setting changed in the app and not yet written to its file is put back by a later switch.
 - An app is never force-killed. If one doesn't exit in time, the quit fails, or the running check fails, the entry is skipped with a warning, and the apps it asked to quit that have exited are relaunched. One still running (behind a save dialog, say) is left alone, and isn't relaunched if it quits later. An app that isn't installed counts as not running.
-- `skip` is checked first and skips without quitting anything. A home-manager dry run only reports what it would quit, and only when the merge would change something.
+- `skipIfRunning` is checked first and skips without quitting anything. A home-manager dry run only reports what it would quit, and only when the merge would change something.
 - The first quit asks for the Automation permission: Darwin prompts, naming the app that runs the activation (your terminal, say) and the app being quit. Until it is allowed under System Settings > Privacy & Security > Automation, the entry is skipped.
-- A nix-darwin entry quits and relaunches the app as `system.primaryUser`, which must be set. Setting `restart` on a non-Darwin host fails the build.
+- A nix-darwin entry quits and relaunches the app as `system.primaryUser`, which must be set. Setting `restartIfChanged` on a non-Darwin host fails the build.
 
 ### Where BASE is kept
 
@@ -58,7 +72,7 @@ Earlier releases kept BASE in the generation, and nothing migrates it: the first
 
 An entry that fails to reconcile fails the activation. Under home-manager the activation stops there. Under NixOS and nix-darwin every other entry is still reconciled first, and the activation then reports the failure.
 
-An entry that fails, or that the activation skips with a warning (a `skip` match or a failed `pgrep`, a blocked `restart`, a failed or empty `defaults export`), keeps its BASE as it was, and the entries that succeeded beside it record theirs. So the next activation that reconciles the entry still prunes what was dropped in the meantime.
+An entry that fails, or that the activation skips with a warning (a `skipIfRunning` match or a failed `pgrep`, a blocked `restartIfChanged`, a failed or empty `defaults export`), keeps its BASE as it was, and the entries that succeeded beside it record theirs. So the next activation that reconciles the entry still prunes what was dropped in the meantime.
 
 On NixOS, an `"activation"` entry with a `systemdService` that failed, or was skipped, while the switch had its service stopped is left alone again at later switches, since nothing restarts the service for an entry that did not change. Those switches warn that it is still not applied and exit 0. Stop the service and switch again to apply it. The warning compares the entry with what its BASE link says was last applied, `args`, `reconciler` and `_keep` markers included, by [the hash that restarts the service](reconciler.md#what-restarts-a-service), so an update that restarts nothing brings none, and neither does an entry whose missing target its app has yet to create. It also shows, wrongly, for an entry with nothing to write (`settings = null`, or `settings` that only hand keys over) whose target was missing at its first switch: once the app creates the file, every switch warns until one finds the service stopped.
 
@@ -84,7 +98,7 @@ home.managedJson.".config/app/config.json" = {
 };
 ```
 
-`preCheckTarget` runs in every entry, a `"startPath"` one included, and before `whileRunning.restart` quits anything.
+`preCheckTarget` runs in every entry, a `"startPath"` one included, and before `restartIfChanged` quits anything.
 
 The guard reads `CONFIG_GRAFT_OSASCRIPT`, `CONFIG_GRAFT_OPEN`, `CONFIG_GRAFT_LAUNCHCTL`, `CONFIG_GRAFT_SUDO`, `CONFIG_GRAFT_ID` and `CONFIG_GRAFT_SLEEP` to locate the tools it runs. home-manager's activation runs in your environment, so leave these unset: one set in your shell replaces that tool for the whole activation. Every message starts with `config-graft:`, under home-manager too, and warnings go to stderr.
 
@@ -103,7 +117,7 @@ Removing an entry forgets it: what it applied stays where it is. To take it out,
 ```
 
 - A `null` entry is reconciled against an empty document, so every key or file still holding what the entry last applied is pruned, and whatever the app or user wrote stays.
-- It goes through the normal reconcile, so `whileRunning`, `followSymlinks` and the cfprefsd export and import apply as usual; `manageRoot` is ignored.
+- It goes through the normal reconcile, so `skipIfRunning`, `restartIfChanged`, `followSymlinks` and the cfprefsd export and import apply as usual; `manageRoot` is ignored.
 - A target or domain that doesn't exist is left alone rather than created, and a YAML file left with no keys becomes `{}`.
 - The empty document is then the entry's BASE, so the next activation has nothing left to remove, and the entry can be deleted.
 - An entry declared for the first time has no BASE, so `settings = null` there removes nothing.
@@ -239,7 +253,7 @@ Everything the module adds to the service, its restart trigger and a `"startPath
 
 - `createIfMissing` is off by default for an entry with `systemdService`. A missing or empty target is then skipped, with a line in the switch's output or the service's journal, and the app creates the file. `"startPath"` merges at the next start; `"activation"` at the next activation that finds the service stopped, which is a switch that changes the entry, or a boot. Keep it off for a file only the app may create, such as Home Assistant's `.storage` files. Turn it on to create the target from DESIRED, as an entry without `systemdService` does: in `"activation"` as root, mode 0644 under activation's umask 0022; in `"startPath"` as the service's user, mode 0600, since the merge runs under umask 0077.
 - `systemdService` names a service NixOS defines, without `.service`. A name it does not define gets a drop-in for a service that doesn't exist, and the build warns: such a service never runs, so `"activation"` merges at every switch, under the running app the name was meant for, and `"startPath"` never merges. A service from `systemd.packages` with only NixOS overrides has no `ExecStart` in the configuration either, and gets the same warning. An instance of a packaged template unit (`foo@bar`) that NixOS doesn't define is stopped, and not started again, when its last entry is removed, since switch-to-configuration then counts it as removed.
-- `whileRunning` does not apply, and setting `whileRunning.skip` fails the build.
+- `skipIfRunning` does not apply, and setting it fails the build.
 - An entry's `settings` or `source` may read anything in `config.systemd.services` or `config.systemd.units`, its own service's included, since the module adds nothing there.
 
 ### Moving an entry into or out of `"startPath"`
@@ -266,7 +280,7 @@ Set it to a preference domain (`com.example.app`) to reconcile through `cfprefsd
 - The scratch file always goes through as a binary plist, because `defaults export` hands over binary and `defaults import` reads it back, so nothing a domain holds is squeezed through XML.
 - The import replaces the whole domain, so when `defaults export` fails or writes nothing, the entry is skipped with a warning and the domain left untouched; the rest of the activation carries on. A domain that doesn't exist yet exports as an empty dictionary and is created.
 - A graft that fails is never imported, and the failure fails the activation ([see above](#when-an-entry-fails-or-is-skipped)).
-- A running app keeps its own copy of its preferences, so quit it before switching and relaunch it afterwards: `whileRunning.restart` does that for you, or `whileRunning.skip` leaves the domain alone while the app runs. Since the import replaces the whole domain, a write the app makes during the run is lost even under keys the entry doesn't manage.
+- A running app keeps its own copy of its preferences, so quit it before switching and relaunch it afterwards: `restartIfChanged` does that for you, or `skipIfRunning` leaves the domain alone while the app runs. Since the import replaces the whole domain, a write the app makes during the run is lost even under keys the entry doesn't manage.
 
 MeetingBar under nix-darwin, quit and relaunched as `system.primaryUser` around the reconcile of its system-wide domain (`/Library/Preferences/leits.MeetingBar`), as in [`examples/nix-darwin`](../examples/nix-darwin/flake.nix):
 
@@ -278,7 +292,7 @@ environment.managedPlist."/Library/Preferences/leits.MeetingBar.plist" = {
     showEventDetails = true;
     menuEventTitleLength = 60;
   };
-  whileRunning.restart = [ "leits.MeetingBar" ];
+  restartIfChanged = [ "leits.MeetingBar" ];
 };
 ```
 

@@ -208,8 +208,8 @@ in
           {command}`defaults import` writes the result back, so the change isn't
           lost to cfprefsd's in-memory cache. A running app keeps its own copy of
           the prefs, so quit it before switching and relaunch afterwards: name
-          its bundle id in {option}`whileRunning.restart` to have that done, or
-          its process in {option}`whileRunning.skip` to leave the domain alone
+          its bundle id in {option}`restartIfChanged` to have that done, or
+          its process in {option}`skipIfRunning` to leave the domain alone
           while it runs. {option}`target` is ignored in this mode.
         '';
       }

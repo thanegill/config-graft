@@ -24,7 +24,7 @@ let
         inherit pkgs;
         runSpecs = false;
       })
-      config-graft-while-running
+      config-graft-running-apps
       config-graft-base
       ;
   };
@@ -447,7 +447,7 @@ let
         tools = [
           "coreutils"
           (lib.getName package)
-          "config-graft-while-running"
+          "config-graft-running-apps"
           "config-graft-base"
         ];
         target = "a.json";

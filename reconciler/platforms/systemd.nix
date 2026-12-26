@@ -55,7 +55,6 @@ rec {
       ...
     }:
     let
-      withSkip = drv: drv // { whileRunningSkip = drv.whileRunning.skip; };
       # A reconciler no entry has set anything on, whose attributes and phases are
       # the builder's own. It has a unit, since the phase lists go by whether there
       # is one. The builder's own graft looks for a change first when there is an
@@ -80,7 +79,7 @@ rec {
       # whose store paths move with such an update.
       entryHash = builtins.hashString "sha256" (
         builtins.toJSON (
-          lib.filterAttrs (name: value: value != (withSkip defaultReconciler).${name} or null) (
+          lib.filterAttrs (name: value: value != defaultReconciler.${name} or null) (
             builtins.intersectAttrs (lib.genAttrs (
               lib.subtractLists [
                 "baseRecord"
@@ -90,7 +89,7 @@ rec {
               ] finalAttrs.passthru.exportedAttributes
               ++ finalAttrs.passthru.phaseLists
               ++ finalAttrs.passthru.phaseAttrsOf finalAttrs
-            ) (_: null)) (withSkip finalAttrs)
+            ) (_: null)) finalAttrs
           )
           // {
             decodeEncodeFlags =

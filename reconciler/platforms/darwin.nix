@@ -1,6 +1,6 @@
 # Darwin's reconciler builder over a format's (`withDarwin`), which nix-darwin and
 # home-manager on Darwin build, and what it adds, each the `extendDrvArgs` of a
-# builder of its own (`darwinTools`, `whileRunningRestart`).
+# builder of its own (`darwinTools`, `restartIfChanged`).
 {
   lib,
   pkgs,
@@ -22,7 +22,7 @@ rec {
     ++ args.runtimeInputs or [ ];
   };
 
-  # `whileRunning.restart`, which only Darwin has: when the merge would change
+  # `restartIfChanged`, which only Darwin has: when the merge would change
   # something, quit the listed apps before it, and relaunch the ones the quit
   # reached once the run ends, after a failure too. An app saves as it quits, and
   # one may have quit by itself since, so what the run has read of the target by
@@ -30,9 +30,8 @@ rec {
   # no app writes. When the merge would change nothing, no app is quit and nothing
   # is grafted either, since an app still running may have saved since the check. A
   # merge that cannot succeed fails the entry with no app quit. nix-darwin passes
-  # `asUser`, the user it quits and relaunches an app as. `whileRunning.restart` and
-  # `quitTimeout` default here, the entry's own taking their place.
-  whileRunningRestart =
+  # `asUser`, the user it quits and relaunches an app as.
+  restartIfChanged =
     finalAttrs: args:
     let
       # Blank in an override, so a test can turn it off.
@@ -41,13 +40,8 @@ rec {
       ) " \${asUser:+--as-user \"$asUser\"}";
     in
     {
-      whileRunning = {
-        restart = [ ];
-        quitTimeout = 10;
-      }
-      // args.whileRunning or { };
-      whileRunningRestart = finalAttrs.whileRunning.restart;
-      inherit (finalAttrs.whileRunning) quitTimeout;
+      restartIfChanged = args.restartIfChanged or [ ];
+      quitTimeout = args.quitTimeout or 10;
       preGraftPhases = [ "quit" ] ++ args.preGraftPhases or [ ];
       preQuit = args.preQuit or "";
       postQuit = args.postQuit or "";
@@ -56,10 +50,10 @@ rec {
       failureHooks = [ "release" ] ++ args.failureHooks or [ ];
       preRelease = args.preRelease or "";
       postRelease = args.postRelease or "";
-      readonlyAttributes = [ "whileRunningRestart" ] ++ args.readonlyAttributes or [ ];
+      readonlyAttributes = [ "restartIfChanged" ] ++ args.readonlyAttributes or [ ];
       quitPhase =
         args.quitPhase or ''
-          if ((''${#whileRunningRestart[@]} > 0)); then
+          if ((''${#restartIfChanged[@]} > 0)); then
             checkStatus=0
             ${finalAttrs.passthru.detectChange}
             if ((checkStatus != 0 && checkStatus != 3)); then
@@ -68,13 +62,13 @@ rec {
               exit "$checkStatus"
             fi
           fi
-          if ((''${#whileRunningRestart[@]} > 0)) && [[ -n $changed ]]; then
+          if ((''${#restartIfChanged[@]} > 0)) && [[ -n $changed ]]; then
             quitList=$(mktemp)
             tempFiles+=("$quitList")
             quitStatus=0
-            config-graft-while-running quit --entry "$target"${userArgs} \
+            config-graft-running-apps quit --entry "$target"${userArgs} \
               --quit-timeout "$quitTimeout" --quit-list "$quitList" ''${dryRun:+--dry-run} \
-              -- "''${whileRunningRestart[@]}" || quitStatus=$?
+              -- "''${restartIfChanged[@]}" || quitStatus=$?
             if ((quitStatus == 1)); then
               exit 0
             elif ((quitStatus != 0)); then
@@ -88,18 +82,18 @@ rec {
       releasePhase =
         args.releasePhase or ''
           if [[ -n ''${quitList:-} ]]; then
-            config-graft-while-running relaunch --entry "$target"${userArgs} --quit-list "$quitList"
+            config-graft-running-apps relaunch --entry "$target"${userArgs} --quit-list "$quitList"
           fi
         '';
     };
 
   # A reconciler builder on Darwin: `builder` (a format's) with Apple's
-  # `/usr/bin/pgrep` and `/usr/bin/defaults` on PATH and `whileRunning.restart`,
+  # `/usr/bin/pgrep` and `/usr/bin/defaults` on PATH and `restartIfChanged`,
   # acting as `asUser` when one is given.
   withDarwin =
     builder:
     lib.foldl' (below: extendDrvArgs: extendReconciler below { inherit extendDrvArgs; }) builder [
       darwinTools
-      whileRunningRestart
+      restartIfChanged
     ];
 }
