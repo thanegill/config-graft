@@ -635,6 +635,15 @@ mod tests {
         assert_eq!(selector("[a"), r#"s["[a"=1].tags"#);
         assert_eq!(selector(r#""a"#), r#"s["\"a"=1].tags"#);
         assert_eq!(selector("a=b"), "s[a=b=1].tags");
+        let nested = DiagnosticPath::from_iter([
+            Step::Key("s".to_string()),
+            Step::Selector {
+                field: vec!["a".to_string(), "b]".to_string(), "c d".to_string()],
+                value: "1".to_string(),
+            },
+        ]);
+        assert_eq!(nested.render("."), r#"s[a."b]".c d=1]"#);
+        assert_eq!(nested.render(":"), r#"s[a:"b]":c d=1]"#);
         let next_line = char::from_u32(0x85).unwrap();
         assert_eq!(
             selector(&format!("a]{next_line}")),

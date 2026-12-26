@@ -167,6 +167,31 @@ mod keyed {
     }
 
     #[test]
+    fn a_nested_field_and_a_literal_one_are_different_keys() {
+        // `a.b` names `b` inside `a`, never a key spelled `a.b`, so the records here
+        // carry no key and are matched by value.
+        let opts = Options {
+            merge_keys: MergeKeys::parse(&["a.b".to_string()], ".").unwrap(),
+            ..Options::default()
+        };
+        let merged = |t, d| reconciled_with(t, d, None, &opts).0;
+        assert_eq!(
+            merged(
+                json!({"s": [{"a.b": 1, "v": 1}]}),
+                json!({"s": [{"a.b": 1, "v": 2}]})
+            ),
+            json!({"s": [{"a.b": 1, "v": 1}, {"a.b": 1, "v": 2}]})
+        );
+        assert_eq!(
+            merged(
+                json!({"s": [{"a": {"b": 1}, "v": 1}]}),
+                json!({"s": [{"a": {"b": 1}, "v": 2}]})
+            ),
+            json!({"s": [{"a": {"b": 1}, "v": 2}]})
+        );
+    }
+
+    #[test]
     fn keyed_inserts_desired_only_record() {
         // A keyed record present only in DESIRED is inserted.
         assert_eq!(
@@ -1301,7 +1326,11 @@ mod merge_keys {
             (" =name", ":", "has an empty PATH"),
             (".=name", ".", "has an empty key"),
             ("a..b=name", ".", "has an empty key"),
-            ("a: :b=name", ":", "has an empty key"),
+            ("a: :b=name", ":", "has an empty key in its PATH"),
+            (".", ".", "has an empty key in its FIELD"),
+            ("name,meta.", ".", "has an empty key in its FIELD"),
+            ("a.b=meta..name", ".", "has an empty key in its FIELD"),
+            ("a=meta: :name", ":", "has an empty key in its FIELD"),
         ] {
             let error = MergeKeys::parse(&strings(&["id", spec]), sep)
                 .err()
@@ -1314,6 +1343,26 @@ mod merge_keys {
             scoped,
             HashMap::from([(strings(&["."]), fields(&["name"]))])
         );
+    }
+
+    #[test]
+    fn a_field_splits_on_the_format_separator() {
+        let (global, scoped) = parsed(&["meta.name, a . b .c,id", "l=x.y,z"], ".");
+        assert_eq!(
+            global,
+            [
+                keys(&["meta", "name"]),
+                keys(&["a", "b", "c"]),
+                keys(&["id"])
+            ]
+        );
+        assert_eq!(
+            scoped,
+            HashMap::from([(strings(&["l"]), vec![keys(&["x", "y"]), keys(&["z"])])])
+        );
+        // The other format's separator is part of the key, not a split.
+        let (dotted, _) = parsed(&["meta.name"], ":");
+        assert_eq!(dotted, [keys(&["meta.name"])]);
     }
 
     #[test]

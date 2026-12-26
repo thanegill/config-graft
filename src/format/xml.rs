@@ -1525,6 +1525,9 @@ struct Shape {
     /// A list: repeated in some input, or made one by `--list` or a
     /// `--merge-key`.
     listed: bool,
+    /// On the way to the nested field a `--merge-key` matches the records of a list
+    /// above by, so no `--merge-key` makes it a list.
+    single: bool,
     /// Some input holds an element with attributes or children here.
     mapped: bool,
     /// Which `--merge-key` fields TARGET's and DESIRED's elements here carry,
@@ -1592,18 +1595,46 @@ impl Shape {
     /// `candidates`, as the merge asks of a list it keys. `fields` is the order
     /// the flags in `carried` follow.
     fn carries(&self, candidates: &[ManagedPath], fields: &[&ManagedPath]) -> bool {
-        let wanted: Vec<usize> = fields
-            .iter()
-            .enumerate()
-            .filter(|(_, field)| candidates.contains(field))
-            .map(|(i, _)| i)
-            .collect();
-        !wanted.is_empty()
-            && !self.carried.is_empty()
+        !self.carried.is_empty()
             && self
                 .carried
                 .iter()
-                .all(|carried| wanted.iter().any(|&i| carried[i]))
+                .all(|carried| self.key_of(carried, candidates, fields).is_some())
+    }
+
+    /// The candidate the merge would match an element here by, given the flags in
+    /// `carried` of the fields it carries: the first it does, but for one reached
+    /// through a list, which every element holds as one once the inputs are
+    /// unified and the merge does not look inside.
+    fn key_of<'k>(
+        &self,
+        carried: &[bool],
+        candidates: &'k [ManagedPath],
+        fields: &[&ManagedPath],
+    ) -> Option<&'k ManagedPath> {
+        candidates.iter().find(|candidate| {
+            let held = |(field, &held): (&&ManagedPath, &bool)| held && field == candidate;
+            fields.iter().zip(carried).any(held)
+                && !(1..candidate.len())
+                    .any(|n| self.at(&candidate[..n]).is_some_and(|step| step.listed))
+        })
+    }
+
+    /// Holds each element on the way to a field the merge matches these elements by
+    /// to one element: as a list, the merge could not reach the field.
+    fn keep_steps_single(&mut self, candidates: &[ManagedPath], fields: &[&ManagedPath]) {
+        let keys: Vec<&ManagedPath> = self
+            .carried
+            .iter()
+            .filter_map(|carried| self.key_of(carried, candidates, fields))
+            .collect();
+        for key in keys {
+            for n in 1..key.len() {
+                if let Some(step) = self.at_mut(&key[..n]) {
+                    step.single = true;
+                }
+            }
+        }
     }
 
     /// Marks as a list each child path where the merge would key one: every
@@ -1612,7 +1643,8 @@ impl Shape {
     /// where no scope does. The merge reconciles a matched record as a document of
     /// its own, so a scope inside one starts at the record, as the engine reads
     /// it, and `scope` is this element's path counted that way. Every other list
-    /// is marked already. A scope that leaves a lone element unkeyed is noted in
+    /// is marked already. An element on the way to a nested field that keys a list
+    /// is made none. A scope that leaves a lone element unkeyed is noted in
     /// `rules` to be reported, where the merge reaches it at all: `merged_inside`
     /// says whether the merge recurses into these elements, as it does from the
     /// root and into a keyed list's records.
@@ -1624,14 +1656,16 @@ impl Shape {
     ) {
         for (key, child) in &mut self.children {
             scope.push(key.clone());
-            let keyed = rules
-                .merge_keys
-                .keyed_by(scope, |candidates| child.carries(candidates, rules.fields))
-                .is_some();
-            child.listed |= keyed;
+            let keys = rules.merge_keys.keyed_by(scope, |candidates| {
+                !child.single && child.carries(candidates, rules.fields)
+            });
+            if let Some(keys) = keys {
+                child.listed = true;
+                child.keep_steps_single(keys, rules.fields);
+            }
             // Only a lone element the merge would reach is merged field by field;
             // a list, or one inside a list compared whole, is not.
-            if merged_inside && !child.listed && !child.carried.is_empty() {
+            if merged_inside && !child.listed && !child.single && !child.carried.is_empty() {
                 if let Some(given) = rules.merge_keys.scope_as_given(scope) {
                     let candidates = rules.merge_keys.candidates(scope);
                     let fields = candidates.iter().map(|field| field.to_vec()).collect();
@@ -1639,7 +1673,7 @@ impl Shape {
                 }
             }
             if child.listed {
-                child.list_keyed(rules, &mut ManagedPath::new(), keyed);
+                child.list_keyed(rules, &mut ManagedPath::new(), keys.is_some());
             } else {
                 child.list_keyed(rules, scope, merged_inside);
             }
@@ -3435,6 +3469,56 @@ mod tests {
                     ("a:t", leaf("")),
                 ])
             )])
+        );
+    }
+
+    /// Whether `r/f`, and `t` inside its first element, came out as lists.
+    fn list_and_step(target: &str, merge_keys: &[&str], lists: &[&str]) -> [bool; 2] {
+        let [target, _, _] = unified(target, "<r/>", None, merge_keys, lists);
+        let f = child(&target, &["r", "f"]);
+        let t = match f {
+            Node::Array(records) => child(&records[0], &["t"]),
+            record => child(record, &["t"]),
+        };
+        [f, t].map(|node| matches!(node, Node::Array(_)))
+    }
+
+    #[test]
+    fn an_element_on_the_way_to_a_nested_key_stays_single() {
+        let record = "<r><f id='1'><t><id>a</id></t></f></r>";
+        assert_eq!(list_and_step(record, &["r/f=t/id"], &[]), [true, false]);
+        // `t` carries `id` itself, and would be a list if `f` were not keyed
+        // through it.
+        assert_eq!(list_and_step(record, &["id"], &[]), [false, true]);
+        assert_eq!(list_and_step(record, &["id,t/id"], &[]), [true, false]);
+        assert_eq!(
+            list_and_step(record, &["r/f=t/id", "t=id"], &[]),
+            [true, false]
+        );
+        // Keyed by its own attribute first, `f` leaves `t` to its own key.
+        assert_eq!(
+            list_and_step(record, &["r/f=@id,t/id", "t=id"], &[]),
+            [true, true]
+        );
+    }
+
+    #[test]
+    fn a_nested_key_reached_through_a_list_is_not_carried() {
+        let record = "<r><f><t><id>a</id></t></f></r>";
+        assert_eq!(
+            list_and_step(record, &["r/f=t/id"], &["r/f/t"]),
+            [false, true]
+        );
+        let repeated = "<r><o><t><id>a</id></t></o><f><t><id>a</id></t><t/></f></r>";
+        assert_eq!(list_and_step(repeated, &["r/f=t/id"], &[]), [false, true]);
+        // Another candidate can still key it.
+        assert_eq!(
+            list_and_step(
+                "<r><f id='1'><t><id>a</id></t></f></r>",
+                &["r/f=t/id,@id"],
+                &["r/f/t"]
+            ),
+            [true, true]
         );
     }
 

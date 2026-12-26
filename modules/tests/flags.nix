@@ -25,7 +25,8 @@ let
   # DESIRED and the app both changed is merged into one, which value matching
   # would keep twice. The scope's path holds a space, so it reaches the binary as
   # one word only if the module quotes it, and the field starts with `-`, so it
-  # reads as a value only when joined to its flag by `=`.
+  # reads as a value only when joined to its flag by `=`. `items` is matched by a
+  # nested field.
   mergeKeyRun =
     let
       reconcile = fileReconcile {
@@ -39,21 +40,26 @@ let
           mergeKeys = [
             "-id"
             "my servers=-id"
+            "items=meta.name"
           ];
         };
-        desired = pkgs.writeText "desired.json" ''{"my servers":[{"-id":"a","port":2}]}'';
+        desired = pkgs.writeText "desired.json" ''
+          {"my servers":[{"-id":"a","port":2}],"items":[{"meta":{"name":"b"},"v":2}]}
+        '';
         target = "target.json";
       };
     in
     pkgs.runCommand "config-graft-module-merge-keys" { nativeBuildInputs = [ pkgs.jq ]; } ''
       run() { "$@"; }
       printf '%s' '{"my servers":[{"-id":"a","port":1}]}' > last.json
-      printf '%s' '{"my servers":[{"-id":"a","port":1,"app":true}]}' > target.json
+      printf '%s' '{"my servers":[{"-id":"a","port":1,"app":true}],
+        "items":[{"meta":{"name":"b","uid":7},"v":1}]}' > target.json
       ${setBase}
       set_base last.json target.json
       ${reconcile}
-      jq -e '."my servers" == [{"-id":"a","port":2,"app":true}]' target.json > /dev/null \
-        || { echo "the record was not merged by its key:"; cat target.json; exit 1; }
+      jq -e '. == {"my servers":[{"-id":"a","port":2,"app":true}],
+        "items":[{"meta":{"name":"b","uid":7},"v":2}]}' target.json > /dev/null \
+        || { echo "a record was not merged by its key:"; cat target.json; exit 1; }
       echo "mergeKeys ok" > $out
     '';
 
