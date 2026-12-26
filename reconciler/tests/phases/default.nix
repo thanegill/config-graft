@@ -44,7 +44,12 @@ let
     preGuard = ''
       eval "''${RECONCILER_PRE_GUARD-}"
     '';
+    postRecord = endsFalse;
+    postRelease = endsFalse;
   };
+
+  # A hook whose last command is false, which fails no run.
+  endsFalse = ''[[ -n ''${RECONCILER_UNSET-} ]] && echo "RECONCILER_UNSET is set"'';
 
   # A probe: what `builder` builds from `args`, with no input but coreutils,
   # then `testExtension`.

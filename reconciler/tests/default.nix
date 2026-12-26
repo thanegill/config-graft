@@ -6,7 +6,8 @@
 # (decode-encode.nix) and an `args` element holding a comma through
 # `bin/reconcile`: a merge that keeps the app's own keys, a second run that
 # leaves the file alone and reports nothing but its check, a first apply, and
-# the example's own case. What config-graft does with `--decode` and `--encode`
+# the example's own case; `exitRun` runs reconcilers whose last hook always exits,
+# written out so that shellcheck sees the `exit`. What config-graft does with `--decode` and `--encode`
 # is the Rust suite's, and what each phase does is the phases' spec's
 # (`phases/`).
 {
@@ -282,6 +283,24 @@ let
       ''
     );
 
+  exitRun = pkgs.runCommand "config-graft-reconciler-exit" { } (
+    lib.concatStrings (
+      lib.mapAttrsToList (name: hooks: ''
+        ${
+          reconciler.mkReconciler (
+            {
+              format = "json";
+              target = "${name}.json";
+              desired = json "exit.json" { theme = "dark"; };
+            }
+            // hooks
+          )
+        }/bin/reconcile "" && [ -e ${name}.json ] || { echo "${name}: failed or merged nothing"; exit 1; }
+      '') { postRecord.postRecord = "exit 0"; }
+    )
+    + "touch $out"
+  );
+
   # The trigger an activation entry's drop-in holds changes with the entry, and
   # with nothing else; a start path's names the program its unit runs, so it
   # changes with that.
@@ -483,5 +502,5 @@ assert lib.assertMsg (failures == [ ]) (
 );
 pkgs.runCommand "config-graft-reconciler-tests" { } ''
   echo "${toString (builtins.length cases)} reconciler assertions passed" > $out
-  cat ${examplesRun} ${dryRunRun} ${triggerRun} >> $out
+  cat ${examplesRun} ${dryRunRun} ${exitRun} ${triggerRun} >> $out
 ''

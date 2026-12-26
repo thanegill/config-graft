@@ -319,9 +319,12 @@ lib.extendMkDerivation {
       # among them, since `basePhase` sets it.
       apps = {
         # The EXIT trap runs `exitHooks` after a run that succeeded, whose
-        # status becomes the run's, and `failureHooks` after one that failed,
-        # which keeps its own, as stdenv's `exitHandler` does. The attributes
-        # turn read-only after the `prePhases`.
+        # failure becomes the run's, and `failureHooks` after one that failed,
+        # which keeps its own status, as stdenv's `exitHandler` does. Each hook
+        # runs whatever an earlier one did, and what fails one is what errexit
+        # would stop at, which is when an ERR trap runs: never a last command that
+        # is a false `&&`, for which the phases end in `:` too. The attributes turn
+        # read-only after the `prePhases`.
         reconcile = writeShellApplication {
           name = "${finalAttrs.name}-reconcile";
           runtimeInputs = tools ++ finalAttrs.runtimeInputs;
@@ -336,23 +339,22 @@ lib.extendMkDerivation {
           text = ''
             ${preamble}
             tempFiles=()
+            # To shellcheck, a last hook that always exits keeps the trap, and what
+            # follows the hook, from ever running.
+            # shellcheck disable=SC2329
             finish() {
-              local exitStatus=$?
+              local exitStatus=$? hookStatus=0
               set +e
+              trap 'hookStatus=$((hookStatus ? hookStatus : $?))' ERR
               ${
                 let
                   onExit = lib.concatMapStrings (runPhaseText finalAttrs) finalAttrs.exitHooks;
                   onFailure = lib.concatMapStrings (runPhaseText finalAttrs) finalAttrs.failureHooks;
                 in
-                if onExit != "" && onFailure != "" then
-                  "if ((exitStatus == 0)); then\n${onExit}exitStatus=$?\nelse\n${onFailure}fi\n"
-                else if onExit != "" then
-                  "if ((exitStatus == 0)); then\n${onExit}exitStatus=$?\nfi\n"
-                else if onFailure != "" then
-                  "if ((exitStatus != 0)); then\n${onFailure}fi\n"
-                else
-                  ""
+                lib.optionalString (onExit != "") "if ((exitStatus == 0)); then\n${onExit}fi\n"
+                + lib.optionalString (onFailure != "") "if ((exitStatus != 0)); then\n${onFailure}fi\n"
               }
+              exitStatus=$((exitStatus ? exitStatus : hookStatus))
               rm -f -- "''${tempFiles[@]}"
               exit "$exitStatus"
             }
@@ -365,6 +367,8 @@ lib.extendMkDerivation {
             ${lib.concatMapStrings (runPhaseText finalAttrs) (
               builtins.filter (phase: !builtins.elem phase finalAttrs.prePhases) finalAttrs.phases
             )}
+            # shellcheck disable=SC2317
+            :
           '';
         };
       }
