@@ -88,7 +88,10 @@
             pkgs.rustfmt
             pkgs.rust-analyzer
             pkgs.cargo-llvm-cov
-            pkgs.cargo-mutants
+            # Each run builds inside its own copy of the repository.
+            (pkgs.writeShellScriptBin "cargo-mutants" ''
+              CARGO_BUILD_BUILD_DIR=target exec ${pkgs.lib.getExe pkgs.cargo-mutants} "$@"
+            '')
             pkgs.pandoc
             pkgs.shellspec
             pkgs.shfmt
