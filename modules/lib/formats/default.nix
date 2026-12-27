@@ -1,16 +1,16 @@
 # One format record per byte format (`formats`), keyed by its name, which it also
-# holds as `name`, each in its own file: what it is; its reconciler builder
+# holds as `name`: JSON's, YAML's and TOML's here, from `documentFormat`'s defaults,
+# the others in a file each. A record says what the format is; its reconciler builder
 # (`builder`, from `reconciler/formats.nix`); how the entry's options map to the
 # builder's arguments (`attributes`, given `{ name, entry }`, which
-# `entryReconciler` merges);
-# its own guards on an entry (`assertions`, given
+# `entryReconciler` merges); its own guards on an entry (`assertions`, given
 # `{ id, entry, reconciler }`); its own entry options, with their flags, as a
 # module the platform modules import (`optionsModule`, given the platform's
 # `parent` and what else its options need); how it rewrites `settings` before the
-# generator (`generatorSettings`); and how it post-processes a
-# DESIRED generated from them (`postProcessDesired`). A format whose
-# `settings` or `mergeKeys` mean something of its own says so in `settingsNote`
-# and `mergeKeysNote`, which end those options' descriptions.
+# generator (`generatorSettings`); and how it post-processes a DESIRED generated
+# from them (`postProcessDesired`). A format whose `settings` or `mergeKeys` mean
+# something of its own says so in `settingsNote` and `mergeKeysNote`, which end
+# those options' descriptions.
 # plist's `cfprefsdDomain` record is `formats.plist.domain`, and a tree's is
 # `directoryFormat`. Then the helpers that build or check a format's DESIRED, which
 # the records share.
@@ -18,10 +18,6 @@
 # A format's name is also its config-graft subcommand. `settings` is serialized by
 # the `pkgs.formats` generator named by `generator` (plist included, via
 # `pkgs.formats.plist`).
-#
-# YAML's is `yaml_1_2`, not `yaml`: config-graft reads YAML 1.2, and nixpkgs'
-# `yaml` writes 1.1, which leaves strings such as `1e3` or `0o17` unquoted, so they
-# would reach the target as numbers.
 #
 # `pathSeparator` joins a `mergeKeys` scope's path segments, as config-graft's
 # `--merge-key PATH=FIELD` reads them for that format.
@@ -119,18 +115,6 @@ let
   # `--follow-symlinks` for a file entry's `followSymlinks`.
   followSymlinksArgs = config: lib.optional config.followSymlinks "--follow-symlinks";
 
-  # The options module of a byte format with no options of its own: the flag of
-  # the shared `followSymlinks`, which plist's record defines only for a file.
-  fileOptionsModule =
-    optionName:
-    { parent, ... }:
-    entryOptionsModule parent optionName (
-      { config, ... }:
-      {
-        config.args = followSymlinksArgs config;
-      }
-    );
-
   # A `_keep` marker in `settings` that cannot be used, each with where it is and
   # why; and a key handed to the app that `--keep`, a path of keys, cannot name.
   keepAssertions =
@@ -210,7 +194,6 @@ let
       entryOptionsModule
       heldFlags
       byteAttributes
-      fileOptionsModule
       followSymlinksArgs
       keptSettings
       keepAssertions
@@ -218,12 +201,69 @@ let
       noDecodeEncodeAssertions
       ;
   };
+
+  # The record of a byte format whose `settings` are the document as it stands, and
+  # which has no options of its own but the flag of the shared `followSymlinks`,
+  # which plist's record defines only for a file. `facts` holds what is the
+  # format's own, or replaces a default.
+  documentFormat =
+    facts:
+    let
+      record = {
+        generator = record.name;
+        fileExtension = record.name;
+        pathSeparator = ".";
+        builder = reconciler.mkFileReconciler;
+        attributes = byteAttributes record;
+        assertions = keepAssertions record;
+        optionsModule =
+          { parent, ... }:
+          entryOptionsModule parent record.optionName (
+            { config, ... }:
+            {
+              config.args = followSymlinksArgs config;
+            }
+          );
+        generatorSettings = settings: settings;
+        postProcessDesired = { generated, ... }: generated;
+      }
+      // facts;
+    in
+    record;
 in
 {
   formats = {
-    json = import ./json.nix shared;
-    yaml = import ./yaml.nix shared;
-    toml = import ./toml.nix shared;
+    json = documentFormat {
+      name = "json";
+      optionName = "managedJson";
+      emptyDocument = "{}";
+      settingsExample = {
+        theme = "dark";
+        editor.fontSize = 14;
+      };
+    };
+    # `yaml_1_2`, not `yaml`: config-graft reads YAML 1.2, and nixpkgs' `yaml` writes
+    # 1.1, which leaves strings such as `1e3` or `0o17` unquoted, so they would reach
+    # the target as numbers.
+    yaml = documentFormat {
+      name = "yaml";
+      generator = "yaml_1_2";
+      optionName = "managedYaml";
+      emptyDocument = "{}\n";
+      settingsExample = {
+        theme = "dark";
+        plugins = [ "git" ];
+      };
+    };
+    toml = documentFormat {
+      name = "toml";
+      optionName = "managedToml";
+      emptyDocument = "";
+      settingsExample = {
+        theme = "dark";
+        editor.font_size = 14;
+      };
+    };
     plist = import ./plist.nix shared;
     xml = import ./xml.nix shared;
   };
