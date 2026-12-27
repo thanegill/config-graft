@@ -65,15 +65,14 @@ let
         is skipped. A command-line program has no bundle id: look for it in a
         hook such as `preCheckTarget`, set through {option}`reconciler`.
 
-        On Linux, each name is matched exactly, as {command}`pgrep -x` matches
-        it, case included, against processes of every user, by the kernel's
-        command name. That keeps only the first 15 bytes, so the name is cut the
-        same way before matching; a program wrapped by `wrapProgram` runs as
-        `.<name>-wrapped`, and many Electron apps from nixpkgs all run as
-        `electron`. A name nothing ever runs as goes unnoticed, so find it with
-        {command}`pgrep -l <part of it>` while the app runs. If
-        {command}`pgrep` itself fails, the entry is skipped too; a non-ASCII name
-        whose 15-byte cut splits a character may do that.
+        On Linux, each name is matched exactly, case included, against the
+        processes of every user, by the kernel's name for each
+        ({file}`/proc/<pid>/comm`). That keeps only the first 15 bytes, so the
+        name is cut the same way before matching; a program wrapped by
+        `wrapProgram` runs as `.<name>-wrapped`, and many Electron apps from
+        nixpkgs all run as `electron`. A name nothing ever runs as goes
+        unnoticed, so find it with {command}`pgrep -l <part of it>` while the
+        app runs. When no process can be read there, the entry is skipped too.
       '';
     };
 

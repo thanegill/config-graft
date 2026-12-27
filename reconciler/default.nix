@@ -32,7 +32,7 @@
 #   An attribute is a phase by stdenv's naming, `<name>Phase` with `pre<Name>`
 #   and `post<Name>` (`phaseAttrsOf`). A phase calls its tools by name from
 #   PATH: this function's inputs, then `runtimeInputs`, to which a platform's
-#   builders add its own tools (`pgrep`, `systemctl`, `defaults`), and an
+#   builders add its own tools (`systemctl`, `defaults`), and an
 #   override what it needs.
 # - Dry run. `bin/reconcile`'s second argument may be `--dry-run`, which every
 #   reconciler takes: it is read before any phase, so no override can drop it.
@@ -53,7 +53,6 @@
   stdenvNoCC,
   writeShellApplication,
   coreutils,
-  config-graft-running-apps,
   config-graft-base,
   config-graft ? null,
   runCommandLocal,
@@ -82,26 +81,6 @@ let
     lib.concatMapStrings (
       attr: lib.optionalString ((attrs.${attr} or "") != "") (lib.removeSuffix "\n" attrs.${attr} + "\n")
     ) (hooksOf phase);
-
-  # `skipIfRunning`: skip the entry while a listed app runs (the guard's exit 1).
-  # Linux finds it by process name, cut to what its pgrep matches
-  # (`pgrepNameLimit`); Darwin asks for a bundle id, nix-darwin as `asUser`.
-  guardPhase = finalAttrs: ''
-    if ((''${#skipIfRunning[@]} > 0)); then
-      skipStatus=0
-      config-graft-running-apps skip --entry "$target"${
-        lib.optionalString (
-          finalAttrs ? pgrepNameLimit
-        ) " --pgrep \"$(command -v pgrep)\" --name-limit \"$pgrepNameLimit\""
-      }${lib.optionalString (finalAttrs.asUser or null != null) " \${asUser:+--as-user \"$asUser\"}"} \
-        -- "''${skipIfRunning[@]}" || skipStatus=$?
-      if ((skipStatus == 1)); then
-        exit 0
-      elif ((skipStatus != 0)); then
-        exit "$skipStatus"
-      fi
-    fi
-  '';
 
   # The shell the phases share, each a function its builder defines (passthru
   # `functions`), which a builder over it may define again:
@@ -157,8 +136,9 @@ let
     }
   '';
 
-  # What `bin/reconcile` runs, in order, each when it is set: `quit` on Darwin,
-  # `import` for a domain, `reload` when the entry fills it in.
+  # What `bin/reconcile` runs, in order, each when it is set: `quit` on Darwin, for
+  # an entry with `restartIfChanged`, `import` for a domain, `reload` when the entry
+  # fills it in.
   defaultPhases = [
     "guard"
     "checkTarget"
@@ -237,7 +217,7 @@ let
       dryRun=1
     fi
     readonly dryRun
-    export base baseLink changed dryRun reloads reloadDue
+    export base baseLink changed dryRun
     info() { printf 'config-graft: %s\n' "$1"; }
     warn() { printf 'config-graft: warning: %s\n' "$1" >&2; }
     run() {
@@ -267,7 +247,6 @@ let
   tools = builtins.filter (tool: tool != null) [
     coreutils
     config-graft
-    config-graft-running-apps
     config-graft-base
   ];
 
@@ -311,9 +290,9 @@ lib.extendMkDerivation {
       #   expansion that will not happen (an entry named `$HOME.json`);
       # - SC2089 and SC2090: it single-quotes a value holding a quote or a
       #   backslash, which reads as quoting meant for a later command.
-      # SC2317 and SC2329 are off too: not every entry calls every function, and to
-      # shellcheck a phase or hook that always exits keeps what follows it, and the
-      # trap, from ever running.
+      # SC2034, SC2317 and SC2329 are off too: not every entry calls every function,
+      # or reads what one sets, and to shellcheck a phase or hook that always exits
+      # keeps what follows it, and the trap, from ever running.
       # `readonlyAttributes` are read-only once the `prologue` has run (a unit
       # entry's sets `desired` to a copy); `base` is not among them, since
       # `basePhase` sets it.
@@ -332,6 +311,7 @@ lib.extendMkDerivation {
           runtimeEnv = runtimeEnvOf finalAttrs;
           excludeShellChecks = [
             "SC2016"
+            "SC2034"
             "SC2054"
             "SC2089"
             "SC2090"
@@ -424,7 +404,6 @@ lib.extendMkDerivation {
       baseKey = null;
       baseLinkPath = null;
       phases = defaultPhases;
-      guardPhase = guardPhase finalAttrs;
       basePhase = "baseFromLink\n";
       graftPhase = ''
         if [[ -n $reloads ]]; then

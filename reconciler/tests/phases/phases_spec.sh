@@ -27,9 +27,22 @@ Describe 'reconciler phases'
   # target, or fails for the DESIRED named by $STUB_FAILS. With --check it logs to
   # $CHECKS instead, prints $STUB_WARNING, and exits $STUB_CHECK. A stub defaults
   # answers `read` with $STUB_READ, and `export` as $STUB_EXPORT says (fail, empty
-  # or good), and fails `import` when $STUB_IMPORT is `fail`. A stub guard exits
-  # $STUB_SKIP for `skip`, writes an app to the quit list and exits $STUB_QUIT for
-  # `quit`, and exits $STUB_RELAUNCH for `relaunch`. pgrep is only ever named.
+  # or good), and fails `import` when $STUB_IMPORT is `fail`.
+  # Each app's running state is a file the stubs share, `app.<id>`, none for one that
+  # is not: osascript answers `is running` from it (or fails, `queryfails`, or fails
+  # as an app that is not installed does, `notinstalled`, -1728) and, told to quit,
+  # clears it (`ok`), leaves it set (`stuck`), clears it but reports the reply timing
+  # out (`slow`, -1712) or the connection dropping (`dies`, -609), keeps answering
+  # `true` from the first check after the quit and while the poll sleeps between
+  # checks, then exits at the first check not preceded by a sleep (`late`: after the
+  # poll gives up, by either bound), refuses with the Automation error (`denied`,
+  # -1743, or `consent`, -1744), replies only after two seconds and stays up
+  # (`slowstuck`), exits and then fails every check after the poll's (`vanishes`), or
+  # clears it as the run is interrupted (`interrupts`), by $STUB_QUIT_FIRST for
+  # com.example.First and $STUB_QUIT_SECOND for any other. It says loginwindow runs
+  # unless $STUB_NO_SESSION, as a session that sees no app would, and
+  # $STUB_ODD_ANSWER in place of any app's answer. `open` sets the state again, or
+  # fails with $STUB_OPEN_FAILS, and `sleep` only marks that a sleep happened.
   # A stub systemctl prints $STUB_SERVICE, by default a user with the ids of
   # whoever runs the spec, so `install` may give it files; getent names that user
   # $STUB_USER, in the groups $STUB_GROUPS; and setpriv runs what follows its
@@ -45,9 +58,10 @@ Describe 'reconciler phases'
     : >"$CALLS"
     export PATH="$work/bin:$SPEC_BASE_PATH"
     export STUB_READ=0 STUB_EXPORT=good STUB_IMPORT=ok
-    export STUB_SKIP=0 STUB_QUIT=0 STUB_RELAUNCH=0 STUB_CHECK=3
+    export STUB_CHECK=3 STUB_DIR=$work STUB_QUIT_FIRST=ok STUB_QUIT_SECOND=ok
     unset STUB_FAILS STUB_WARNING RECONCILER_PRE_GUARD RECONCILER_POST_GRAFT
-    unset RECONCILER_PRE_RECORD RECONCILER_RELOAD RECONCILER_RELEASE
+    unset RECONCILER_PRE_RECORD RECONCILER_RELOAD RECONCILER_RELEASE RECONCILER_POST_RELEASE
+    unset STUB_OPEN_FAILS STUB_NO_SESSION STUB_ODD_ANSWER
     ids="$(id -u) $(id -g)"
     export STUB_USER=app STUB_GROUPS=
     STUB_SERVICE=$(service app "${ids% *}" "${ids#* }")
@@ -78,19 +92,101 @@ case $1:$STUB_EXPORT in
   import:*) [ "$STUB_IMPORT" = ok ] || { echo "stub: import failed" >&2; exit 1; } ;;
 esac
 STUB
-    tool config-graft-running-apps <<'STUB'
-case $1 in
-  skip) exit "$STUB_SKIP" ;;
-  quit)
-    while [ "$1" != --quit-list ]; do shift; done
-    echo com.example.App > "$2"
-    exit "$STUB_QUIT"
+    tool config-graft-base </dev/null
+    tool osascript <<'STUB'
+script="$*"
+id=${script#*application id \"}
+id=${id%%\"*}
+app=$STUB_DIR/app.$id
+case "$id" in
+  com.example.First) mode=$STUB_QUIT_FIRST ;;
+  com.apple.loginwindow)
+    [ -n "${STUB_NO_SESSION:-}" ] && echo false || echo true
+    exit
     ;;
-  relaunch) exit "$STUB_RELAUNCH" ;;
+  *) mode=$STUB_QUIT_SECOND ;;
+esac
+case "$script" in
+  *"is running"*)
+    if [ -n "${STUB_ODD_ANSWER:-}" ]; then
+      echo "$STUB_ODD_ANSWER"
+      exit
+    fi
+    if [ "$mode" = queryfails ]; then
+      echo "execution error: Connection is invalid. (-609)" >&2
+      exit 1
+    fi
+    if [ "$mode" = notinstalled ]; then
+      # As Darwin prints it, curly apostrophe (U+2019) and all.
+      printf 'syntax error: Can\342\200\231t get application id "%s". (-1728)\n' "$id" >&2
+      exit 1
+    fi
+    echo "warning: noise on stderr" >&2
+    if [ "$mode" = vanishes ] && [ -f "$STUB_DIR/quit.$id" ]; then
+      if [ -f "$STUB_DIR/polled.$id" ]; then exit 1; fi
+      touch "$STUB_DIR/polled.$id"
+    fi
+    if [ -f "$STUB_DIR/late.$id" ]; then
+      if [ "$(cat "$STUB_DIR/late.$id")" = quit ]; then
+        echo polling >"$STUB_DIR/late.$id"
+      elif ! rm "$STUB_DIR/slept" 2>/dev/null; then
+        echo false >"$app"
+      fi
+    fi
+    cat "$app" 2>/dev/null || echo false
+    ;;
+  *"to quit"*)
+    case "$mode" in
+      ok) echo false >"$app" ;;
+      stuck) ;;
+      slow)
+        echo false >"$app"
+        echo "execution error: AppleEvent timed out. (-1712)" >&2
+        exit 1
+        ;;
+      dies)
+        echo false >"$app"
+        echo "execution error: Connection is invalid. (-609)" >&2
+        exit 1
+        ;;
+      late) echo quit >"$STUB_DIR/late.$id" ;;
+      denied)
+        echo "execution error: Not authorized to send Apple events to $id. (-1743)" >&2
+        exit 1
+        ;;
+      consent)
+        echo "execution error: Not authorized to send Apple events to $id. (-1744)" >&2
+        exit 1
+        ;;
+      slowstuck) PATH=$SPEC_BASE_PATH sleep 2 ;;
+      vanishes)
+        echo false >"$app"
+        touch "$STUB_DIR/quit.$id"
+        ;;
+      interrupts)
+        echo false >"$app"
+        kill -TERM "$RUN_PID"
+        ;;
+    esac
+    ;;
 esac
 STUB
-    tool config-graft-base </dev/null
-    tool pgrep </dev/null
+    tool open <<'STUB'
+if [ -n "${STUB_OPEN_FAILS:-}" ]; then exit 1; fi
+echo true >"$STUB_DIR/app.${*: -1}"
+STUB
+    tool sleep <<'STUB'
+touch "$STUB_DIR/slept"
+STUB
+    tool launchctl <<'STUB'
+shift 2
+exec "$@"
+STUB
+    tool sudo <<'STUB'
+shift 2
+exec "$@"
+STUB
+    tool id <<<'echo 501'
     tool systemctl <<'STUB'
 [ -n "$STUB_SERVICE" ] || exit 1
 echo "$STUB_SERVICE"
@@ -117,9 +213,10 @@ STUB
     baseRecord=
     privateCopy=$work/copy
     hostRoot=/
+    procDirectory=$work/proc
+    processes bash
     quitTimeout=10
     asUser=
-    pgrepNameLimit=15
     configGraftArgs=()
     skipIfRunning=()
     restartIfChanged=()
@@ -127,6 +224,18 @@ STUB
     ownAttributes=()
   }
   BeforeEach 'setup'
+
+  # Makes `procDirectory` one that holds a process of each name, as Linux's /proc.
+  processes() {
+    rm -rf "$procDirectory"
+    mkdir "$procDirectory"
+    pid=0
+    for name in "$@"; do
+      pid=$((pid + 1))
+      mkdir "$procDirectory/$pid"
+      printf '%s\n' "$name" >"$procDirectory/$pid/comm"
+    done
+  }
 
   # Makes a DESIRED that exists, which a unit entry copies.
   real_desired() {
@@ -159,7 +268,7 @@ STUB
     probe=$1
     shift
     declare -p format target desired createIfMissing removing unit base basePath \
-      baseRecord privateCopy hostRoot quitTimeout asUser pgrepNameLimit configGraftArgs \
+      baseRecord privateCopy hostRoot procDirectory quitTimeout asUser configGraftArgs \
       skipIfRunning restartIfChanged decodeEncodeFlags \
       "${ownAttributes[@]}" >"$work/attrs.sh"
     RECONCILER_ATTRS=$work/attrs.sh "$root/$probe" "$@"
@@ -205,12 +314,98 @@ STUB
       Assert called 'config-graft json app.json /desired.json /other-base.json'
     End
 
-    It 'removes the quit list once it exits'
+    It 'removes its temporary files once it exits'
+      skipIfRunning=(com.example.App)
       restartIfChanged=(com.example.App)
+      export TMPDIR=$work/tmp
+      mkdir tmp
+      When run reconcile domain
+      The status should be success
+      The output should include 'Reconciling'
+      Assert called 'osascript '
+      Assert test -z "$(ls tmp)"
+    End
+
+    It 'asks about no app, and quits and relaunches none, for an entry that names none'
       When run reconcile darwinFile
       The status should be success
       The output should include 'Reconciling'
-      Assert test ! -e "$(grep -o -- '--quit-list [^ ]*' "$CALLS" | head -n 1 | cut -d' ' -f2)"
+      Assert not_called osascript
+      Assert not_called 'open '
+    End
+
+    It 'fails a run that succeeded when releasePhase or a hook of it fails'
+      restartIfChanged=(com.example.App)
+      export RECONCILER_POST_RELEASE='(exit 5); echo went on >released'
+      When run reconcile darwinFile
+      The status should equal 5
+      The output should include 'Reconciling'
+      The contents of file released should equal 'went on'
+    End
+
+    It "keeps a failed graft's status when releasePhase fails too"
+      export STUB_FAILS=/desired.json RECONCILER_POST_RELEASE='(exit 5)'
+      When run reconcile darwinFile
+      The status should equal 3
+      The output should include 'Reconciling'
+      The stderr should equal 'stub: refused app.json'
+    End
+
+    It 'names releasePhase under CONFIG_GRAFT_DEBUG, after a failed graft too'
+      export CONFIG_GRAFT_DEBUG=1 STUB_FAILS=/desired.json
+      When run reconcile darwinFile
+      The status should equal 3
+      The line 1 of output should equal 'config-graft: running guard'
+      The output should include 'config-graft: running graft'
+      The output should end with 'config-graft: running release'
+      The stderr should equal 'stub: refused app.json'
+    End
+  End
+
+  # Whether the run grafted.
+  grafted() { grep -q '^config-graft ' "$CALLS"; }
+  not_grafted() { ! grafted; }
+
+  # Every probe holds its own copy of its guard, which kcov counts file by file.
+  Describe 'guardPhase'
+    Parameters
+      file
+      domain
+      directory
+      linuxFile
+      unit
+      darwinFile
+    End
+
+    BeforeEach 'real_desired'
+
+    It "goes on to the $1 entry's merge while nothing listed runs"
+      skipIfRunning=(MeetingBar)
+      When run reconcile "$1"
+      The status should be success
+      The output should include 'Reconciling'
+      The stderr should equal ''
+      Assert grafted
+    End
+
+    It "skips the $1 entry, with success, while a listed one runs"
+      skipIfRunning=(MeetingBar)
+      echo true >app.MeetingBar
+      processes bash MeetingBar
+      When run reconcile "$1"
+      The status should be success
+      The stderr should equal 'config-graft: warning: Skipping app.json: MeetingBar is running (skipIfRunning)'
+      Assert not_grafted
+    End
+
+    It "skips the $1 entry, with success, when there is no telling"
+      skipIfRunning=(MeetingBar)
+      processes
+      export STUB_QUIT_SECOND=queryfails
+      When run reconcile "$1"
+      The status should be success
+      The stderr should include 'config-graft: warning: Skipping app.json: could not tell wh'
+      Assert not_grafted
     End
   End
 
@@ -229,6 +424,79 @@ STUB
       done
       shows+='"'
     }
+
+    Describe 'on Linux'
+      linux_attributes() {
+        attributes app processNames exitStatus hookStatus
+        skipIfRunning=(MeetingBar)
+        export RECONCILER_RELEASE=$shows
+      }
+      BeforeEach 'real_desired' 'linux_attributes'
+
+      It 'keeps its value, and may be read-only'
+        export RECONCILER_PRE_GUARD="readonly ${ownAttributes[*]}" RECONCILER_POST_GRAFT=$shows
+        When run reconcile linuxFile
+        The status should be success
+        The line 2 of output should equal "$own"
+        The line 3 of output should equal "$own"
+      End
+
+      It 'keeps its value for releasePhase when the entry is skipped'
+        processes bash MeetingBar
+        When run reconcile linuxFile
+        The status should be success
+        The output should equal "$own"
+        The stderr should include 'MeetingBar is running'
+      End
+    End
+
+    Describe 'on Darwin'
+      darwin_attributes() {
+        attributes app running blocked errors error request reply deadline tries seconds
+        skipIfRunning=(MeetingBar)
+        restartIfChanged=(com.example.First)
+        echo true >app.com.example.First
+        export RECONCILER_POST_RELEASE=$shows TMPDIR=$work/tmp
+        mkdir tmp
+      }
+      BeforeEach 'darwin_attributes'
+
+      It 'keeps its value, and may be read-only, while apps are quit and relaunched'
+        export RECONCILER_PRE_GUARD="readonly ${ownAttributes[*]}" RECONCILER_POST_GRAFT=$shows
+        When run reconcile darwinFile
+        The status should be success
+        The line 2 of output should equal "$own"
+        The line 3 of output should equal "$own"
+        Assert called 'open -g -b com.example.First'
+      End
+
+      It 'keeps its value for releasePhase when the entry is skipped'
+        echo true >app.MeetingBar
+        When run reconcile darwinFile
+        The status should be success
+        The output should equal "$own"
+        The stderr should include 'MeetingBar is running'
+      End
+
+      It 'keeps its value for releasePhase, which leaves no temporary file, when the merge cannot succeed'
+        export STUB_CHECK=1
+        When run reconcile darwinFile
+        The status should equal 1
+        The line 2 of output should equal "$own"
+        The stderr should include 'config-graft cannot merge it'
+        Assert test -z "$(ls tmp)"
+      End
+
+      It 'keeps its value for releasePhase, which leaves no temporary file, when a quit is interrupted'
+        export STUB_QUIT_FIRST=interrupts
+        export RECONCILER_PRE_GUARD='export RUN_PID=$$'
+        When run reconcile darwinFile
+        The status should equal 143
+        The line 2 of output should equal "$own"
+        The stderr should include 'Terminated'
+        Assert test -z "$(ls tmp)"
+      End
+    End
 
     Describe 'on a unit entry whose start fails'
       Parameters
@@ -251,115 +519,228 @@ STUB
     End
   End
 
-  Describe 'guardPhase, and on Darwin quitPhase and releasePhase'
-    It 'asks about no app and quits nothing for an entry that names none'
-      When run reconcile file
+  Describe "Linux's guardPhase"
+    BeforeEach 'real_desired'
+
+    It 'skips the entry when a later name runs'
+      skipIfRunning=(MeetingBar 'Other App')
+      processes bash 'Other App' systemd
+      When run reconcile linuxFile
       The status should be success
-      The output should include 'Reconciling'
-      Assert not_called config-graft-running-apps
+      The stderr should equal 'config-graft: warning: Skipping app.json: Other App is running (skipIfRunning)'
+      Assert not_grafted
     End
 
-    It 'reconciles while no listed process runs, on Linux cutting names'
-      skipIfRunning=('Other App' MeetingBar)
+    # Each name listed, and the one the kernel gives its process: 15 bytes of it, cut
+    # through the middle of a character too. An activation runs in the user's locale.
+    Describe 'finds a process'
+      Parameters
+        MeetingBar MeetingBar
+        Long.Process-Name.App Long.Process-Na
+        $'abcdefghijklmn\303\274x' $'abcdefghijklmn\303'
+        $'\303\234n\303\257c\303\266d\303\251-Prozess-Name' $'\303\234n\303\257c\303\266d\303\251-Pro'
+        'a\b[c{d(e)f^g$h' 'a\b[c{d(e)f^g$h'
+        'i?j*k+l|m.n]o}' 'i?j*k+l|m.n]o}'
+      End
+
+      It "by the 15 bytes the kernel keeps of $1"
+        export LC_ALL=C.UTF-8
+        skipIfRunning=("$1")
+        processes bash "$2" systemd
+        When run reconcile linuxFile
+        The status should be success
+        The stderr should equal "config-graft: warning: Skipping app.json: $1 is running (skipIfRunning)"
+        Assert not_grafted
+      End
+    End
+
+    Describe 'takes a name for itself alone'
+      Parameters
+        Meeting MeetingBar
+        Bar MeetingBar
+        meetingbar MeetingBar
+        MeetingBar Meeting
+        'Meeting*' MeetingBar
+        'Meeting.ar' MeetingBar
+        '[M]eetingBar' MeetingBar
+        'Meeting|Bar' Bar
+      End
+
+      It "not $1 for $2"
+        skipIfRunning=("$1")
+        processes bash "$2" systemd
+        When run reconcile linuxFile
+        The status should be success
+        The output should include 'Reconciling'
+        The stderr should equal ''
+        Assert grafted
+      End
+    End
+
+    It 'still finds a name when another process ends while it reads'
+      skipIfRunning=(MeetingBar)
+      processes bash bash MeetingBar
+      rm "$procDirectory/2/comm"
+      ln -s gone "$procDirectory/2/comm"
+      When run reconcile linuxFile
+      The status should be success
+      The stderr should equal 'config-graft: warning: Skipping app.json: MeetingBar is running (skipIfRunning)'
+      Assert not_grafted
+    End
+
+    It 'skips the entry when the directory is missing'
+      skipIfRunning=(MeetingBar)
+      procDirectory=$work/nowhere
+      When run reconcile linuxFile
+      The status should be success
+      The stderr should equal 'config-graft: warning: Skipping app.json: could not tell what is running (skipIfRunning)'
+      Assert not_grafted
+    End
+
+    It 'reads nothing for an entry that lists nothing'
+      procDirectory=$work/nowhere
       When run reconcile linuxFile
       The status should be success
       The output should include 'Reconciling'
-      Assert called "config-graft-running-apps skip --entry app.json --pgrep $work/bin/pgrep --name-limit 15 -- Other App MeetingBar"
-      Assert called 'config-graft json'
+      The stderr should equal ''
+      Assert grafted
     End
+  End
 
-    It 'asks about bundle ids on Darwin, as asUser'
-      skipIfRunning=(com.example.App)
-      asUser=alice
+  Describe "Darwin's guardPhase"
+    # The first and second app's running state, or `unknown` for an id macOS does
+    # not know and `fails` for a question that fails.
+    states() {
+      local app state
+      skipIfRunning=(com.example.First com.example.Second)
+      for app in First Second; do
+        state=$1
+        shift
+        case $state in
+          unknown) declare -gx "STUB_QUIT_${app^^}=notinstalled" ;;
+          fails) declare -gx "STUB_QUIT_${app^^}=queryfails" ;;
+          *) echo "$state" >"app.com.example.$app" ;;
+        esac
+      done
+    }
+    unknown="config-graft: warning: app.json: macOS knows no app com.example.First, so it counts as not running: it is misspelt, not installed, or a launchd service's label (skipIfRunning)"
+
+    It 'lets the entry go ahead while neither app runs'
+      states false false
       When run reconcile darwinFile
       The status should be success
       The output should include 'Reconciling'
-      Assert called 'config-graft-running-apps skip --entry app.json --as-user alice -- com.example.App'
+      The stderr should equal ''
+      Assert called 'osascript -e application id "com.example.Second" is running'
+      Assert not_called launchctl
+      Assert test "$(grep -c com.apple.loginwindow "$CALLS")" = 1
+      Assert grafted
     End
 
-    It 'asks about bundle ids as itself with no asUser'
-      skipIfRunning=(com.example.App)
-      When run reconcile domain
+    It 'skips the entry when the first app runs, without asking about the second'
+      states true false
+      When run reconcile darwinFile
       The status should be success
-      The output should include 'Reconciling'
-      Assert called 'config-graft-running-apps skip --entry app.json -- com.example.App'
+      The stderr should equal 'config-graft: warning: Skipping app.json: com.example.First is running (skipIfRunning)'
+      Assert not_called 'osascript -e application id "com.example.Second" is running'
+      Assert not_grafted
     End
 
-    It 'skips the entry, with success, while one runs'
-      skipIfRunning=(MeetingBar)
-      export STUB_SKIP=1
-      When run reconcile file
+    It 'skips the entry when a later app runs'
+      states false true
+      When run reconcile darwinFile
       The status should be success
-      Assert not_called 'config-graft '
+      The stderr should equal 'config-graft: warning: Skipping app.json: com.example.Second is running (skipIfRunning)'
+      Assert not_grafted
     End
 
-    It "fails the entry on the guard's own failure"
-      skipIfRunning=(MeetingBar)
-      export STUB_SKIP=2
-      When run reconcile file
-      The status should equal 2
-      Assert not_called 'config-graft '
-    End
-
-    It 'quits the listed apps, reconciles, and relaunches them'
-      restartIfChanged=(com.example.App com.example.Other)
-      quitTimeout=5
+    It 'warns once about an id macOS does not know, and lets the entry go ahead'
+      states unknown false
       When run reconcile darwinFile
       The status should be success
       The output should include 'Reconciling'
-      Assert called "config-graft-running-apps quit --entry app.json --quit-timeout 5 --quit-list "
-      Assert called '-- com.example.App com.example.Other'
-      Assert called 'config-graft json'
-      Assert called "config-graft-running-apps relaunch --entry app.json --quit-list "
+      The stderr should equal "$unknown"
+      Assert grafted
     End
 
-    It 'quits and relaunches as asUser, and quits nothing on a dry run'
-      restartIfChanged=(com.example.App)
-      asUser=alice
-      When run reconcile darwinFile "" --dry-run
+    It 'still skips for an app that runs after an unknown id'
+      states unknown true
+      When run reconcile darwinFile
       The status should be success
-      The output should include 'Reconciling'
-      Assert called "config-graft-running-apps quit --entry app.json --as-user alice --quit-timeout 10 --quit-list "
-      Assert called ' --dry-run -- com.example.App'
-      Assert called "config-graft-running-apps relaunch --entry app.json --as-user alice --quit-list "
+      The line 1 of stderr should equal "$unknown"
+      The line 2 of stderr should equal 'config-graft: warning: Skipping app.json: com.example.Second is running (skipIfRunning)'
+      Assert not_grafted
     End
 
-    It 'relaunches after a failed graft, and fails with the graft'
-      restartIfChanged=(com.example.App)
-      export STUB_FAILS=/desired.json
+    It 'skips the entry, showing the error, when the question fails'
+      states fails false
       When run reconcile darwinFile
-      The status should equal 3
-      The output should include 'Reconciling'
-      The stderr should equal 'stub: refused app.json'
-      Assert called 'config-graft-running-apps relaunch'
+      The status should be success
+      The line 1 of stderr should equal 'execution error: Connection is invalid. (-609)'
+      The line 2 of stderr should equal 'config-graft: warning: Skipping app.json: could not tell whether com.example.First is running (skipIfRunning)'
+      Assert not_grafted
     End
 
-    It 'fails an entry whose relaunch fails'
-      restartIfChanged=(com.example.App)
-      export STUB_RELAUNCH=5
+    It 'skips the entry on an answer that is neither true nor false'
+      states false false
+      export STUB_ODD_ANSWER=maybe
       When run reconcile darwinFile
-      The status should equal 5
-      The output should include 'Reconciling'
+      The status should be success
+      The stderr should include 'could not tell whether com.example.First is running (skipIfRunning)'
+      Assert not_grafted
     End
 
-    It "keeps a failed graft's status when the relaunch after it fails too"
-      restartIfChanged=(com.example.App)
-      export STUB_FAILS=/desired.json STUB_RELAUNCH=5
-      When run reconcile darwinFile
-      The status should equal 3
-      The output should include 'Reconciling'
-      The stderr should equal 'stub: refused app.json'
-      Assert called 'config-graft-running-apps relaunch'
+    Describe 'from a session that sees no app'
+      Parameters
+        false
+        unknown
+      End
+
+      It "skips the entry rather than take $1 for an answer"
+        states "$1" false
+        export STUB_NO_SESSION=1
+        When run reconcile darwinFile
+        The status should be success
+        The line 1 of stderr should equal 'config-graft: warning: No app can be seen from here; run the activation from a session at the screen, not over ssh'
+        The line 2 of stderr should equal 'config-graft: warning: Skipping app.json: could not tell whether com.example.First is running (skipIfRunning)'
+        Assert not_grafted
+      End
     End
 
-    It 'names the relaunch under CONFIG_GRAFT_DEBUG, after a failed graft too'
-      export CONFIG_GRAFT_DEBUG=1 STUB_FAILS=/desired.json
-      When run reconcile darwinFile
-      The status should equal 3
-      The line 1 of output should equal 'config-graft: running guard'
-      The output should include 'config-graft: running graft'
-      The output should end with 'config-graft: running release'
-      The stderr should equal 'stub: refused app.json'
+    Describe 'as asUser'
+      Parameters
+        false grafted
+        true not_grafted
+        unknown grafted
+        fails not_grafted
+      End
+
+      It "asks through launchctl asuser and sudo, and takes $1 as it would its own"
+        states "$1" false
+        asUser=alice
+        When run reconcile darwinFile
+        The status should be success
+        if [ "$2" = grafted ]; then
+          The output should include 'Reconciling'
+        fi
+        if [ "$1" != false ]; then
+          The stderr should include 'com.example.First'
+        fi
+        Assert "$2"
+        Assert called 'launchctl asuser 501 sudo --user=alice -- osascript -e application id "com.example.First" is running'
+      End
+    End
+
+    Describe 'a bundle id'
+      Parameters:value TeXShop 'org.mozilla.pale moon' com.softube.Console1OSD_Release
+
+      It "may be $1"
+        echo true >"app.$1"
+        skipIfRunning=("$1")
+        When run reconcile darwinFile
+        The status should be success
+        The stderr should equal "config-graft: warning: Skipping app.json: $1 is running (skipIfRunning)"
+      End
     End
   End
 
@@ -375,12 +756,14 @@ STUB
       target=$2
       baseRecord=/record
       restartIfChanged=(com.example.App)
+      echo true >app.com.example.App
     }
 
-    # The stubs' calls in order, each by its name and first argument, an export
-    # left out.
+    # What the stubs were asked to change, in order.
     steps() {
-      grep -v '^defaults export' "$CALLS" | cut -d' ' -f1,2 | paste -sd , -
+      sed -n -e 's/^osascript .* to quit .*/quit/p' -e 's/^open .*/relaunch/p' \
+        -e 's/^\(config-graft [a-z]*\).*/\1/p' -e 's/^config-graft-base record.*/record/p' \
+        -e 's/^\(defaults import\).*/\1/p' "$CALLS" | paste -sd , -
     }
 
     It "quits no app and grafts nothing when the merge would change nothing in the $1 entry, and records it"
@@ -390,7 +773,7 @@ STUB
       The status should be success
       The output should include 'Reconciling'
       The stderr should equal 'stub: a warning'
-      Assert test "$(steps)" = 'config-graft-base record'
+      Assert test "$(steps)" = record
       Assert test "$(wc -l <"$CHECKS")" -eq 1
     End
 
@@ -400,7 +783,7 @@ STUB
       When run reconcile "$1" link
       The status should be success
       The output should include 'Reconciling'
-      Assert test "$(steps | cut -d, -f1-2)" = "config-graft-running-apps quit,config-graft $2"
+      Assert test "$(steps | sed 's/defaults import,//')" = "quit,config-graft $2,record,relaunch"
       Assert test "$(wc -l <"$CHECKS")" -eq 2
     End
 
@@ -415,25 +798,233 @@ STUB
       Assert test "$(steps)" = ''
     End
 
-    It "skips the $1 entry when a quit blocks it, and still relaunches"
+    It "asks once whether the $1 entry can see any app, for both options"
       restarting "$2" "$3"
-      export STUB_QUIT=1
+      skipIfRunning=(com.example.First)
+      echo false >app.com.example.First
+      echo false >app.com.example.App
       When run reconcile "$1" link
       The status should be success
       The output should include 'Reconciling'
-      Assert not_called 'config-graft '
-      Assert not_called config-graft-base
-      Assert called 'config-graft-running-apps relaunch'
+      Assert called 'application id "com.example.App" is running'
+      Assert test "$(grep -c com.apple.loginwindow "$CALLS")" = 1
     End
 
-    It "fails the $1 entry when a quit fails, after the relaunch"
+    It "relaunches the $1 entry's app after a failed graft, and fails with the graft"
       restarting "$2" "$3"
-      export STUB_QUIT=4
+      export STUB_FAILS=/desired.json
       When run reconcile "$1" link
-      The status should equal 4
+      The status should equal "$([ "$1" = darwinFile ] && echo 3 || echo 1)"
       The output should include 'Reconciling'
-      Assert not_called 'config-graft '
-      Assert called 'config-graft-running-apps relaunch'
+      The line 1 of stderr should include 'stub: refused'
+      Assert test "$(steps)" = "quit,config-graft $2,relaunch"
+    End
+  End
+
+  # quitApp and releasePhase, in each probe that has them: First and Second are the
+  # apps to quit, and the run then grafts, when it is let.
+  Describe 'restartIfChanged'
+    first_and_second() {
+      restartIfChanged=(com.example.First com.example.Second)
+      quitTimeout=1
+    }
+    BeforeEach 'first_and_second'
+
+    relaunched() {
+      sed -n 's/^open -g -b com\.example\.//p' "$CALLS" | paste -sd , -
+    }
+
+    asked() { grep -qF "application id \"com.example.$1\" to quit" "$CALLS"; }
+    not_asked() { ! asked "$1"; }
+
+    Describe 'each case'
+      # One case per line: the probe, a name, each app's state before the run and how
+      # it answers a quit, then whether the run grafted, the apps `open` relaunched,
+      # and what the skip warning carries (`-` for none).
+      Parameters:dynamic
+        for probe in darwinFile domain; do
+          %data "$probe" quits true true ok ok grafted First,Second -
+          %data "$probe" notRunning false false ok ok grafted '' -
+          %data "$probe" oneRunning false true ok ok grafted Second -
+          %data "$probe" timesOut true true ok stuck not_grafted First 'com.example.Second did not quit within 1 second'
+          %data "$probe" firstStuck true true stuck ok not_grafted '' 'com.example.First did not quit within 1 second'
+          %data "$probe" slowReply true false slow ok grafted First -
+          %data "$probe" dies true false dies ok not_grafted First 'asking com.example.First to quit failed: execution error: Connection is invalid. (-609)'
+          %data "$probe" lateExit true false late ok not_grafted First 'com.example.First did not quit within 1 second'
+          %data "$probe" denied true true ok denied not_grafted First 'not allowed to ask com.example.Second to quit; allow it under Privacy & Security > Automation'
+          %data "$probe" queryFails true true queryfails ok not_grafted '' 'could not tell whether com.example.First is running'
+          %data "$probe" notInstalled true true notinstalled ok grafted Second -
+          %data "$probe" consent true true ok consent not_grafted First 'not allowed to ask com.example.Second to quit; allow it under Privacy & Security > Automation'
+          %data "$probe" vanishes true false vanishes ok grafted First -
+        done
+      End
+
+      It "handles $2 for the $1 entry"
+        echo "$3" >app.com.example.First
+        echo "$4" >app.com.example.Second
+        export STUB_QUIT_FIRST=$5 STUB_QUIT_SECOND=$6
+        When run reconcile "$1"
+        The status should be success
+        The output should include 'Reconciling'
+        Assert "$7"
+        Assert test "$(relaunched)" = "$8"
+        if [ "$9" = - ]; then
+          The stderr should not include 'warning: Skipping'
+        else
+          The stderr should include "config-graft: warning: Skipping app.json: $9 (restartIfChanged)"
+        fi
+        if [ "$2" = notRunning ] || [ "$2" = notInstalled ]; then
+          Assert not_asked First
+        fi
+        if [ "$2" = firstStuck ] || [ "$2" = queryFails ]; then
+          Assert not_asked Second
+        fi
+        if [ "$2" = queryFails ]; then
+          The stderr should include '(-609)'
+        fi
+        if [ "$2" = notInstalled ]; then
+          The stderr should equal "config-graft: warning: app.json: macOS knows no app com.example.First, so it counts as not running: it is misspelt, not installed, or a launchd service's label (restartIfChanged)"
+        fi
+      End
+    End
+
+    Describe 'of each probe that has it'
+      Parameters
+        darwinFile
+        domain
+      End
+
+      It "skips the $1 entry from a session that sees no app"
+        export STUB_NO_SESSION=1
+        When run reconcile "$1"
+        The status should be success
+        The output should include 'Reconciling'
+        The stderr should include 'could not tell whether com.example.First is running (restartIfChanged)'
+        Assert not_grafted
+      End
+
+      It "asks nothing to quit on a dry run of the $1 entry, only saying what it would quit"
+        echo true >app.com.example.First
+        When run reconcile "$1" '' --dry-run
+        The status should be success
+        The line 2 of output should equal 'config-graft: Would quit com.example.First and relaunch it after the reconcile'
+        The output should not include com.example.Second
+        Assert not_called 'to quit'
+        Assert not_called 'open '
+      End
+
+      It "quits and relaunches the $1 entry's apps as asUser, through launchctl asuser and sudo"
+        echo true >app.com.example.First
+        asUser=alice
+        When run reconcile "$1"
+        The status should be success
+        The output should include 'Reconciling'
+        Assert called 'launchctl asuser 501 sudo --user=alice -- osascript -e with timeout of 1 seconds -e tell application id "com.example.First" to quit'
+        Assert called 'launchctl asuser 501 sudo --user=alice -- open -g -b com.example.First'
+        Assert called 'id -u -- alice'
+      End
+    End
+
+    It 'warns about an id macOS does not know on a dry run too'
+      export STUB_QUIT_FIRST=notinstalled
+      When run reconcile darwinFile '' --dry-run
+      The status should be success
+      The output should include 'Reconciling'
+      The stderr should include 'macOS knows no app com.example.First'
+    End
+
+    It 'warns when a relaunch fails, and still succeeds'
+      echo true >app.com.example.First
+      export STUB_OPEN_FAILS=1
+      When run reconcile darwinFile
+      The status should be success
+      The output should include 'Reconciling'
+      The stderr should include 'config-graft: warning: Could not relaunch com.example.First after app.json (restartIfChanged)'
+    End
+
+    Describe 'a bundle id'
+      Parameters:value TeXShop 'org.mozilla.pale moon' com.softube.Console1OSD_Release
+
+      It "is quit and relaunched whole when it is $1"
+        echo true >"app.$1"
+        restartIfChanged=("$1")
+        export RECONCILER_POST_GRAFT='cat "app.${restartIfChanged[0]}" >grafting'
+        When run reconcile darwinFile
+        The status should be success
+        The output should include 'Reconciling'
+        The contents of file grafting should equal false
+        The contents of file "app.$1" should equal true
+        Assert called "open -g -b $1"
+      End
+    End
+
+    # The app is listed before it is asked, or this would leave it closed.
+    It 'relaunches an app when the run is interrupted while it replies'
+      echo true >app.com.example.First
+      export STUB_QUIT_FIRST=interrupts RECONCILER_PRE_GUARD='export RUN_PID=$$'
+      When run reconcile darwinFile
+      The status should equal 143
+      The output should include 'Reconciling'
+      The stderr should include 'Terminated'
+      Assert test "$(relaunched)" = First
+      Assert not_grafted
+    End
+
+    Describe 'an app it may not ask'
+      Parameters:value denied consent
+
+      It "is not among those to relaunch when $1, which keeps the ones before it"
+        echo true >app.com.example.First
+        echo true >app.com.example.Second
+        export STUB_QUIT_SECOND=$1 RECONCILER_POST_RELEASE='echo "${quitApps[*]}" >quit-apps'
+        When run reconcile darwinFile
+        The status should be success
+        The output should include 'Reconciling'
+        The stderr should include 'not allowed to ask com.example.Second to quit'
+        The contents of file quit-apps should equal com.example.First
+      End
+    End
+
+    It 'relaunches nothing when no app was asked to quit'
+      skipIfRunning=(com.example.First)
+      echo true >app.com.example.First
+      When run reconcile darwinFile
+      The status should be success
+      The stderr should include 'com.example.First is running (skipIfRunning)'
+      Assert not_called 'open '
+    End
+
+    # One deadline covers the reply and the poll: a reply that takes longer than
+    # the timeout leaves no time to poll.
+    It 'gives up at the deadline, however few polls it has made'
+      echo true >app.com.example.First
+      export STUB_QUIT_FIRST=slowstuck
+      When run reconcile darwinFile
+      The status should be success
+      The output should include 'Reconciling'
+      The stderr should include 'com.example.First did not quit within 1 second'
+      Assert not_called 'sleep '
+    End
+
+    # Half-second polls up to the timeout: two for a one-second one.
+    It 'polls an app that will not quit every half second until the timeout'
+      echo true >app.com.example.First
+      export STUB_QUIT_FIRST=stuck
+      When run reconcile darwinFile
+      The status should be success
+      The output should include 'Reconciling'
+      The stderr should include 'com.example.First did not quit within 1 second'
+      Assert test "$(grep -c '^sleep 0.5$' "$CALLS")" = 2
+    End
+
+    It 'says seconds, plural, for a longer timeout'
+      echo true >app.com.example.First
+      quitTimeout=2
+      export STUB_QUIT_FIRST=stuck
+      When run reconcile darwinFile
+      The status should be success
+      The output should include 'Reconciling'
+      The stderr should include 'com.example.First did not quit within 2 seconds'
     End
   End
 
@@ -447,6 +1038,7 @@ STUB
       format=plist
       target=com.example.app
       restartIfChanged=(com.example.App)
+      echo true >app.com.example.App
       tool defaults <<STUB
 if [ "\$1" = export ]; then
   if [ -e quit ]; then $2; fi
@@ -460,7 +1052,7 @@ STUB
       The stderr should include "$3"
       Assert not_called 'config-graft '
       Assert not_called 'defaults import'
-      Assert called 'config-graft-running-apps relaunch'
+      Assert called 'open -g -b com.example.App'
     End
   End
 
@@ -477,49 +1069,17 @@ case $1 in
   import) cp "$3" stored ;;
 esac
 STUB
-    tool config-graft-running-apps <<<'[ "$1" != quit ] || echo saved >stored'
+    tool osascript <<'STUB'
+case "$*" in
+  *loginwindow*) echo true ;;
+  *) echo saved >stored; echo false ;;
+esac
+STUB
     When run reconcile domain
     The status should be success
     The output should include 'Reconciling'
     The line 1 of contents of file stored should equal saved
     The line 2 of contents of file stored should equal /desired.json
-  End
-
-  # Every probe holds its own copy of the guard, which kcov counts file by file.
-  Describe "another probe's guardPhase"
-    Parameters
-      domain
-      directory
-      linuxFile
-      unit
-      darwinFile
-    End
-
-    BeforeEach 'real_desired'
-
-    It "runs the $1 entry's guard before the merge"
-      skipIfRunning=(MeetingBar)
-      When run reconcile "$1"
-      The status should be success
-      The output should include 'Reconciling'
-      Assert called 'config-graft-running-apps skip'
-    End
-
-    It "skips the $1 entry, with success, while a process runs"
-      skipIfRunning=(MeetingBar)
-      export STUB_SKIP=1
-      When run reconcile "$1"
-      The status should be success
-      Assert not_called 'config-graft '
-    End
-
-    It "fails the $1 entry on the guard's own failure"
-      skipIfRunning=(MeetingBar)
-      export STUB_SKIP=2
-      When run reconcile "$1"
-      The status should equal 2
-      Assert not_called 'config-graft '
-    End
   End
 
   # Every probe holds its own copy of the arguments' check too.
@@ -628,9 +1188,11 @@ STUB
     It "record nothing for the $1 entry when it is skipped"
       baseRecord=/record
       skipIfRunning=(MeetingBar)
-      export STUB_SKIP=1
+      echo true >app.MeetingBar
+      processes MeetingBar
       When run reconcile "$1" link
       The status should be success
+      The stderr should include 'MeetingBar is running'
       Assert not_called config-graft-base
     End
 
@@ -851,11 +1413,12 @@ STUB
 
     It 'runs before the apps are relaunched'
       restartIfChanged=(com.example.App)
+      echo true >app.com.example.App
       export RECONCILER_POST_GRAFT='exit 4'
       When run reconcile darwinFile
       The status should equal 4
       The output should include 'Reconciling'
-      Assert [ "$(grep -n '^reload$' "$CALLS" | cut -d: -f1)" -lt "$(grep -n 'running-apps relaunch' "$CALLS" | cut -d: -f1)" ]
+      Assert [ "$(grep -n '^reload$' "$CALLS" | cut -d: -f1)" -lt "$(grep -n '^open ' "$CALLS" | cut -d: -f1)" ]
     End
   End
 

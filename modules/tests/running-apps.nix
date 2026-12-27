@@ -1,8 +1,7 @@
-# `skipIfRunning` and `restartIfChanged` as the reconcilers wire them:
-# what each entry's reconciler is given, and what runs around the reconcile,
-# against stub `pgrep`, `osascript` and `open`. What the guard itself decides is
-# its spec's (reconciler/scripts/config-graft-running-apps/), and what the guard
-# and release phases do with its statuses is theirs (reconciler/tests/phases/).
+# `skipIfRunning` and `restartIfChanged` as the reconcilers wire them: what each
+# entry's reconciler is given, and what runs around the reconcile, against stub
+# `osascript` and `open`, or processes it makes up. What the phases decide is
+# their spec's (reconciler/tests/phases/).
 { t }:
 let
   inherit (t)
@@ -27,14 +26,13 @@ let
     reconcilerOn
     scenario
     stubDefaults
-    stubPgrep
     systemSinkEval
     testBaseLink
     testBaseRoot
     ;
 
   # A file entry's reconciler with `restartIfChanged` set, as `user` would run
-  # it (null for home-manager), on Darwin, whose extension holds the restart.
+  # it (null for home-manager), on Darwin, whose builder holds the restart.
   restartReconciler =
     user:
     fileReconciler {
@@ -110,7 +108,6 @@ let
     };
     desired = pkgs.writeText "desired.json" ''{"a": 1}'';
     target = "target.json";
-    commands.pgrep = stubPgrep;
   });
 
   runningDomainScenario = scenario "running-cfprefsd-scenario" (
@@ -131,11 +128,10 @@ let
       skipIfRunning = watched;
     };
     target = "target-dir";
-    commands.pgrep = stubPgrep;
   });
 
-  # Each kind of entry with `skipIfRunning`, against the host platform's stub,
-  # `pgrep` or `osascript`: the first app running must skip the entry, leave its
+  # Each kind of entry with `skipIfRunning`, against the stub `osascript` or, on
+  # Linux, the names in `proc`: either app running must skip the entry, leave its
   # target alone and warn; neither running must reconcile it; and the script goes
   # on to the next entry either way, with and without errexit.
   runningRuns =
@@ -144,18 +140,19 @@ let
         nativeBuildInputs = [ pkgs.libplist ];
       }
       ''
-        export STUB_DIR=$PWD STUB_LOG=$PWD/log STUB_EXPORT=existing STUB_SECOND=1
-        export CONFIG_GRAFT_OSASCRIPT=${stubOsascript}
-        echo false > app.OtherApp
+        export STUB_DIR=$PWD STUB_LOG=$PWD/log STUB_EXPORT=existing
+        mkdir -p proc/1
         printf '<plist version="1.0"><dict><key>appOwned</key><string>x</string></dict></plist>' > existing.xml
         plistutil -f bin -i existing.xml -o existing.plist
 
-        fail() { echo "$1 (first=$STUB_FIRST strict=$STRICT)"; cat out; exit 1; }
+        fail() { echo "$1 (running=$running strict=$STRICT)"; cat out; exit 1; }
         for STRICT in 1 0; do
-          for STUB_FIRST in 0 1; do
-            export STRICT STUB_FIRST
-            if [ "$STUB_FIRST" = 0 ]; then echo true > app.MeetingBar; else echo false > app.MeetingBar; fi
-            rm -rf target.json target-dir imported.plist log pgrep.log osascript.log out
+          export STRICT
+          for running in neither MeetingBar OtherApp; do
+            echo false | tee app.MeetingBar > app.OtherApp
+            echo true > "app.$running"
+            echo "$running" > proc/1/comm
+            rm -rf target.json target-dir imported.plist log out
             echo '{"app": true}' > target.json
             mkdir target-dir
             echo app > target-dir/app.txt
@@ -167,33 +164,36 @@ let
             done
             [ "$(grep -c "reached the next entry" out)" = 3 ] || fail "a script stopped short"
 
-            if [ "$STUB_FIRST" = 1 ]; then
+            if [ "$running" = neither ]; then
               grep -q '"a"' target.json || fail "the file entry was not reconciled"
               [ -e imported.plist ] || fail "the domain entry was not reconciled"
               [ -e target-dir/managed.txt ] || fail "the directory entry was not reconciled"
-              [ "$(cat ${
-                if pkgs.stdenv.hostPlatform.isDarwin then "osascript.log" else "pgrep.log"
-              } | grep -c OtherApp)" = 3 ] \
-                || fail "not every app was asked about"
             else
               [ "$(cat target.json)" = '{"app": true}' ] || fail "the file entry was touched"
               [ ! -e log ] || fail "defaults ran for a skipped domain entry"
               [ ! -e target-dir/managed.txt ] || fail "the directory entry was touched"
-              [ "$(grep -c "MeetingBar is running (skipIfRunning)" out)" = 3 ] || fail "a skip went unreported"
+              [ "$(grep -c "$running is running (skipIfRunning)" out)" = 3 ] || fail "a skip went unreported"
             fi
           done
         done
         echo "skipIfRunning ok" > $out
       '';
 
-  # `restartIfChanged` against stub `osascript`, `open` and `sleep` (never the
-  # real ones), reached through the guard's `CONFIG_GRAFT_*` variables. Each app's
-  # running state is a file the stubs share: `osascript` answers `is running` from
+  # Stubs of the tools of Apple's a reconciler runs, for its `runtimeInputs`. Each
+  # app's running state is a file they share: `osascript` answers `is running` from
   # it and, told to quit, clears it (`ok`) or leaves it set (`stuck`), per app,
   # after running `on-quit`, if there is one, which saves as the app would; `open`
   # sets it again and logs the relaunch. loginwindow, which says that apps can be
   # seen, always runs.
-  stubOsascript = pkgs.writeShellScript "stub-osascript" ''
+  stubAppleTools = [
+    stubDefaults
+    stubOsascript
+    stubOpen
+    stubLaunchctl
+    stubSudo
+  ];
+
+  stubOsascript = pkgs.writeShellScriptBin "osascript" ''
     script="$*"
     id=''${script#*application id \"}
     id=''${id%%\"*}
@@ -212,12 +212,25 @@ let
     esac
   '';
 
-  stubOpen = pkgs.writeShellScript "stub-open" ''
+  stubOpen = pkgs.writeShellScriptBin "open" ''
     echo "$*" >> "$STUB_DIR/open.log"
     echo true > "$STUB_DIR/app.''${*: -1}"
   '';
 
-  # On Darwin, whose extension holds the restart, whatever the host.
+  stubLaunchctl = pkgs.writeShellScriptBin "launchctl" ''
+    echo "$*" >> "$STUB_DIR/launchctl.log"
+    shift 2
+    exec "$@"
+  '';
+
+  stubSudo = pkgs.writeShellScriptBin "sudo" ''
+    echo "$*" >> "$STUB_DIR/sudo.log"
+    while [ "$1" != -- ]; do shift; done
+    shift
+    exec "$@"
+  '';
+
+  # On Darwin, whose builder holds the restart, whatever the host.
   restartScenario = scenario "restart-scenario" (fileReconcile {
     inherit lib;
     pkgs = hostPkgs true;
@@ -271,8 +284,6 @@ let
       }
       ''
         export STUB_DIR=$PWD
-        export CONFIG_GRAFT_OSASCRIPT=${stubOsascript} CONFIG_GRAFT_OPEN=${stubOpen}
-        export CONFIG_GRAFT_SLEEP=${pkgs.writeShellScript "stub-sleep" ":"}
         fail() { echo "$1 ($case strict=$STRICT)"; cat out; exit 1; }
         while read -r case first second quitFirst quitSecond target grafted relaunched warning; do
           for STRICT in 1 0; do
@@ -356,8 +367,9 @@ let
         echo "restartIfChanged ok" > $out
       '';
   # darwin.nix's system script for the MeetingBar entry docs/nix-modules.md and
-  # examples/nix-darwin show, its reconciler given the stub `defaults`
-  # ahead of the tools on PATH by its `reconciler` option.
+  # examples/nix-darwin show, its reconciler given the stubs of Apple's tools
+  # ahead of them on PATH by its `reconciler` option. The user is one every build
+  # sandbox has, for `id`.
   meetingBarScript =
     let
       darwinPkgs = hostPkgs true;
@@ -371,7 +383,7 @@ let
         })
         testBaseRoot
         {
-          system.primaryUser = "alice";
+          system.primaryUser = "root";
           environment.managedPlist."/Library/Preferences/leits.MeetingBar.plist" = {
             cfprefsdDomain = "leits.MeetingBar";
             settings = {
@@ -379,19 +391,14 @@ let
               menuEventTitleLength = 60;
             };
             restartIfChanged = [ "leits.MeetingBar" ];
-            reconciler = old: {
-              runtimeInputs = [
-                stubDefaults
-              ]
-              ++ old.runtimeInputs;
-            };
+            reconciler = old: { runtimeInputs = stubAppleTools ++ old.runtimeInputs; };
           };
         }
       ];
     }).config.environment.managed.activationScript;
 
   # The MeetingBar example through the system script: the app is quit as
-  # `system.primaryUser` (stub `launchctl`, `sudo` and `id`), its system-wide
+  # `system.primaryUser` (stub `launchctl` and `sudo`), its system-wide
   # domain exported, merged with the app's own key kept, and imported, and the
   # app relaunched.
   meetingBarRun =
@@ -401,20 +408,6 @@ let
       }
       ''
         export STUB_DIR=$PWD STUB_LOG=$PWD/defaults.log STUB_EXPORT=existing STUB_QUIT_SECOND=ok
-        export CONFIG_GRAFT_OSASCRIPT=${stubOsascript} CONFIG_GRAFT_OPEN=${stubOpen}
-        export CONFIG_GRAFT_SLEEP=${pkgs.writeShellScript "stub-sleep" ":"}
-        export CONFIG_GRAFT_ID=${pkgs.writeShellScript "stub-id" "echo 501"}
-        export CONFIG_GRAFT_LAUNCHCTL=${pkgs.writeShellScript "stub-launchctl" ''
-          echo "$*" >> "$STUB_DIR/launchctl.log"
-          shift 2
-          exec "$@"
-        ''}
-        export CONFIG_GRAFT_SUDO=${pkgs.writeShellScript "stub-sudo" ''
-          echo "$*" >> "$STUB_DIR/sudo.log"
-          while [ "$1" != -- ]; do shift; done
-          shift
-          exec "$@"
-        ''}
         fail() { echo "$1"; cat out; exit 1; }
         printf '<plist version="1.0"><dict><key>appOwned</key><string>x</string></dict></plist>' > existing.xml
         plistutil -f bin -i existing.xml -o existing.plist
@@ -432,7 +425,7 @@ let
         grep -q '<key>appOwned</key>' imported.xml || fail "the app's own key was dropped"
         grep -q '<key>saved</key>' imported.xml || fail "what the app saved as it quit was lost"
         grep -q 'application id "leits.MeetingBar" to quit' osascript.log || fail "MeetingBar was not asked to quit"
-        grep -q '^asuser 501 ' launchctl.log && grep -q -- '--user=alice' sudo.log \
+        grep -q '^asuser 0 ' launchctl.log && grep -q -- '--user=root' sudo.log \
           || fail "MeetingBar was not quit as system.primaryUser"
         [ "$(cat open.log)" = '-g -b leits.MeetingBar' ] || fail "MeetingBar was not relaunched: $(cat open.log)"
 
@@ -448,8 +441,7 @@ in
   inherit
     meetingBarScript
     meetingBarRun
-    stubOpen
-    stubOsascript
+    stubAppleTools
     restartReconciler
     appFailures
     watched
@@ -513,8 +505,7 @@ in
               reconciler = restartReconciler user;
             in
             {
-              inherit (reconciler) restartIfChanged quitTimeout;
-              asUser = reconciler.asUser or null;
+              inherit (reconciler) restartIfChanged asUser quitTimeout;
               dryRun = lib.hasInfix "DRY_RUN" (
                 configGraftLib.activationLine {
                   inherit reconciler;
@@ -559,45 +550,23 @@ in
       actual = builtins.length (appFailures { });
     }
     {
-      # The running-apps spec writes out the patterns `lib.escapeRegex` gives for
-      # its names; this holds nixpkgs' `escapeRegex` to them.
-      name = "lib.escapeRegex still gives the patterns the running-apps spec writes out";
-      expected = [
-        "Long\\.Process-Name\\.App"
-        "a\\\\b\\[c\\{d\\(e\\)f\\^g\\$h\\?i\\*j\\+k\\|l\\.m]n}o"
-        "Other App"
-        "it's"
-        "short"
-      ];
-      actual = map lib.escapeRegex [
-        "Long.Process-Name.App"
-        "a\\b[c{d(e)f^g$h?i*j+k|l.m]n}o"
-        "Other App"
-        "it's"
-        "short"
-      ];
-    }
-    {
-      # What each does with the names is the running-apps spec's to check.
-      name = "Linux finds an app by process name with procps' pgrep on 15 bytes, Darwin by bundle id";
+      # What each does with the names is the phases' spec's to check.
+      name = "Linux finds an app by process name in /proc, Darwin by bundle id";
       expected = {
         darwin = {
-          pgrep = false;
-          pgrepNameLimit = null;
+          readsProc = false;
           skipIfRunning = [ "com.example.First" ];
         };
         linux = {
-          pgrep = true;
-          pgrepNameLimit = "15";
+          readsProc = true;
           skipIfRunning = [ "com.example.First" ];
         };
       };
       actual =
         lib.mapAttrs
           (_: drv: {
-            pgrepNameLimit = drv.pgrepNameLimit or null;
             inherit (drv) skipIfRunning;
-            pgrep = lib.any (input: lib.getName input == "procps") drv.runtimeInputs;
+            readsProc = drv ? procDirectory;
           })
           {
             darwin = reconcilerOn true { skipIfRunning = [ "com.example.First" ]; };

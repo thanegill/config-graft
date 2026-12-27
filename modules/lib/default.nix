@@ -36,15 +36,15 @@
 # (hence `config`) is not forced while keys are determined.
 { lib, pkgs }:
 let
-  # The reconciler's packaged scripts, built with `pkgs` and without their
-  # suites, which this flake's checks run.
+  # The reconciler's packaged script, built with `pkgs` and without its suite,
+  # which this flake's checks run.
   scripts = import ../../reconciler/scripts {
     inherit pkgs;
     runSpecs = false;
   };
   reconciler = import ../../reconciler/lib.nix {
     inherit lib pkgs;
-    inherit (scripts) config-graft-running-apps config-graft-base;
+    inherit (scripts) config-graft-base;
   };
   options = import ./options.nix { inherit lib pkgs; };
   entry = import ./entry.nix {

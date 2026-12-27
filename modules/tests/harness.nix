@@ -1,12 +1,13 @@
-# The module tests' shared helpers: the entry stub, the stub `defaults` and
-# `pgrep` (never the real ones), and the home-manager, system and NixOS
-# evaluators, which module-snapshot.nix shares.
+# The module tests' shared helpers: the entry stub, the stub `defaults` (never the
+# real one), and the home-manager, system and NixOS evaluators, which
+# module-snapshot.nix shares.
 { t }:
 let
   inherit (t)
     lib
     package
     pkgs
+    stubAppleTools
     ;
   inherit (import ../lib/xml.nix) xmlListPaths;
 
@@ -38,7 +39,7 @@ let
     // overrides;
 
   # `pkgs` as a Darwin or a Linux host sees it, for the decisions keyed on the
-  # platform: `mkEntryAssertions`' cfprefsd guard and which `pgrep` the script runs.
+  # platform: `mkEntryAssertions`' cfprefsd guard and how `skipIfRunning` is answered.
   hostPkgs =
     darwin:
     pkgs
@@ -82,11 +83,11 @@ let
   # The test platform's builder over a format's: home-manager's, as
   # home-manager.nix builds it (Darwin's with `restartIfChanged` as
   # `restartUser`, as darwin.nix's, or Linux's; then home-manager's), then the
-  # stub `defaults` (never the real one) and `commands.pgrep` ahead of the tools
-  # on PATH, put there by an `overrideAttrs` on each result, since a builder
-  # over another adds its tools after the one below's. It records no BASE, which
-  # home-manager's would do through the real `nix-store`; the runs of the
-  # modules' own activation check that.
+  # stubs of Apple's tools (never the real ones) ahead of the tools on PATH, put
+  # there by an `overrideAttrs` on each result, since a builder over another adds
+  # its tools after the one below's. On Linux it reads the processes a run makes in
+  # `proc`. On neither does it record BASE, which home-manager's would do through
+  # the real `nix-store`; the runs of the modules' own activation check that.
   testPlatform =
     args: format:
     let
@@ -99,14 +100,12 @@ let
           __functor =
             _: builderArgs:
             (builder builderArgs).overrideAttrs (
-              _finalAttrs: previousAttrs: {
-                runtimeInputs = [
-                  stubDefaults
-                ]
-                ++ lib.optional (args ? commands.pgrep) args.commands.pgrep
-                ++ previousAttrs.runtimeInputs;
+              _finalAttrs: previousAttrs:
+              {
+                runtimeInputs = stubAppleTools ++ previousAttrs.runtimeInputs;
                 recordPhase = "";
               }
+              // lib.optionalAttrs (!darwin) { procDirectory = "proc"; }
             );
           override = newInputs: stubbed (builder.override newInputs);
         };
@@ -137,7 +136,6 @@ let
         "target"
         "desired"
         "domainByPath"
-        "commands"
         "restartUser"
         "honourDryRun"
       ] (builtins.attrNames args);
@@ -413,16 +411,6 @@ let
   # The messages of the assertions that fail for a configuration.
   failedAssertions = config: map (a: a.message) (builtins.filter (a: !a.assertion) config.assertions);
 
-  # Linux's `pgrep`, answering `STUB_FIRST` for `MeetingBar` and `STUB_SECOND` for any
-  # other name, and logging each call.
-  stubPgrep = pkgs.writeShellScriptBin "pgrep" ''
-    echo "$*" >> "$STUB_DIR/pgrep.log"
-    case "$3" in
-      MeetingBar) exit "$STUB_FIRST" ;;
-      *) exit "$STUB_SECOND" ;;
-    esac
-  '';
-
   # A system module over plain sinks for the options both system platforms write,
   # and `platformSinks` (`nixosSinks` or `darwinSinks`) for its platform's own.
   # module-snapshot.nix uses it too, with its own `pkgs`.
@@ -487,7 +475,8 @@ let
 
   # The system module's activation script, from a real evaluation of
   # `lib/system.nix`, so what runs is the wiring around the shared reconcile
-  # bodies: the BASE links, their sweep and the failure handling.
+  # bodies: the BASE links, their sweep and the failure handling. Its reconcilers
+  # are Darwin's, whose domain entries it runs, whatever the host.
   systemConfig = systemModuleConfig (
     { config, ... }:
     {
@@ -498,7 +487,7 @@ let
           platformBuilder =
             { format, ... }:
             {
-              inherit (format) builder;
+              builder = configGraftLib.reconciler.withDarwin format.builder;
               args = { };
             };
         }).module
@@ -671,7 +660,6 @@ in
     setBase
     testBaseRoot
     failedAssertions
-    stubPgrep
     systemSinkEval
     nixosSinks
     darwinSinks

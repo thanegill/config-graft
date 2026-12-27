@@ -213,18 +213,26 @@ let
           desired = (pkgs.formats.json { }).generate "app.json" obsidian.settings;
           inherit (obsidian) skipIfRunning;
         }).overrideAttrs
-          obsidian.reconciler;
+          (
+            old:
+            obsidian.reconciler old
+            // {
+              runtimeInputs = [
+                (pkgs.writeShellScriptBin "osascript" ''
+                  case "$*" in
+                    *com.apple.loginwindow*) echo true ;;
+                    *md.obsidian*) echo "$OBSIDIAN_RUNS" ;;
+                    *) exit 1 ;;
+                  esac
+                '')
+              ]
+              ++ old.runtimeInputs;
+            }
+          );
     in
     pkgs.runCommand "config-graft-reconciler-obsidian"
       {
         nativeBuildInputs = [ pkgs.jq ];
-        env.CONFIG_GRAFT_OSASCRIPT = pkgs.writeShellScript "stub-osascript" ''
-          case "$*" in
-            *com.apple.loginwindow*) echo true ;;
-            *md.obsidian*) echo "$OBSIDIAN_RUNS" ;;
-            *) exit 1 ;;
-          esac
-        '';
       }
       ''
         set -euo pipefail

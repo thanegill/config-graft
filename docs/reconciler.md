@@ -10,7 +10,7 @@ It is built as nixpkgs builds a Python package: by builders, each made with `lib
 
 - `mkBaseReconciler`, built with `pkgs.callPackage`, holds only what every entry has;
 - a format's over it: `mkFileReconciler`, `mkCfprefsdReconciler`, `mkDirectoryReconciler`;
-- a platform's over a format's: `withLinux` (the 15-byte process name cut) and `withDarwin` (Apple's `/usr/bin/defaults` on PATH, and `restartIfChanged`, asking about apps as `asUser`) each take a format's builder and return one, and `withHomeManager` (a BASE link registered with Nix) takes a platform's;
+- a platform's over a format's: `withLinux` (`skipIfRunning` by process name) and `withDarwin` (`skipIfRunning` and `restartIfChanged` by bundle id, as `asUser`, and Apple's tools on PATH) each take a format's builder and return one, and `withHomeManager` (a BASE link registered with Nix) takes a platform's;
 - on NixOS, `mkSystemdReconciler`, over Linux's file builder, for an entry tied to a service.
 
 A level's parameters are its builder's arguments (`asUser`, `unit`, `basePath`, ...), and they stay attributes, which the build reads back, so an `overrideAttrs` keeps the drop-in, the programs and the phases in step. Only the arguments no phase reads are not attributes: NixOS's `systemd`, `escapeSystemdExecArgs`, `startDirectory`, `baseRoot`, `runtimeBaseRoot` and `desiredFrom` (the `settings` or `source` behind DESIRED, for [the restart trigger](#what-restarts-a-service)). A builder's own value for an attribute is a default the arguments replace, but for a list or set it adds to (`runtimeInputs`, `readonlyAttributes`, `passthru`), where the builder below comes first. The modules build an entry's reconciler with one call of its builder, then apply your `reconciler`.
@@ -27,7 +27,7 @@ reconciler = _: {
 
 Each attribute, phase and tool is set by the latest builder that has what it needs.
 
-Its programs, `bin/reconcile` and, when their phases are set, `bin/decode` and `bin/encode`, are each a `writeShellApplication` built from its attributes, so an override reaches them. A phase calls its tools by name (`config-graft`, `config-graft-running-apps`, `config-graft-base`, `defaults`, `systemctl`, `pgrep`, ...). config-graft (the entry's `package`) and the two packaged scripts, `config-graft-running-apps` and the BASE recorder, are the reconciler's callPackage inputs. The platform's own tools are on `runtimeInputs`, put there by its extensions: `pgrep` (procps, on Linux), `systemctl`, `setpriv` and `getent` (a NixOS entry tied to a service) and `defaults` (a wrapper of `/usr/bin/defaults` on Darwin). An override can change them, and add its own there. The shell of an option or a hook can name a tool by its store path instead (`${lib.getExe pkgs.gzip}`): only coreutils and the reconciler's own tools are on `PATH`, and a missing one is found out only when the shell runs, not when it is built.
+Its programs, `bin/reconcile` and, when their phases are set, `bin/decode` and `bin/encode`, are each a `writeShellApplication` built from its attributes, so an override reaches them. A phase calls its tools by name (`config-graft`, `config-graft-base`, `defaults`, `systemctl`, ...). config-graft (the entry's `package`) and the packaged script that records BASE are the reconciler's callPackage inputs. The platform's own tools are on `runtimeInputs`, put there by its builders: `systemctl`, `setpriv` and `getent` (a NixOS entry tied to a service) and on Darwin wrappers of Apple's `defaults`, `osascript`, `open`, `launchctl` and `sudo`, by their absolute paths. An override can change them, and add its own there. The shell of an option or a hook can name a tool by its store path instead (`${lib.getExe pkgs.gzip}`): only coreutils and the reconciler's own tools are on `PATH`, and a missing one is found out only when the shell runs, not when it is built.
 
 ## BASE
 
@@ -46,13 +46,14 @@ Its attributes:
 - `baseRecord`: what the BASE link points at once DESIRED has applied, [above](#base); computed from `nextBase` or `desired`, with no `base` for one outside the store.
 - `active`, `baseKey` and `baseLinkPath`: whether the entry does anything, its BASE key, and the path of its BASE link under the module's BASE directory (`<format>/<key>`), which the module reads back; a `cfprefsdDomain` entry's also has `isDomain`.
 - `configGraftArgs`: the flags the graft passes: the entry's `args` ([Flags: `args`](nix-modules.md#flags-args)), and a `--keep` for each key `settings` hands to the app. It is the one attribute not named after its option, since a derivation's `args` are its builder's.
-- `runtimeInputs`: packages whose `bin` is put on `PATH` for every phase, after the inputs: the platform's `pgrep`, `systemctl` and `defaults`, and whatever an override adds.
+- `runtimeInputs`: packages whose `bin` is put on `PATH` for every phase, after the inputs: the platform's (`systemctl`, `defaults`, `osascript`, ...), and whatever an override adds.
 - `createIfMissing` (a file or domain entry): whether a missing or empty target is created; off with `settings = null`, or on NixOS `createIfMissing = false`. A directory entry has `removing` instead (`source = null`).
 - `decodeEncodeFlags` (a file entry): the `--decode` and `--encode` its graft passes ([below](#a-file-in-a-wrapper-decode-and-encode)).
 - `phases`: the phases `bin/reconcile` runs, in order ([below](#phases)).
 - `dryRunPrefix`: what a dry run prints before each command it would run: empty, or `config-graft: would run ` on NixOS.
 - `readonlyAttributes`: the attributes no phase may change, below.
-- `skipIfRunning`, and on Darwin `restartIfChanged` and `quitTimeout`: the options themselves, with nix-darwin's `asUser`, who both ask about apps as. On Linux, `pgrepNameLimit` is how many bytes of a process name its pgrep matches, 15.
+- `skipIfRunning`, and on Darwin `restartIfChanged` and `quitTimeout`: the options themselves, with nix-darwin's `asUser`, who both ask about apps as (null under home-manager, which runs as the user).
+- `procDirectory` (Linux): `/proc`, where `skipIfRunning` reads the names of the running processes.
 - `cfprefsdDomain` (a `cfprefsdDomain` entry): the domain.
 - For a NixOS file entry with `systemdService`: `unit`, the service; `basePath`, `/var/lib/config-graft/base/<format>/<BASE key>`, where an entry whose DESIRED is outside the store keeps its BASE; `privateCopy`, `/run/config-graft-<format>-<BASE key>`, which the copies of DESIRED and BASE that its merge reads start with; and `hostRoot`, `/proc/1/root`, the system's own view of its files, which the start compares with the service's.
 
@@ -65,7 +66,7 @@ Its phases, each a string of shell between its `pre*` and `post*` hook (`preGuar
 1. `guard`, the check of whether this run may touch the target now;
 2. `checkTarget`;
 3. `base`;
-4. `quit`, on Darwin;
+4. `quit`, on Darwin, for an entry with `restartIfChanged`;
 5. `graft`;
 6. `import`, for a domain, which imports the merge;
 7. `record`;
@@ -73,7 +74,8 @@ Its phases, each a string of shell between its `pre*` and `post*` hook (`preGuar
 
 A phase runs, with its hooks, only when it holds something. So the list is the same for every entry, and a phase an entry has no use for is empty.
 
-- To add a step, fill in the hook before or after the phase it belongs to. The hooks of `guard`, `checkTarget`, `base`, `graft` and `record` run in every entry; `preReload` and `postReload` only with a `reloadPhase`, whether or not anything changed.
+- To add a step, fill in the hook before or after the phase it belongs to. The hooks of `guard`, `checkTarget`, `base`, `graft` and `record` run in every entry. Those of the other phases run only where the phase holds something: `quit`'s and `release`'s with `restartIfChanged` (Darwin), `import`'s for a domain, and `reload`'s with a `reloadPhase`, whether or not anything changed; or once you fill the phase in yourself.
+- To run something at the end of any entry, after a failure too, set `releasePhase` itself: `releasePhase = old.releasePhase + "...";` keeps the relaunch of an entry that has one.
 - To change a phase, set it, or extend `old`'s. To drop one, with its hooks, set it to `""`.
 - To change the order, or add a phase of your own (`"mine"`, with a `minePhase`), set `phases`. Yours replaces the whole list, so build it from `old.phases`, or it misses a phase a later release adds. A name no attribute defines is skipped, as an empty phase is, so check your spelling.
 
@@ -81,21 +83,21 @@ A phase runs, with its hooks, only when it holds something. So the list is the s
 
 Unlike stdenv, the driver runs each phase's `pre*` and `post*` hooks around it, so a phase never calls `runHook`, and replacing a phase keeps its hooks.
 
-When the run ends, however it ended, its exit trap runs `releasePhase` with its hooks: Darwin's relaunches the apps `quitPhase` quit, and anywhere else it is empty, for you to fill in. A run that failed keeps its own exit status when `releasePhase` or one of its hooks fails; a run that succeeded then fails with theirs. All of it runs, even after a command in it failed. Nothing there may call `exit`: that ends the trap at once, so what follows doesn't run (an app may stay closed), its status takes the place of the run's, and the temporary files stay behind.
+When the run ends, however it ended, its exit trap runs `releasePhase`, with its hooks when it holds something. With `restartIfChanged` it relaunches the apps `quitPhase` quit. For any other entry it is empty, for you to fill in. A run that failed keeps its own exit status when `releasePhase` or one of its hooks fails; a run that succeeded then fails with theirs. All of it runs, even after a command in it failed. Nothing there may call `exit`: that ends the trap at once, so what follows doesn't run (an app may stay closed), its status takes the place of the run's, and the temporary files stay behind.
 
 With `CONFIG_GRAFT_DEBUG` set to anything but empty in its environment, `bin/reconcile` prints `config-graft: running <phase>` before each phase.
 
 One bash runs them all under errexit, nounset and pipefail, so a phase sees what an earlier one set, and the first failure ends the run and fails the entry. A failure is what errexit stops at, so a phase or hook that ends in a false `[[ ... ]] && ...` hasn't failed. Every phase sees the attributes, `$base` (the BASE `basePhase` chose), `$dryRun` (set on [a dry run](#a-dry-run)), and [the functions a phase may call](#the-functions-a-phase-may-call). The attributes in `readonlyAttributes` (`target`, `format`, `desired`, `configGraftArgs`, `baseLink`, `baseRecord`, `skipIfRunning` and, on Darwin, `restartIfChanged`) are read-only, so a hook that sets one fails the run; `base` stays writable. A temporary file a phase adds to the `tempFiles` array is removed when the run ends. [The variables a phase reads](#the-variables-a-phase-reads) lists every variable.
 
-- `guardPhase`: `skipIfRunning`: skip the entry while a listed app runs.
+- `guardPhase`: `skipIfRunning`: skip the entry while a listed app runs, or when there is no telling.
 - `checkTargetPhase`: whether to reconcile at all. A file entry leaves a missing or empty target alone without `createIfMissing`. A domain entry exports the domain here, and is skipped when the export fails or writes nothing; a directory entry that is `removing` is left alone when the target is not a directory.
 - `basePhase`: which BASE: the link's, when it was applied to this `target`. For an entry with `systemdService`, `basePath` when the link says that a DESIRED outside the store was applied last to this `target`, and `basePath` is there. A `base` an earlier hook set stands. That entry's service then reads a copy of BASE, `$base` from here on.
-- `quitPhase` (Darwin): `restartIfChanged`: ask `config-graft --check` whether the graft would change anything, and if so, quit the listed apps, skip the entry when one does not exit, and export a domain again, since an app saves as it quits. If the merge can't succeed, it fails the entry with config-graft's error and quits nothing. If nothing would change, it clears `$changed` and quits nothing, and nothing is grafted either: an app that keeps running may have saved since the check. BASE is recorded all the same, since DESIRED can change without changing the target.
+- `quitPhase` (Darwin, with `restartIfChanged`; empty otherwise): ask `config-graft --check` whether the graft would change anything, and if so, quit the listed apps, skip the entry when one does not exit, and export a domain again, since an app saves as it quits. If the merge can't succeed, it fails the entry with config-graft's error and quits nothing. If nothing would change, it clears `$changed` and quits nothing, and nothing is grafted either: an app that keeps running may have saved since the check. BASE is recorded all the same, since DESIRED can change without changing the target.
 - `graftPhase`: the graft into the target (for a domain, into the export). For an entry with a `reloadPhase`, it asks the same question first, and grafts nothing when `$changed` is empty. A check that fails here counts as a change, so the graft runs and says what is wrong.
 - `importPhase`: a domain's `defaults import`, before `record`, unless `$changed` is empty.
 - `recordPhase`: pointing the BASE link at what was applied. For a DESIRED outside the store, an entry with `systemdService` first replaces `basePath` with a copy of it, and removes `basePath` once one in the store is recorded.
 - `reloadPhase`: empty, for you to fill in ([below](#after-a-merge-that-changed-something-reloadphase)). It runs as the shell function `runReload`, unless `$changed` is empty.
-- `releasePhase`: on Darwin, relaunching the apps `quitPhase` quit; empty elsewhere. It runs when the run ends, after a failure too.
+- `releasePhase`: relaunching the apps `quitPhase` quit (Darwin, with `restartIfChanged`); empty otherwise. It runs when the run ends, after a failure too.
 
 ### At a service's start: who runs what
 
@@ -201,11 +203,11 @@ Every phase runs in one bash under errexit, nounset and pipefail. These are the 
 | `cfprefsdDomain` | `cfprefsdExportImport` | no | the entry's `cfprefsdDomain` |
 | `scratch` | `cfprefsdExportImport` | no | the export `checkTargetPhase` wrote, which the graft writes and `importPhase` imports |
 | `removing` | `directoryTree` | no | `1` when `source = null` removes what was applied |
-| `pgrepNameLimit` | `procpsPgrep` (Linux) | no | the bytes of a process name pgrep matches, `15` |
-| `restartIfChanged` | `restartIfChanged` (Darwin) | yes | an array of the bundle ids in `restartIfChanged` |
-| `quitTimeout` | `restartIfChanged` (Darwin) | no | the seconds each app has to quit |
-| `asUser` | `restartIfChanged` (nix-darwin) | no | the user whose apps are asked about, quit and relaunched |
-| `quitList` | `restartIfChanged` (Darwin) | no | the file listing the apps `quitPhase` quit |
+| `procDirectory` | `runningProcesses` (Linux) | no | where `skipIfRunning` finds the running processes, `/proc`: each one's name is in `<pid>/comm` |
+| `restartIfChanged` | `runningApps` (Darwin) | yes | an array of the bundle ids in `restartIfChanged` |
+| `quitTimeout` | `runningApps` (Darwin) | no | the seconds each app has to quit |
+| `asUser` | `runningApps` (Darwin) | no | the user whose apps are asked about, quit and relaunched; empty under home-manager, which runs as that user |
+| `quitApps` | `runningApps` (Darwin) | no | an array of the apps `quitPhase` quit |
 | `unit` | `systemdService` (NixOS) | no | the entry's `systemdService` |
 | `basePath` | `systemdService` (NixOS) | no | where a DESIRED outside the store keeps its BASE, `/var/lib/config-graft/base/<format>/<BASE key>` |
 | `privateCopy` | `systemdService` (NixOS) | no | what the paths of the copies of DESIRED and BASE start with, `/run/config-graft-<format>-<BASE key>` |
@@ -230,6 +232,7 @@ Each is defined by a builder, before the first phase runs:
 - `appliedToTarget`: whether the BASE link was applied to this `target`.
 - `baseFromLink`: what `basePhase` does with the link.
 - `asServiceUser <command> ...`: only for an entry with `systemdService`, run a command [as the service's user](#at-a-services-start-who-runs-what).
+- `runAsUser <command> ...`: only on Darwin, run a command as `asUser`, in that user's session at the screen; under home-manager, as it is.
 
 So a `graftPhase` of your own that does something about the merge can still leave the merge itself to `merge`. This one is for a file or a directory. A domain's merge only reaches its export, so its `graftPhase` leaves out the `reloadDue` line, which `importPhase` has:
 

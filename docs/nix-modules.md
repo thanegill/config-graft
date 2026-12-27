@@ -47,9 +47,9 @@ On Darwin:
 
 On Linux:
 
-- Names are matched exactly, case included, as `pgrep -x` matches them, against every user's processes. The kernel keeps 15 bytes of a name, so a longer one is cut to match.
+- Names are matched exactly, case included, against the names in `/proc/<pid>/comm`, every user's processes included. The kernel keeps 15 bytes of a name, so a longer one is cut to match.
 - A name that nothing runs as goes unnoticed, so find it with `pgrep -l <part of the name>` while the app is open. Many Electron apps from nixpkgs share the name `electron`; for one of those, write a check of your own in a hook, as [this one for a Chromium profile](reconciler.md#chromium-ask-the-apps-own-lock-whether-it-is-running) does.
-- A `pgrep` that fails also skips the entry.
+- When no process can be read there, the entry is skipped too.
 
 On both:
 
@@ -117,7 +117,7 @@ home.managedJson."Vault/.obsidian/app.json" = {
 
 This one, for macOS, skips an Obsidian vault that isn't there, which a merge would otherwise create. (On Linux `skipIfRunning` takes process names, and nixpkgs' Obsidian runs as `electron`.) `preCheckTarget` runs in every entry, and before `restartIfChanged` quits anything. [reconciler.md](reconciler.md#examples) has more entries for real apps.
 
-The guard reads `CONFIG_GRAFT_OSASCRIPT`, `CONFIG_GRAFT_OPEN`, `CONFIG_GRAFT_LAUNCHCTL`, `CONFIG_GRAFT_SUDO`, `CONFIG_GRAFT_ID` and `CONFIG_GRAFT_SLEEP` to locate the tools it runs. home-manager's activation runs in your environment, so leave these unset: one set in your shell replaces that tool for the whole activation. Every message starts with `config-graft:`, under home-manager too, and warnings go to stderr.
+Every message starts with `config-graft:`, under home-manager too, and warnings go to stderr.
 
 ### `nixos-rebuild dry-activate` (NixOS)
 

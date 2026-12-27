@@ -90,7 +90,7 @@ let
 
   # Every entry's reconciler builder (`reconciler/platforms/`) over its
   # format's: the host's, as nix-darwin's and NixOS's (Darwin's, or Linux's with
-  # its 15-byte pgrep name cut), then home-manager's.
+  # its process names), then home-manager's.
   homeManagerBuilder =
     let
       inherit (configGraftLib.reconciler) withHomeManager withDarwin withLinux;
