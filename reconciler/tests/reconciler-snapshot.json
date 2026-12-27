@@ -555,152 +555,17 @@
       "config-graft-base"
     ]
   },
-  "nixosActivation": {
-    "attributes": {
-      "baseLinkPath": "json/app.json",
-      "checkPhases": [
-        "guard",
-        "checkUnit"
-      ],
-      "createIfMissing": false,
-      "credentialId": "config-graft-json-app",
-      "decodeEncodeFlags": [],
-      "pgrepNameLimit": "15",
-      "phases": [
-        "guard",
-        "checkUnit",
-        "checkTarget",
-        "base",
-        "graft",
-        "record"
-      ],
-      "runtimeInputs": [
-        "/nix/store/<hash>-procps-4.0.6",
-        "/systemd"
-      ],
-      "startPath": false,
-      "target": "/srv/app.json",
-      "unit": "app"
-    },
-    "phases": {
-      "basePhase": [
-        "if [[ -z $base && -L $baseLink ]]; then",
-        "  baseTarget=",
-        "  IFS= read -r -d '' baseTarget 2>/dev/null <\"$baseLink/target\" || true",
-        "  baseTarget=${baseTarget%$'\\n'}",
-        "  if [[ ! -e $baseLink ]]; then",
-        "    warn \"Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store\"",
-        "  elif [[ $baseTarget != \"$target\" ]]; then",
-        "    info \"Starting fresh on $target: this entry last applied to ${baseTarget:-another target}\"",
-        "  elif [[ ! -e $baseLink/base ]]; then",
-        "    info \"Pruning nothing from $target: what was last applied came from outside the Nix store\"",
-        "  else",
-        "    base=$baseLink/base",
-        "  fi",
-        "fi",
-        ""
-      ],
-      "checkTargetPhase": [
-        "info \"Reconciling managed $format file $target\"",
-        "if [[ -z $createIfMissing && ! -s $target ]]; then",
-        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
-        "  exit 0",
-        "fi",
-        ""
-      ],
-      "checkUnitPhase": [
-        "if ! command -v systemctl >/dev/null; then",
-        "  warn \"Leaving $target alone: systemctl is not on PATH, so whether $unit is running is unknown\"",
-        "  exit 1",
-        "fi",
-        "unitState=$(systemctl is-active \"$unit.service\" 2>/dev/null) || true",
-        "case $unitState in",
-        "  active | activating | deactivating | reloading | refreshing)",
-        "    recordOf() {",
-        "      if [[ -e $baseLink/entry ]]; then",
-        "        cat -- \"$1/entry\"",
-        "      else",
-        "        cat -- \"$1/target\" \"$1/base\" 2>/dev/null | sha256sum || true",
-        "      fi",
-        "    }",
-        "    notApplied=",
-        "    if [[ -n $baseLink && -n $baseRecord && (-n $createIfMissing || -s $target) ]]; then",
-        "      recorded=$(recordOf \"$baseLink\")",
-        "      if [[ $recorded != \"$(recordOf \"$baseRecord\")\" ]]; then",
-        "        notApplied=1",
-        "      fi",
-        "    fi",
-        "    if [[ -n $notApplied && -n $dryRun ]]; then",
-        "      info \"Leaving $target alone: $unit is running, and this entry is not applied yet. A switch stops $unit first if the entry changed; otherwise stop it before you switch.\"",
-        "    elif [[ -n $notApplied ]]; then",
-        "      warn \"Leaving $target alone: $unit is running, so this entry is still not applied. Stop $unit and switch again to apply it.\"",
-        "    elif [[ -n $dryRun ]]; then",
-        "      info \"Leaving $target alone: $unit is running; a switch stops it first if this entry changed\"",
-        "    else",
-        "      info \"Leaving $target alone: $unit is running, and this entry did not change\"",
-        "    fi",
-        "    exit 0",
-        "    ;;",
-        "esac",
-        ""
-      ],
-      "graftPhase": [
-        "",
-        "if [[ -n $changed ]]; then",
-        "  run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
-        "  ",
-        "fi",
-        ""
-      ],
-      "guardPhase": [
-        "if ((${#skipIfRunning[@]} > 0)); then",
-        "  skipStatus=0",
-        "  config-graft-running-apps skip --entry \"$target\" --pgrep \"$(command -v pgrep)\" --name-limit \"$pgrepNameLimit\" \\",
-        "    -- \"${skipIfRunning[@]}\" || skipStatus=$?",
-        "  if ((skipStatus == 1)); then",
-        "    exit 0",
-        "  elif ((skipStatus != 0)); then",
-        "    exit \"$skipStatus\"",
-        "  fi",
-        "fi",
-        ""
-      ],
-      "recordPhase": [
-        "if [[ -n $baseLink && -n $baseRecord ]]; then",
-        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\"",
-        "fi",
-        ""
-      ]
-    },
-    "runs": {
-      "exitHooks": [],
-      "failureHooks": [],
-      "reconcile": [
-        "guard",
-        "checkUnit",
-        "checkTarget",
-        "base",
-        "graft",
-        "record"
-      ]
-    },
-    "tools": [
-      "coreutils",
-      "config-graft-running-apps",
-      "config-graft-base"
-    ]
-  },
-  "nixosStartPath": {
+  "nixosUnit": {
     "attributes": {
       "appliedMarker": "/srv/.app.json.config-graft-applied",
       "baseLinkPath": "json/app.json",
-      "checkPhases": [],
       "createIfMissing": false,
       "credentialId": "config-graft-json-app",
       "decodeEncodeFlags": [],
       "pgrepNameLimit": "15",
       "phases": [
         "setup",
+        "guard",
         "checkTarget",
         "base",
         "graft",
@@ -713,7 +578,6 @@
         "/nix/store/<hash>-procps-4.0.6",
         "/systemd"
       ],
-      "startPath": true,
       "target": "/srv/app.json",
       "unit": "app"
     },
@@ -746,42 +610,6 @@
         "  info \"Leaving $target alone: it does not exist yet or is empty\"",
         "  exit 0",
         "fi",
-        ""
-      ],
-      "checkUnitPhase": [
-        "if ! command -v systemctl >/dev/null; then",
-        "  warn \"Leaving $target alone: systemctl is not on PATH, so whether $unit is running is unknown\"",
-        "  exit 1",
-        "fi",
-        "unitState=$(systemctl is-active \"$unit.service\" 2>/dev/null) || true",
-        "case $unitState in",
-        "  active | activating | deactivating | reloading | refreshing)",
-        "    recordOf() {",
-        "      if [[ -e $baseLink/entry ]]; then",
-        "        cat -- \"$1/entry\"",
-        "      else",
-        "        cat -- \"$1/target\" \"$1/base\" 2>/dev/null | sha256sum || true",
-        "      fi",
-        "    }",
-        "    notApplied=",
-        "    if [[ -n $baseLink && -n $baseRecord && (-n $createIfMissing || -s $target) ]]; then",
-        "      recorded=$(recordOf \"$baseLink\")",
-        "      if [[ $recorded != \"$(recordOf \"$baseRecord\")\" ]]; then",
-        "        notApplied=1",
-        "      fi",
-        "    fi",
-        "    if [[ -n $notApplied && -n $dryRun ]]; then",
-        "      info \"Leaving $target alone: $unit is running, and this entry is not applied yet. A switch stops $unit first if the entry changed; otherwise stop it before you switch.\"",
-        "    elif [[ -n $notApplied ]]; then",
-        "      warn \"Leaving $target alone: $unit is running, so this entry is still not applied. Stop $unit and switch again to apply it.\"",
-        "    elif [[ -n $dryRun ]]; then",
-        "      info \"Leaving $target alone: $unit is running; a switch stops it first if this entry changed\"",
-        "    else",
-        "      info \"Leaving $target alone: $unit is running, and this entry did not change\"",
-        "    fi",
-        "    exit 0",
-        "    ;;",
-        "esac",
         ""
       ],
       "graftPhase": [
@@ -834,6 +662,7 @@
       "failureHooks": [],
       "reconcile": [
         "setup",
+        "guard",
         "checkTarget",
         "base",
         "graft",

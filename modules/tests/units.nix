@@ -1,5 +1,5 @@
-# NixOS entries tied to a systemd unit (`systemdService`), in activation and in
-# the unit's start path.
+# NixOS entries tied to a systemd unit (`systemdService`), merged at the unit's
+# start.
 { t }:
 let
   inherit (t)
@@ -36,17 +36,12 @@ let
     settings.theme = "dark";
   };
 
-  startPathEntry = unitEntry // {
-    mode = "startPath";
-  };
-
   runtimeEntry = {
     systemdService = "app";
-    mode = "startPath";
     source = "/run/secrets/runtime.json";
   };
 
-  mergeKeyUnitEntry = startPathEntry // {
+  mergeKeyUnitEntry = unitEntry // {
     mergeKeys = [ "my servers=-id" ];
     settings."my servers" = [
       {
@@ -56,24 +51,23 @@ let
     ];
   };
 
-  # A start-path entry whose name needs quoting in an `Exec` line.
+  # An entry whose name needs quoting in an `Exec` line.
   quotedName = ''my "servers" \ $HOME 100%.json'';
 
-  # The drop-ins a unit gets from five start-path entries: one active, one emptied
+  # The drop-ins a unit gets from five entries: one active, one emptied
   # (inactive) while its BASE is still on disk, one with `mergeKeys`
-  # under `quotedName`, a gzipped one, whose `decode` and `encode` run in the start
-  # path too, and one whose source is outside the store. Targets are relative, so
-  # they land in the build directory.
+  # under `quotedName`, a gzipped one, whose `decode` and `encode` run at the start
+  # too, and one whose source is outside the store. Targets are relative, so they
+  # land in the build directory.
   unitStartConfig = nixosConfig (_: {
     systemd.services.app.serviceConfig.ExecStart = "/bin/app";
     environment.managedJson = {
-      "on.json" = startPathEntry;
+      "on.json" = unitEntry;
       "off.json" = {
         systemdService = "app";
-        mode = "startPath";
       };
       ${quotedName} = mergeKeyUnitEntry;
-      "packed.json.gz" = startPathEntry // gzipPrograms;
+      "packed.json.gz" = unitEntry // gzipPrograms;
       "runtime.json" = runtimeEntry;
     };
   });
@@ -114,7 +108,7 @@ let
     }
   '';
 
-  # A unit's start with the real binary. Each merge runs a start-path reconciler,
+  # A unit's start with the real binary. Each merge runs a unit entry's reconciler,
   # whose phases' cases are their spec's (reconciler/tests/phases/); this shows
   # the drop-in hands it what it needs, an entry name that needs quoting included,
   # that an inactive entry gets no line, that the step after each merge records
@@ -200,116 +194,33 @@ let
       exit "$_status"
     '';
 
-  # The snippet with one activation-mode `systemdService` entry, `entry`, its
-  # systemctl a stub that prints `$FAKE_STATE` and exits `$FAKE_STATUS`.
-  guardScript =
-    entry:
-    snippetScript "guard" (
-      nixosConfig (_: {
-        systemd.package = pkgs.writeShellScriptBin "systemctl" ''
-          [ -z "$FAKE_STATE" ] || echo "$FAKE_STATE"
-          exit "$FAKE_STATUS"
-        '';
-        environment.managedJson."app.json" = entry;
-      })
-    );
-
-  # The system script hands an activation-mode entry's reconciler its unit and
-  # systemctl, which leaves the entry alone while the unit runs and merges it when
-  # the unit is stopped; every state systemctl can report, the initrd chroot's
-  # silence among them, is the file phases' spec's. A changed entry that fails
-  # while its unit is stopped is reported at the switches that find the unit
-  # running again, until one applies it.
-  guardRun = pkgs.runCommand "config-graft-module-unit-guard" { nativeBuildInputs = [ pkgs.jq ]; } ''
-    fail() { echo "$1"; cat out; exit 1; }
-    expect() {
-      echo '{"app": 1}' > app.json
-      FAKE_STATE=$1 FAKE_STATUS=$2 ${guardScript unitEntry} > out 2>&1 || fail "state '$1': the activation failed"
-      [ "$(jq -cS . app.json)" = "$3" ] || fail "state '$1' (exit $2): got $(cat app.json)"
-    }
-    left='{"app":1}'
-    merged='{"app":1,"theme":"dark"}'
-    expect active 0 "$left"
-    grep -q "Leaving app.json alone: app is running" out || fail "a running unit was skipped silently"
-    [ -z "$(find gcroots -type l)" ] || fail "a skipped entry was recorded"
-    expect inactive 3 "$merged"
-    expect active 0 "$left"
-    grep -q "and this entry did not change" out || fail "an applied entry was reported as not applied"
-
-    changed() {
-      FAKE_STATE=$1 FAKE_STATUS=$2 ${
-        guardScript (unitEntry // { settings.theme = "light"; })
-      } > out 2>&1
-    }
-    echo 'not json' > app.json
-    ! changed inactive 3 || fail "a refused target did not fail the activation"
-    echo '{"app": 1}' > app.json
-    changed active 0 || fail "an entry not applied failed the activation"
-    grep -q "app is running, so this entry is still not applied" out || fail "an entry not applied went unreported"
-    changed inactive 3 || fail "the merge failed"
-    changed active 0 || fail "an applied entry failed the activation"
-    grep -q "and this entry did not change" out || fail "an entry applied since was reported as not applied"
-
-    # A change BASE does not show: only the entry's flags.
-    flagged() {
-      FAKE_STATE=$1 FAKE_STATUS=$2 ${
-        guardScript (
-          unitEntry
-          // {
-            settings.theme = "light";
-            args = [
-              "--indent"
-              "4"
-            ];
-          }
-        )
-      } > out 2>&1
-    }
-    echo 'not json' > app.json
-    ! flagged inactive 3 || fail "a refused target did not fail the activation"
-    echo '{"app": 1}' > app.json
-    flagged active 0 || fail "an entry whose flags are not applied failed the activation"
-    grep -q "app is running, so this entry is still not applied" out || fail "flags not applied went unreported"
-    flagged inactive 3 || fail "the merge with other flags failed"
-    flagged active 0 || fail "an entry applied with other flags failed the activation"
-    grep -q "and this entry did not change" out || fail "applied flags were reported as not applied"
-    echo "unit activation guard ok" > $out
-  '';
-
-  # An entry entering its unit's start path: the activation keeps the link that
-  # activation mode recorded, though it no longer reconciles the entry, and the
-  # start takes it as BASE and replaces it.
+  # An entry given a `systemdService`: the activation keeps the link that an earlier
+  # one recorded, though it no longer reconciles the entry, and the start takes it
+  # as BASE and replaces it.
   enterRun =
     let
       configOf =
         entry:
         nixosConfig (_: {
           systemd.services.app.serviceConfig.ExecStart = "/bin/app";
-          systemd.package = pkgs.writeShellScriptBin "systemctl" "exit 3";
           environment.managedJson."app.json" = entry;
         });
-      inActivation = configOf (
-        unitEntry
-        // {
-          createIfMissing = true;
-          settings.gone = 1;
-        }
-      );
-      inStartPath = configOf startPathEntry;
-      dropIns = systemdUnitDropInsOf inStartPath "app";
+      inActivation = configOf { settings.gone = 1; };
+      inUnit = configOf unitEntry;
+      dropIns = systemdUnitDropInsOf inUnit "app";
     in
-    pkgs.runCommand "config-graft-module-enter-start-path" { nativeBuildInputs = [ pkgs.jq ]; } ''
+    pkgs.runCommand "config-graft-module-enter-unit" { nativeBuildInputs = [ pkgs.jq ]; } ''
       ${startUnit}
       fail() { echo "$1"; cat out; exit 1; }
       ${snippetScript "in-activation" inActivation} > out 2>&1 || fail "the activation failed"
-      ${snippetScript "in-start-path" inStartPath} > out 2>&1 || fail "the second activation failed"
-      [ "$(jq -cS . app.json)" = '{"gone":1}' ] || fail "activation merged a start-path entry: $(cat app.json)"
-      [ -L gcroots/json/app.json ] || fail "activation removed a start-path entry's BASE"
+      ${snippetScript "in-unit" inUnit} > out 2>&1 || fail "the second activation failed"
+      [ "$(jq -cS . app.json)" = '{"gone":1}' ] || fail "activation merged a unit entry: $(cat app.json)"
+      [ -L gcroots/json/app.json ] || fail "activation removed a unit entry's BASE"
       credentials ${lib.escapeShellArgs dropIns.credentials}
       start ${lib.escapeShellArgs dropIns.preStartLines} || fail "the start failed"
       [ "$(jq -cS . app.json)" = '{"theme":"dark"}' ] || fail "the link was not BASE: $(cat app.json)"
       [ "$(jq -cS . gcroots/json/app.json/base)" = '{"theme":"dark"}' ] || fail "the start was not recorded"
-      echo "entering the start path ok" > $out
+      echo "entering a unit ok" > $out
     '';
 
   # An entry with a source outside the store given another target, where the app
@@ -351,19 +262,17 @@ let
     '';
 
   # An entry whose DESIRED moves out of the store and back, twice, over whole
-  # switches (an activation, then the unit's start), its settings merged in either
-  # mode: at each move a merge that fails, then one that applies. Each merge's
-  # BASE is what the last one that applied recorded, or none after a source
-  # outside the store, and never one left from before: the app holds a key that a
-  # stale BASE would prune.
-  seriesRuns = lib.genAttrs [ "activation" "startPath" ] (
-    mode:
+  # switches (an activation, then the unit's start): at each move a merge that
+  # fails, then one that applies. Each merge's BASE is what the last one that
+  # applied recorded, or none after a source outside the store, and never one left
+  # from before: the app holds a key that a stale BASE would prune.
+  seriesRun =
     let
       runtime."app.json" = runtimeEntry;
       settings = settings: {
         "app.json" = {
           systemdService = "app";
-          inherit mode settings;
+          inherit settings;
         };
       };
       # Shell that switches to a configuration with the entries `managedJson`.
@@ -372,7 +281,6 @@ let
         let
           config = nixosConfig (_: {
             systemd.services.app.serviceConfig.ExecStart = "/bin/app";
-            systemd.package = pkgs.writeShellScriptBin "systemctl" "exit 3";
             environment = { inherit managedJson; };
           });
           dropIns = systemdUnitDropInsOf config "app";
@@ -386,7 +294,7 @@ let
           start ${lib.escapeShellArgs dropIns.preStartLines}
         '';
     in
-    pkgs.runCommand "config-graft-module-runtime-series-${mode}" { nativeBuildInputs = [ pkgs.jq ]; } ''
+    pkgs.runCommand "config-graft-module-runtime-series" { nativeBuildInputs = [ pkgs.jq ]; } ''
       ${startUnit}
       fail() { echo "$1"; cat activation.log out; exit 1; }
       switch() { . "$1"; }
@@ -440,7 +348,7 @@ let
       holds '{"app":1,"first":1,"fourth":1,"second":1}' "to a runtime source again, whose BASE is the link, not the old basePath"
 
       # Forgotten, then declared again: its old `basePath` is no BASE.
-      switch ${switchTo { "other.json" = startPathEntry; }} || fail "a switch without the entry failed"
+      switch ${switchTo { "other.json" = unitEntry; }} || fail "a switch without the entry failed"
       echo '{"fifth": 1}' > source.json
       move ${switchTo runtime}
       holds '{"app":1,"fifth":1,"first":1,"fourth":1,"second":1}' "declared again, with no BASE"
@@ -448,19 +356,18 @@ let
       switch ${switchTo runtime} || fail "a last start failed"
       holds '{"app":1,"first":1,"fourth":1,"second":1}' "a key dropped from a runtime source"
       echo "runtime series ok" > $out
-    ''
-  );
+    '';
 
-  # `nixos-rebuild dry-activate`, through the `config-graft` snippet: an
-  # activation entry, a start-path entry, and the link of a removed one. Nothing in the directory changes, and the snippet says what
-  # it would run. What each phase prints is the phases' spec's.
+  # `nixos-rebuild dry-activate`, through the `config-graft` snippet: an activation
+  # entry, a unit entry, which it leaves out, and the link of a removed one. Nothing
+  # in the directory changes, and the snippet says what it would run. What each
+  # phase prints is the phases' spec's.
   dryActivateRun =
     let
       dryActivate = snippetScript "dry-activate" (
         nixosConfig (_: {
-          systemd.package = pkgs.writeShellScriptBin "systemctl" "exit 3";
-          environment.managedJson."app.json" = unitEntry;
-          environment.managedJson."next.json" = startPathEntry;
+          environment.managedJson."app.json" = { inherit (unitEntry) settings; };
+          environment.managedJson."unit.json" = unitEntry;
         })
       );
     in
@@ -476,6 +383,7 @@ let
       [ "$(tree)" = "$before" ] || fail "dry-activate changed the directory: $(diff <(echo "$before") <(tree))"
       grep -q '^config-graft: would run config-graft json app.json /nix/store/[^ ]* $' out \
         || fail "the graft was not reported"
+      ! grep -q unit.json out || fail "a unit entry was reported"
       grep -q '^config-graft: would run config-graft-base record --link gcroots/json/app.json --base /nix/store/' out \
         || fail "the record was not reported"
       grep -qxF 'config-graft: would remove gcroots/json/removed.json, the BASE of an entry no longer declared' out \
@@ -486,8 +394,8 @@ let
       echo "dry-activate ok" > $out
     '';
 
-  # An activation entry's `bin/reconcile` with `createIfMissing` off or on, as a
-  # NixOS `systemdService` entry has it by default and every other entry has it.
+  # An entry's `bin/reconcile` with `createIfMissing` off or on, as a NixOS
+  # `systemdService` entry has it by default and every other entry has it.
   createScript =
     createIfMissing:
     "${
@@ -526,17 +434,14 @@ in
     unitConfig
     activationText
     unitEntry
-    startPathEntry
     mergeKeyUnitEntry
     quotedName
     unitStartConfig
     unitStartSystemdUnitDropIns
     startUnit
     unitRun
-    guardScript
-    guardRun
     enterRun
-    seriesRuns
+    seriesRun
     movedBasePathRun
     dryActivateRun
     createScript
@@ -547,7 +452,7 @@ in
     {
       # The program and the step that records it, one for a source outside the
       # store included. Nothing goes into the unit itself.
-      name = "a start-path entry is merged and recorded in its unit's start path, not in activation";
+      name = "a unit entry is merged and recorded at its unit's start, not in activation";
       expected = {
         inActivation = false;
         keepsBase = true;
@@ -567,10 +472,9 @@ in
       actual =
         let
           config = unitConfig {
-            "/srv/a.json" = startPathEntry;
+            "/srv/a.json" = unitEntry;
             "/srv/b.json" = {
               systemdService = "app";
-              mode = "startPath";
               source = "/run/secrets/b.json";
             };
           };
@@ -589,32 +493,14 @@ in
         };
     }
     {
-      name = "an activation-mode unit entry is reconciled in activation, and restarts its unit";
-      expected = {
-        inActivation = true;
-        preStarts = 0;
-        credentials = 0;
-        triggers = 1;
-      };
-      actual =
-        let
-          config = unitConfig { "/srv/a.json" = unitEntry; };
-          systemdUnitDropIns = systemdUnitDropInsOf config "app";
-        in
-        {
-          inActivation = lib.hasInfix "/bin/reconcile gcroots/json/srv-a.json" (activationText config);
-          inherit (systemdUnitDropIns) preStarts triggers;
-          credentials = builtins.length systemdUnitDropIns.credentials;
-        };
-    }
-    {
       # What the reconciler hashes is `triggerRun`'s (reconciler/tests/). This is
       # what the module hands it: the entry as written, never what it builds.
-      name = "an activation-mode unit entry restarts its unit when what it says changes";
+      name = "a unit entry restarts its unit when what it says changes";
       expected = {
         merged = false;
-        generator = false;
-        package = false;
+        # Its drop-in names the program, which these change.
+        generator = true;
+        package = true;
         unsetHooks = false;
         settings = true;
         decode = true;
@@ -709,28 +595,15 @@ in
     }
     {
       # The graft phase passes `configGraftArgs` (its spec pins that).
-      name = "a unit entry passes `mergeKeys` to its graft, in either mode";
-      expected = {
-        activation = [ "--merge-key=my servers=-id" ];
-        startPath = [ "--merge-key=my servers=-id" ];
-      };
+      name = "a unit entry passes `mergeKeys` to its graft";
+      expected = [ "--merge-key=my servers=-id" ];
       actual =
-        let
-          reconcilerIn =
-            mode:
-            (unitConfig {
-              "/srv/a.json" = mergeKeyUnitEntry // {
-                inherit mode;
-              };
-            }).environment.managed.reconcilers.managedJson."/srv/a.json";
-        in
-        {
-          activation = (reconcilerIn "activation").configGraftArgs;
-          startPath = (reconcilerIn "startPath").configGraftArgs;
-        };
+        (unitConfig {
+          "/srv/a.json" = mergeKeyUnitEntry;
+        }).environment.managed.reconcilers.managedJson."/srv/a.json".configGraftArgs;
     }
     {
-      name = "a start-path entry beside an activation entry leaves only the latter in activation";
+      name = "a unit entry beside an activation entry leaves only the latter in activation";
       expected = {
         activation = true;
         unitInActivation = false;
@@ -738,7 +611,7 @@ in
       actual =
         let
           config = unitConfig {
-            "/srv/a.json" = startPathEntry;
+            "/srv/a.json" = unitEntry;
             "/etc/b.json".settings.a = 1;
           };
         in
@@ -751,85 +624,52 @@ in
       name = "unit entries' assertions";
       expected = {
         accepted = [ ];
-        runtimeSource = true;
+        unitSettings = [ ];
         runtimeSourceWithoutUnit = true;
-        startPathWithoutUnit = true;
         skip = true;
         suffix = true;
-        stopIfChanged = true;
-        restartIfChanged = true;
-        reloadIfChanged = true;
-        refuseManualStop = true;
-        onlyManualStart = true;
-        startPathIgnoresFlags = false;
+        template = true;
         confinement = true;
-        confinementActivation = false;
-        dynamicUser = true;
-        dynamicUserString = true;
-        dynamicUserInstance = true;
         hidingInstance = true;
-        stateDirectory = true;
-        otherStateDirectory = true;
-        privateStateDirectory = true;
-        runtimeDirectory = true;
-        cacheDirectory = true;
-        logsDirectory = true;
-        besideStateDirectory = false;
-        startPathInStateDirectory = false;
         basePathIsTarget = true;
       };
       actual =
         let
+          failuresWith =
+            app: entries:
+            failedAssertions (
+              nixosConfig (_: {
+                systemd.services.app = lib.recursiveUpdate { serviceConfig.ExecStart = "/bin/app"; } app;
+                environment.managedJson = entries;
+              })
+            );
           failsWith =
             app: entries: needle:
-            builtins.any (lib.hasInfix needle) (
-              failedAssertions (
-                nixosConfig (_: {
-                  systemd.services.app = lib.recursiveUpdate { serviceConfig.ExecStart = "/bin/app"; } app;
-                  environment.managedJson = entries;
-                })
-              )
-            );
+            builtins.any (lib.hasInfix needle) (failuresWith app entries);
           fails = failsWith { };
-          # The same for entries of an instance, whose template `app@` alone is
-          # defined.
-          failsInstance =
-            template: entries: needle:
-            builtins.any (lib.hasInfix needle) (
-              failedAssertions (
-                nixosConfig (_: {
-                  systemd.services."app@" = lib.recursiveUpdate { serviceConfig.ExecStart = "/bin/app"; } template;
-                  environment.managed.baseRoot = "/nix/var/nix/gcroots/config-graft";
-                  environment.managedJson = lib.mapAttrs (_: entry: entry // { systemdService = "app@one"; }) entries;
-                })
-              )
-            );
-          activationIn = target: { ${target} = unitEntry; };
-          inUnitDirectory = "systemd sets up for `app` only at its start";
         in
         {
-          accepted = failedAssertions (unitConfig {
-            "/srv/a.json" = startPathEntry;
-            "/srv/b.json" = {
-              systemdService = "app";
-              mode = "startPath";
-              source = "/run/secrets/b.json";
-            };
-            "/srv/c.json" = unitEntry;
-          });
-          runtimeSource = fails {
-            "/srv/a.json" = {
-              systemdService = "app";
-              source = "/run/secrets/a.json";
-            };
-          } "a path outside";
+          accepted = failuresWith { } {
+            "/srv/a.json" = unitEntry;
+            "/srv/b.json" = runtimeEntry;
+          };
+          # How NixOS restarts the unit, its user and its directories don't matter.
+          unitSettings =
+            failuresWith
+              {
+                stopIfChanged = false;
+                restartIfChanged = false;
+                reloadIfChanged = true;
+                unitConfig.RefuseManualStop = true;
+                serviceConfig = {
+                  DynamicUser = true;
+                  StateDirectory = "app";
+                };
+              }
+              {
+                "/var/lib/app/a.json" = unitEntry;
+              };
           runtimeSourceWithoutUnit = fails { "/srv/a.json".source = "/run/secrets/a.json"; } "a path outside";
-          startPathWithoutUnit = fails {
-            "/srv/a.json" = {
-              mode = "startPath";
-              settings.a = 1;
-            };
-          } ".mode is \"startPath\" without";
           skip = fails {
             "/srv/a.json" = unitEntry // {
               skipIfRunning = [ "app" ];
@@ -840,70 +680,29 @@ in
               systemdService = "app.service";
             };
           } "; name the service without";
-          stopIfChanged = failsWith {
-            stopIfChanged = false;
-          } (activationIn "/srv/a.json") "keep stopIfChanged";
-          restartIfChanged = failsWith {
-            restartIfChanged = false;
-          } (activationIn "/srv/a.json") "keep stopIfChanged";
-          reloadIfChanged = failsWith {
-            reloadIfChanged = true;
-          } (activationIn "/srv/a.json") "keep stopIfChanged";
-          refuseManualStop = failsWith {
-            unitConfig.RefuseManualStop = true;
-          } (activationIn "/srv/a.json") "sets RefuseManualStop or X-OnlyManualStart";
-          onlyManualStart = failsWith {
-            unitConfig.X-OnlyManualStart = "yes";
-          } (activationIn "/srv/a.json") "sets RefuseManualStop or X-OnlyManualStart";
+          template = fails {
+            "/srv/a.json" = unitEntry // {
+              systemdService = "app@";
+            };
+          } "`app@`, a template, which never starts";
           confinement = failsWith {
             confinement.enable = true;
-          } { "/srv/a.json" = startPathEntry; } "which sets confinement.enable";
-          confinementActivation = failsWith {
-            confinement.enable = true;
-          } (activationIn "/srv/a.json") "which sets confinement.enable";
-          startPathIgnoresFlags = failsWith {
-            stopIfChanged = false;
-            reloadIfChanged = true;
-          } { "/srv/a.json" = startPathEntry; } "keep stopIfChanged";
-          dynamicUser = failsWith {
-            serviceConfig.DynamicUser = true;
-          } (activationIn "/srv/a.json") "has a DynamicUser";
-          dynamicUserInstance = failsInstance {
-            serviceConfig.DynamicUser = true;
-          } (activationIn "/srv/a.json") "has a DynamicUser";
-          hidingInstance = failsInstance {
-            serviceConfig.TemporaryFileSystem = "/nix/var";
-          } { "/srv/a.json" = startPathEntry; } "hides or replaces";
-          dynamicUserString = failsWith {
-            serviceConfig.DynamicUser = "yes";
-          } (activationIn "/srv/a.json") "has a DynamicUser";
-          stateDirectory = failsWith {
-            serviceConfig.StateDirectory = "app";
-          } (activationIn "/var/lib/app/a.json") inUnitDirectory;
-          otherStateDirectory = failsWith {
-            serviceConfig.StateDirectory = [ "other app:0700" ];
-          } (activationIn "/var/lib/app/a.json") inUnitDirectory;
-          privateStateDirectory = failsWith {
-            serviceConfig.StateDirectory = "app";
-          } (activationIn "/var/lib/private/app/a.json") inUnitDirectory;
-          runtimeDirectory = failsWith {
-            serviceConfig.RuntimeDirectory = "app";
-          } (activationIn "/run/app/a.json") inUnitDirectory;
-          cacheDirectory = failsWith {
-            serviceConfig.CacheDirectory = "app";
-          } (activationIn "/var/cache/app/a.json") inUnitDirectory;
-          logsDirectory = failsWith {
-            serviceConfig.LogsDirectory = "app";
-          } (activationIn "/var/log/app/a.json") inUnitDirectory;
-          besideStateDirectory = failsWith {
-            serviceConfig.StateDirectory = "app";
-          } (activationIn "/var/lib/application/a.json") inUnitDirectory;
-          startPathInStateDirectory = failsWith {
-            serviceConfig = {
-              DynamicUser = true;
-              StateDirectory = "app";
-            };
-          } { "/var/lib/app/a.json" = startPathEntry; } "only at";
+          } { "/srv/a.json" = unitEntry; } "which sets confinement.enable";
+          # An instance whose template `app@` alone is defined.
+          hidingInstance = builtins.any (lib.hasInfix "hides or replaces") (
+            failedAssertions (
+              nixosConfig (_: {
+                systemd.services."app@".serviceConfig = {
+                  ExecStart = "/bin/app";
+                  TemporaryFileSystem = "/nix/var";
+                };
+                environment.managed.baseRoot = "/nix/var/nix/gcroots/config-graft";
+                environment.managedJson."/srv/a.json" = unitEntry // {
+                  systemdService = "app@one";
+                };
+              })
+            )
+          );
           basePathIsTarget = fails {
             "/srv/a.json" = runtimeEntry;
             "/srv/.a.json.config-graft-base".settings.a = 1;
@@ -912,7 +711,7 @@ in
     }
     {
       # At the real BASE root, which nothing here writes: only assertions are read.
-      name = "a start-path entry whose unit hides the BASE links is refused, naming the setting";
+      name = "an entry whose unit hides the BASE links is refused, naming the setting";
       expected = {
         runtimeSource = [ "TemporaryFileSystem" ];
         rootDirectory = [ "RootDirectory" ];
@@ -937,7 +736,6 @@ in
           boundBackSpelled = [ ];
           elsewhere = [ ];
           strict = [ ];
-          activation = [ ];
         };
       };
       actual =
@@ -959,7 +757,7 @@ in
                 )
               )
             );
-          refusals = refusalsOf startPathEntry;
+          refusals = refusalsOf unitEntry;
           hidden.TemporaryFileSystem = "/nix/var";
         in
         {
@@ -1007,7 +805,6 @@ in
               ProtectSystem = "strict";
               ReadOnlyPaths = "/nix";
             };
-            activation = refusalsOf unitEntry hidden;
           };
         };
     }
@@ -1055,7 +852,7 @@ in
       # `systemd.packages`, so an entry may read anything of its own unit:
       # `serviceConfig` and `unitConfig` are `attrsOf`, which force every
       # definition to read any one key, and the unit's text holds them all.
-      name = "on real NixOS, entries reading their own unit evaluate in either mode, and merge after preStart";
+      name = "on real NixOS, entries reading their own unit evaluate, and merge after preStart";
       expected = {
         evaluates = true;
         unitPreStarts = 1;
@@ -1089,7 +886,6 @@ in
                 "/etc/app/a.json".settings.exec = services.other.serviceConfig.ExecStart;
                 "/var/lib/ma/settings.json" = {
                   systemdService = "ma";
-                  mode = "startPath";
                   settings = {
                     dir = services.ma.serviceConfig.StateDirectory;
                     after = services.ma.unitConfig.After or "none";
@@ -1116,93 +912,6 @@ in
           preStartInUnit = lib.hasInfix "ma-pre-start" (builtins.head unitPreStarts);
           mergeInSystemdUnitDropIn = builtins.any (lib.hasInfix "-reconcile") (systemdUnitDropInsOf config "ma")
           .preStartLines;
-        };
-    }
-    {
-      # The assertion reads the unit's `serviceConfig`; on real NixOS that must
-      # fail the build with its message, not recurse, even for entries whose
-      # `settings` read the same keys.
-      name = "on real NixOS, an activation entry of a DynamicUser unit or in its directories fails its assertion";
-      expected = {
-        dynamicUser = true;
-        privateStateDirectory = true;
-        stateDirectory = true;
-        runtimeDirectory = true;
-        cacheDirectory = true;
-        logsDirectory = true;
-        staticUser = false;
-      };
-      actual =
-        let
-          config = realNixosConfig (
-            { config, ... }:
-            {
-              systemd.services = {
-                ma.serviceConfig = {
-                  ExecStart = "/bin/ma";
-                  DynamicUser = true;
-                  StateDirectory = "ma";
-                };
-                st.serviceConfig = {
-                  ExecStart = "/bin/st";
-                  User = "st";
-                  StateDirectory = "st";
-                  RuntimeDirectory = "st";
-                  CacheDirectory = "st";
-                  LogsDirectory = "st";
-                };
-                hass.serviceConfig = {
-                  ExecStart = "/bin/hass";
-                  User = "hass";
-                };
-              };
-              environment.managedJson = {
-                "/srv/ma.json" = {
-                  systemdService = "ma";
-                  settings.dir = config.systemd.services.ma.serviceConfig.StateDirectory;
-                };
-                "/var/lib/private/ma/a.json" = {
-                  systemdService = "ma";
-                  settings.a = 1;
-                };
-                "/var/lib/st/a.json" = {
-                  systemdService = "st";
-                  settings.user = config.systemd.services.st.serviceConfig.User;
-                };
-                "/run/st/a.json" = {
-                  systemdService = "st";
-                  settings.a = 1;
-                };
-                "/var/cache/st/a.json" = {
-                  systemdService = "st";
-                  settings.a = 1;
-                };
-                "/var/log/st/a.json" = {
-                  systemdService = "st";
-                  settings.a = 1;
-                };
-                "/var/lib/hass/http" = {
-                  systemdService = "hass";
-                  settings.user = config.systemd.services.hass.serviceConfig.User;
-                };
-              };
-            }
-          );
-          refused =
-            target: needle:
-            builtins.any (
-              message:
-              lib.hasInfix "\"${target}\" is merged during activation" message && lib.hasInfix needle message
-            ) (failedAssertions config);
-        in
-        {
-          dynamicUser = refused "/srv/ma.json" "has a DynamicUser";
-          privateStateDirectory = refused "/var/lib/private/ma/a.json" "under `/var/lib/private/ma`";
-          stateDirectory = refused "/var/lib/st/a.json" "under `/var/lib/st`";
-          runtimeDirectory = refused "/run/st/a.json" "under `/run/st`";
-          cacheDirectory = refused "/var/cache/st/a.json" "under `/var/cache/st`";
-          logsDirectory = refused "/var/log/st/a.json" "under `/var/log/st`";
-          staticUser = refused "/var/lib/hass/http" "";
         };
     }
     {

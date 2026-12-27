@@ -11,7 +11,7 @@ It is built as nixpkgs builds a Python package: by builders, each made with `lib
 - `mkBaseReconciler`, built with `pkgs.callPackage`, holds only what every entry has;
 - a format's over it: `mkFileReconciler`, `mkCfprefsdReconciler`, `mkDirectoryReconciler`;
 - a platform's over a format's: `withLinux` (the 15-byte process name cut) and `withDarwin` (Apple's `/usr/bin/defaults` on PATH, and `restartIfChanged`, asking about apps as `asUser`) each take a format's builder and return one, and `withHomeManager` (a BASE link registered with Nix) takes a platform's;
-- on NixOS, `mkSystemdReconciler`, over Linux's file builder, for an entry tied to a service, and `mkStartPathReconciler` over that, for a `"startPath"` entry.
+- on NixOS, `mkSystemdReconciler`, over Linux's file builder, for an entry tied to a service.
 
 A level's parameters are its builder's arguments (`asUser`, `unit`, `basePath`, ...), and they stay attributes, which the build reads back, so an `overrideAttrs` keeps the drop-in, the programs and the phases in step. Only the arguments no phase reads are not attributes: NixOS's `systemd`, `escapeSystemdExecArgs`, `baseRoot` and `desiredFrom` (the `settings` or `source` behind DESIRED, for [the restart trigger](#what-restarts-a-service)). A builder's own value for an attribute is a default the arguments replace, but for a list or set it adds to (`runtimeInputs`, the phase slots, `readonlyAttributes`, `passthru`), where the builder below comes first. A list of phases names only phases an attribute defines: one without its `<name>Phase` fails the build. The modules build an entry's reconciler with one call of its builder, then apply your `reconciler`.
 
@@ -33,7 +33,7 @@ Its programs, `bin/reconcile` and, when their phases are set, `bin/decode` and `
 
 `bin/reconcile`'s first argument is the path of a link: `bin/reconcile /nix/var/nix/gcroots/my-app/settings`. (Its second may be `--dry-run`, [below](#a-dry-run).) The link holds BASE, what was last applied, as `<link>/base`, and what it was applied to as `<link>/target`. `basePhase` reads them, and `recordPhase`, which runs once the graft and what follows it have succeeded, points it at what this run applied, so a run that skips, fails or is dry leaves it as it was. The first run, with no link yet, prunes nothing. Neither does one whose `target` is not, letter for letter, the one in the link, or whose link names none: what was applied to another target says nothing about this one, so the run says it starts fresh. A link that points at nothing, since what it named is gone from the store, gives a warning, and no BASE. Without the argument there is no BASE and nothing is recorded.
 
-The link points at `baseRecord`, a small store directory whose `base` links to DESIRED (or to `nextBase`, when that is set) and whose `target` is a file holding the reconciler's `target` and a newline, rather than at the reconciler (whose own programs could then not name it) or at the document itself (which may be a file inside a store path, and a garbage collector root registered through Nix is always a whole one). Under `/nix/var/nix/gcroots` the link is a garbage collector root as it is; under home-manager, which keeps its links in the user's state directory, `recordPhase` registers it with `nix-store`, or a garbage collection would take BASE away. It leaves a link alone that already points there and that Nix lists as a root (in `gcroots/auto`), so a run that changes nothing calls no Nix command. For a NixOS `"activation"` entry with `systemdService`, `baseRecord` also holds `entry`, [the entry's hash](#what-restarts-a-service), which `checkUnitPhase` compares. A DESIRED outside the store has no path to link, so its `baseRecord` holds `target` alone: the link then says that such a DESIRED was applied last, never that an older one was. Its BASE is the copy a start path keeps at `basePath`; any other run finds no BASE, says so and prunes nothing.
+The link points at `baseRecord`, a small store directory whose `base` links to DESIRED (or to `nextBase`, when that is set) and whose `target` is a file holding the reconciler's `target` and a newline, rather than at the reconciler (whose own programs could then not name it) or at the document itself (which may be a file inside a store path, and a garbage collector root registered through Nix is always a whole one). Under `/nix/var/nix/gcroots` the link is a garbage collector root as it is; under home-manager, which keeps its links in the user's state directory, `recordPhase` registers it with `nix-store`, or a garbage collection would take BASE away. It leaves a link alone that already points there and that Nix lists as a root (in `gcroots/auto`), so a run that changes nothing calls no Nix command. A DESIRED outside the store has no path to link, so its `baseRecord` holds `target` alone: the link then says that such a DESIRED was applied last, never that an older one was. Its BASE is the copy an entry tied to a service keeps at `basePath`; any other run finds no BASE, says so and prunes nothing.
 
 ## Attributes
 
@@ -41,7 +41,7 @@ Its attributes:
 
 - `format`: `json`, `yaml`, `toml`, `plist`, `xml` or `directory`.
 - `target`: the file, the preference domain as `defaults` addresses it, or the directory.
-- `desired`: DESIRED's path, which the phases read as `$desired`. A start-path run reads it from the service's credential `credentialId`.
+- `desired`: DESIRED's path, which the phases read as `$desired`. An entry tied to a service reads it from the service's credential `credentialId`.
 - `nextBase`: what the next run takes as BASE, when that is not DESIRED: the module's holds `settings` without the keys marked `_keep` ([Keys config-graft never removes](nix-modules.md#keys-config-graft-never-removes-_keep)), so no run prunes one. Null, the default, records `desired`.
 - `baseRecord`: what the BASE link points at once DESIRED has applied, [above](#base); computed from `nextBase` or `desired`, with no `base` for one outside the store.
 - `active`, `baseKey` and `baseLinkPath`: whether the entry does anything, its BASE key, and the path of its BASE link under the module's BASE directory (`<format>/<key>`), which the module reads back; a `cfprefsdDomain` entry's also has `isDomain`.
@@ -54,8 +54,7 @@ Its attributes:
 - `readonlyAttributes`: the attributes no phase may change, below.
 - `skipIfRunning`, and on Darwin `restartIfChanged` and `quitTimeout`: the options themselves, with nix-darwin's `asUser`, who both ask about apps as. On Linux, `pgrepNameLimit` is how many bytes of a process name its pgrep matches, 15.
 - `cfprefsdDomain` (a `cfprefsdDomain` entry): the domain.
-- `basePath` (a NixOS start-path entry): `.<name>.config-graft-base` beside `target`, where an entry whose DESIRED is outside the store keeps its BASE; null for any other.
-- For a NixOS file entry with `systemdService`: `unit`, the service, which `checkUnitPhase` asks about for an `"activation"` entry; `credentialId`; `startPath`, set on a `"startPath"` entry; and its `appliedMarker`, the file its merge leaves for the step that records it.
+- For a NixOS file entry with `systemdService`: `unit`, the service; `credentialId`; `basePath`, `.<name>.config-graft-base` beside `target`, where an entry whose DESIRED is outside the store keeps its BASE, null for any other; and `appliedMarker`, the file its merge leaves for the step that records it.
 
 ## Phases
 
@@ -63,8 +62,8 @@ Its phases, each a string of shell between its `pre*` and `post*` hook (`preGuar
 
 `bin/reconcile` runs them in this order:
 
-1. `setup`, for a start path;
-2. the checks of whether this run may touch the target now: `guard`, and `checkUnit` for a NixOS `"activation"` entry with `systemdService`. A start path has none, since it runs with the app stopped;
+1. `setup`, for a NixOS entry with `systemdService`;
+2. `guard`, the check of whether this run may touch the target now;
 3. `checkTarget`;
 4. `base`;
 5. `quit`, on Darwin;
@@ -75,7 +74,7 @@ Its phases, each a string of shell between its `pre*` and `post*` hook (`preGuar
 
 The lists that hold this order (`phases`, `checkPhases`, `preGraftPhases`, ...) are the builders', for the phases only some entries have.
 
-To add a step, fill in the hook before or after the phase it belongs to. A hook runs only in an entry that runs its phase. `preCheckTarget`, `postCheckTarget`, and the hooks of `base`, `graft` and `record` run in every entry; `postGuard` never runs in a start path, and `preOnChange` and `postOnChange` only with an `onChangePhase`, whether or not anything changed. To change a phase, set it, or extend `old`'s. `exit 0` in any phase or hook skips the rest of the run, so nothing after it is merged or recorded, but an [`onChangePhase` the merge is owed](#an-onchangephase-the-merge-is-owed) still runs.
+To add a step, fill in the hook before or after the phase it belongs to. A hook runs only in an entry that runs its phase. The hooks of `guard`, `checkTarget`, `base`, `graft` and `record` run in every entry; `preOnChange` and `postOnChange` only with an `onChangePhase`, whether or not anything changed. To change a phase, set it, or extend `old`'s. `exit 0` in any phase or hook skips the rest of the run, so nothing after it is merged or recorded, but an [`onChangePhase` the merge is owed](#an-onchangephase-the-merge-is-owed) still runs.
 
 Unlike stdenv, the driver runs each phase's `pre*` and `post*` hooks around it, so a phase never calls `runHook`, and replacing a phase keeps its hooks.
 
@@ -83,21 +82,20 @@ When the run ends, its exit trap runs `exitHooks` after a run that succeeded and
 
 With `CONFIG_GRAFT_DEBUG` set to anything but empty in its environment, `bin/reconcile` prints `config-graft: running <phase>` before each phase.
 
-One bash runs them all under errexit, nounset and pipefail, so a phase sees what an earlier one set, and the first failure ends the run and fails the entry. A failure is what errexit stops at, so a phase or hook that ends in a false `[[ ... ]] && ...` hasn't failed. Every phase sees the attributes, `$base` (the BASE `basePhase` chose), `$dryRun` (set on [a dry run](#a-dry-run)), and the helpers `info`, `warn` and `run`. After a start path's `setup`, and from the start elsewhere, the attributes in `readonlyAttributes` (`target`, `format`, `desired`, `configGraftArgs`, `baseLink`, `baseRecord`, `skipIfRunning` and, on Darwin, `restartIfChanged`) are read-only, so a hook that sets one fails the run; `base` stays writable. A temporary file a phase adds to the `tempFiles` array is removed when the run ends. [The variables a phase reads](#the-variables-a-phase-reads) lists every variable.
+One bash runs them all under errexit, nounset and pipefail, so a phase sees what an earlier one set, and the first failure ends the run and fails the entry. A failure is what errexit stops at, so a phase or hook that ends in a false `[[ ... ]] && ...` hasn't failed. Every phase sees the attributes, `$base` (the BASE `basePhase` chose), `$dryRun` (set on [a dry run](#a-dry-run)), and the helpers `info`, `warn` and `run`. After `setup`, and from the start where there is none, the attributes in `readonlyAttributes` (`target`, `format`, `desired`, `configGraftArgs`, `baseLink`, `baseRecord`, `skipIfRunning` and, on Darwin, `restartIfChanged`) are read-only, so a hook that sets one fails the run; `base` stays writable. A temporary file a phase adds to the `tempFiles` array is removed when the run ends. [The variables a phase reads](#the-variables-a-phase-reads) lists every variable.
 
-- `setupPhase` (a start path): DESIRED from the service's credentials, before anything else.
+- `setupPhase` (NixOS, with `systemdService`): DESIRED from the service's credentials, before anything else.
 - `guardPhase`: `skipIfRunning`: skip the entry while a listed app runs.
-- `checkUnitPhase` (NixOS, an `"activation"` entry with `systemdService`): leave the entry alone while its service runs. It fails the entry when `systemctl` is not on `PATH`, rather than take the service for stopped. It warns when the entry is still not applied: when the link's `entry` is not this entry's hash, or, for a link without one (a start path's), when its `target` or `base` holds something else.
 - `checkTargetPhase`: whether to reconcile at all. A file entry leaves a missing or empty target alone without `createIfMissing`. A domain entry exports the domain here, and is skipped when the export fails or writes nothing; a directory entry that is `removing` is left alone when the target is not a directory.
-- `basePhase`: which BASE: the link's, when it was applied to this `target`. For a start-path entry, `basePath` when the link says that a DESIRED outside the store was applied last to this `target`, and `basePath` is a regular file, not a symlink. A `base` an earlier hook set stands.
+- `basePhase`: which BASE: the link's, when it was applied to this `target`. For an entry with `systemdService`, `basePath` when the link says that a DESIRED outside the store was applied last to this `target`, and `basePath` is a regular file, not a symlink. A `base` an earlier hook set stands.
 - `quitPhase` (Darwin): `restartIfChanged`: ask `config-graft --check` whether the graft would change anything, and if so, quit the listed apps, skip the entry when one does not exit, and export a domain again, since an app saves as it quits. If the merge can't succeed, it fails the entry with config-graft's error and quits nothing. If nothing would change, it clears `$changed` and quits nothing, and nothing is grafted either: an app that keeps running may have saved since the check. BASE is recorded all the same, since DESIRED can change without changing the target.
 - `graftPhase`: the graft into the target (for a domain, into the export). For an entry with an `onChangePhase`, it asks the same question first, and grafts nothing when `$changed` is empty. A check that fails here counts as a change, so the graft runs and says what is wrong.
 - `importPhase`: a domain's `defaults import`, before `record`, unless `$changed` is empty.
-- `recordPhase`: pointing the BASE link at what was applied. A start-path entry runs as its service's user, who cannot, so it leaves `appliedMarker` for a second `ExecStartPre=`, run as root, that does; for a DESIRED outside the store, it first replaces `basePath` with a copy.
+- `recordPhase`: pointing the BASE link at what was applied. An entry with `systemdService` runs as the service's user, who cannot, so it leaves `appliedMarker` for a second `ExecStartPre=`, run as root, that does; for a DESIRED outside the store, it first replaces `basePath` with a copy.
 - `onChangePhase`: empty, for you to fill in ([below](#after-a-merge-that-changed-something-onchangephase)). It runs as the shell function `runOnChange`, unless `$changed` is empty.
 - `releasePhase` (Darwin): relaunching the apps `quitPhase` quit, from `exitHooks` and `failureHooks`, so when the run ends, after a failure too.
 
-A start-path entry has a `setupPhase` that reads DESIRED from the service's credential under umask 0077, so the files it creates are private, and a `recordPhase` of its own. On NixOS a reconciler tied to a service also holds that service's drop-in, `<service>.service.d/zz-config-graft-<format>-<BASE key>.conf`, whose `X-ConfigGraft-Triggers` [restarts the service](#what-restarts-a-service), and for a `"startPath"` entry adds its `ExecStartPre=` lines and credential. systemd reads a service's drop-ins in file-name order, so its `"startPath"` entries merge in the order of their format, then their name.
+A NixOS reconciler tied to a service also holds that service's drop-in, `<service>.service.d/zz-config-graft-<format>-<BASE key>.conf`, with its `ExecStartPre=` lines, its credential and the `X-ConfigGraft-Triggers` that [restarts the service](#what-restarts-a-service). Its `setupPhase` reads DESIRED from the credential under umask 0077, so the files it creates are private. systemd reads a service's drop-ins in file-name order, so its entries merge in the order of their format, then their name.
 
 ### Around the merge: `preGraft` and `postGraft`
 
@@ -114,8 +112,8 @@ home.managedJson.".config/app/config.json" = {
 
 This one keeps a copy of what each merge left, to compare with what the app writes later. What an app has to do after a change, such as reading its settings again, belongs in [`onChangePhase`](#after-a-merge-that-changed-something-onchangephase).
 
-- Both run on every merge, whether or not it changes the file, and neither runs for an entry that is skipped (`skipIfRunning`, a running service, a missing target the app must create). They run on [a dry run](#a-dry-run) too.
-- They run as the user the merge runs as: the activating user, or a `"startPath"` entry's service's.
+- Both run on every merge, whether or not it changes the file, and neither runs for an entry that is skipped (`skipIfRunning`, a missing target the app must create). They run on [a dry run](#a-dry-run) too.
+- They run as the user the merge runs as: the activating user, or a NixOS service's, for an entry with `systemdService`.
 - A `preGraft` that fails fails the entry before anything is merged. A `postGraft` that fails fails it after the merge, whose BASE is then not recorded, so the next merge prunes against what was applied before.
 - `exit 0` in `preGraft` skips the entry: nothing is merged or recorded, the activation or the service's start goes on, and the next run tries again. By then `restartIfChanged` has quit its apps, which are relaunched, so put a check that skips such an entry in `preCheckTarget`, which runs before them. In `postGraft` it is no skip, since the merge is already written, but it leaves BASE unrecorded as a failure does.
 - For a `cfprefsdDomain` entry, `postGraft` runs before the merged domain is imported.
@@ -134,7 +132,7 @@ reconciler = _: { onChangePhase = "/usr/bin/killall Dock || true"; };
 - A change is one of the document's values, not of its layout: a file that already has every value isn't written. For a `managedDirectory` it is a file's contents, or an attribute config-graft manages on it.
 - An entry with one is compared first (`config-graft --check`), and merged only if that finds a change. An app that saves between the two can at most make `onChangePhase` run for a change the app has just made itself. When nothing would change, the hooks still run, `preGraft` and `postGraft` included, and BASE is recorded.
 - One that fails fails the entry, but isn't run again: the merge is applied, so the next one changes nothing. Put `|| true` after a command that may fail.
-- A `"startPath"` entry's runs as the service's user, before root records the merge as applied and before the service starts. One that fails keeps the service from starting and BASE as it was. The next start finds nothing to change, so it records the merge, without running `onChangePhase`, and starts the service.
+- An entry with `systemdService` runs it as the service's user, before root records the merge as applied and before the service starts. One that fails keeps the service from starting and BASE as it was. The next start finds nothing to change, so it records the merge, without running `onChangePhase`, and starts the service.
 
 ### An `onChangePhase` the merge is owed
 
@@ -148,13 +146,13 @@ It runs in a subshell then, so what it sets is gone afterwards, and without `pre
 
 ## The variables a phase reads
 
-Every phase runs in one bash under errexit, nounset and pipefail. These are the shell variables it can read, by what sets them. An attribute you add is one too, but for the names stdenv gives a meaning (`src`, `version`, `env`, `nativeBuildInputs`, ...), which stay the build's. A variable marked read-only is in `readonlyAttributes`: once a start path's `setup` has run, and from the start elsewhere, a phase or hook that assigns it fails the run.
+Every phase runs in one bash under errexit, nounset and pipefail. These are the shell variables it can read, by what sets them. An attribute you add is one too, but for the names stdenv gives a meaning (`src`, `version`, `env`, `nativeBuildInputs`, ...), which stay the build's. A variable marked read-only is in `readonlyAttributes`: once `setup` has run, and from the start where there is none, a phase or hook that assigns it fails the run.
 
 | Variable | Set by | Read-only | What it holds |
 |---|---|---|---|
 | `format` | the base | yes | the config-graft subcommand: `json`, `yaml`, `toml`, `plist`, `xml` or `directory` |
 | `target` | the base | yes | the file, the preference domain as `defaults` addresses it, or the directory |
-| `desired` | the base | yes | DESIRED's path (a start path's, its credential) |
+| `desired` | the base | yes | DESIRED's path (with `systemdService`, its credential) |
 | `configGraftArgs` | the base | yes | an array of the flags the graft passes: the entry's `args`, and a `--keep` for each key handed to the app |
 | `skipIfRunning` | the base | yes | an array of the apps in `skipIfRunning`: bundle ids on Darwin, process names on Linux |
 | `baseLink` | the run | yes | the link `bin/reconcile` was given, or empty |
@@ -176,11 +174,10 @@ Every phase runs in one bash under errexit, nounset and pipefail. These are the 
 | `quitTimeout` | `restartIfChanged` (Darwin) | no | the seconds each app has to quit |
 | `asUser` | `restartIfChanged` (nix-darwin) | no | the user whose apps are asked about, quit and relaunched |
 | `quitList` | `restartIfChanged` (Darwin) | no | the file listing the apps `quitPhase` quit |
-| `unit` | `systemdActivation` (NixOS) | no | the entry's `systemdService` |
-| `basePath` | `systemdStartPath` (NixOS) | no | `.<name>.config-graft-base` beside the target, where a DESIRED outside the store keeps its BASE; empty for one in the store |
-| `credentialId` | `systemdActivation` (NixOS) | no | the id of the credential a start path reads DESIRED from |
-| `appliedMarker` | `systemdStartPath` (NixOS) | no | the file a start path's `recordPhase` leaves once it has applied, `.<name>.config-graft-applied` beside the target |
-| `startPath` | `systemdActivation`, `systemdStartPath` (NixOS) | no | `1` for a `"startPath"` entry |
+| `unit` | `systemdService` (NixOS) | no | the entry's `systemdService` |
+| `basePath` | `systemdService` (NixOS) | no | `.<name>.config-graft-base` beside the target, where a DESIRED outside the store keeps its BASE; empty for one in the store |
+| `credentialId` | `systemdService` (NixOS) | no | the id of the credential DESIRED is read from |
+| `appliedMarker` | `systemdService` (NixOS) | no | the file `recordPhase` leaves once it has applied, `.<name>.config-graft-applied` beside the target |
 | `in` | decode and encode | no | the phase's input file, also `$1`: the target's bytes as read, or the encoded bytes a second decode checks (decode), or the merged document (encode) |
 | `original` | decode and encode | no | the target's bytes as read, also `$2`; an empty file on a first apply; the encoded bytes when decode checks them |
 | `out` | decode and encode | no | the file to write the phase's output to, in the program's temporary directory (not the build's `$out`) |
@@ -189,11 +186,10 @@ Every phase runs in one bash under errexit, nounset and pipefail. These are the 
 
 ## What an override can break
 
-An override may change anything but a dry run, including what the module's own rules rest on. It may not move the entry: `target`, `unit`, `startPath`, `baseKey`, `baseLinkPath` and `basePath` say where the entry lives, and a function that changes one fails the build. Change the entry's own options (`target`, `systemdService`, `mode`) instead. One that replaces a phase, or takes it out of a list, can turn a safety step off, and nothing warns. Keep the default in your own text (`old.graftPhase + ...`), or use a hook, to keep the step. What each protects:
+An override may change anything but a dry run, including what the module's own rules rest on. It may not move the entry: `target`, `unit`, `baseKey`, `baseLinkPath` and `basePath` say where the entry lives, and a function that changes one fails the build. Change the entry's own options (`target`, `systemdService`) instead. One that replaces a phase, or takes it out of a list, can turn a safety step off, and nothing warns. Keep the default in your own text (`old.graftPhase + ...`), or use a hook, to keep the step. What each protects:
 
 - `guardPhase` and `quitPhase` keep the merge from running under an app that would overwrite it.
 - `checkTargetPhase` keeps a file only the app may create from being created, and a failed or empty `defaults export` from being imported over the whole domain ([#59](https://github.com/thanegill/config-graft/issues/59)).
-- `checkUnitPhase` keeps an `"activation"` merge from running under the live service. It reads the service's state from what `systemctl is-active` prints, never from its exit status: in the systemd initrd's chroot, systemctl prints nothing and exits 0.
 - `basePhase` decides what is pruned. A BASE that is not what was last applied to this target prunes keys the app owns, or never prunes.
 - `graftPhase` must fail when its graft fails: what follows imports a domain and records the next BASE, which only a merge that succeeded may. It must also merge nothing when `$changed` is empty: `quitPhase` has then found nothing to change and left the `restartIfChanged` apps open, and the phase runs all the same.
 - `releasePhase` is the only thing that relaunches an app `quitPhase` quit.
@@ -203,19 +199,16 @@ An override may change anything but a dry run, including what the module's own r
 
 ## A dry run
 
-With `--dry-run` as its second argument, after the link, `bin/reconcile` prints each command it would run instead of running it, and writes, links and deletes nothing. Without a link, give an empty one: `bin/reconcile '' --dry-run`. An option in the link's place, a second argument other than `--dry-run`, or a third one is refused with exit status 2, before any phase runs. home-manager's dry run passes it, and `nixos-rebuild dry-activate`; a start path is never handed it, and nix-darwin has no dry run. Every reconciler takes it: it is read before any phase runs, and `$dryRun` is read-only from then on, so no override can lose it.
+With `--dry-run` as its second argument, after the link, `bin/reconcile` prints each command it would run instead of running it, and writes, links and deletes nothing. Without a link, give an empty one: `bin/reconcile '' --dry-run`. An option in the link's place, a second argument other than `--dry-run`, or a third one is refused with exit status 2, before any phase runs. home-manager's dry run passes it, and `nixos-rebuild dry-activate`; a service's start never does, and nix-darwin has no dry run. Every reconciler takes it: it is read before any phase runs, and `$dryRun` is read-only from then on, so no override can lose it.
 
 It covers the commands a phase runs through `run`, as the built-in phases do for each one that changes something. A hook you fill in or a phase you change runs on a dry run too, so put `run` in front of each command that changes something: `run systemctl reload app.service`. A command with a redirection needs a test of `$dryRun` instead, since the shell opens the file before `run` sees the command. The checks still run, so a dry run says when an entry would be skipped.
 
 ## What restarts a service
 
-A NixOS service with an entry tied to it restarts on a switch that changes its drop-in, which holds one trigger per entry:
+A NixOS service with an entry tied to it restarts on a switch that changes the entry's drop-in. That holds:
 
-- An `"activation"` entry's is a hash of what the entry says, worked out during evaluation: its `settings` with their `_keep` markers, or its `source`; its `args`, `target` and `format`; its `decode` and `encode`; and each attribute, phase and hook your `reconciler` changes. It is a hash of values, so the order of keys, comments and equal definitions merged from several files don't count, but `1` and `1.0` differ, as do two orders of a list. An update of config-graft, bash or coreutils changes none of it, and neither does another `package`, so none restarts the service, and the entry is next merged when something does, or at a boot.
-  - A store path counts as it is written. A `source` built by a derivation (`pkgs.runCommand`, `pkgs.formats.json`, ...) therefore restarts the service whenever its store path changes, which most nixpkgs updates do, even if it holds the same document. A path literal (`source = ./app.json`) counts by its contents. So does a tool named in the shell of `decode`, `encode` or your `reconciler` (`${lib.getExe pkgs.gzip}`), or a store path in `settings`: an update of it restarts the service.
-  - What builds DESIRED from `settings` doesn't count. A generator that comes to write the same `settings` differently, or a change to only the entry's `format` generator, restarts nothing and gives no warning; the next merge applies it.
-  - A config-graft release that changes a default phase your `reconciler` extends (`old.graftPhase + ...`) does restart it.
-- A `"startPath"` entry's is its `bin/reconcile` program, which the service itself runs, so any change to what that runs, a new config-graft included, restarts the service.
+- a hash of what the entry says, worked out during evaluation: its `settings` with their `_keep` markers, or its `source`; its `args`, `target` and `format`; its `decode` and `encode`; and each attribute, phase and hook your `reconciler` changes. It is a hash of values, so the order of keys, comments and equal definitions merged from several files don't count, but `1` and `1.0` differ, as do two orders of a list. A store path counts as it is written.
+- the entry's `bin/reconcile` program, which the service itself runs, so any change to what that runs, a new config-graft included, restarts the service.
 
 ## A file in a wrapper: `decode` and `encode`
 
@@ -245,7 +238,7 @@ home.managedJson.".mozilla/firefox/default/search.json.mozlz4" = {
 - `decode` needs `encode`, or the build fails: a merge would otherwise replace the wrapped file with the plain document. To do that on purpose, set `encode` to `cat -- "$in" >"$out"` and add `--no-encode-check` to the entry's `args`; a decode that can't read the plain document then fails the next merge, so drop `decode`, `encode` and that flag after that one. `encode` alone is fine.
 - Two files that set one entry's `decode` (or `encode`) differently fail the build.
 - In a `reconciler`, each phase has `pre*` and `post*` hooks too (`preDecode`, `postEncode`, ...). A hook set without its phase fails the build, and a program whose phase is unset is not built.
-- They run as the merge does: as the activating user, or in a `"startPath"` service as its user. A directory entry has neither option, and a `cfprefsdDomain` entry that sets one, or either kind's `reconciler` that sets one of the phases, fails the build: there is no file to decode or encode.
+- They run as the merge does: as the activating user, or, with `systemdService`, as the service's. A directory entry has neither option, and a `cfprefsdDomain` entry that sets one, or either kind's `reconciler` that sets one of the phases, fails the build: there is no file to decode or encode.
 - Only the target goes through them: DESIRED and BASE are plain documents. To change what DESIRED holds at build time, build it yourself and pass it as `source`.
 
 A gzipped JSON file (NixOS):
@@ -324,7 +317,6 @@ A `preGraft` that has the app check the merge first, and leaves the file alone w
 services.adguardhome.enable = true;
 environment.managedYaml."/var/lib/AdGuardHome/AdGuardHome.yaml" = {
   systemdService = "adguardhome";
-  mode = "startPath";
   settings.dns.upstream_dns = [ "https://dns.quad9.net/dns-query" ];
   reconciler = _: {
     preGraft = ''
@@ -348,7 +340,7 @@ environment.managedYaml."/var/lib/AdGuardHome/AdGuardHome.yaml" = {
 
 - Leave `services.adguardhome.settings` unset. With it set, the NixOS module writes the file itself at each start, before this merge.
 - A refusal is a warning in the service's journal (`journalctl -u adguardhome`). The service starts, so the switch reports nothing.
-- AdGuard Home rewrites the file from its web interface, so the merge is in its start path, and a change to the entry restarts it. The check runs there too, as the service's user and in its sandbox.
+- AdGuard Home rewrites the file from its web interface, so it is merged when the service starts, and a change to the entry restarts it. The check runs there too, as the service's user and in its sandbox.
 - The check refuses a value of the wrong type (a `dns.port` that isn't a number) and a file from a newer AdGuard Home. It accepts an upstream address that doesn't work and a misspelt `upstream_mode`.
 - Before the setup page has been finished there is no file, and nothing is merged. The first merge is at the next start after it.
 

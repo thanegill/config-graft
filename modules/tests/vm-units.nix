@@ -1,19 +1,14 @@
-# NixOS VM test for `systemdService` entries, in both modes. The apps stand in
-# for apps that keep their configuration in memory: each loads its files at start
-# and rewrites them whole every second and on stop, so a merge made while it runs
-# would be lost, and one it did not read at start would never take effect.
+# NixOS VM test for `systemdService` entries. The apps stand in for apps that keep
+# their configuration in memory: each loads its files at start and rewrites them
+# whole every second and on stop, so a merge made while it runs would be lost, and
+# one it did not read at start would never take effect.
 #
 # - `app` is Music Assistant: a DynamicUser with a StateDirectory and nixpkgs'
-#   hardening for it, so its entries are merged in its start path, as its user.
-#   `secrets.json` comes from a root-only file outside the store, as a sops-nix
-#   template does, so its BASE is a copy at `basePath`, and its link under
-#   /nix/var/nix/gcroots holds none; every other entry's BASE is that link's.
-# - `hass` is Home Assistant: a static user, so its entries are merged during
-#   activation, while switch-to-configuration (or a boot) has it stopped,
-#   except `leave.json` and `enter-path.json`, which `changed` moves across the
-#   start path.
-# - `hub` has only an entry merged during activation, so no update of
-#   config-graft restarts it.
+#   hardening for it. `secrets.json` comes from a root-only file outside the
+#   store, as a sops-nix template does, so its BASE is a copy at `basePath`, and
+#   its link under /nix/var/nix/gcroots holds none; every other entry's BASE is that
+#   link's.
+# - `hass` is Home Assistant: a static user.
 # - `pkgapp` is a unit a package ships, so NixOS puts its `preStart` in an
 #   `overrides.conf` drop-in, which the module's own drop-in must follow. `app`
 #   and `pkgapp` each have a `preStart` that overwrites a managed file.
@@ -24,10 +19,10 @@
 # unrelated change), `updated` (another build of config-graft and no changed
 # entry), and `changed`, which drops keys from both apps' `settings`,
 # an identity record marked `_keep` among them, and a key from the runtime
-# secret's file. `changed` also moves hass's `leave.json` from a runtime source in
-# the start path to a store one in activation, whose first merge prunes nothing,
-# and `enter-path.json` into the start path, dropping a key from each in the same
-# switch.
+# secret's file. `changed` also moves hass's `leave.json` from a runtime source to
+# a store one, whose first merge prunes nothing, and gives `enter.json`, until
+# then merged in activation, its `systemdService`, dropping a key from each in the
+# same switch.
 { self }:
 {
   name = "config-graft-unit";
@@ -186,16 +181,6 @@
         };
       };
 
-      systemd.services.hub = {
-        wantedBy = [ "multi-user.target" ];
-        path = [ pkgs.coreutils ];
-        serviceConfig = {
-          ExecStart = "${app} /var/lib/hass/hub.json";
-          User = "hass";
-          Group = "hass";
-        };
-      };
-
       system.activationScripts.fakeSops.text = fakeSops {
         "secrets.json".api = {
           key = "k1";
@@ -210,7 +195,6 @@
       environment.managedJson = {
         "/var/lib/app/settings.json" = {
           systemdService = "app";
-          mode = "startPath";
           settings = {
             theme = "dark";
             editor.fontSize = 14;
@@ -230,13 +214,11 @@
 
         "/var/lib/app/secrets.json" = {
           systemdService = "app";
-          mode = "startPath";
           source = "/run/fake-sops/secrets.json";
         };
 
         "/var/lib/app/created.json" = {
           systemdService = "app";
-          mode = "startPath";
           createIfMissing = true;
           settings.theme = "dark";
         };
@@ -248,12 +230,6 @@
 
         "/var/lib/pkgapp/settings.json" = {
           systemdService = "pkgapp";
-          mode = "startPath";
-          settings.theme = "dark";
-        };
-
-        "/var/lib/hass/hub.json" = {
-          systemdService = "hub";
           settings.theme = "dark";
         };
 
@@ -263,18 +239,14 @@
           settings.theme = "dark";
         };
 
-        # `changed` moves these across the start path, dropping a key in the
-        # same switch.
+        # `changed` moves these, dropping a key in the same switch.
         "/var/lib/hass/leave.json" = {
           systemdService = "hass";
-          mode = "startPath";
           createIfMissing = true;
           source = "/run/fake-sops/leave.json";
         };
 
-        "/var/lib/hass/enter-path.json" = {
-          systemdService = "hass";
-          createIfMissing = true;
+        "/var/lib/hass/enter.json" = {
           settings = {
             keep = 1;
             drop = 1;
@@ -298,12 +270,11 @@
             data = removeAttrs hassHttp [ "use_x_forwarded_for" ];
           };
           "/var/lib/hass/leave.json" = {
-            mode = lib.mkForce "activation";
             source = lib.mkForce null;
             settings.keep = 1;
           };
-          "/var/lib/hass/enter-path.json" = {
-            mode = "startPath";
+          "/var/lib/hass/enter.json" = {
+            systemdService = "hass";
             settings = lib.mkForce { keep = 1; };
           };
         };
@@ -325,8 +296,7 @@
     http = "/var/lib/hass/.storage/http"
     leave = "/var/lib/hass/leave.json"
     leave_base = "/var/lib/hass/.leave.json.config-graft-base"
-    enter = "/var/lib/hass/enter-path.json"
-    enter_base = "/var/lib/hass/.enter-path.json.config-graft-base"
+    enter = "/var/lib/hass/enter.json"
     hass_created = "/var/lib/hass/created.json"
     app_default = {"theme": "light", "app": {"own": 1}}
     http_data = {"server_port": 8123, "use_x_forwarded_for": True, "trusted_proxies": ["127.0.0.1"]}
@@ -351,7 +321,6 @@
     def wait_for_apps():
         machine.wait_for_unit("app.service")
         machine.wait_for_unit("hass.service")
-        machine.wait_for_unit("hub.service")
         machine.wait_for_unit("pkgapp.service")
 
     def switch(name):
@@ -377,26 +346,20 @@
         assert "/zz-config-graft-" in paths[-1], paths
         assert any(path.endswith("/overrides.conf") for path in paths), paths
 
-    with subtest("start path: a missing target is skipped, and the app creates it"):
+    with subtest("a missing target is skipped, and the app creates it"):
         assert read(settings) == app_default, read(settings)
+        assert read(http) == app_default, read(http)
         machine.fail(f"test -e {base_link(settings)}")
         machine.succeed("journalctl -u app.service | grep -F 'settings.json alone: it does not exist yet'")
 
-    with subtest("start path: createIfMissing creates a missing target as the unit's user"):
+    with subtest("createIfMissing creates a missing target as the unit's user"):
         assert read(app_created) == {"theme": "dark"}, read(app_created)
         got = owner_mode(app_created)
         assert got == f"{app_user} 600", got
         assert read_base(app_created) == {"theme": "dark"}, read_base(app_created)
-
-    with subtest("activation: a missing target is skipped, and the app creates it"):
-        assert read(http) == app_default, read(http)
-        got = owner_mode(http)
-        assert got == "hass 600", got
-
-    with subtest("activation: createIfMissing creates a missing target"):
         assert read(hass_created) == {"theme": "dark"}, read(hass_created)
         got = owner_mode(hass_created)
-        assert got == "root 644", got
+        assert got == "hass 600", got
 
     # Stopped first: the running app copies the old mode onto each save.
     machine.succeed("systemctl stop app.service")
@@ -406,11 +369,11 @@
     wait_for_apps()
     settle()
 
-    with subtest("start path: the merge runs after the unit's own preStart"):
+    with subtest("the merge runs after the unit's own preStart"):
         assert read(app_created) == {"theme": "dark"}, read(app_created)
         assert read(pkgapp_settings) == {"theme": "dark"}, read(pkgapp_settings)
 
-    with subtest("start path: a restart merges while the app is stopped, and the app keeps it"):
+    with subtest("a restart merges while the app is stopped, and the app keeps it"):
         got = read(settings)
         assert got == {
             "theme": "dark",
@@ -420,8 +383,10 @@
         }, got
         got = read(secrets)
         assert got == {"theme": "light", "app": {"own": 1}, "api": {"key": "k1", "old": "o1"}}, got
+        got = read(http)
+        assert got == {**app_default, "data": http_data}, got
 
-    with subtest("start path: BASE holds settings less the kept keys, and only a runtime source's is a private copy"):
+    with subtest("BASE holds settings less the kept keys, and only a runtime source's is a private copy"):
         assert read_base(settings) == {
             "theme": "dark",
             "editor": {"fontSize": 14},
@@ -439,18 +404,17 @@
         machine.succeed(f"rm -r {base_root}")
         machine.succeed("systemctl start app.service hass.service pkgapp.service")
         wait_for_apps()
-        for target in (settings, app_created, pkgapp_settings):
+        for target in (settings, app_created, http, pkgapp_settings):
             machine.succeed(f"runuser -u hass -- cat {base_link(target)}/base")
         links = machine.succeed(f"find {base_root} -type l").split()
-        assert len(links) == 5, links
+        assert len(links) == 7, links
         settle()
 
-    with subtest("start path: the target keeps its owner and mode"):
+    with subtest("the target keeps its owner and mode"):
         got = owner_mode(settings)
         assert got == f"{app_user} 640", got
-
-    with subtest("activation: a restart alone does not merge"):
-        assert read(http) == app_default, read(http)
+        got = owner_mode(http)
+        assert got == "hass 600", got
 
     # A record of the same DESIRED leaves the link alone.
     link_before = machine.succeed(f"stat -c '%i %Y' {base_link(app_created)}")
@@ -463,33 +427,24 @@
         assert machine.succeed(f"stat -c '%i %Y' {base_link(app_created)}") == link_before
         assert read_base(app_created) == {"theme": "dark"}, read_base(app_created)
 
-    with subtest("activation: a boot merges before the app starts, and the app keeps it"):
-        assert read_base(http) == {"data": http_data}, read_base(http)
-        got = read(http)
-        assert got == {**app_default, "data": http_data}, got
-        got = owner_mode(http)
-        assert got == "hass 600", got
-
     with subtest("a switch that changes no setting leaves both apps alone"):
         before = {unit: invocation(unit) for unit in ("app", "hass", "pkgapp")}
-        out = switch("same")
-        assert f"Leaving {http} alone: hass is running" in out, out
+        switch("same")
         assert {unit: invocation(unit) for unit in ("app", "hass", "pkgapp")} == before
         script = machine.succeed("grep -o '/nix/store/[^ ]*-config-graft-activation' /run/current-system/activate").strip()
         reconcilers = machine.succeed(f"grep -o '/nix/store/[^ ]*/bin/reconcile' {script}").split()
         targets = machine.succeed("grep -h '^target=' " + " ".join(reconcilers)).replace("'", "")
-        assert f"target={http}\n" in targets, targets
-        assert "target=/var/lib/app/" not in targets, targets
+        assert targets == f"target={enter}\n", targets
 
-    with subtest("an update of config-graft restarts only the units whose start path runs it"):
-        before = {unit: invocation(unit) for unit in ("app", "hub", "pkgapp")}
-        out = switch("updated")
-        script = machine.succeed("grep -o '/nix/store/[^ ]*-config-graft-activation' /run/current-system/activate").strip()
-        machine.succeed(f"nix-store --query --requisites {script} | grep config-graft-updated")
-        for unit in ("app", "pkgapp"):
+    with subtest("an update of config-graft restarts the units, whose start runs it"):
+        before = {unit: invocation(unit) for unit in ("app", "hass", "pkgapp")}
+        switch("updated")
+        for unit in before:
+            machine.succeed(
+                f"nix-store --query --requisites $(systemctl cat {unit}.service | grep ^ExecStartPre="
+                " | grep -o '/nix/store/[^ \"]*-reconcile/bin') | grep config-graft-updated"
+            )
             assert invocation(unit) != before[unit], unit
-        assert invocation("hub") == before["hub"]
-        assert "Leaving /var/lib/hass/hub.json alone: hub is running" in out, out
 
     with subtest("a settings change restarts both apps and prunes what was dropped, but no kept key"):
         before = {unit: invocation(unit) for unit in ("app", "hass")}
@@ -513,12 +468,11 @@
         assert read(leave_base) == {"keep": 1, "drop": 1}, read(leave_base)
         assert read_base(leave) == {"keep": 1}, read_base(leave)
 
-    with subtest("entering the start path prunes against the BASE activation recorded"):
+    with subtest("an entry given a systemdService prunes against the BASE activation recorded"):
         assert read(enter) == {"keep": 1}, read(enter)
         assert read_base(enter) == {"keep": 1}, read_base(enter)
-        machine.fail(f"test -e {enter_base}")
 
-    with subtest("start path: a key dropped from a runtime source outside the store is pruned"):
+    with subtest("a key dropped from a runtime source outside the store is pruned"):
         got = read(secrets)
         assert got == {"theme": "light", "app": {"own": 1}, "api": {"key": "k2"}}, got
         assert read(secrets_base) == {"api": {"key": "k2"}}, read(secrets_base)

@@ -2,9 +2,8 @@
 # A probe is built by one of the reconciler's builders (`reconciler/lib.nix`),
 # for each set of extensions a phase comes from, as the modules pick them: a
 # file and directory reconciler under the build host's and home-manager's, and a
-# `cfprefsdDomain`'s under Darwin's and home-manager's; a NixOS file reconciler
-# (`mkSystemdReconciler`), and the start path's (`mkStartPathReconciler`); and
-# Darwin's acting as a user. Each ends with `testExtension`: no `runtimeInputs`,
+# `cfprefsdDomain`'s under Darwin's and home-manager's; a NixOS file reconciler,
+# and a unit entry's (`mkSystemdReconciler`); and Darwin's acting as a user. Each ends with `testExtension`: no `runtimeInputs`,
 # the `setup` phase, a `preSetup` that sources the
 # attributes an example sets from `$RECONCILER_ATTRS`, a `preGuard` that runs
 # `$RECONCILER_PRE_GUARD`, for a hook that sets an attribute it must not, a
@@ -34,7 +33,6 @@ let
     withDarwin
     withHomeManager
     mkSystemdReconciler
-    mkStartPathReconciler
     ;
 
   testExtension = _finalAttrs: previousAttrs: {
@@ -85,34 +83,26 @@ let
       if pkgs.stdenv.hostPlatform.isDarwin then withDarwin builder else withLinux builder
     );
 
-  # Not `active`, so the drop-in, which is no program's, names no input.
-  nixosFileArgs = {
-    active = false;
-    systemd = null;
-    escapeSystemdExecArgs = lib.escapeShellArgs;
-    baseRoot = "/gcroots";
-    desiredFrom = null;
-    baseLinkPath = "json/probe";
-    baseKey = "probe";
-    format = "json";
-    dryRunPrefix = "config-graft: would run ";
-    unit = "app";
-    desired = "/unset.json";
-    credentialId = "config-graft-json-probe";
-  };
-
   probes = {
     file = probe (host mkFileReconciler) { };
     domain = probe (withHomeManager (withDarwin mkCfprefsdReconciler)) { };
     directory = probe (host mkDirectoryReconciler) { };
-    unitFile = probe mkSystemdReconciler nixosFileArgs;
-    startPath = probe mkStartPathReconciler (
-      nixosFileArgs
-      // {
-        target = "/unset";
-        dryRunPrefix = "";
-      }
-    );
+    linuxFile = probe (withLinux mkFileReconciler) { dryRunPrefix = "config-graft: would run "; };
+    # Not `active`, so the drop-in, which is no program's, names no input.
+    unit = probe mkSystemdReconciler {
+      active = false;
+      systemd = null;
+      escapeSystemdExecArgs = lib.escapeShellArgs;
+      baseRoot = "/gcroots";
+      desiredFrom = null;
+      baseLinkPath = "json/probe";
+      baseKey = "probe";
+      format = "json";
+      unit = "app";
+      target = "/unset";
+      desired = "/unset.json";
+      credentialId = "config-graft-json-probe";
+    };
     darwinFile = probe (withDarwin mkFileReconciler) { asUser = "alice"; };
   };
 

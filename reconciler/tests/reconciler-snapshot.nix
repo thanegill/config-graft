@@ -33,7 +33,6 @@ let
     withDarwin
     withHomeManager
     mkSystemdReconciler
-    mkStartPathReconciler
     ;
   base = mkBaseReconciler { };
   inherit (base) phaseAttrsOf;
@@ -108,8 +107,7 @@ let
     directory = mkDirectoryReconciler { };
     homeManager = withHomeManager (withLinux mkFileReconciler) { };
     darwin = withDarwin mkFileReconciler { asUser = "alice"; };
-    nixosActivation = mkSystemdReconciler nixosArgs;
-    nixosStartPath = mkStartPathReconciler nixosArgs;
+    nixosUnit = mkSystemdReconciler nixosArgs;
   };
 
   generated = (pkgs.formats.json { }).generate "reconciler-snapshot.json" (

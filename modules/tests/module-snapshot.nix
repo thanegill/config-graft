@@ -401,48 +401,38 @@ let
       };
       "/var/lib/worker/config.json" = {
         systemdService = "worker";
-        mode = "startPath";
         source = "/run/secrets/worker.json";
         createIfMissing = true;
       };
       "/etc/app/start.json" = {
         systemdService = "app";
-        mode = "startPath";
         followSymlinks = true;
         settings.plugins = [ { name = "a"; } ];
         mergeKeys = [ "plugins=name" ];
       };
       "/etc/app/start-removed.json" = {
         systemdService = "app";
-        mode = "startPath";
         settings = null;
       };
       "/etc/app/start-keep.json" = {
         systemdService = "app";
-        mode = "startPath";
         settings.b._keep = true;
       };
       "/etc/app/packed.json.gz" = {
         systemdService = "app";
-        mode = "startPath";
         settings.a = 1;
-        decode = ''
-          ${lib.getExe linuxPkgs.gzip} -dc "$in" >"$out"
-        '';
-        encode = ''
-          ${lib.getExe linuxPkgs.gzip} -cn "$in" >"$out"
-        '';
+        # By name: a store path would move the unit's trigger with nixpkgs.
+        decode = "gzip -dc \"$in\" >\"$out\"";
+        encode = "gzip -cn \"$in\" >\"$out\"";
       };
     };
     environment.managedPlist."/etc/app/start.plist" = {
       systemdService = "app";
-      mode = "startPath";
       binary = true;
       settings.a = 1;
     };
     environment.managedXml."/etc/app/start.xml" = {
       systemdService = "app";
-      mode = "startPath";
       settings.r.a = [ 1 ];
     };
     environment.managedDirectory."/etc/app/plugins" = {
@@ -642,12 +632,12 @@ let
             a = [ { _keep = true; } ];
             "b.c"._keep = true;
           };
-          "/etc/app/mode.json" = {
-            mode = "startPath";
-            settings.a = 1;
-          };
           "/etc/app/suffix.json" = {
             systemdService = "app.service";
+            settings.a = 1;
+          };
+          "/etc/app/template.json" = {
+            systemdService = "app@";
             settings.a = 1;
           };
           "/etc/app/skip.json" = {
@@ -655,30 +645,22 @@ let
             skipIfRunning = [ "app" ];
             settings.a = 1;
           };
-          "/var/lib/worker/state.json" = {
-            systemdService = "worker";
-            settings.a = 1;
-          };
           "/etc/app/base-is-target.json" = {
             systemdService = "app";
-            mode = "startPath";
             settings.a = 1;
           };
           "/etc/app/.base-is-target.json.config-graft-base".settings.a = 1;
           "/etc/app/config.json".settings.a = 1;
           "/etc/confined/config.json" = {
             systemdService = "confined";
-            mode = "startPath";
             settings.a = 1;
           };
           "/etc/hidden/config.json" = {
             systemdService = "hidden";
-            mode = "startPath";
             settings.a = 1;
           };
           "/etc/ghost.json" = {
             systemdService = "ghost";
-            mode = "startPath";
             settings.a = 1;
           };
         };
@@ -690,10 +672,6 @@ let
             settings.a = 1;
             restartIfChanged = [ "com.example.App" ];
           };
-        };
-        systemd.services.app = {
-          reloadIfChanged = true;
-          unitConfig.RefuseManualStop = true;
         };
         systemd.services.hidden.serviceConfig = {
           ExecStart = "/bin/hidden";

@@ -76,12 +76,11 @@
           }
 
           # config-graft (4): `systemdService` ties an entry to the service that
-          # owns its file, for an app that rewrites the file from memory. With
-          # `mode = "startPath"` it merges in the service's start path, as its
-          # dynamic user, before the app reads the file, and a change to
-          # `settings` restarts the service. `sleep` stands in for the app here.
-          # `createIfMissing` is off for such an entry, so the app creates the
-          # file at its first start, and each later start merges into it.
+          # owns its file, for an app that rewrites the file from memory. It
+          # merges at each start of the service, before the app reads the file, and
+          # a change to `settings` restarts the service. `sleep` stands in for the
+          # app here. `createIfMissing` is off for such an entry, so the app creates
+          # the file at its first start, and each later start merges into it.
           (
             { lib, pkgs, ... }:
             {
@@ -95,7 +94,6 @@
               };
               environment.managedJson."/var/lib/example-app/settings.json" = {
                 systemdService = "example-app";
-                mode = "startPath";
                 settings.theme = "dark";
               };
             }
@@ -104,14 +102,13 @@
           # config-graft (5): `decode` and `encode` for files config-graft can't parse
           # as they stand: a gzipped JSON file, and JSON under a comment banner, which
           # encode puts back (or a default one, on a first apply or for a file with
-          # none). Both merge in (4)'s service's start path. See
+          # none). Both merge when (4)'s service starts. See
           # docs/reconciler.md, "A file in a wrapper".
           (
             { lib, pkgs, ... }:
             {
               environment.managedJson."/var/lib/example-app/config.json.gz" = {
                 systemdService = "example-app";
-                mode = "startPath";
                 settings.theme = "dark";
                 decode = ''
                   ${lib.getExe pkgs.gzip} -dc "$in" >"$out"
@@ -122,7 +119,6 @@
               };
               environment.managedJson."/var/lib/example-app/bannered.json" = {
                 systemdService = "example-app";
-                mode = "startPath";
                 settings.theme = "dark";
                 decode = ''
                   if [[ $(head -c 2 -- "$in") == // ]]; then
@@ -154,7 +150,6 @@
               services.adguardhome.enable = true;
               environment.managedYaml."/var/lib/AdGuardHome/AdGuardHome.yaml" = {
                 systemdService = "adguardhome";
-                mode = "startPath";
                 settings.dns.upstream_dns = [ "https://dns.quad9.net/dns-query" ];
                 reconciler = _: {
                   preGraft = ''

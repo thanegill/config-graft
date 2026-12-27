@@ -17,7 +17,7 @@ For a complete, working `flake.nix` per platform, start with [`examples/`](../ex
 - Each entry's BASE link is named from the entry's name with nixpkgs' `escapeSystemdPath`. Two names that simplify to the same path (once `.`, `//` and a leading or trailing `/` are resolved) fail the build, as does a name that is `.` or holds a `..` that can't be resolved.
 - The modules define nothing in `home.file` or `environment.etc`, so an entry's `settings` or `source` may read `config.home.file` (or `config.environment.etc`).
 - `package` is the config-graft build for this entry. The default for every entry is `home.managed.package` (or `environment.managed.package`), which defaults to this flake's own build.
-- `source` is a path literal (`./app.json`, which is copied into the store) or a path inside the Nix store, such as a derivation or a file in one. A string naming a path outside the store fails evaluation: BASE is a link to what was applied, and would be the live file itself, so nothing dropped from it would ever be pruned. A store symlink pointing out of the store, such as home-manager's `mkOutOfStoreSymlink` makes, has the same problem and is not caught. A NixOS entry with `systemdService` set and `mode = "startPath"` is the exception: its BASE is then a copy in a file beside the target, so it may name a runtime path.
+- `source` is a path literal (`./app.json`, which is copied into the store) or a path inside the Nix store, such as a derivation or a file in one. A string naming a path outside the store fails evaluation: BASE is a link to what was applied, and would be the live file itself, so nothing dropped from it would ever be pruned. A store symlink pointing out of the store, such as home-manager's `mkOutOfStoreSymlink` makes, has the same problem and is not caught. A NixOS entry with `systemdService` set is the exception: its BASE is then a copy in a file beside the target, so it may name a runtime path.
 - `skipIfRunning` and `restartIfChanged` handle an app that rewrites its own configuration while it runs, whose write between config-graft's read and its write would otherwise be lost. See below.
 - `reconciler` changes the derivation that reconciles the entry, for what no other option does ([below](#what-activation-runs-the-reconciler), and [reconciler.md](reconciler.md)).
 
@@ -75,9 +75,9 @@ BASE is the DESIRED an entry last applied successfully. Each entry keeps its own
 - on NixOS and nix-darwin, `/nix/var/nix/gcroots/config-graft/<format>/<entry>`, which root owns;
 - under home-manager, `~/.local/state/config-graft/base/<format>/<entry>` (or under `$XDG_STATE_HOME`), registered with Nix as a garbage collector root.
 
-The link points at a store directory whose `base` is that DESIRED (less the keys marked [`_keep`](#keys-config-graft-never-removes-_keep)) and whose `target` names the file, domain or directory it was applied to, and garbage collection keeps it. It belongs to no generation, so it says what the target last got whatever was activated in between: a `switch`, `nixos-rebuild test`, a reboot into a generation `nixos-rebuild boot` installed, or a rollback to a generation built with this release or later. An entry that has no link yet, on a first switch, merges with no BASE, which prunes nothing. A NixOS entry whose `source` is outside the store keeps a copy instead ([`mode = "startPath"`](#mode--startpath)).
+The link points at a store directory whose `base` is that DESIRED (less the keys marked [`_keep`](#keys-config-graft-never-removes-_keep)) and whose `target` names the file, domain or directory it was applied to, and garbage collection keeps it. It belongs to no generation, so it says what the target last got whatever was activated in between: a `switch`, `nixos-rebuild test`, a reboot into a generation `nixos-rebuild boot` installed, or a rollback to a generation built with this release or later. An entry that has no link yet, on a first switch, merges with no BASE, which prunes nothing. A NixOS entry whose `source` is outside the store keeps a copy instead ([Entries tied to a service](#entries-tied-to-a-service-nixos)).
 
-**BASE belongs to its target.** An entry you point at another `target` or `cfprefsdDomain` starts fresh there: that merge says so, takes no BASE and prunes nothing, and the one after prunes as usual. What the entry applied to the old target stays in it. Targets are compared as written, a home-manager file's under the home directory, so another spelling of the same path, or a home directory that moved, starts fresh too. The same goes for the BASE a NixOS entry with a runtime `source` keeps at its [`basePath`](#mode--startpath).
+**BASE belongs to its target.** An entry you point at another `target` or `cfprefsdDomain` starts fresh there: that merge says so, takes no BASE and prunes nothing, and the one after prunes as usual. What the entry applied to the old target stays in it. Targets are compared as written, a home-manager file's under the home directory, so another spelling of the same path, or a home directory that moved, starts fresh too. The same goes for the BASE a NixOS entry with a runtime `source` keeps at its [`basePath`](#entries-tied-to-a-service-nixos).
 
 Each activation removes the links of entries that are no longer declared. If a target outlives the disk its link is on (a home directory without its `~/.local/state`, say), the next merge has no BASE.
 
@@ -89,15 +89,15 @@ An entry that fails to reconcile fails the activation. Under home-manager the ac
 
 An entry that fails, or that the activation skips with a warning (an app in `skipIfRunning` that is running, or no telling whether it is, a blocked `restartIfChanged`, a failed or empty `defaults export`), keeps its BASE as it was, and the entries that succeeded beside it record theirs. So the next activation that reconciles the entry still prunes what was dropped in the meantime.
 
-On NixOS, an `"activation"` entry with a `systemdService` that failed, or was skipped, while the switch had its service stopped is left alone again at later switches, since nothing restarts the service for an entry that did not change. Those switches warn that it is still not applied and exit 0. Stop the service and switch again to apply it. The warning compares the entry with what its BASE link says was last applied, `args`, `reconciler` and `_keep` markers included, by [the hash that restarts the service](reconciler.md#what-restarts-a-service), so an update that restarts nothing brings none, and neither does an entry whose missing target its app has yet to create. It also shows, wrongly, for an entry with nothing to write (`settings = null`, or `settings` that only hand keys over) whose target was missing at its first switch: once the app creates the file, every switch warns until one finds the service stopped.
+On NixOS, an entry with a [`systemdService`](#entries-tied-to-a-service-nixos) is merged when that service starts, so one that fails fails the start instead of the activation.
 
 ### What activation runs: the reconciler
 
-Each entry is reconciled by a derivation of its own, its reconciler, built with your nixpkgs. Activation runs its `bin/reconcile`, handing it the entry's BASE link, and a `"startPath"` entry's service runs it as an `ExecStartPre=`. The reconciler holds the entry's settings as derivation attributes, under the options' own names but for `configGraftArgs`, and its steps as shell phases, and the entry's `reconciler` option can change any of them.
+Each entry is reconciled by a derivation of its own, its reconciler, built with your nixpkgs. Activation runs its `bin/reconcile`, handing it the entry's BASE link, and on NixOS the service of an entry with `systemdService` runs it as an `ExecStartPre=`. The reconciler holds the entry's settings as derivation attributes, under the options' own names but for `configGraftArgs`, and its steps as shell phases, and the entry's `reconciler` option can change any of them.
 
 The reconciler is its own part of config-graft, which the modules only build and run: [reconciler.md](reconciler.md) covers how it is built, its attributes and phases, the safety steps an override can turn off, and a file in a wrapper (`decode` and `encode`).
 
-`reconciler = old: { ... }` is applied with `overrideAttrs` to the reconciler the module builds from the entry's other options, so `old` holds its attributes and phases (`old.encodePhase` is the `encode` option's text). Use it for what no option does, such as shell just before or after the merge ([`preGraft` and `postGraft`](reconciler.md#around-the-merge-pregraft-and-postgraft)), shell that runs once a merge that changed the target is done ([`onChangePhase`](reconciler.md#after-a-merge-that-changed-something-onchangephase)), or a check of your own that skips the entry: every phase has a `pre*` and a `post*` hook to fill in, and may be changed itself. It takes only a function, and one that changes where the entry lives (`target`, `unit`, `startPath`, `baseKey`, `baseLinkPath` or `basePath`) fails the build: those come from the entry's own options. An entry takes one `reconciler`: a second definition fails the build, naming both files.
+`reconciler = old: { ... }` is applied with `overrideAttrs` to the reconciler the module builds from the entry's other options, so `old` holds its attributes and phases (`old.encodePhase` is the `encode` option's text). Use it for what no option does, such as shell just before or after the merge ([`preGraft` and `postGraft`](reconciler.md#around-the-merge-pregraft-and-postgraft)), shell that runs once a merge that changed the target is done ([`onChangePhase`](reconciler.md#after-a-merge-that-changed-something-onchangephase)), or a check of your own that skips the entry: every phase has a `pre*` and a `post*` hook to fill in, and may be changed itself. It takes only a function, and one that changes where the entry lives (`target`, `unit`, `baseKey`, `baseLinkPath` or `basePath`) fails the build: those come from the entry's own options. An entry takes one `reconciler`: a second definition fails the build, naming both files.
 
 ```nix
 home.managedJson."Vault/.obsidian/app.json" = {
@@ -115,13 +115,13 @@ home.managedJson."Vault/.obsidian/app.json" = {
 };
 ```
 
-This one, for macOS, skips an Obsidian vault that isn't there, which a merge would otherwise create. (On Linux `skipIfRunning` takes process names, and nixpkgs' Obsidian runs as `electron`.) `preCheckTarget` runs in every entry, a `"startPath"` one included, and before `restartIfChanged` quits anything. [reconciler.md](reconciler.md#examples) has more entries for real apps.
+This one, for macOS, skips an Obsidian vault that isn't there, which a merge would otherwise create. (On Linux `skipIfRunning` takes process names, and nixpkgs' Obsidian runs as `electron`.) `preCheckTarget` runs in every entry, and before `restartIfChanged` quits anything. [reconciler.md](reconciler.md#examples) has more entries for real apps.
 
 The guard reads `CONFIG_GRAFT_OSASCRIPT`, `CONFIG_GRAFT_OPEN`, `CONFIG_GRAFT_LAUNCHCTL`, `CONFIG_GRAFT_SUDO`, `CONFIG_GRAFT_ID` and `CONFIG_GRAFT_SLEEP` to locate the tools it runs. home-manager's activation runs in your environment, so leave these unset: one set in your shell replaces that tool for the whole activation. Every message starts with `config-graft:`, under home-manager too, and warnings go to stderr.
 
 ### `nixos-rebuild dry-activate` (NixOS)
 
-`nixos-rebuild dry-activate` runs config-graft's activation too, and it changes nothing: each entry is checked as a switch would check it, and every write, link or delete is reported instead, as `config-graft: would run ...` (the graft, the BASE it would record), and each link of a removed entry as `config-graft: would remove ...`. An entry whose service is running is reported as left alone, and as not applied yet if BASE says so; a real switch stops the service first if the entry changed, and merges it. A command in a hook or a phase you set is reported only when it goes through `run` ([reconciler.md](reconciler.md#a-dry-run)). nix-darwin has no dry activation, and a `"startPath"` entry's merge runs only when its service starts.
+`nixos-rebuild dry-activate` runs config-graft's activation too, and it changes nothing: each entry is checked as a switch would check it, and every write, link or delete is reported instead, as `config-graft: would run ...` (the graft, the BASE it would record), and each link of a removed entry as `config-graft: would remove ...`. An entry with `systemdService` is not reported: its merge runs when its service starts. A command in a hook or a phase you set is reported only when it goes through `run` ([reconciler.md](reconciler.md#a-dry-run)). nix-darwin has no dry activation.
 
 ### Removing an entry
 
@@ -171,7 +171,6 @@ A key you delete from `settings` is pruned at the next activation, while the fil
 ```nix
 environment.managedJson."/var/lib/music-assistant/settings.json" = {
   systemdService = "music-assistant";
-  mode = "startPath";
   settings = {
     # Written on every run, and never removed: deleting this line leaves the key.
     providers."spotify--abc".domain = { _keep = true; value = "spotify"; };
@@ -201,7 +200,7 @@ environment.managedJson."/var/lib/music-assistant/settings.json" = {
 
 ### Flags: `args`
 
-Every entry passes its config-graft flags from one list, `args`, to its merge, in activation and in a NixOS start path alike. The entry's other options put their flags there as ordinary definitions of that list:
+Every entry passes its config-graft flags from one list, `args`, to its merge, in activation and at a NixOS service's start alike. The entry's other options put their flags there as ordinary definitions of that list:
 
 - `mergeKeys`: one `--merge-key=<spec>` per spec;
 - `followSymlinks`: `--follow-symlinks` (not for a `cfprefsdDomain` entry);
@@ -223,66 +222,64 @@ That entry passes `--merge-key=plugins=name --indent 4`; its reconciler holds th
 
 ## Entries tied to a service (NixOS)
 
-An app that keeps its configuration in memory and rewrites the whole file (Music Assistant and Home Assistant do, on a timer and on shutdown) overwrites a merge made while it runs within seconds, and never reads one it didn't load at start. On NixOS, set `systemdService` to the systemd service that owns the file, and the entry is merged only while that service is stopped. A change to the entry restarts the service, and `mode` says where the merge runs:
+An app that keeps its configuration in memory and rewrites the whole file (Music Assistant and Home Assistant do, on a timer and on shutdown) overwrites a merge made while it runs within seconds, and never reads one it didn't load at start. On NixOS, set `systemdService` to the systemd service that owns the file. The entry is then merged at every start of that service, before the app reads the file, and a change to the entry restarts the service:
 
 ```nix
-# A static user: activation merges it while switch-to-configuration has the service stopped.
 environment.managedJson."/var/lib/hass/.storage/http" = {
   systemdService = "home-assistant";
   settings.data.trusted_proxies = [ "127.0.0.1" ];
 };
 
-# A DynamicUser and a secret rendered at runtime: the service's start path merges it.
+# A secret rendered at runtime, which only root can read.
 environment.managedJson."/var/lib/music-assistant/settings.json" = {
   systemdService = "music-assistant";
-  mode = "startPath";
   source = config.sops.templates."music-assistant.json".path;
 };
 ```
 
-`mode` is set per entry; it is never worked out from the service.
+Everything the module adds to the service goes in a systemd drop-in of the entry's own, `<name>.service.d/zz-config-graft-<format>-<entry>.conf`, which its reconciler holds, and nothing into `systemd.services`, so an entry's `settings` or `source` may read anything in `config.systemd.services` or `config.systemd.units`, its own service's included.
 
-Everything the module adds to the service, its restart trigger and a `"startPath"` entry's `ExecStartPre` lines and `LoadCredential`, goes in a systemd drop-in of the entry's own, `<name>.service.d/zz-config-graft-<format>-<entry>.conf`, which its reconciler holds, and nothing into `systemd.services`. switch-to-configuration compares a service together with its drop-ins, so a changed drop-in stops or restarts the service as `restartTriggers` would, under the service's own `stopIfChanged`, `restartIfChanged` and `reloadIfChanged`.
+### When it is merged
 
-### `mode = "activation"` (the default)
+- At every start of the service: a boot, a restart by hand, and a restart after a crash. The merge comes after the service's own `preStart`, so it lands on what that left, a file the `preStart` seeds or rewrites included, and a service's entries merge in the order of their format, then their name.
+- A switch that changes the entry (its `settings`, `args`, `reconciler`, ...) restarts the service. switch-to-configuration compares a service together with its drop-ins, so a changed drop-in stops or restarts the service as `restartTriggers` would. A service it only reloads (`reloadIfChanged`) or leaves running (`restartIfChanged = false`, `RefuseManualStop`, `X-OnlyManualStart`) applies the change at its next real start. [What restarts a service](reconciler.md#what-restarts-a-service) says what counts as a change.
+- A failed merge fails the start: the service does not run on a file that could not be merged, and BASE stays as it was.
+- Activation doesn't merge the entry, so a switch that starts nothing merges nothing.
 
-- The entry is reconciled during activation, as root, like an entry without `systemdService`. A rewrite keeps the file's owner and mode.
-- switch-to-configuration stops a service whose entry changed (its `settings`, `args`, `reconciler`, ...) before activation and starts it after, so the app loads the merge at its start. Updating config-graft or nixpkgs alone, or changing the entry's `package`, doesn't restart it, unless the entry names a store path that changes with it, such as a `source` built by a derivation or a tool its `decode` calls ([reconciler.md](reconciler.md#what-restarts-a-service)). That needs the service's `stopIfChanged` and `restartIfChanged` to stay true and `reloadIfChanged` false, which the build asserts: otherwise the service is restarted after activation, or only reloaded, and the app's own save overwrites the merge. A service with `RefuseManualStop` or `X-OnlyManualStart`, which a switch never stops, fails the build too.
-- While the service runs, which on a switch means the entry did not change, the entry is left alone, with a line in the switch's output, or a warning if it is [still not applied](#when-an-entry-fails-or-is-skipped). A boot activates before any service starts, so it merges every entry. A `systemctl restart` by hand merges nothing.
-- A service with `DynamicUser`, or a target under the service's `StateDirectory`, `RuntimeDirectory`, `CacheDirectory` or `LogsDirectory`, fails the build: systemd sets those up only at the service's start, and removes a `RuntimeDirectory` at its stop. Use `"startPath"`.
-- `source` must be in the store, as for any activation entry.
+### Who merges it
 
-### `mode = "startPath"`
-
-- The merge is an `ExecStartPre` after the service's own `preStart`, so it lands on what that left, a file the `preStart` seeds or rewrites included. It runs config-graft as the service's user, a `DynamicUser` included, after systemd has set up the `StateDirectory`, so a file the app owns stays its own, with its mode.
+- An `ExecStartPre` runs config-graft as the service's user, a `DynamicUser` included, after systemd has set up the `StateDirectory`, so a file the app owns stays its own, with its mode.
 - With `PermissionsStartOnly = true` (deprecated, but still set by some nixpkgs modules), `ExecStartPre` runs as root instead. The merge still works, since a rewrite as root keeps the file's owner, but `basePath` is then root's, and a target `createIfMissing` creates is root's with mode 0600, which the app can't read.
+- A second `ExecStartPre` then runs as root (`+`) and points the entry's BASE link at what was merged; after a merge that skipped itself or failed it does not.
+- The service's sandbox must let its user write the directory holding the target, where the merge also keeps `basePath` and leaves the marker (`.<name>.config-graft-applied`) the second `ExecStartPre` goes by and removes.
+
+### A `source` outside the store
+
 - DESIRED reaches the service through `LoadCredential`, so `source` may be a root-only file outside the store, such as a sops-nix template; it is never copied into the store. A change to such a file restarts nothing by itself: have its producer restart the service (sops-nix's `restartUnits`).
-- A second `ExecStartPre` then runs as root (`+`) and points the entry's BASE link at what was merged; after a merge that skipped itself or failed it does not. The merge reads BASE through the link, so it needs no copy.
-- A DESIRED outside the store has no store path to link, so its BASE is a copy beside the target, its `basePath`, named `.<name>.config-graft-base` and written as the service's user (mode 0600) only after the merge succeeds. It holds what DESIRED held, secrets included. Because it is a copy of what was applied, a key dropped from a runtime `source` is pruned. The link then says only that such a DESIRED was applied last, which is what makes the copy BASE. It is not an option: it follows `target`, so an entry given another target starts fresh there. No other entry reads or writes one.
-- A service that hides or replaces `/nix/var/nix/gcroots/config-graft` for its processes fails the build, since BASE could then never be read or recorded: one with a `RootDirectory` or `RootImage`, with that path under an `InaccessiblePaths`, or with a `TemporaryFileSystem`, `BindPaths` or `BindReadOnlyPaths` over it. For a mount over it, `BindPaths = [ "/nix/var/nix/gcroots/config-graft" ]` gives it back. That holds for an entry whose `source` is outside the store too, since the link says whether its `basePath` is BASE.
-- A failed merge fails the start, and BASE stays as it was.
-- The merge runs only when the service starts. A switch that changes the entry restarts it, but one that only reloads it (`reloadIfChanged`) or leaves it running (`restartIfChanged = false`, `RefuseManualStop`, `X-OnlyManualStart`) applies the change at its next real restart.
-- For a `basePath`, a `DynamicUser` service may get another UID at its next start; systemd hands its `StateDirectory` over to it, so a `basePath` in it stays readable. A target outside that directory, or a service whose static `User=` changes, leaves BASE unreadable to the new user: config-graft warns and merges without pruning for that start, and the BASE it then writes replaces the old one.
-- The service's sandbox must let its user write the directory holding the target, where the merge also keeps `basePath` and leaves the marker (`.<name>.config-graft-applied`) the second `ExecStartPre` goes by and removes. A service with `confinement.enable` fails the build: its chroot holds only what the service's own options name, not the drop-in's `ExecStartPre`.
-- Each `ExecStartPre` runs the entry's reconciler, which names the config-graft package, so upgrading config-graft, or a nixpkgs change that rebuilds the reconciler, changes every such service, and the next switch restarts it.
-
-### In both modes
-
-- `createIfMissing` is off by default for an entry with `systemdService`. A missing or empty target is then skipped, with a line in the switch's output or the service's journal, and the app creates the file. `"startPath"` merges at the next start; `"activation"` at the next activation that finds the service stopped, which is a switch that changes the entry, or a boot. Keep it off for a file only the app may create, such as Home Assistant's `.storage` files. Turn it on to create the target from DESIRED, as an entry without `systemdService` does: in `"activation"` as root, mode 0644 under activation's umask 0022; in `"startPath"` as the service's user, mode 0600, since the merge runs under umask 0077.
-- `systemdService` names a service NixOS defines, without `.service`. A name it does not define gets a drop-in for a service that doesn't exist, and the build warns: such a service never runs, so `"activation"` merges at every switch, under the running app the name was meant for, and `"startPath"` never merges. A service from `systemd.packages` with only NixOS overrides has no `ExecStart` in the configuration either, and gets the same warning. An instance of a packaged template unit (`foo@bar`) that NixOS doesn't define is stopped, and not started again, when its last entry is removed, since switch-to-configuration then counts it as removed.
-- `skipIfRunning` does not apply, and setting it fails the build.
-- An entry's `settings` or `source` may read anything in `config.systemd.services` or `config.systemd.units`, its own service's included, since the module adds nothing there.
-
-### Moving an entry into or out of `"startPath"`
-
-A switch can move an entry either way, or add or remove its `systemdService`, and drop keys in the same switch: they are pruned, since the BASE link stays the entry's. Moving its DESIRED into or out of the store differs:
-
+- It has no store path to link, so its BASE is a copy beside the target, its `basePath`, named `.<name>.config-graft-base` and written as the service's user (mode 0600) only after the merge succeeds. It holds what DESIRED held, secrets included. Because it is a copy of what was applied, a key dropped from a runtime `source` is pruned. The link then says only that such a DESIRED was applied last, which is what makes the copy BASE.
+- A `DynamicUser` service may get another UID at its next start; systemd hands its `StateDirectory` over to it, so a `basePath` in it stays readable. A target outside that directory, or a service whose static `User=` changes, leaves BASE unreadable to the new user: config-graft warns and merges without pruning for that start, and the BASE it then writes replaces the old one.
 - **From a runtime `source` to one in the store, or to `settings`**: the first merge has no BASE, says so and prunes nothing, so a key you drop in the same switch stays in the file until you remove it by hand. To have it pruned, drop it from the runtime `source` first and let the service start once. The merges after it prune as usual.
-- **To a runtime `source`**: the first merge takes the link as BASE, and prunes what the switch dropped. A `basePath` left from an earlier runtime `source` is never BASE again: that merge replaces it.
+- **To a runtime `source`**: the first merge takes the link as BASE, and prunes what the switch dropped.
+- An entry that leaves a runtime `source`, or is removed, leaves its `basePath` behind, secrets included, and nothing reads or deletes it: delete it by hand.
 
-An entry that leaves a runtime `source`, or is removed, leaves its `basePath` (`.<name>.config-graft-base` beside the target) behind. It holds what was last applied from that `source`, secrets included, and nothing reads or deletes it: delete it by hand.
+### What fails the build
 
-nix-darwin and home-manager have no `systemdService`: launchd neither stops a job around activation the way switch-to-configuration stops a service, nor has a start hook that runs as the job's user before the program, so those entries are reconciled in activation as before.
+- A service that hides or replaces `/nix/var/nix/gcroots/config-graft` for its processes, since BASE could then never be read or recorded: one with a `RootDirectory` or `RootImage`, with that path under an `InaccessiblePaths`, or with a `TemporaryFileSystem`, `BindPaths` or `BindReadOnlyPaths` over it. For a mount over it, `BindPaths = [ "/nix/var/nix/gcroots/config-graft" ]` gives it back.
+- A service with `confinement.enable`: its chroot holds only what the service's own options name, not the drop-in's `ExecStartPre`.
+- `skipIfRunning`, since the app is stopped whenever the entry is merged.
+- A `systemdService` that ends in `.service`, or in `@`: a template never starts, so name an instance of it (`foo@bar`).
+
+`systemdService` names a service NixOS defines. A name it does not define gets a drop-in for a service that doesn't exist, whose entries are never merged, and the build warns. A service from `systemd.packages` with only NixOS overrides has no `ExecStart` in the configuration either, and gets the same warning. An instance of a packaged template unit (`foo@bar`) that NixOS doesn't define is stopped, and not started again, when its last entry is removed, since switch-to-configuration then counts it as removed.
+
+### A missing target
+
+`createIfMissing` is off by default for an entry with `systemdService`. A missing or empty target is then skipped, with a line in the service's journal, the app creates the file, and the entry is merged at the next start. Keep it off for a file only the app may create, such as Home Assistant's `.storage` files. Turn it on to create the target from DESIRED, as an entry without `systemdService` does: as the service's user, mode 0600, since the merge runs under umask 0077.
+
+### Setting or dropping `systemdService`
+
+A switch can give an entry a `systemdService` or take it away, and drop keys in the same switch: they are pruned, since the entry keeps its BASE.
+
+nix-darwin and home-manager have no `systemdService`: launchd has no start hook that runs before the job's program, so those entries are reconciled in activation as before.
 
 ## plist entries
 

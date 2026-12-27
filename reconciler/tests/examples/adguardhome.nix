@@ -2,7 +2,6 @@
 { config, lib }:
 {
   systemdService = "adguardhome";
-  mode = "startPath";
   settings.dns.upstream_dns = [ "https://dns.quad9.net/dns-query" ];
   reconciler = _: {
     preGraft = ''

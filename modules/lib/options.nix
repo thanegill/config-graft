@@ -150,24 +150,22 @@ let
       no other option does: shell that runs just before or after the merge
       (`preGraft`, `postGraft`), or once a merge that changed the target is done
       (`onChangePhase`), a check of your own, a changed phase. The activation runs
-      its `bin/reconcile` (and, for a NixOS `"startPath"` entry, the service's
-      `ExecStartPre`). The module builds it from the entry's other options: its
-      attributes are the entry's under the options' names (`target`, `desired`,
-      `skipIfRunning`, ...), but for {option}`args`, which is `configGraftArgs`, and
-      its phases are the shell that runs, each between its `pre*` and `post*`
-      hooks: `guardPhase` and the platform's other checks, then
-      `checkTargetPhase`, `basePhase`, `graftPhase`, `recordPhase` and
-      `onChangePhase`, with what the entry's format, kind and platform add. A
-      file entry's {option}`decode` and {option}`encode` are its `decodePhase`
-      and `encodePhase`.
+      its `bin/reconcile`, or, for a NixOS entry with `systemdService`, the
+      service's start does. The module builds it from the entry's other options:
+      its attributes are the entry's under the options' names (`target`,
+      `desired`, `skipIfRunning`, ...), but for {option}`args`, which is
+      `configGraftArgs`, and its phases are the shell that runs, each between its
+      `pre*` and `post*` hooks: `guardPhase`, `checkTargetPhase`, `basePhase`,
+      `graftPhase`, `recordPhase` and `onChangePhase`, with what the entry's
+      format, kind and platform add. A file entry's {option}`decode` and
+      {option}`encode` are its `decodePhase` and `encodePhase`.
 
       `null` leaves it as it is. A function `old: { ... }` is applied to it with
       `overrideAttrs`, so it may change any attribute or phase, or add to a hook,
-      but for `target`, `unit`, `startPath`, `baseKey`, `baseLinkPath` and
-      `basePath`, which say where the entry lives: changing one fails the build.
-      Only one definition is allowed. Replacing or removing a phase can turn off a
-      safety step, and nothing warns; docs/reconciler.md says what each one
-      protects.
+      but for `target`, `unit`, `baseKey`, `baseLinkPath` and `basePath`, which
+      say where the entry lives: changing one fails the build. Only one definition
+      is allowed. Replacing or removing a phase can turn off a safety step, and
+      nothing warns; docs/reconciler.md says what each one protects.
 
       Its phases run in one bash under errexit, nounset and pipefail. The shell
       variables a phase can read, which set them and which are read-only, are
@@ -298,8 +296,8 @@ in
   # default in the docs.
   # A system entry's `source` (`parent` `environment`) is any path: the system
   # module refuses one outside the store for an entry reconciled in activation,
-  # and NixOS's `"startPath"` entries may name a runtime file. nixos.nix adds the
-  # options of an entry tied to a systemd unit by declaring these options again
+  # and NixOS's `systemdService` entries may name a runtime file. nixos.nix adds
+  # the options of an entry tied to a systemd unit by declaring these options again
   # with a submodule of its own, which merges with this one.
   entryOptions =
     {
@@ -326,8 +324,8 @@ in
               module-level {option}`${parent}.managed.package` (itself defaulting to
               this flake's own build), which the activation script calls by store
               path, so no overlay or `PATH` entry is needed. On NixOS, changing
-              it does not restart the service of an entry with
-              `systemdService`, unless `mode` is `"startPath"`.
+              it restarts the service of an entry with `systemdService`, whose
+              start runs it.
             '';
           };
 
