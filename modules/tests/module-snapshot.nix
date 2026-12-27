@@ -645,18 +645,9 @@ let
             skipIfRunning = [ "app" ];
             settings.a = 1;
           };
-          "/etc/app/base-is-target.json" = {
-            systemdService = "app";
-            settings.a = 1;
-          };
-          "/etc/app/.base-is-target.json.config-graft-base".settings.a = 1;
           "/etc/app/config.json".settings.a = 1;
           "/etc/confined/config.json" = {
             systemdService = "confined";
-            settings.a = 1;
-          };
-          "/etc/hidden/config.json" = {
-            systemdService = "hidden";
             settings.a = 1;
           };
           "/etc/ghost.json" = {
@@ -672,10 +663,6 @@ let
             settings.a = 1;
             restartIfChanged = [ "com.example.App" ];
           };
-        };
-        systemd.services.hidden.serviceConfig = {
-          ExecStart = "/bin/hidden";
-          TemporaryFileSystem = "/nix/var";
         };
         systemd.services.confined = {
           serviceConfig.ExecStart = "/bin/confined";

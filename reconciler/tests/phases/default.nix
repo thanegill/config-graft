@@ -3,11 +3,11 @@
 # for each set of extensions a phase comes from, as the modules pick them: a
 # file and directory reconciler under the build host's and home-manager's, and a
 # `cfprefsdDomain`'s under Darwin's and home-manager's; a NixOS file reconciler,
-# and a unit entry's (`mkSystemdReconciler`); and Darwin's acting as a user. Each ends with `testExtension`: no `runtimeInputs`,
-# the `setup` phase, a `preSetup` that sources the
-# attributes an example sets from `$RECONCILER_ATTRS`, a `preGuard` that runs
-# `$RECONCILER_PRE_GUARD`, for a hook that sets an attribute it must not, a
-# `postGraft`, a `preRecord` and an `onChangePhase` that run
+# and a unit entry's (`mkSystemdReconciler`); and Darwin's acting as a user. Each
+# ends with `testExtension`: no `runtimeInputs`, the `setup` phase, a `preSetup`
+# that sources the attributes an example sets from `$RECONCILER_ATTRS`, a
+# `preGuard` that runs `$RECONCILER_PRE_GUARD`, for a hook that sets an attribute
+# it must not, a `postGraft`, a `preRecord` and an `onChangePhase` that run
 # `$RECONCILER_POST_GRAFT`, `$RECONCILER_PRE_RECORD` and `$RECONCILER_ON_CHANGE`,
 # and an `onChangePhase`, a `postOnChange` and a `postRelease` whose last command
 # is false, which fails no run.
@@ -35,10 +35,10 @@ let
     mkSystemdReconciler
     ;
 
-  testExtension = _finalAttrs: previousAttrs: {
+  testExtension = _: {
     runtimeInputs = [ ];
-    prePhases = lib.unique (previousAttrs.prePhases ++ [ "setup" ]);
-    setupPhase = previousAttrs.setupPhase or "";
+    prePhases = [ "setup" ];
+    setupPhase = "";
     preSetup = ''
       # shellcheck source=/dev/null
       source "$RECONCILER_ATTRS"
@@ -94,6 +94,7 @@ let
       systemd = null;
       escapeSystemdExecArgs = lib.escapeShellArgs;
       baseRoot = "/gcroots";
+      runtimeBaseRoot = "/runtime-base";
       desiredFrom = null;
       baseLinkPath = "json/probe";
       baseKey = "probe";
@@ -101,7 +102,6 @@ let
       unit = "app";
       target = "/unset";
       desired = "/unset.json";
-      credentialId = "config-graft-json-probe";
     };
     darwinFile = probe (withDarwin mkFileReconciler) { asUser = "alice"; };
   };

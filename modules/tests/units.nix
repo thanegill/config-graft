@@ -41,6 +41,11 @@ let
     source = "/run/secrets/runtime.json";
   };
 
+  # The same, reading `source.json` in the build directory instead.
+  runtimeEntryRun = runtimeEntry // {
+    reconciler = _: { desired = "source.json"; };
+  };
+
   mergeKeyUnitEntry = unitEntry // {
     mergeKeys = [ "my servers=-id" ];
     settings."my servers" = [
@@ -68,36 +73,30 @@ let
       };
       ${quotedName} = mergeKeyUnitEntry;
       "packed.json.gz" = unitEntry // gzipPrograms;
-      "runtime.json" = runtimeEntry;
+      "runtime.json" = runtimeEntryRun;
     };
   });
 
   unitStartSystemdUnitDropIns = systemdUnitDropInsOf unitStartConfig "app";
 
   # Shell that defines `start`, which runs a drop-in's `ExecStartPre=` lines
-  # (its arguments) as a unit's start does, stopping at the first that fails, the
-  # root step's `+` aside, with their output in `out`; and `credentials`, which
-  # makes a credentials directory from its `LoadCredential=` values. Each line is
-  # split into its arguments by undoing what `escapeSystemdExecArgs` writes (a JSON
-  # string per argument, `%` and `$` doubled), and must be exactly what escaping
-  # those arguments again gives, one word each, so a lone `%` (a specifier to
-  # systemd) or `$`, or two strings run together, fails here rather than in the
-  # unit.
+  # (its arguments) as a unit's start does, stopping at the first that fails, with
+  # their output in `out`. Each is a root step (`+`), split into its arguments by
+  # undoing what `escapeSystemdExecArgs` writes (a JSON string per argument, `%`
+  # and `$` doubled), and must be exactly what escaping those arguments again
+  # gives, one word each, so a lone `%` (a specifier to systemd) or `$`, or two
+  # strings run together, fails here rather than in the unit. The program runs as it
+  # is, but for PID 1's view of the host and `/run`, which a build has not.
   startUnit = ''
-    credentials() {
-      local spec
-      export CREDENTIALS_DIRECTORY=$PWD/creds
-      mkdir -p creds
-      for spec; do
-        ln -sfn "''${spec#*:}" "creds/''${spec%%:*}"
-      done
-    }
     execStartPre() {
       local args line=''${1#+}
+      [ "$line" != "$1" ] || { echo "no root step: $line"; return 1; }
       mapfile -t args < <(printf '%s' "$line" | sed 's/%%/%/g; s/\$\$/$/g' | jq -r .)
       [ "$(printf '%s\n' "''${args[@]}" | jq -R . | sed 's/%/%%/g; s/\$/$$/g' | paste -sd ' ')" = "$line" ] \
         || { echo "not one escaped word per argument: $line"; return 1; }
-      "''${args[@]}"
+      mkdir -p copies
+      sed 's|/proc/1/root|/|; s|/run/config-graft-|copies/config-graft-|' "''${args[0]}" > program
+      bash program "''${args[@]:1}"
     }
     start() {
       local line
@@ -108,19 +107,17 @@ let
     }
   '';
 
-  # A unit's start with the real binary. Each merge runs a unit entry's reconciler,
-  # whose phases' cases are their spec's (reconciler/tests/phases/); this shows
-  # the drop-in hands it what it needs, an entry name that needs quoting included,
-  # that an inactive entry gets no line, that the step after each merge records
-  # what it applied and only that, that a source outside the store keeps its BASE
-  # at `basePath`, which its link says, and that a second start changes nothing.
+  # A unit's start with the real binary. Each line runs a unit entry's reconciler,
+  # whose phases' cases are their spec's (reconciler/tests/phases/); this shows the
+  # drop-in hands it what it needs, an entry name that needs quoting included, that
+  # an inactive entry gets no line, that a merge is recorded and a skip is not, that
+  # a source outside the store keeps its BASE at `basePath`, which its link says,
+  # and that a second start changes nothing.
   unitRun = pkgs.runCommand "config-graft-module-unit" { nativeBuildInputs = [ pkgs.jq ]; } ''
     fail() { echo "$1"; cat out; exit 1; }
     json() { jq -cS . "$1"; }
     ${startUnit}
-    credentials ${lib.escapeShellArgs unitStartSystemdUnitDropIns.credentials}
-    echo '{"theme": "runtime"}' > runtime-source.json
-    ln -sfn "$PWD/runtime-source.json" creds/${credentialOf "runtime.json"}
+    echo '{"theme": "runtime"}' > source.json
     lines=(${lib.escapeShellArgs unitStartSystemdUnitDropIns.preStartLines})
 
     name=${lib.escapeShellArg quotedName}
@@ -138,10 +135,9 @@ let
     [ "$(json "$(readlink 'gcroots/json/${baseKeyOf quotedName}')/base")" = '{"my servers":[{"-id":"a","port":2}]}' ] \
       || fail "BASE is not DESIRED: $(ls -lR gcroots)"
     [ "$(json runtime.json)" = '{"app":1,"theme":"runtime"}' ] || fail "a runtime source was not merged: $(cat runtime.json)"
-    cmp -s .runtime.json.config-graft-base runtime-source.json || fail "a runtime source's BASE is not at basePath"
+    cmp -s runtime-base/json/runtime.json source.json || fail "a runtime source's BASE is not at basePath"
     [ "$(ls gcroots/json/runtime.json/)" = target ] || fail "a source outside the store was linked: $(ls -lR gcroots)"
-    [ "$(find . -name '.*.config-graft-*')" = ./.runtime.json.config-graft-base ] \
-      || fail "a merge left another file behind: $(find . -name '.*.config-graft-*')"
+    [ "$(find runtime-base -type f)" = runtime-base/json/runtime.json ] || fail "another BASE was copied: $(find runtime-base)"
     [ "$(gzip -dc packed.json.gz | jq -cS .)" = '{"app":1,"theme":"dark"}' ] \
       || fail "the gzipped entry was not merged through its programs"
 
@@ -171,9 +167,7 @@ let
     echo "unit ExecStartPre ok" > $out
   '';
 
-  # The credential of the JSON entry `name`, and its BASE link's name.
-  credentialOf =
-    name: "config-graft-json-${builtins.substring 0 16 (builtins.hashString "sha256" name)}";
+  # The BASE link's name of the JSON entry `name`.
   baseKeyOf =
     name:
     (fileReconciler {
@@ -216,7 +210,6 @@ let
       ${snippetScript "in-unit" inUnit} > out 2>&1 || fail "the second activation failed"
       [ "$(jq -cS . app.json)" = '{"gone":1}' ] || fail "activation merged a unit entry: $(cat app.json)"
       [ -L gcroots/json/app.json ] || fail "activation removed a unit entry's BASE"
-      credentials ${lib.escapeShellArgs dropIns.credentials}
       start ${lib.escapeShellArgs dropIns.preStartLines} || fail "the start failed"
       [ "$(jq -cS . app.json)" = '{"theme":"dark"}' ] || fail "the link was not BASE: $(cat app.json)"
       [ "$(jq -cS . gcroots/json/app.json/base)" = '{"theme":"dark"}' ] || fail "the start was not recorded"
@@ -224,15 +217,15 @@ let
     '';
 
   # An entry with a source outside the store given another target, where the app
-  # already has a file: `basePath` is the new target's own, so nothing
-  # the app holds there is pruned, and the next start prunes as usual. Moved back,
-  # it starts fresh again, though its first `basePath` is still there.
+  # already has a file: the BASE at `basePath` is the old target's, so nothing the
+  # app holds there is pruned, and the next start prunes as usual. Moved back, it
+  # starts fresh again.
   movedBasePathRun =
     let
       dropInsOf =
         target:
         systemdUnitDropInsOf (unitConfig {
-          app = runtimeEntry // {
+          app = runtimeEntryRun // {
             inherit target;
           };
         }) "app";
@@ -243,9 +236,6 @@ let
       ${startUnit}
       fail() { echo "$1"; cat out; exit 1; }
       holds() { [ "$(jq -cS . "$1")" = "$2" ] || fail "$1 is $(cat "$1"), expected $2"; }
-      export CREDENTIALS_DIRECTORY=$PWD/creds
-      mkdir creds
-      ln -s "$PWD/source.json" creds/${credentialOf "app"}
       echo '{"theme": "dark", "k": 1}' > source.json
       echo '{"app": 1}' > a.json
       ${startScript (dropInsOf "a.json")}
@@ -264,11 +254,11 @@ let
   # An entry whose DESIRED moves out of the store and back, twice, over whole
   # switches (an activation, then the unit's start): at each move a merge that
   # fails, then one that applies. Each merge's BASE is what the last one that
-  # applied recorded, or none after a source outside the store, and never one left
-  # from before: the app holds a key that a stale BASE would prune.
+  # applied recorded, and never one left from before: the app holds a key that a
+  # stale BASE would prune.
   seriesRun =
     let
-      runtime."app.json" = runtimeEntry;
+      runtime."app.json" = runtimeEntryRun;
       settings = settings: {
         "app.json" = {
           systemdService = "app";
@@ -287,10 +277,6 @@ let
         in
         pkgs.writeText "switch.sh" ''
           ${snippetScript "activate" config} > activation.log 2>&1 || return
-          credentials ${lib.escapeShellArgs dropIns.credentials}
-          if [ -L creds/${credentialOf "app.json"} ] && [ ! -e creds/${credentialOf "app.json"} ]; then
-            ln -sfn "$PWD/source.json" creds/${credentialOf "app.json"}
-          fi
           start ${lib.escapeShellArgs dropIns.preStartLines}
         '';
     in
@@ -307,9 +293,9 @@ let
       move() {
         cp app.json kept.json
         echo 'not json' > app.json
-        before=$(readlink gcroots/json/app.json; cat .app.json.config-graft-base 2>/dev/null) || true
+        before=$(readlink gcroots/json/app.json; cat runtime-base/json/app.json 2>/dev/null) || true
         ! switch "$1" || fail "a refused target did not fail the switch"
-        [ "$(readlink gcroots/json/app.json; cat .app.json.config-graft-base 2>/dev/null)" = "$before" ] \
+        [ "$(readlink gcroots/json/app.json; cat runtime-base/json/app.json 2>/dev/null)" = "$before" ] \
           || fail "a failed merge changed BASE"
         mv kept.json app.json
         switch "$1" || fail "a switch failed"
@@ -335,26 +321,27 @@ let
           third = 1;
         })
       }
-      holds '{"app":1,"first":1,"second":1,"third":1}' "to settings again, with no BASE"
+      holds '{"app":1,"first":1,"third":1}' "to settings again, whose BASE is basePath"
+      [ ! -e runtime-base/json/app.json ] || fail "a BASE in the store left the copy behind"
       switch ${
         switchTo (settings {
           third = 1;
         })
       } || fail "a second switch failed"
-      holds '{"app":1,"first":1,"second":1,"third":1}' "a second switch, whose BASE is the link"
+      holds '{"app":1,"first":1,"third":1}' "a second switch, whose BASE is the link"
 
       echo '{"fourth": 1}' > source.json
       move ${switchTo runtime}
-      holds '{"app":1,"first":1,"fourth":1,"second":1}' "to a runtime source again, whose BASE is the link, not the old basePath"
+      holds '{"app":1,"first":1,"fourth":1}' "to a runtime source again, whose BASE is the link"
 
       # Forgotten, then declared again: its old `basePath` is no BASE.
       switch ${switchTo { "other.json" = unitEntry; }} || fail "a switch without the entry failed"
       echo '{"fifth": 1}' > source.json
       move ${switchTo runtime}
-      holds '{"app":1,"fifth":1,"first":1,"fourth":1,"second":1}' "declared again, with no BASE"
+      holds '{"app":1,"fifth":1,"first":1,"fourth":1}' "declared again, with no BASE"
       echo '{}' > source.json
       switch ${switchTo runtime} || fail "a last start failed"
-      holds '{"app":1,"first":1,"fourth":1,"second":1}' "a key dropped from a runtime source"
+      holds '{"app":1,"first":1,"fourth":1}' "a key dropped from a runtime source"
       echo "runtime series ok" > $out
     '';
 
@@ -430,7 +417,7 @@ in
 {
   inherit
     snippetScript
-    credentialOf
+    runtimeEntryRun
     unitConfig
     activationText
     unitEntry
@@ -450,21 +437,13 @@ in
 
   cases = [
     {
-      # The program and the step that records it, one for a source outside the
-      # store included. Nothing goes into the unit itself.
+      # One step each, for a source outside the store included. Nothing goes into
+      # the unit itself.
       name = "a unit entry is merged and recorded at its unit's start, not in activation";
       expected = {
         inActivation = false;
         keepsBase = true;
         merges = 2;
-        records = 2;
-        credentials = [
-          "config-graft-json-${
-            builtins.substring 0 16 (builtins.hashString "sha256" "/srv/b.json")
-          }:/run/secrets/b.json"
-        ];
-        # Each entry's reconciler, which holds a's DESIRED; b's runtime DESIRED
-        # is not watched.
         triggers = 2;
         serviceUntouched = [ "ExecStart" ];
         sortsAfterOverrides = true;
@@ -484,11 +463,7 @@ in
           inActivation = lib.hasInfix "/bin/reconcile" (activationText config);
           keepsBase = lib.hasInfix "--keep json/srv-a.json --keep json/srv-b.json" (activationText config);
           inherit (systemdUnitDropIns) triggers sortsAfterOverrides;
-          merges = builtins.length (
-            builtins.filter (line: !lib.hasPrefix "+" line) systemdUnitDropIns.preStartLines
-          );
-          records = builtins.length (builtins.filter (lib.hasPrefix "+") systemdUnitDropIns.preStartLines);
-          credentials = builtins.filter (lib.hasInfix "/run/secrets") systemdUnitDropIns.credentials;
+          merges = builtins.length systemdUnitDropIns.preStartLines;
           serviceUntouched = builtins.attrNames config.systemd.services.app.serviceConfig;
         };
     }
@@ -629,9 +604,6 @@ in
         skip = true;
         suffix = true;
         template = true;
-        confinement = true;
-        hidingInstance = true;
-        basePathIsTarget = true;
       };
       actual =
         let
@@ -685,125 +657,93 @@ in
               systemdService = "app@";
             };
           } "`app@`, a template, which never starts";
-          confinement = failsWith {
-            confinement.enable = true;
-          } { "/srv/a.json" = unitEntry; } "which sets confinement.enable";
-          # An instance whose template `app@` alone is defined.
-          hidingInstance = builtins.any (lib.hasInfix "hides or replaces") (
-            failedAssertions (
-              nixosConfig (_: {
-                systemd.services."app@".serviceConfig = {
-                  ExecStart = "/bin/app";
-                  TemporaryFileSystem = "/nix/var";
-                };
-                environment.managed.baseRoot = "/nix/var/nix/gcroots/config-graft";
-                environment.managedJson."/srv/a.json" = unitEntry // {
-                  systemdService = "app@one";
-                };
-              })
-            )
-          );
-          basePathIsTarget = fails {
-            "/srv/a.json" = runtimeEntry;
-            "/srv/.a.json.config-graft-base".settings.a = 1;
-          } "also the target of a managed entry";
         };
     }
     {
-      # At the real BASE root, which nothing here writes: only assertions are read.
-      name = "an entry whose unit hides the BASE links is refused, naming the setting";
+      # Its mounts are the start's to check, by what the step then sees.
+      name = "an entry whose unit runs in a root of its own is refused, naming the setting";
       expected = {
-        runtimeSource = [ "TemporaryFileSystem" ];
         rootDirectory = [ "RootDirectory" ];
         rootImage = [ "RootImage" ];
-        temporary = [ "TemporaryFileSystem" ];
-        temporaryParent = [ "TemporaryFileSystem" ];
-        inaccessible = [ "InaccessiblePaths" ];
-        inaccessibleThenBound = [ "InaccessiblePaths" ];
-        replaced = [ "BindPaths" ];
-        readOnly = [ "BindReadOnlyPaths" ];
-        deeper = [ "TemporaryFileSystem" ];
-        spelled = {
-          trailing = [ "TemporaryFileSystem" ];
-          doubled = [ "InaccessiblePaths" ];
-          dotted = [ "BindReadOnlyPaths" ];
-          root = [ "TemporaryFileSystem" ];
-        };
+        rootMStack = [ "RootMStack" ];
+        startOnlyOff = [ "RootDirectory" ];
+        ofTemplate = [ "RootDirectory" ];
+        ofDropInsTemplate = [ "RootDirectory" ];
+        ofDropIn = [ "RootImage" ];
         accepted = {
           hostRoot = [ ];
-          startOnly = [ ];
-          boundBack = [ ];
-          boundBackSpelled = [ ];
-          elsewhere = [ ];
-          strict = [ ];
+          mounts = [ ];
+          startOnly = lib.genAttrs [ "1" "yes" "Y" "true" "T" "ON" ] (_: [ ]);
+          startOnlyBool = [ ];
+          resetByDropIn = [ ];
+          startOnlyByDropIn = [ ];
+          besideTemplate = [ ];
         };
       };
       actual =
         let
           refusalsOf =
-            entry: serviceConfig:
-            lib.concatMap (message: lib.take 1 (builtins.match ".*, whose ([A-Za-z]+) hides.*" message)) (
-              builtins.filter (lib.hasInfix "hides or replaces") (
-                map (lib.replaceStrings [ "\n" ] [ " " ]) (
-                  failedAssertions (
-                    nixosConfig (_: {
-                      systemd.services.app.serviceConfig = serviceConfig // {
-                        ExecStart = "/bin/app";
-                      };
-                      environment.managed.baseRoot = "/nix/var/nix/gcroots/config-graft";
-                      environment.managedJson."/srv/a.json" = entry;
-                    })
-                  )
+            systemdService: services:
+            lib.concatMap
+              (
+                message:
+                lib.optionals (lib.hasInfix "a root of its own" message) (
+                  builtins.match ".*, whose ([A-Za-z]+) gives.*" (lib.replaceStrings [ "\n" ] [ " " ] message)
                 )
               )
-            );
-          refusals = refusalsOf unitEntry;
-          hidden.TemporaryFileSystem = "/nix/var";
+              (
+                failedAssertions (
+                  nixosConfig (_: {
+                    systemd = { inherit services; };
+                    environment.managedJson."/srv/a.json" = unitEntry // {
+                      inherit systemdService;
+                    };
+                  })
+                )
+              );
+          refusals = serviceConfig: refusalsOf "app" { app = { inherit serviceConfig; }; };
+          rooted.serviceConfig.RootDirectory = "/srv/root";
+          # An instance that is a drop-in over a template with a root of its own.
+          overTemplate =
+            serviceConfig:
+            refusalsOf "app@one" {
+              "app@" = rooted;
+              "app@one" = {
+                overrideStrategy = "asDropin";
+                inherit serviceConfig;
+              };
+            };
+          startOnly =
+            RootDirectoryStartOnly: refusals (rooted.serviceConfig // { inherit RootDirectoryStartOnly; });
         in
         {
-          runtimeSource = refusalsOf runtimeEntry hidden;
-          rootDirectory = refusals { RootDirectory = "/srv/root"; };
+          rootDirectory = refusals rooted.serviceConfig;
           rootImage = refusals { RootImage = "/srv/root.img"; };
-          temporary = refusals { TemporaryFileSystem = "/nix/var/nix:ro,mode=755"; };
-          temporaryParent = refusals { TemporaryFileSystem = [ "/srv /" ]; };
-          inaccessible = refusals { InaccessiblePaths = [ "-/nix/var/nix/gcroots" ]; };
-          inaccessibleThenBound = refusals {
-            InaccessiblePaths = "/nix/var";
-            BindPaths = "/nix/var/nix/gcroots/config-graft";
-          };
-          replaced = refusals { BindPaths = "/srv/var:/nix/var"; };
-          readOnly = refusals { BindReadOnlyPaths = [ "/nix" ]; };
-          deeper = refusals {
-            TemporaryFileSystem = "/nix/var/nix";
-            BindPaths = "/nix/var";
-          };
-          spelled = {
-            trailing = refusals { TemporaryFileSystem = "/nix/var/:ro"; };
-            doubled = refusals { InaccessiblePaths = "-/nix//var"; };
-            dotted = refusals { BindReadOnlyPaths = "/srv:/nix/./var/nix/gcroots/"; };
-            root = refusals { TemporaryFileSystem = "//"; };
+          rootMStack = refusals { RootMStack = "/srv/root.mstack"; };
+          startOnlyOff = startOnly "no";
+          ofTemplate = refusalsOf "app@one" { "app@" = rooted; };
+          ofDropInsTemplate = overTemplate { };
+          ofDropIn = overTemplate {
+            RootDirectory = "";
+            RootImage = "/srv/root.img";
           };
           accepted = {
             hostRoot = refusals {
               RootDirectory = "/";
               RootImage = "";
             };
-            startOnly = refusals {
-              RootDirectory = "/srv/root";
-              RootDirectoryStartOnly = true;
+            mounts = refusals {
+              TemporaryFileSystem = "/nix/var";
+              BindPaths = "/srv/var:/var/lib";
             };
-            boundBack = refusals (hidden // { BindPaths = [ "/nix/var/nix/gcroots/config-graft" ]; });
-            boundBackSpelled = refusals (
-              hidden // { BindPaths = "/nix/var/nix/gcroots/config-graft/:/nix/var/nix/gcroots//config-graft"; }
-            );
-            elsewhere = refusals {
-              TemporaryFileSystem = "/nix/variety /srv";
-              InaccessiblePaths = "/nix/var/log";
-              BindReadOnlyPaths = "/nix/store";
-            };
-            strict = refusals {
-              ProtectSystem = "strict";
-              ReadOnlyPaths = "/nix";
+            startOnly = lib.genAttrs [ "1" "yes" "Y" "true" "T" "ON" ] startOnly;
+            startOnlyBool = startOnly true;
+            resetByDropIn = overTemplate { RootDirectory = ""; };
+            startOnlyByDropIn = overTemplate { RootDirectoryStartOnly = true; };
+            # An instance with a unit file of its own takes nothing from the template.
+            besideTemplate = refusalsOf "app@one" {
+              "app@" = rooted;
+              "app@one".serviceConfig.ExecStart = "/bin/app";
             };
           };
         };
@@ -817,6 +757,8 @@ in
         instanceOfUndefined = true;
         besideTemplate = true;
         definedInstance = [ ];
+        dropInInstance = [ ];
+        dropInOfUndefined = true;
       };
       actual =
         let
@@ -835,6 +777,11 @@ in
           besideTemplate = warningsOf "app" { "app@" = defined; } != [ ];
           instanceOfUndefined = warningsOf "app@one" { "other@" = defined; } != [ ];
           definedInstance = warningsOf "app@one" { "app@one" = defined; };
+          dropInInstance = warningsOf "app@one" {
+            "app@" = defined;
+            "app@one".overrideStrategy = "asDropin";
+          };
+          dropInOfUndefined = warningsOf "app@one" { "app@one".overrideStrategy = "asDropin"; } != [ ];
           misspelt =
             builtins.any (lib.hasInfix "`systemdService = \"nosuch\"` names a service with no ExecStart")
               (
@@ -913,6 +860,33 @@ in
           mergeInSystemdUnitDropIn = builtins.any (lib.hasInfix "-reconcile") (systemdUnitDropInsOf config "ma")
           .preStartLines;
         };
+    }
+    {
+      # The assertion reads the unit's `serviceConfig`, where `confinement` sets a
+      # root; on real NixOS that must fail the build with its message, not recurse,
+      # even for an entry whose `settings` read the same keys.
+      name = "on real NixOS, an entry of a confined unit fails its assertion";
+      expected = [ "RootDirectory" ];
+      actual =
+        let
+          config = realNixosConfig (
+            { config, ... }:
+            {
+              systemd.services.app = {
+                serviceConfig.ExecStart = "/bin/app";
+                confinement.enable = true;
+              };
+              environment.managedJson."/srv/a.json" = unitEntry // {
+                settings.exec = config.systemd.services.app.serviceConfig.ExecStart;
+              };
+            }
+          );
+        in
+        lib.concatMap (message: lib.take 1 (builtins.match "`app`, whose ([A-Za-z]+) gives.*" message)) (
+          map (message: lib.last (lib.splitString "at the start of\n" message)) (
+            builtins.filter (lib.hasInfix "at the start of") (failedAssertions config)
+          )
+        );
     }
     {
       name = "nix-darwin and home-manager have no `systemdService` option";

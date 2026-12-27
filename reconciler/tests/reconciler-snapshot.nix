@@ -91,11 +91,13 @@ let
     systemd = "/systemd";
     escapeSystemdExecArgs = lib.escapeShellArgs;
     baseRoot = "/gcroots";
+    runtimeBaseRoot = "/runtime-base";
     desiredFrom = null;
     baseLinkPath = "json/app.json";
+    baseKey = "app.json";
+    format = "json";
     target = "/srv/app.json";
     unit = "app";
-    credentialId = "config-graft-json-app";
     createIfMissing = false;
   };
 

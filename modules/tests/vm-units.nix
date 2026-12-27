@@ -8,21 +8,29 @@
 #   store, as a sops-nix template does, so its BASE is a copy at `basePath`, and
 #   its link under /nix/var/nix/gcroots holds none; every other entry's BASE is that
 #   link's.
-# - `hass` is Home Assistant: a static user.
+# - `hass` is Home Assistant: a static user, in a group of its own and one from
+#   `SupplementaryGroups`. A hook of its `created.json` writes who config-graft and
+#   the hook ran as.
 # - `pkgapp` is a unit a package ships, so NixOS puts its `preStart` in an
 #   `overrides.conf` drop-in, which the module's own drop-in must follow. `app`
 #   and `pkgapp` each have a `preStart` that overwrites a managed file.
+# - `rootapp` has no `User=`, and `legacy` sets what a merge at a start has to live
+#   with: `PrivateUsers`, `PermissionsStartOnly` and `RefuseManualStop`, and
+#   `reloadIfChanged`, so a switch only reloads it. It has two entries, `a.json.gz`,
+#   behind `decode` and `encode`, and `b.json`, which merges after it.
+#
+# `rootapp` and `hass` also start with a mount, or a `Group=`, that a drop-in in
+# /run gives them, since what a mount leaves a `+` step to see only systemd shows.
 #
 # `app` and `hass` each have an entry the app creates (`createIfMissing` off,
 # the default) and one config-graft creates (`createIfMissing` on). Generations,
 # switched with `switch-to-configuration test`: the default one, `same` (an
 # unrelated change), `updated` (another build of config-graft and no changed
-# entry), and `changed`, which drops keys from both apps' `settings`,
-# an identity record marked `_keep` among them, and a key from the runtime
-# secret's file. `changed` also moves hass's `leave.json` from a runtime source to
-# a store one, whose first merge prunes nothing, and gives `enter.json`, until
-# then merged in activation, its `systemdService`, dropping a key from each in the
-# same switch.
+# entry), and `changed`, which drops keys from both apps' `settings`, an
+# identity record marked `_keep` among them, and a key from the runtime secret's
+# file. `changed` also moves hass's `leave.json` from a runtime source to a
+# store one, and gives `enter.json`, until then merged in activation, its
+# `systemdService`, dropping a key from each in the same switch.
 { self }:
 {
   name = "config-graft-unit";
@@ -106,8 +114,8 @@
       virtualisation.useNixStoreImage = true;
       virtualisation.writableStore = true;
 
-      # nixpkgs' `services.music-assistant` hardening, so config-graft, bash and
-      # coreutils are shown to run under its system-call filter.
+      # nixpkgs' `services.music-assistant` hardening, which the merge has to work
+      # beside.
       systemd.services.app = {
         wantedBy = [ "multi-user.target" ];
         path = [ pkgs.coreutils ];
@@ -156,6 +164,35 @@
         preStart = overwriteOnStart "/var/lib/pkgapp/settings.json";
       };
 
+      systemd.services.rootapp = {
+        wantedBy = [ "multi-user.target" ];
+        path = [ pkgs.coreutils ];
+        serviceConfig = {
+          ExecStart = "${app} /var/lib/rootapp/settings.json";
+          StateDirectory = "rootapp";
+        };
+      };
+
+      systemd.services.legacy = {
+        wantedBy = [ "multi-user.target" ];
+        reloadIfChanged = true;
+        unitConfig.RefuseManualStop = true;
+        serviceConfig = {
+          ExecStart = "${pkgs.coreutils}/bin/sleep infinity";
+          ExecReload = "${pkgs.coreutils}/bin/true";
+          Restart = "always";
+          User = "hass";
+          StateDirectory = "legacy";
+          PrivateUsers = true;
+          PermissionsStartOnly = true;
+        };
+      };
+
+      users.groups.media = { };
+      users.groups.shared.members = [
+        "hass"
+        "app"
+      ];
       users.users.hass = {
         isSystemUser = true;
         group = "hass";
@@ -171,6 +208,7 @@
           ExecStart = "${app} /var/lib/hass/.storage/http";
           User = "hass";
           Group = "hass";
+          SupplementaryGroups = [ "media" ];
           ProtectSystem = "strict";
           ReadWritePaths = [ "/var/lib/hass" ];
           SystemCallFilter = [
@@ -221,6 +259,7 @@
           systemdService = "app";
           createIfMissing = true;
           settings.theme = "dark";
+          reconciler = _: { postGraft = "asServiceUser id -G >/tmp/app-groups"; };
         };
 
         "/var/lib/hass/.storage/http" = {
@@ -237,6 +276,40 @@
           systemdService = "hass";
           createIfMissing = true;
           settings.theme = "dark";
+          reconciler = _: {
+            postGraft = ''
+              id -nu >/tmp/hook-user
+              asServiceUser id >/tmp/service-user
+              asServiceUser grep -E '^(Cap|NoNewPrivs|Groups)' /proc/self/status >/tmp/service-status
+              stat -c '%U %a' -- "$desired" >/tmp/copy
+            '';
+          };
+        };
+
+        "/var/lib/rootapp/settings.json" = {
+          systemdService = "rootapp";
+          createIfMissing = true;
+          settings.theme = "dark";
+        };
+
+        "/var/lib/legacy/a.json.gz" = {
+          systemdService = "legacy";
+          createIfMissing = true;
+          settings.a = 1;
+          decode = "${pkgs.gzip}/bin/gzip -dc \"$in\" >\"$out\"";
+          encode = "${pkgs.gzip}/bin/gzip -cn \"$in\" >\"$out\"";
+        };
+
+        "/var/lib/legacy/b.json" = {
+          systemdService = "legacy";
+          createIfMissing = true;
+          mergeKeys = [ "servers=name" ];
+          settings.servers = [
+            {
+              name = "one";
+              port = 1;
+            }
+          ];
         };
 
         # `changed` moves these, dropping a key in the same switch.
@@ -277,6 +350,7 @@
             systemdService = "hass";
             settings = lib.mkForce { keep = 1; };
           };
+          "/var/lib/legacy/a.json.gz".settings = lib.mkForce { b = 1; };
         };
         system.activationScripts.fakeSops.text = lib.mkForce (fakeSops {
           "secrets.json".api.key = "k2";
@@ -292,10 +366,8 @@
     app_created = "/var/lib/app/created.json"
     pkgapp_settings = "/var/lib/pkgapp/settings.json"
     base_root = "/nix/var/nix/gcroots/config-graft"
-    secrets_base = "/var/lib/app/.secrets.json.config-graft-base"
     http = "/var/lib/hass/.storage/http"
     leave = "/var/lib/hass/leave.json"
-    leave_base = "/var/lib/hass/.leave.json.config-graft-base"
     enter = "/var/lib/hass/enter.json"
     hass_created = "/var/lib/hass/created.json"
     app_default = {"theme": "light", "app": {"own": 1}}
@@ -304,10 +376,13 @@
     def read(path):
         return json.loads(machine.succeed(f"cat {path}"))
 
-    def base_link(target):
+    def base_link(target, root=base_root):
         # The entry's BASE link: its name with `/` as `-` and `-` or a leading `.` escaped.
         parts = [part.replace("-", r"\x2d") for part in target.strip("/").split("/")]
-        return f"'{base_root}/json/{'-'.join(parts)}'"
+        return f"'{root}/json/{'-'.join(parts)}'"
+
+    def base_path(target):
+        return base_link(target, "/var/lib/config-graft/base")
 
     def read_base(target):
         return read(f"{base_link(target)}/base")
@@ -322,6 +397,8 @@
         machine.wait_for_unit("app.service")
         machine.wait_for_unit("hass.service")
         machine.wait_for_unit("pkgapp.service")
+        machine.wait_for_unit("rootapp.service")
+        machine.wait_for_unit("legacy.service")
 
     def switch(name):
         out = machine.succeed(f"/run/booted-system/specialisation/{name}/bin/switch-to-configuration test 2>&1")
@@ -361,6 +438,32 @@
         got = owner_mode(hass_created)
         assert got == "hass 600", got
 
+    with subtest("config-graft has the service's user and groups and no capability, and a hook is root's"):
+        assert machine.succeed("cat /tmp/hook-user").strip() == "root"
+        groups = machine.succeed("cat /tmp/service-user")
+        pid = machine.succeed("systemctl show -P MainPID hass.service").strip()
+        status = machine.succeed("cat /tmp/service-status").splitlines()
+        for name in ("(hass)", "(shared)", "(media)"):
+            assert name in groups, groups
+        service_groups = machine.succeed(f"grep '^Groups:' /proc/{pid}/status").split()[1:]
+        merge_groups = next(line for line in status if line.startswith("Groups:")).split()[1:]
+        assert set(service_groups) == set(merge_groups), (service_groups, merge_groups)
+        assert "NoNewPrivs:\t1" in status, status
+        capabilities = [line.split()[1] for line in status if line.startswith("Cap")]
+        assert len(capabilities) == 5 and set(capabilities) == {"0000000000000000"}, status
+        assert machine.succeed("cat /tmp/copy").strip() == "hass 400"
+        machine.succeed("test -z \"$(ls -d /run/config-graft-* 2>/dev/null)\"")
+
+    with subtest("a unit with no User= is merged as root, and one behind decode and encode as its user"):
+        got = owner_mode("/var/lib/rootapp/settings.json")
+        assert got == "root 600", got
+        for target in ("a.json.gz", "b.json"):
+            got = owner_mode(f"/var/lib/legacy/{target}")
+            assert got == "hass 600", got
+        got = json.loads(machine.succeed("gzip -dc /var/lib/legacy/a.json.gz"))
+        assert got == {"a": 1}, got
+        assert read("/var/lib/legacy/b.json") == {"servers": [{"name": "one", "port": 1}]}
+
     # Stopped first: the running app copies the old mode onto each save.
     machine.succeed("systemctl stop app.service")
     machine.succeed(f"chmod 0640 {settings}")
@@ -392,12 +495,14 @@
             "editor": {"fontSize": 14},
             "providers": {"p1": {"config": {"token": "t"}}},
         }, read_base(settings)
-        left = machine.succeed("find /var/lib/app/ -name '.*.config-graft-*'").split()
-        assert left == [secrets_base], left
-        assert read(secrets_base) == {"api": {"key": "k1", "old": "o1"}}, read(secrets_base)
+        copies = sorted(machine.succeed("find /var/lib/config-graft -type f").split())
+        assert copies == sorted(base_path(target).strip("'") for target in (secrets, leave)), copies
+        assert read(base_path(secrets)) == {"api": {"key": "k1", "old": "o1"}}, read(base_path(secrets))
         assert machine.succeed(f"ls {base_link(secrets)}/").split() == ["target"]
-        got = owner_mode(secrets_base)
-        assert got == f"{app_user} 600", got
+        got = owner_mode(base_path(secrets))
+        assert got == "root 600", got
+        machine.fail(f"runuser -u {app_user} -- cat {base_path(secrets)}")
+        machine.fail(f"runuser -u hass -- cat {base_path(secrets)}")
 
     with subtest("units that start at once each record BASE, where any user can read it"):
         machine.succeed("systemctl stop app.service hass.service pkgapp.service")
@@ -410,11 +515,142 @@
         assert len(links) == 7, links
         settle()
 
+    with subtest("a crash restart merges before the app starts again"):
+        machine.succeed("systemctl stop hass.service")
+        machine.succeed("mkdir -p /run/systemd/system/hass.service.d")
+        machine.succeed(
+            "printf '[Service]\nRestart=on-failure\n' > /run/systemd/system/hass.service.d/restart.conf"
+        )
+        machine.succeed("systemctl daemon-reload")
+        machine.succeed("systemctl start hass.service")
+        before = invocation("hass")
+        machine.succeed("systemctl kill --signal=SIGKILL hass.service")
+        machine.wait_until_succeeds("test $(systemctl show -P NRestarts hass.service) = 1")
+        machine.wait_for_unit("hass.service")
+        assert invocation("hass") != before
+        merges = f"journalctl _SYSTEMD_INVOCATION_ID={invocation('hass')} | grep -c 'Reconciling managed'"
+        assert machine.succeed(merges).strip() == "3"
+        machine.succeed("rm -r /run/systemd/system/hass.service.d; systemctl daemon-reload")
+
+    with subtest("a merge that fails keeps its app down, and BASE as it was"):
+        base_before = machine.succeed(f"readlink {base_link(http)}")
+        machine.succeed("systemctl stop hass.service")
+        machine.succeed(f"cp -p {http} /tmp/http; echo 'not json' > {http}")
+        machine.fail("systemctl start hass.service")
+        assert machine.succeed("systemctl show -P ActiveState hass.service").strip() == "failed"
+        assert machine.succeed(f"cat {http}") == "not json\n"
+        assert machine.succeed(f"readlink {base_link(http)}") == base_before
+        machine.succeed("test -z \"$(ls -d /run/config-graft-* 2>/dev/null)\"")
+        machine.succeed(f"cat /tmp/http > {http}")
+        machine.succeed("systemctl reset-failed hass.service; systemctl start hass.service")
+        wait_for_apps()
+        settle()
+
     with subtest("the target keeps its owner and mode"):
         got = owner_mode(settings)
         assert got == f"{app_user} 640", got
         got = owner_mode(http)
         assert got == "hass 600", got
+
+    def start_with(unit, *settings):
+        # Starts `unit` with `settings` in its `[Service]`: whether it started, and
+        # what it logged.
+        drop_in = f"/run/systemd/system/{unit}.service.d/test.conf"
+        machine.succeed(f"systemctl stop {unit}.service; mkdir -p $(dirname {drop_in})")
+        content = "".join(f"{setting}\n" for setting in ("[Service]", *settings))
+        machine.succeed(f"printf '%s' '{content}' > {drop_in}; systemctl daemon-reload")
+        machine.succeed(f"systemctl reset-failed {unit}.service || true")
+        cursor = machine.succeed("journalctl -n 1 --show-cursor | sed -n 's/^-- cursor: //p'").strip()
+        status, _ = machine.execute(f"systemctl start {unit}.service")
+        machine.succeed(f"rm {drop_in}; systemctl daemon-reload")
+        return status == 0, machine.succeed(f"journalctl -u {unit}.service -o cat --after-cursor='{cursor}'")
+
+    with subtest("a mount that keeps the merge from recording BASE fails the start, naming the service and the path"):
+        machine.succeed("systemctl restart rootapp.service")
+        base_before = machine.succeed(f"readlink {base_link('/var/lib/rootapp/settings.json')} {base_link(leave)}")
+        links = f"{base_root}/json"
+        copies = "/var/lib/config-graft/base/json"
+        hides_links = f"hides {links}, where"
+        hides_copies = f"hides {copies}, where"
+        machine.succeed("mkdir -p /srv/a /srv/b /srv/var")
+        for unit, given, reason in (
+            ("rootapp", ["TemporaryFileSystem=/nix/var"], hides_links),
+            ("rootapp", ["TemporaryFileSystem=/nix/var:ro"], hides_links),
+            ("rootapp", ["BindPaths=/srv/a:/srv/b\t/srv/var:/nix/var"], hides_links),
+            ("rootapp", ["TemporaryFileSystem=/nix/var", "PrivatePIDs=yes"], hides_links),
+            ("rootapp", [f"BindReadOnlyPaths={base_root}"], f"keeps the merge from writing in {links}"),
+            ("rootapp", ["TemporaryFileSystem=/:ro", "BindReadOnlyPaths=/nix/store /etc"], "hides /proc,"),
+            ("rootapp", ["TemporaryFileSystem=/run"], "systemctl cannot ask systemd for its user"),
+            ("rootapp", ["BindReadOnlyPaths=/run"], "keeps the merge from writing in /run"),
+            ("hass", ["TemporaryFileSystem=/var/lib", "BindPaths=/var/lib/hass"], hides_copies),
+            ("hass", ["TemporaryFileSystem=%S", "BindPaths=/var/lib/hass"], hides_copies),
+        ):
+            started, log = start_with(unit, *given)
+            assert not started, (given, log)
+            assert f"at the start of {unit}: " in log and reason in log, (given, log)
+            assert "Reconciling managed" not in log or unit == "hass", (given, log)
+        after = machine.succeed(f"readlink {base_link('/var/lib/rootapp/settings.json')} {base_link(leave)}")
+        assert after == base_before, after
+
+    with subtest("a mount that leads elsewhere below a symlink fails the start too"):
+        machine.succeed("mkdir /srv/state; mv /var/lib/config-graft /srv/state/; ln -s /srv/state/config-graft /var/lib/")
+        started, log = start_with("hass")
+        assert started, log
+        started, log = start_with("hass", "TemporaryFileSystem=/srv/state")
+        assert not started and "hides /srv/state/config-graft/base/json, where" in log, log
+        machine.succeed("rm /var/lib/config-graft; mv /srv/state/config-graft /var/lib/")
+
+    with subtest("a mount that gives the path back, or one elsewhere, is fine"):
+        for unit, given in (
+            ("rootapp", ["TemporaryFileSystem=/nix/var", f"BindPaths={base_root}"]),
+            ("rootapp", ["TemporaryFileSystem=/run", "BindReadOnlyPaths=/run/systemd"]),
+            ("rootapp", ["TemporaryFileSystem=/var/lib/config-graft", "PrivatePIDs=yes"]),
+            ("hass", ["TemporaryFileSystem=/var/lib", "BindPaths=/var/lib/hass /var/lib/config-graft"]),
+            ("hass", ["InaccessiblePaths=/nix/var", "ReadOnlyPaths=/nix /var/lib/config-graft"]),
+        ):
+            started, log = start_with(unit, *given)
+            assert started and "Reconciling managed" in log, (given, log)
+
+    with subtest("a mount over the basePath of a runtime source an entry just left fails the start"):
+        # As the start of `rootapp` would leave it with a source outside the store.
+        rootapp_link = base_link("/var/lib/rootapp/settings.json")
+        machine.succeed("mkdir /srv/record; echo /var/lib/rootapp/settings.json > /srv/record/target")
+        machine.succeed(f"ln -sfn /srv/record {rootapp_link}")
+        started, log = start_with("rootapp", "TemporaryFileSystem=/var/lib/config-graft")
+        assert not started and hides_copies in log, log
+        started, log = start_with("rootapp")
+        assert started and read_base("/var/lib/rootapp/settings.json") == {"theme": "dark"}, log
+
+    with subtest("a directory that cannot be made is not blamed on a mount"):
+        machine.succeed("mv /var/lib/config-graft /srv/kept; ln -s /srv/gone /var/lib/config-graft")
+        started, log = start_with("hass")
+        assert not started and "/srv/gone/base/json, where the merge records what it applied, could not be made" in log, log
+        assert "a mount" not in log, log
+        machine.succeed("rm /var/lib/config-graft; mv /srv/kept /var/lib/config-graft")
+
+    with subtest("a dynamic user keeps its static groups when a mount hides it from the database"):
+        machine.succeed("rm /tmp/app-groups")
+        started, log = start_with(
+            "app", "TemporaryFileSystem=/run", "BindReadOnlyPaths=/run/systemd /run/fake-sops"
+        )
+        assert started, log
+        shared = machine.succeed("getent group shared | cut -d: -f3").strip()
+        pid = machine.succeed("systemctl show -P MainPID app.service").strip()
+        service_groups = machine.succeed(f"grep '^Groups:' /proc/{pid}/status").split()[1:]
+        merge_groups = machine.succeed("cat /tmp/app-groups").split()
+        assert shared in merge_groups and set(merge_groups) == set(service_groups), (merge_groups, service_groups)
+
+    with subtest("a root service's group is its created file's"):
+        machine.succeed("systemctl stop rootapp.service; rm /var/lib/rootapp/settings.json")
+        started, log = start_with("rootapp", "Group=media", "SupplementaryGroups=shared")
+        assert started, log
+        got = machine.succeed("stat -c '%U %G %a' /var/lib/rootapp/settings.json").strip()
+        assert got == "root media 600", got
+
+    for unit in ("rootapp", "hass", "app"):
+        machine.succeed(f"systemctl restart {unit}.service")
+    wait_for_apps()
+    settle()
 
     # A record of the same DESIRED leaves the link alone.
     link_before = machine.succeed(f"stat -c '%i %Y' {base_link(app_created)}")
@@ -448,6 +684,7 @@
 
     with subtest("a settings change restarts both apps and prunes what was dropped, but no kept key"):
         before = {unit: invocation(unit) for unit in ("app", "hass")}
+        legacy_before = invocation("legacy")
         switch("changed")
         settle()
         for unit in ("app", "hass"):
@@ -463,10 +700,19 @@
 
         assert read_base(settings) == {"theme": "dark"}, read_base(settings)
 
-    with subtest("leaving a runtime source prunes nothing, leaves its basePath alone and records the link"):
-        assert read(leave) == {"keep": 1, "drop": 1}, read(leave)
-        assert read(leave_base) == {"keep": 1, "drop": 1}, read(leave_base)
+    with subtest("leaving a runtime source prunes against its basePath, and removes it"):
+        assert read(leave) == {"keep": 1}, read(leave)
+        machine.fail(f"test -e {base_path(leave)}")
         assert read_base(leave) == {"keep": 1}, read_base(leave)
+
+    with subtest("a unit a switch only reloads applies the change at its next start"):
+        packed = "gzip -dc /var/lib/legacy/a.json.gz"
+        assert invocation("legacy") == legacy_before
+        assert json.loads(machine.succeed(packed)) == {"a": 1}
+        machine.succeed("systemctl kill --signal=SIGKILL legacy.service")
+        machine.wait_until_succeeds("test $(systemctl show -P NRestarts legacy.service) = 1")
+        machine.wait_for_unit("legacy.service")
+        assert json.loads(machine.succeed(packed)) == {"b": 1}
 
     with subtest("an entry given a systemdService prunes against the BASE activation recorded"):
         assert read(enter) == {"keep": 1}, read(enter)
@@ -475,17 +721,14 @@
     with subtest("a key dropped from a runtime source outside the store is pruned"):
         got = read(secrets)
         assert got == {"theme": "light", "app": {"own": 1}, "api": {"key": "k2"}}, got
-        assert read(secrets_base) == {"api": {"key": "k2"}}, read(secrets_base)
+        assert read(base_path(secrets)) == {"api": {"key": "k2"}}, read(base_path(secrets))
 
     with subtest("garbage collection keeps a recorded BASE, and an activation forgets an undeclared entry's"):
-        recorder = machine.succeed(
-            "systemctl cat app.service | grep -o '/nix/store/[^ \"]*/bin/config-graft-base' | head -n 1"
-        ).strip()
         paths = {}
         for name in ("recorded", "unrecorded"):
             paths[name] = machine.succeed(f"echo {name} > /tmp/{name}; nix-store --add /tmp/{name}").strip()
         probe = f"{base_root}/json/probe"
-        machine.succeed(f"{recorder} record --link {probe} --base {paths['recorded']}")
+        machine.succeed(f"ln -s {paths['recorded']} {probe}")
         machine.succeed("nix-store --gc")
         machine.succeed(f"test -e {paths['recorded']}")
         machine.fail(f"test -e {paths['unrecorded']}")

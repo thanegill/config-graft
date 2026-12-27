@@ -6,7 +6,6 @@
 let
   inherit (t)
     configGraftLib
-    credentialOf
     darwinConfig
     entry
     failedAssertions
@@ -278,6 +277,7 @@ let
         environment.managedJson."app.json" = {
           systemdService = "app";
           source = "/run/secrets/app.json";
+          reconciler = _: { desired = "source.json"; };
           args = [
             "--keep"
             "ui.theme"
@@ -293,9 +293,6 @@ let
         start ${lib.escapeShellArgs dropIns.preStartLines} || fail "a start failed"
         [ "$(jq -cS . app.json)" = "$2" ] || fail "app.json is $(cat app.json), expected $2"
       }
-      export CREDENTIALS_DIRECTORY=$PWD/creds
-      mkdir creds
-      ln -s "$PWD/source.json" creds/${credentialOf "app.json"}
       echo '{"app": 1}' > app.json
       startWith '{"a":1,"ui":{"theme":"dark","zoom":1}}' '{"a":1,"app":1,"ui":{"theme":"dark","zoom":1}}'
       startWith '{"a":1}' '{"a":1,"app":1,"ui":{"theme":"dark"}}'
@@ -321,8 +318,6 @@ let
           dropIns = startsWith settings;
         in
         ''
-          rm -rf creds
-          credentials ${lib.escapeShellArgs dropIns.credentials}
           start ${lib.escapeShellArgs dropIns.preStartLines} || fail "a start failed"
         '';
     in

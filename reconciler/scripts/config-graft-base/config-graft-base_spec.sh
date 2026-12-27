@@ -85,29 +85,6 @@ Describe 'config-graft-base'
       Assert test "$(readlink "$link")" = /nix/store/a-base
     End
 
-    It 'records what a merge applied, and removes its marker'
-      : >applied
-      When call record --base /nix/store/a-base --applied applied
-      The status should be success
-      Assert test "$(readlink "$link")" = /nix/store/a-base
-      Assert test ! -e applied
-    End
-
-    It 'records nothing for a merge that skipped itself'
-      When call record --base /nix/store/a-base --applied applied
-      The status should be success
-      Assert test ! -e roots
-    End
-
-    It 'removes the marker of a merge that applied what was already recorded'
-      mkdir -p roots/json
-      ln -s /nix/store/a-base "$link"
-      : >applied
-      When call record --base /nix/store/a-base --applied applied
-      The status should be success
-      Assert test ! -e applied
-    End
-
     Describe 'with --add-root'
       # Nix's `gcroots/auto`: a symlink of its own name for each registered link.
       registered() {

@@ -417,11 +417,11 @@ let
     systemd = "/systemd";
     escapeSystemdExecArgs = lib.escapeShellArgs;
     baseRoot = "/gcroots";
+    runtimeBaseRoot = "/runtime-base";
     desiredFrom = null;
     baseLinkPath = "json/app.json";
     baseKey = "app.json";
     unit = "app";
-    credentialId = "config-graft-json-app";
     format = "json";
     target = "/srv/app.json";
     desired = pkgs.writeText "a.json" "{}";
@@ -454,6 +454,16 @@ let
       actual =
         ((reconciler.mkSystemdReconciler unitArgs).overrideAttrs { unit = "other"; })
         .systemdUnitDropIn.unit;
+    }
+    {
+      # The prologue is no phase, so whatever an override runs comes after it.
+      name = "an override that drops every phase keeps a unit entry's check of the service's mounts";
+      expected = true;
+      actual =
+        lib.hasInfix "\n  checkMounts\n"
+          ((reconciler.mkSystemdReconciler unitArgs).overrideAttrs {
+            phases = [ ];
+          }).apps.reconcile.text;
     }
     {
       name = "a reconciler passes `--decode` and `--encode` only for the programs it builds";

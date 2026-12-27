@@ -17,7 +17,7 @@ For a complete, working `flake.nix` per platform, start with [`examples/`](../ex
 - Each entry's BASE link is named from the entry's name with nixpkgs' `escapeSystemdPath`. Two names that simplify to the same path (once `.`, `//` and a leading or trailing `/` are resolved) fail the build, as does a name that is `.` or holds a `..` that can't be resolved.
 - The modules define nothing in `home.file` or `environment.etc`, so an entry's `settings` or `source` may read `config.home.file` (or `config.environment.etc`).
 - `package` is the config-graft build for this entry. The default for every entry is `home.managed.package` (or `environment.managed.package`), which defaults to this flake's own build.
-- `source` is a path literal (`./app.json`, which is copied into the store) or a path inside the Nix store, such as a derivation or a file in one. A string naming a path outside the store fails evaluation: BASE is a link to what was applied, and would be the live file itself, so nothing dropped from it would ever be pruned. A store symlink pointing out of the store, such as home-manager's `mkOutOfStoreSymlink` makes, has the same problem and is not caught. A NixOS entry with `systemdService` set is the exception: its BASE is then a copy in a file beside the target, so it may name a runtime path.
+- `source` is a path literal (`./app.json`, which is copied into the store) or a path inside the Nix store, such as a derivation or a file in one. A string naming a path outside the store fails evaluation: BASE is a link to what was applied, and would be the live file itself, so nothing dropped from it would ever be pruned. A store symlink pointing out of the store, such as home-manager's `mkOutOfStoreSymlink` makes, has the same problem and is not caught. A NixOS entry with `systemdService` set is the exception: its BASE is then [a copy in `/var/lib/config-graft/base`](#a-source-outside-the-store), so it may name a runtime path.
 - `skipIfRunning` and `restartIfChanged` handle an app that rewrites its own configuration while it runs, whose write between config-graft's read and its write would otherwise be lost. See below.
 - `reconciler` changes the derivation that reconciles the entry, for what no other option does ([below](#what-activation-runs-the-reconciler), and [reconciler.md](reconciler.md)).
 
@@ -248,28 +248,35 @@ Everything the module adds to the service goes in a systemd drop-in of the entry
 
 ### Who merges it
 
-- An `ExecStartPre` runs config-graft as the service's user, a `DynamicUser` included, after systemd has set up the `StateDirectory`, so a file the app owns stays its own, with its mode.
-- With `PermissionsStartOnly = true` (deprecated, but still set by some nixpkgs modules), `ExecStartPre` runs as root instead. The merge still works, since a rewrite as root keeps the file's owner, but `basePath` is then root's, and a target `createIfMissing` creates is root's with mode 0600, which the app can't read.
-- A second `ExecStartPre` then runs as root (`+`) and points the entry's BASE link at what was merged; after a merge that skipped itself or failed it does not.
-- The service's sandbox must let its user write the directory holding the target, where the merge also keeps `basePath` and leaves the marker (`.<name>.config-graft-applied`) the second `ExecStartPre` goes by and removes.
+- An `ExecStartPre` runs the entry's reconciler as root, outside the service's sandbox, after systemd has set up the `StateDirectory`. It reads what to merge, starts config-graft as the service's user, and records what was merged. [At a service's start: who runs what](reconciler.md#at-a-services-start-who-runs-what) has the whole split, for a hook of your own.
+- config-graft runs with the ids and groups the service has, `DynamicUser` and `SupplementaryGroups` included, and none of its capabilities, so a file the app owns stays its own, with its mode. That user must be able to write the directory holding the target. A service without `User=` runs as root, and so does its merge.
+- The step runs as root with the service's environment. Keep an `EnvironmentFile` where the service's user can't change or replace it: whoever can write that file can run commands as root at the next start.
+- The step sees the service's mounts, so a target that only exists there (under a `BindPaths`, say) is found. A mount that keeps the merge from recording what it applied [fails the start](#what-fails-the-start).
 
 ### A `source` outside the store
 
-- DESIRED reaches the service through `LoadCredential`, so `source` may be a root-only file outside the store, such as a sops-nix template; it is never copied into the store. A change to such a file restarts nothing by itself: have its producer restart the service (sops-nix's `restartUnits`).
-- It has no store path to link, so its BASE is a copy beside the target, its `basePath`, named `.<name>.config-graft-base` and written as the service's user (mode 0600) only after the merge succeeds. It holds what DESIRED held, secrets included. Because it is a copy of what was applied, a key dropped from a runtime `source` is pruned. The link then says only that such a DESIRED was applied last, which is what makes the copy BASE.
-- A `DynamicUser` service may get another UID at its next start; systemd hands its `StateDirectory` over to it, so a `basePath` in it stays readable. A target outside that directory, or a service whose static `User=` changes, leaves BASE unreadable to the new user: config-graft warns and merges without pruning for that start, and the BASE it then writes replaces the old one.
-- **From a runtime `source` to one in the store, or to `settings`**: the first merge has no BASE, says so and prunes nothing, so a key you drop in the same switch stays in the file until you remove it by hand. To have it pruned, drop it from the runtime `source` first and let the service start once. The merges after it prune as usual.
-- **To a runtime `source`**: the first merge takes the link as BASE, and prunes what the switch dropped.
-- An entry that leaves a runtime `source`, or is removed, leaves its `basePath` behind, secrets included, and nothing reads or deletes it: delete it by hand.
+- Root reads DESIRED, so `source` may be a root-only file outside the store, such as a sops-nix template, whoever the service runs as. It is never copied into the store: the merge reads a copy in `/run` that only the service's user can read, removed when the merge ends. A change to such a file restarts nothing by itself: have its producer restart the service (sops-nix's `restartUnits`).
+- It has no store path to link, so its BASE is a copy in `/var/lib/config-graft/base/<format>/`, its `basePath`, written only after the merge succeeds. It holds what DESIRED held, secrets included, and only root can read it. Because it is a copy of what was applied, a key dropped from a runtime `source` is pruned.
+- **From a runtime `source` to one in the store, or to `settings`**, or back, with `systemdService` kept: the first merge takes what was applied last as BASE, and prunes what the switch dropped. A `basePath` no longer needed is deleted then.
+- An entry you remove while it has a runtime `source` leaves its `basePath` behind, secrets included, and nothing reads or deletes it: delete it by hand.
 
 ### What fails the build
 
-- A service that hides or replaces `/nix/var/nix/gcroots/config-graft` for its processes, since BASE could then never be read or recorded: one with a `RootDirectory` or `RootImage`, with that path under an `InaccessiblePaths`, or with a `TemporaryFileSystem`, `BindPaths` or `BindReadOnlyPaths` over it. For a mount over it, `BindPaths = [ "/nix/var/nix/gcroots/config-graft" ]` gives it back.
-- A service with `confinement.enable`: its chroot holds only what the service's own options name, not the drop-in's `ExecStartPre`.
+- A service that runs in a root of its own (`RootDirectory`, `RootImage` or `RootMStack`), where the merge's programs and what it recorded are missing. `RootDirectoryStartOnly = true`, which keeps the start's other steps in the system's root, is fine. nixpkgs' `confinement.enable` sets a `RootDirectory` and refuses that option, so a confined service can't have an entry.
 - `skipIfRunning`, since the app is stopped whenever the entry is merged.
 - A `systemdService` that ends in `.service`, or in `@`: a template never starts, so name an instance of it (`foo@bar`).
 
 `systemdService` names a service NixOS defines. A name it does not define gets a drop-in for a service that doesn't exist, whose entries are never merged, and the build warns. A service from `systemd.packages` with only NixOS overrides has no `ExecStart` in the configuration either, and gets the same warning. An instance of a packaged template unit (`foo@bar`) that NixOS doesn't define is stopped, and not started again, when its last entry is removed, since switch-to-configuration then counts it as removed.
+
+### What fails the start
+
+The merge runs among the service's own mounts, so before anything is merged it compares what it sees with what the system sees. A mount (`TemporaryFileSystem`, `BindPaths`, `BindReadOnlyPaths`) fails the start, with a line in the journal naming the service and the path, when it
+
+- hides `/nix/var/nix/gcroots/config-graft`, where BASE is recorded, or makes it read-only: a record written into the mount would be lost with it, and nothing you drop later would be pruned;
+- does the same to `/var/lib/config-graft/base`, for a runtime `source`, or for an entry that had one until this start;
+- hides `/proc`, or `/run`, or makes `/run` read-only: the merge asks systemd who the service runs as, and keeps its private copies in `/run`.
+
+Narrow the mount so that it leaves these paths alone. Settings that only sandbox the service (`ProtectSystem`, `ReadOnlyPaths`, `InaccessiblePaths`, `PrivatePIDs`, a `SystemCallFilter`, ...) don't apply to the step.
 
 ### A missing target
 
@@ -278,6 +285,8 @@ Everything the module adds to the service goes in a systemd drop-in of the entry
 ### Setting or dropping `systemdService`
 
 A switch can give an entry a `systemdService` or take it away, and drop keys in the same switch: they are pruned, since the entry keeps its BASE.
+
+The exception is an entry with a runtime `source`. Activation can't read its BASE, so if you drop `systemdService` in the switch that gives it `settings` or a `source` in the store, nothing is pruned, and the copy, secrets included, stays in `/var/lib/config-graft/base`. Move it in two switches instead: change the `source` first and let the service start once, then drop `systemdService`.
 
 nix-darwin and home-manager have no `systemdService`: launchd has no start hook that runs before the job's program, so those entries are reconciled in activation as before.
 

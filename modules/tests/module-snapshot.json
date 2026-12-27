@@ -1629,17 +1629,10 @@
         ],
         [
           "environment.managedJson.\"/etc/confined/config.json\" is merged at the start of",
-          "`confined`, which sets confinement.enable: its chroot holds only",
-          "what the unit's own options name, so the merge could not run. Turn",
-          "confinement off.",
-          ""
-        ],
-        [
-          "environment.managedJson.\"/etc/hidden/config.json\" is merged at the start of",
-          "`hidden`, whose TemporaryFileSystem hides or replaces",
-          "`/nix/var/nix/gcroots/config-graft`, where the entry's BASE is kept, so nothing dropped",
-          "from the entry would ever be pruned. Drop that setting, or, for a",
-          "mount over it, bind it back with `BindPaths = [ \"/nix/var/nix/gcroots/config-graft\" ]`.",
+          "`confined`, whose RootDirectory gives it a root of its own,",
+          "without the programs the merge runs and what it recorded. Drop that",
+          "setting, or set `RootDirectoryStartOnly = true`, which",
+          "confinement.enable does not allow.",
           ""
         ]
       ],
@@ -1865,12 +1858,11 @@
           },
           "/etc/app/packed.json.gz": {
             "attributes": {
-              "appliedMarker": "/etc/app/.packed.json.gz.config-graft-applied",
               "baseKey": "etc-app-packed.json.gz",
               "baseLinkPath": "json/etc-app-packed.json.gz",
+              "basePath": "/var/lib/config-graft/base/json/etc-app-packed.json.gz",
               "baseRecord": "/nix/store/<hash>-config-graft-reconciler--etc-app-packed.json.gz-base",
               "createIfMissing": false,
-              "credentialId": "config-graft-json-94bfb7587ad750bd",
               "decodeEncodeFlags": [
                 "--decode",
                 "/nix/store/<hash>-config-graft-reconciler--etc-app-packed.json.gz-decode/bin/config-graft-reconciler--etc-app-packed.json.gz-decode",
@@ -1880,27 +1872,20 @@
               "desired": "/nix/store/<hash>-managed-json--etc-app-packed.json.gz",
               "dryRunPrefix": "config-graft: would run ",
               "format": "json",
+              "hostRoot": "/proc/1/root",
               "name": "config-graft-reconciler--etc-app-packed.json.gz",
               "pgrepNameLimit": "15",
-              "phases": [
-                "setup",
-                "guard",
-                "checkTarget",
-                "base",
-                "graft",
-                "record"
-              ],
-              "prePhases": [
-                "setup"
-              ],
+              "privateCopy": "/run/config-graft-json-etc-app-packed.json.gz",
               "runtimeInputs": [
                 "/nix/store/<hash>-procps-4.0.6",
-                "/nix/store/<hash>-systemd-260.1"
+                "/nix/store/<hash>-systemd-260.1",
+                "/nix/store/<hash>-getent-glibc-2.42-61",
+                "/nix/store/<hash>-util-linux-2.42-bin"
               ],
               "target": "/etc/app/packed.json.gz",
               "unit": "app"
             },
-            "phases": "8c8758e3983b",
+            "phases": "179f85f1f2e2",
             "tools": [
               "coreutils",
               "config-graft",
@@ -1910,40 +1895,32 @@
           },
           "/etc/app/start-keep.json": {
             "attributes": {
-              "appliedMarker": "/etc/app/.start-keep.json.config-graft-applied",
               "baseKey": "etc-app-start\\x2dkeep.json",
               "baseLinkPath": "json/etc-app-start\\x2dkeep.json",
+              "basePath": "/var/lib/config-graft/base/json/etc-app-start\\x2dkeep.json",
               "baseRecord": "/nix/store/<hash>-config-graft-reconciler--etc-app-start-keep.json-base",
               "configGraftArgs": [
                 "--keep=b"
               ],
               "createIfMissing": false,
-              "credentialId": "config-graft-json-a20431e547c602c8",
               "decodeEncodeFlags": [],
               "desired": "/nix/store/<hash>-managed-json--etc-app-start-keep.json",
               "dryRunPrefix": "config-graft: would run ",
               "format": "json",
+              "hostRoot": "/proc/1/root",
               "name": "config-graft-reconciler--etc-app-start-keep.json",
               "pgrepNameLimit": "15",
-              "phases": [
-                "setup",
-                "guard",
-                "checkTarget",
-                "base",
-                "graft",
-                "record"
-              ],
-              "prePhases": [
-                "setup"
-              ],
+              "privateCopy": "/run/config-graft-json-etc-app-start\\x2dkeep.json",
               "runtimeInputs": [
                 "/nix/store/<hash>-procps-4.0.6",
-                "/nix/store/<hash>-systemd-260.1"
+                "/nix/store/<hash>-systemd-260.1",
+                "/nix/store/<hash>-getent-glibc-2.42-61",
+                "/nix/store/<hash>-util-linux-2.42-bin"
               ],
               "target": "/etc/app/start-keep.json",
               "unit": "app"
             },
-            "phases": "32529c893022",
+            "phases": "92f09929d8c2",
             "tools": [
               "coreutils",
               "config-graft",
@@ -1953,37 +1930,29 @@
           },
           "/etc/app/start-removed.json": {
             "attributes": {
-              "appliedMarker": "/etc/app/.start-removed.json.config-graft-applied",
               "baseKey": "etc-app-start\\x2dremoved.json",
               "baseLinkPath": "json/etc-app-start\\x2dremoved.json",
+              "basePath": "/var/lib/config-graft/base/json/etc-app-start\\x2dremoved.json",
               "baseRecord": "/nix/store/<hash>-config-graft-reconciler--etc-app-start-removed.json-base",
               "createIfMissing": false,
-              "credentialId": "config-graft-json-729ae5ec1ffb0500",
               "decodeEncodeFlags": [],
               "desired": "/nix/store/<hash>-managed-json--etc-app-start-removed.json",
               "dryRunPrefix": "config-graft: would run ",
               "format": "json",
+              "hostRoot": "/proc/1/root",
               "name": "config-graft-reconciler--etc-app-start-removed.json",
               "pgrepNameLimit": "15",
-              "phases": [
-                "setup",
-                "guard",
-                "checkTarget",
-                "base",
-                "graft",
-                "record"
-              ],
-              "prePhases": [
-                "setup"
-              ],
+              "privateCopy": "/run/config-graft-json-etc-app-start\\x2dremoved.json",
               "runtimeInputs": [
                 "/nix/store/<hash>-procps-4.0.6",
-                "/nix/store/<hash>-systemd-260.1"
+                "/nix/store/<hash>-systemd-260.1",
+                "/nix/store/<hash>-getent-glibc-2.42-61",
+                "/nix/store/<hash>-util-linux-2.42-bin"
               ],
               "target": "/etc/app/start-removed.json",
               "unit": "app"
             },
-            "phases": "32529c893022",
+            "phases": "92f09929d8c2",
             "tools": [
               "coreutils",
               "config-graft",
@@ -1993,41 +1962,33 @@
           },
           "/etc/app/start.json": {
             "attributes": {
-              "appliedMarker": "/etc/app/.start.json.config-graft-applied",
               "baseKey": "etc-app-start.json",
               "baseLinkPath": "json/etc-app-start.json",
+              "basePath": "/var/lib/config-graft/base/json/etc-app-start.json",
               "baseRecord": "/nix/store/<hash>-config-graft-reconciler--etc-app-start.json-base",
               "configGraftArgs": [
                 "--follow-symlinks",
                 "--merge-key=plugins=name"
               ],
               "createIfMissing": false,
-              "credentialId": "config-graft-json-c10d6d0b4cc81d96",
               "decodeEncodeFlags": [],
               "desired": "/nix/store/<hash>-managed-json--etc-app-start.json",
               "dryRunPrefix": "config-graft: would run ",
               "format": "json",
+              "hostRoot": "/proc/1/root",
               "name": "config-graft-reconciler--etc-app-start.json",
               "pgrepNameLimit": "15",
-              "phases": [
-                "setup",
-                "guard",
-                "checkTarget",
-                "base",
-                "graft",
-                "record"
-              ],
-              "prePhases": [
-                "setup"
-              ],
+              "privateCopy": "/run/config-graft-json-etc-app-start.json",
               "runtimeInputs": [
                 "/nix/store/<hash>-procps-4.0.6",
-                "/nix/store/<hash>-systemd-260.1"
+                "/nix/store/<hash>-systemd-260.1",
+                "/nix/store/<hash>-getent-glibc-2.42-61",
+                "/nix/store/<hash>-util-linux-2.42-bin"
               ],
               "target": "/etc/app/start.json",
               "unit": "app"
             },
-            "phases": "32529c893022",
+            "phases": "92f09929d8c2",
             "tools": [
               "coreutils",
               "config-graft",
@@ -2037,41 +1998,33 @@
           },
           "/etc/app/unit.json": {
             "attributes": {
-              "appliedMarker": "/etc/app/.unit.json.config-graft-applied",
               "baseKey": "etc-app-unit.json",
               "baseLinkPath": "json/etc-app-unit.json",
+              "basePath": "/var/lib/config-graft/base/json/etc-app-unit.json",
               "baseRecord": "/nix/store/<hash>-config-graft-reconciler--etc-app-unit.json-base",
               "configGraftArgs": [
                 "--keep=c.d"
               ],
               "createIfMissing": false,
-              "credentialId": "config-graft-json-420ed2162166a92b",
               "decodeEncodeFlags": [],
               "desired": "/nix/store/<hash>-managed-json--etc-app-unit.json",
               "dryRunPrefix": "config-graft: would run ",
               "format": "json",
+              "hostRoot": "/proc/1/root",
               "name": "config-graft-reconciler--etc-app-unit.json",
               "nextBase": "/nix/store/<hash>-managed-json--etc-app-unit.json-base",
               "pgrepNameLimit": "15",
-              "phases": [
-                "setup",
-                "guard",
-                "checkTarget",
-                "base",
-                "graft",
-                "record"
-              ],
-              "prePhases": [
-                "setup"
-              ],
+              "privateCopy": "/run/config-graft-json-etc-app-unit.json",
               "runtimeInputs": [
                 "/nix/store/<hash>-procps-4.0.6",
-                "/nix/store/<hash>-systemd-260.1"
+                "/nix/store/<hash>-systemd-260.1",
+                "/nix/store/<hash>-getent-glibc-2.42-61",
+                "/nix/store/<hash>-util-linux-2.42-bin"
               ],
               "target": "/etc/app/unit.json",
               "unit": "app"
             },
-            "phases": "32529c893022",
+            "phases": "92f09929d8c2",
             "tools": [
               "coreutils",
               "config-graft",
@@ -2081,38 +2034,29 @@
           },
           "/var/lib/worker/config.json": {
             "attributes": {
-              "appliedMarker": "/var/lib/worker/.config.json.config-graft-applied",
               "baseKey": "var-lib-worker-config.json",
               "baseLinkPath": "json/var-lib-worker-config.json",
-              "basePath": "/var/lib/worker/.config.json.config-graft-base",
+              "basePath": "/var/lib/config-graft/base/json/var-lib-worker-config.json",
               "baseRecord": "/nix/store/<hash>-config-graft-reconciler--var-lib-worker-config.json-base",
               "createIfMissing": true,
-              "credentialId": "config-graft-json-209c007cb2f18d60",
               "decodeEncodeFlags": [],
               "desired": "/run/secrets/worker.json",
               "dryRunPrefix": "config-graft: would run ",
               "format": "json",
+              "hostRoot": "/proc/1/root",
               "name": "config-graft-reconciler--var-lib-worker-config.json",
               "pgrepNameLimit": "15",
-              "phases": [
-                "setup",
-                "guard",
-                "checkTarget",
-                "base",
-                "graft",
-                "record"
-              ],
-              "prePhases": [
-                "setup"
-              ],
+              "privateCopy": "/run/config-graft-json-var-lib-worker-config.json",
               "runtimeInputs": [
                 "/nix/store/<hash>-procps-4.0.6",
-                "/nix/store/<hash>-systemd-260.1"
+                "/nix/store/<hash>-systemd-260.1",
+                "/nix/store/<hash>-getent-glibc-2.42-61",
+                "/nix/store/<hash>-util-linux-2.42-bin"
               ],
               "target": "/var/lib/worker/config.json",
               "unit": "worker"
             },
-            "phases": "32529c893022",
+            "phases": "92f09929d8c2",
             "tools": [
               "coreutils",
               "config-graft",
@@ -2124,41 +2068,33 @@
         "managedPlist": {
           "/etc/app/start.plist": {
             "attributes": {
-              "appliedMarker": "/etc/app/.start.plist.config-graft-applied",
               "baseKey": "etc-app-start.plist",
               "baseLinkPath": "plist/etc-app-start.plist",
+              "basePath": "/var/lib/config-graft/base/plist/etc-app-start.plist",
               "baseRecord": "/nix/store/<hash>-config-graft-reconciler--etc-app-start.plist-base",
               "configGraftArgs": [
                 "--plist-format",
                 "binary"
               ],
               "createIfMissing": false,
-              "credentialId": "config-graft-plist-9a0cc977931dfe58",
               "decodeEncodeFlags": [],
               "desired": "/nix/store/<hash>-managed-plist--etc-app-start.plist",
               "dryRunPrefix": "config-graft: would run ",
               "format": "plist",
+              "hostRoot": "/proc/1/root",
               "name": "config-graft-reconciler--etc-app-start.plist",
               "pgrepNameLimit": "15",
-              "phases": [
-                "setup",
-                "guard",
-                "checkTarget",
-                "base",
-                "graft",
-                "record"
-              ],
-              "prePhases": [
-                "setup"
-              ],
+              "privateCopy": "/run/config-graft-plist-etc-app-start.plist",
               "runtimeInputs": [
                 "/nix/store/<hash>-procps-4.0.6",
-                "/nix/store/<hash>-systemd-260.1"
+                "/nix/store/<hash>-systemd-260.1",
+                "/nix/store/<hash>-getent-glibc-2.42-61",
+                "/nix/store/<hash>-util-linux-2.42-bin"
               ],
               "target": "/etc/app/start.plist",
               "unit": "app"
             },
-            "phases": "32529c893022",
+            "phases": "92f09929d8c2",
             "tools": [
               "coreutils",
               "config-graft",
@@ -2171,40 +2107,32 @@
         "managedXml": {
           "/etc/app/start.xml": {
             "attributes": {
-              "appliedMarker": "/etc/app/.start.xml.config-graft-applied",
               "baseKey": "etc-app-start.xml",
               "baseLinkPath": "xml/etc-app-start.xml",
+              "basePath": "/var/lib/config-graft/base/xml/etc-app-start.xml",
               "baseRecord": "/nix/store/<hash>-config-graft-reconciler--etc-app-start.xml-base",
               "configGraftArgs": [
                 "--list=r/a"
               ],
               "createIfMissing": false,
-              "credentialId": "config-graft-xml-a1beec272e299b64",
               "decodeEncodeFlags": [],
               "desired": "/nix/store/<hash>-managed-xml--etc-app-start.xml",
               "dryRunPrefix": "config-graft: would run ",
               "format": "xml",
+              "hostRoot": "/proc/1/root",
               "name": "config-graft-reconciler--etc-app-start.xml",
               "pgrepNameLimit": "15",
-              "phases": [
-                "setup",
-                "guard",
-                "checkTarget",
-                "base",
-                "graft",
-                "record"
-              ],
-              "prePhases": [
-                "setup"
-              ],
+              "privateCopy": "/run/config-graft-xml-etc-app-start.xml",
               "runtimeInputs": [
                 "/nix/store/<hash>-procps-4.0.6",
-                "/nix/store/<hash>-systemd-260.1"
+                "/nix/store/<hash>-systemd-260.1",
+                "/nix/store/<hash>-getent-glibc-2.42-61",
+                "/nix/store/<hash>-util-linux-2.42-bin"
               ],
               "target": "/etc/app/start.xml",
               "unit": "app"
             },
-            "phases": "32529c893022",
+            "phases": "92f09929d8c2",
             "tools": [
               "coreutils",
               "config-graft",
@@ -2220,12 +2148,10 @@
           "file": "zz-config-graft-json-etc-app-packed.json.gz.conf",
           "text": [
             "[Unit]",
-            "X-ConfigGraft-Triggers=7e8227648898a4f1ffd931f1b255801338f42261cc02bccfec9ec3d3fc7ca515",
+            "X-ConfigGraft-Triggers=21f0d6017c133be14c1a923b72a7aef2675bea1375807ede0c34eb0379eb7ffc",
             "",
             "[Service]",
-            "ExecStartPre=\"/nix/store/<hash>-config-graft-reconciler--etc-app-packed.json.gz-reconcile/bin/config-graft-reconciler--etc-app-packed.json.gz-reconcile\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-packed.json.gz\"",
-            "LoadCredential=config-graft-json-94bfb7587ad750bd:/nix/store/<hash>-managed-json--etc-app-packed.json.gz",
-            "ExecStartPre=+\"/nix/store/<hash>-config-graft-base/bin/config-graft-base\" \"record\" \"--link\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-packed.json.gz\" \"--base\" \"/nix/store/<hash>-config-graft-reconciler--etc-app-packed.json.gz-base\" \"--applied\" \"/etc/app/.packed.json.gz.config-graft-applied\"",
+            "ExecStartPre=+\"/nix/store/<hash>-config-graft-reconciler--etc-app-packed.json.gz-reconcile/bin/config-graft-reconciler--etc-app-packed.json.gz-reconcile\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-packed.json.gz\"",
             ""
           ],
           "unit": "app"
@@ -2234,12 +2160,10 @@
           "file": "zz-config-graft-json-etc-app-start\\x2dkeep.json.conf",
           "text": [
             "[Unit]",
-            "X-ConfigGraft-Triggers=e37d8d8a4969db90711fd0e1f8f21f9ebdd147d6664739ba96e28b96fc5ca7e6",
+            "X-ConfigGraft-Triggers=5d4d22921a2d0a69a4e0060fe9f9303e6ddd3161bfe1b63b1473a46ae493bbb1",
             "",
             "[Service]",
-            "ExecStartPre=\"/nix/store/<hash>-config-graft-reconciler--etc-app-start-keep.json-reconcile/bin/config-graft-reconciler--etc-app-start-keep.json-reconcile\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-start\\\\x2dkeep.json\"",
-            "LoadCredential=config-graft-json-a20431e547c602c8:/nix/store/<hash>-managed-json--etc-app-start-keep.json",
-            "ExecStartPre=+\"/nix/store/<hash>-config-graft-base/bin/config-graft-base\" \"record\" \"--link\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-start\\\\x2dkeep.json\" \"--base\" \"/nix/store/<hash>-config-graft-reconciler--etc-app-start-keep.json-base\" \"--applied\" \"/etc/app/.start-keep.json.config-graft-applied\"",
+            "ExecStartPre=+\"/nix/store/<hash>-config-graft-reconciler--etc-app-start-keep.json-reconcile/bin/config-graft-reconciler--etc-app-start-keep.json-reconcile\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-start\\\\x2dkeep.json\"",
             ""
           ],
           "unit": "app"
@@ -2248,12 +2172,10 @@
           "file": "zz-config-graft-json-etc-app-start\\x2dremoved.json.conf",
           "text": [
             "[Unit]",
-            "X-ConfigGraft-Triggers=df96264dd8629d6c747e24778d0666d7b277c03e0de6d87d854980957e5cd1eb",
+            "X-ConfigGraft-Triggers=ded0148f1c515d7849fc76b4bcda478016622e8a1929d432819c882100e8a9e0",
             "",
             "[Service]",
-            "ExecStartPre=\"/nix/store/<hash>-config-graft-reconciler--etc-app-start-removed.json-reconcile/bin/config-graft-reconciler--etc-app-start-removed.json-reconcile\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-start\\\\x2dremoved.json\"",
-            "LoadCredential=config-graft-json-729ae5ec1ffb0500:/nix/store/<hash>-managed-json--etc-app-start-removed.json",
-            "ExecStartPre=+\"/nix/store/<hash>-config-graft-base/bin/config-graft-base\" \"record\" \"--link\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-start\\\\x2dremoved.json\" \"--base\" \"/nix/store/<hash>-config-graft-reconciler--etc-app-start-removed.json-base\" \"--applied\" \"/etc/app/.start-removed.json.config-graft-applied\"",
+            "ExecStartPre=+\"/nix/store/<hash>-config-graft-reconciler--etc-app-start-removed.json-reconcile/bin/config-graft-reconciler--etc-app-start-removed.json-reconcile\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-start\\\\x2dremoved.json\"",
             ""
           ],
           "unit": "app"
@@ -2262,12 +2184,10 @@
           "file": "zz-config-graft-json-etc-app-start.json.conf",
           "text": [
             "[Unit]",
-            "X-ConfigGraft-Triggers=b5f5231e8b824b45daa9d1eebf1b73b1b05c9568049ccf41b4ceba1861576721",
+            "X-ConfigGraft-Triggers=d952f4b9a4a06a57b72d99a28b930631721e03f6502c4d75f142248223b74f77",
             "",
             "[Service]",
-            "ExecStartPre=\"/nix/store/<hash>-config-graft-reconciler--etc-app-start.json-reconcile/bin/config-graft-reconciler--etc-app-start.json-reconcile\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-start.json\"",
-            "LoadCredential=config-graft-json-c10d6d0b4cc81d96:/nix/store/<hash>-managed-json--etc-app-start.json",
-            "ExecStartPre=+\"/nix/store/<hash>-config-graft-base/bin/config-graft-base\" \"record\" \"--link\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-start.json\" \"--base\" \"/nix/store/<hash>-config-graft-reconciler--etc-app-start.json-base\" \"--applied\" \"/etc/app/.start.json.config-graft-applied\"",
+            "ExecStartPre=+\"/nix/store/<hash>-config-graft-reconciler--etc-app-start.json-reconcile/bin/config-graft-reconciler--etc-app-start.json-reconcile\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-start.json\"",
             ""
           ],
           "unit": "app"
@@ -2276,12 +2196,10 @@
           "file": "zz-config-graft-json-etc-app-unit.json.conf",
           "text": [
             "[Unit]",
-            "X-ConfigGraft-Triggers=9e9a5445457b62074ad5a9fbc32e6fd866a7d5bc6bf18170aff82437b4e999fa",
+            "X-ConfigGraft-Triggers=7deba52e7cbd232b20dc0b2959ed73264828de757dd1315e4da8d9dab84a8645",
             "",
             "[Service]",
-            "ExecStartPre=\"/nix/store/<hash>-config-graft-reconciler--etc-app-unit.json-reconcile/bin/config-graft-reconciler--etc-app-unit.json-reconcile\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-unit.json\"",
-            "LoadCredential=config-graft-json-420ed2162166a92b:/nix/store/<hash>-managed-json--etc-app-unit.json",
-            "ExecStartPre=+\"/nix/store/<hash>-config-graft-base/bin/config-graft-base\" \"record\" \"--link\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-unit.json\" \"--base\" \"/nix/store/<hash>-config-graft-reconciler--etc-app-unit.json-base\" \"--applied\" \"/etc/app/.unit.json.config-graft-applied\"",
+            "ExecStartPre=+\"/nix/store/<hash>-config-graft-reconciler--etc-app-unit.json-reconcile/bin/config-graft-reconciler--etc-app-unit.json-reconcile\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-unit.json\"",
             ""
           ],
           "unit": "app"
@@ -2290,12 +2208,10 @@
           "file": "zz-config-graft-json-var-lib-worker-config.json.conf",
           "text": [
             "[Unit]",
-            "X-ConfigGraft-Triggers=b1ee69b6f420a1fe81dd1249c13912f73cc249c36f4c08b62d6799cf99803033",
+            "X-ConfigGraft-Triggers=b8ca710626bbe75eb213d726e75b39d8a1e87d634995f3834d5698aa533e3968",
             "",
             "[Service]",
-            "ExecStartPre=\"/nix/store/<hash>-config-graft-reconciler--var-lib-worker-config.json-reconcile/bin/config-graft-reconciler--var-lib-worker-config.json-reconcile\" \"/nix/var/nix/gcroots/config-graft/json/var-lib-worker-config.json\"",
-            "LoadCredential=config-graft-json-209c007cb2f18d60:/run/secrets/worker.json",
-            "ExecStartPre=+\"/nix/store/<hash>-config-graft-base/bin/config-graft-base\" \"record\" \"--link\" \"/nix/var/nix/gcroots/config-graft/json/var-lib-worker-config.json\" \"--base\" \"/nix/store/<hash>-config-graft-reconciler--var-lib-worker-config.json-base\" \"--applied\" \"/var/lib/worker/.config.json.config-graft-applied\"",
+            "ExecStartPre=+\"/nix/store/<hash>-config-graft-reconciler--var-lib-worker-config.json-reconcile/bin/config-graft-reconciler--var-lib-worker-config.json-reconcile\" \"/nix/var/nix/gcroots/config-graft/json/var-lib-worker-config.json\"",
             ""
           ],
           "unit": "worker"
@@ -2304,12 +2220,10 @@
           "file": "zz-config-graft-plist-etc-app-start.plist.conf",
           "text": [
             "[Unit]",
-            "X-ConfigGraft-Triggers=03fccd8d1f86d4e1e05f70552d75fcc43f6d212bc9117531d647e426cd00c28e",
+            "X-ConfigGraft-Triggers=9ce9229cd81731b7931fbff876e239098b02f7062446ffcc524e2c6c1c512dac",
             "",
             "[Service]",
-            "ExecStartPre=\"/nix/store/<hash>-config-graft-reconciler--etc-app-start.plist-reconcile/bin/config-graft-reconciler--etc-app-start.plist-reconcile\" \"/nix/var/nix/gcroots/config-graft/plist/etc-app-start.plist\"",
-            "LoadCredential=config-graft-plist-9a0cc977931dfe58:/nix/store/<hash>-managed-plist--etc-app-start.plist",
-            "ExecStartPre=+\"/nix/store/<hash>-config-graft-base/bin/config-graft-base\" \"record\" \"--link\" \"/nix/var/nix/gcroots/config-graft/plist/etc-app-start.plist\" \"--base\" \"/nix/store/<hash>-config-graft-reconciler--etc-app-start.plist-base\" \"--applied\" \"/etc/app/.start.plist.config-graft-applied\"",
+            "ExecStartPre=+\"/nix/store/<hash>-config-graft-reconciler--etc-app-start.plist-reconcile/bin/config-graft-reconciler--etc-app-start.plist-reconcile\" \"/nix/var/nix/gcroots/config-graft/plist/etc-app-start.plist\"",
             ""
           ],
           "unit": "app"
@@ -2318,12 +2232,10 @@
           "file": "zz-config-graft-xml-etc-app-start.xml.conf",
           "text": [
             "[Unit]",
-            "X-ConfigGraft-Triggers=16de013cdef577eff365ad70c0ff8a589ee83c78ddb12e898027222de1e513aa",
+            "X-ConfigGraft-Triggers=a6b87e4016ecf23cbcfc69b810ac1b9049ee427fe39aeddc33cc1ce9f4a2bb06",
             "",
             "[Service]",
-            "ExecStartPre=\"/nix/store/<hash>-config-graft-reconciler--etc-app-start.xml-reconcile/bin/config-graft-reconciler--etc-app-start.xml-reconcile\" \"/nix/var/nix/gcroots/config-graft/xml/etc-app-start.xml\"",
-            "LoadCredential=config-graft-xml-a1beec272e299b64:/nix/store/<hash>-managed-xml--etc-app-start.xml",
-            "ExecStartPre=+\"/nix/store/<hash>-config-graft-base/bin/config-graft-base\" \"record\" \"--link\" \"/nix/var/nix/gcroots/config-graft/xml/etc-app-start.xml\" \"--base\" \"/nix/store/<hash>-config-graft-reconciler--etc-app-start.xml-base\" \"--applied\" \"/etc/app/.start.xml.config-graft-applied\"",
+            "ExecStartPre=+\"/nix/store/<hash>-config-graft-reconciler--etc-app-start.xml-reconcile/bin/config-graft-reconciler--etc-app-start.xml-reconcile\" \"/nix/var/nix/gcroots/config-graft/xml/etc-app-start.xml\"",
             ""
           ],
           "unit": "app"
@@ -2333,26 +2245,26 @@
     }
   },
   "reconcilerPhases": {
-    "32529c893022": {
+    "179f85f1f2e2": {
       "basePhase": [
-        "if [[ -z $base && -f $basePath && ! -L $basePath && -L $baseLink && ! -e $baseLink/base ]]; then",
-        "  if [[ \"$(cat -- \"$baseLink/target\" 2>/dev/null)\" == \"$target\" ]]; then",
-        "    base=$basePath",
-        "  fi",
+        "if [[ -z $base && -f $basePath ]] && basePathIsBase; then",
+        "  base=$basePath",
         "fi",
         "if [[ -z $base && -L $baseLink ]]; then",
-        "  baseTarget=",
-        "  IFS= read -r -d '' baseTarget 2>/dev/null <\"$baseLink/target\" || true",
-        "  baseTarget=${baseTarget%$'\\n'}",
         "  if [[ ! -e $baseLink ]]; then",
         "    warn \"Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store\"",
-        "  elif [[ $baseTarget != \"$target\" ]]; then",
+        "  elif ! appliedToTarget; then",
         "    info \"Starting fresh on $target: this entry last applied to ${baseTarget:-another target}\"",
         "  elif [[ ! -e $baseLink/base ]]; then",
         "    info \"Pruning nothing from $target: what was last applied came from outside the Nix store\"",
         "  else",
         "    base=$baseLink/base",
         "  fi",
+        "fi",
+        "",
+        "if [[ -n $base ]]; then",
+        "  copyForService \"$base\" \"$privateCopy-base\"",
+        "  base=$copied",
         "fi",
         ""
       ],
@@ -2364,8 +2276,8 @@
         "fi",
         ""
       ],
-      "decodePhase": "",
-      "encodePhase": "",
+      "decodePhase": "gzip -dc \"$in\" >\"$out\"",
+      "encodePhase": "gzip -cn \"$in\" >\"$out\"",
       "graftPhase": [
         "",
         "if [[ -n $changed ]]; then",
@@ -2389,31 +2301,23 @@
       ],
       "postDecode": "",
       "postEncode": "",
-      "postSetup": "",
       "preDecode": "",
       "preEncode": "",
-      "preSetup": "",
       "recordPhase": [
-        "if [[ -z $dryRun ]]; then",
-        "  if [[ -n $basePath ]]; then",
-        "    baseCopy=$(mktemp \"$basePath.XXXXXX\")",
-        "    if ! { cat -- \"$desired\" >\"$baseCopy\" && mv -fT -- \"$baseCopy\" \"$basePath\"; }; then",
-        "      rm -f -- \"$baseCopy\"",
-        "      exit 1",
+        "if [[ -n $baseLink && -n $baseRecord ]]; then",
+        "  if [[ ! -e $baseRecord/base ]]; then",
+        "    run mkdir -p -- \"$(dirname -- \"$basePath\")\"",
+        "    run install -T -m 600 -- \"$desired\" \"$basePath.new\"",
+        "    if [[ -L $baseLink ]] && ! appliedToTarget; then",
+        "      run rm -f -- \"$baseLink\"",
         "    fi",
+        "    run mv -fT -- \"$basePath.new\" \"$basePath\"",
         "  fi",
-        "  : >\"$appliedMarker\"",
+        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\"",
+        "  if [[ -e $baseRecord/base ]]; then",
+        "    run rm -f -- \"$basePath\"",
+        "  fi",
         "fi",
-        ""
-      ],
-      "setupPhase": [
-        "if [[ -z ${CREDENTIALS_DIRECTORY:-} ]]; then",
-        "  echo \"config-graft: CREDENTIALS_DIRECTORY is not set; this runs as its unit's ExecStartPre\" >&2",
-        "  exit 2",
-        "fi",
-        "umask 077",
-        "desired=$CREDENTIALS_DIRECTORY/$credentialId",
-        "run rm -f -- \"$appliedMarker\"",
         ""
       ]
     },
@@ -2603,26 +2507,26 @@
         ""
       ]
     },
-    "8c8758e3983b": {
+    "92f09929d8c2": {
       "basePhase": [
-        "if [[ -z $base && -f $basePath && ! -L $basePath && -L $baseLink && ! -e $baseLink/base ]]; then",
-        "  if [[ \"$(cat -- \"$baseLink/target\" 2>/dev/null)\" == \"$target\" ]]; then",
-        "    base=$basePath",
-        "  fi",
+        "if [[ -z $base && -f $basePath ]] && basePathIsBase; then",
+        "  base=$basePath",
         "fi",
         "if [[ -z $base && -L $baseLink ]]; then",
-        "  baseTarget=",
-        "  IFS= read -r -d '' baseTarget 2>/dev/null <\"$baseLink/target\" || true",
-        "  baseTarget=${baseTarget%$'\\n'}",
         "  if [[ ! -e $baseLink ]]; then",
         "    warn \"Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store\"",
-        "  elif [[ $baseTarget != \"$target\" ]]; then",
+        "  elif ! appliedToTarget; then",
         "    info \"Starting fresh on $target: this entry last applied to ${baseTarget:-another target}\"",
         "  elif [[ ! -e $baseLink/base ]]; then",
         "    info \"Pruning nothing from $target: what was last applied came from outside the Nix store\"",
         "  else",
         "    base=$baseLink/base",
         "  fi",
+        "fi",
+        "",
+        "if [[ -n $base ]]; then",
+        "  copyForService \"$base\" \"$privateCopy-base\"",
+        "  base=$copied",
         "fi",
         ""
       ],
@@ -2634,8 +2538,8 @@
         "fi",
         ""
       ],
-      "decodePhase": "gzip -dc \"$in\" >\"$out\"",
-      "encodePhase": "gzip -cn \"$in\" >\"$out\"",
+      "decodePhase": "",
+      "encodePhase": "",
       "graftPhase": [
         "",
         "if [[ -n $changed ]]; then",
@@ -2659,31 +2563,23 @@
       ],
       "postDecode": "",
       "postEncode": "",
-      "postSetup": "",
       "preDecode": "",
       "preEncode": "",
-      "preSetup": "",
       "recordPhase": [
-        "if [[ -z $dryRun ]]; then",
-        "  if [[ -n $basePath ]]; then",
-        "    baseCopy=$(mktemp \"$basePath.XXXXXX\")",
-        "    if ! { cat -- \"$desired\" >\"$baseCopy\" && mv -fT -- \"$baseCopy\" \"$basePath\"; }; then",
-        "      rm -f -- \"$baseCopy\"",
-        "      exit 1",
+        "if [[ -n $baseLink && -n $baseRecord ]]; then",
+        "  if [[ ! -e $baseRecord/base ]]; then",
+        "    run mkdir -p -- \"$(dirname -- \"$basePath\")\"",
+        "    run install -T -m 600 -- \"$desired\" \"$basePath.new\"",
+        "    if [[ -L $baseLink ]] && ! appliedToTarget; then",
+        "      run rm -f -- \"$baseLink\"",
         "    fi",
+        "    run mv -fT -- \"$basePath.new\" \"$basePath\"",
         "  fi",
-        "  : >\"$appliedMarker\"",
+        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\"",
+        "  if [[ -e $baseRecord/base ]]; then",
+        "    run rm -f -- \"$basePath\"",
+        "  fi",
         "fi",
-        ""
-      ],
-      "setupPhase": [
-        "if [[ -z ${CREDENTIALS_DIRECTORY:-} ]]; then",
-        "  echo \"config-graft: CREDENTIALS_DIRECTORY is not set; this runs as its unit's ExecStartPre\" >&2",
-        "  exit 2",
-        "fi",
-        "umask 077",
-        "desired=$CREDENTIALS_DIRECTORY/$credentialId",
-        "run rm -f -- \"$appliedMarker\"",
         ""
       ]
     },
