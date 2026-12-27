@@ -6,7 +6,6 @@
 let
   inherit (t)
     configGraftLib
-    credentialOf
     darwinConfig
     entry
     failedAssertions
@@ -269,46 +268,6 @@ let
         echo "_keep ok" > $out
       '';
 
-  # A marker counts only once a run has applied it: three activations that apply a
-  # key, mark it and delete its line, the second skipped by a running unit or not.
-  keepSkippedRun =
-    let
-      activation =
-        index: settings:
-        snippetScript "keep-skipped-${toString index}" (
-          nixosConfig (_: {
-            systemd.package = pkgs.writeShellScriptBin "systemctl" ''echo "$FAKE_STATE"'';
-            environment.managedJson."app.json" = unitEntry // {
-              inherit settings;
-            };
-          })
-        );
-    in
-    pkgs.runCommand "config-graft-module-keep-skipped" { nativeBuildInputs = [ pkgs.jq ]; } ''
-      fail() { echo "$1"; cat out; exit 1; }
-      expect() {
-        rm -rf gcroots
-        echo '{"app":1}' > app.json
-        FAKE_STATE=inactive ${
-          activation 1 {
-            a = 1;
-            theme = "dark";
-          }
-        } > out 2>&1 || fail "the first activation failed"
-        FAKE_STATE=$1 ${
-          activation 2 {
-            a = 1;
-            theme = kept "dark";
-          }
-        } > out 2>&1 || fail "the second activation failed"
-        FAKE_STATE=inactive ${activation 3 { a = 1; }} > out 2>&1 || fail "the third activation failed"
-        [ "$(jq -cS . app.json)" = "$2" ] || fail "marked while $1: app.json is $(cat app.json), expected $2"
-      }
-      expect inactive '{"a":1,"app":1,"theme":"dark"}'
-      expect active '{"a":1,"app":1}'
-      echo "a skipped _keep ok" > $out
-    '';
-
   # An entry with a `source` holds no marker, so its `args` name the key: here a
   # runtime source, which drops two keys between starts.
   keepSourceRun =
@@ -317,8 +276,8 @@ let
         systemd.services.app.serviceConfig.ExecStart = "/bin/app";
         environment.managedJson."app.json" = {
           systemdService = "app";
-          mode = "startPath";
           source = "/run/secrets/app.json";
+          reconciler = _: { desired = "source.json"; };
           args = [
             "--keep"
             "ui.theme"
@@ -334,9 +293,6 @@ let
         start ${lib.escapeShellArgs dropIns.preStartLines} || fail "a start failed"
         [ "$(jq -cS . app.json)" = "$2" ] || fail "app.json is $(cat app.json), expected $2"
       }
-      export CREDENTIALS_DIRECTORY=$PWD/creds
-      mkdir creds
-      ln -s "$PWD/source.json" creds/${credentialOf "app.json"}
       echo '{"app": 1}' > app.json
       startWith '{"a":1,"ui":{"theme":"dark","zoom":1}}' '{"a":1,"app":1,"ui":{"theme":"dark","zoom":1}}'
       startWith '{"a":1}' '{"a":1,"app":1,"ui":{"theme":"dark"}}'
@@ -344,7 +300,7 @@ let
       echo "--keep beside a runtime source ok" > $out
     '';
 
-  # A start-path entry's starts: a key marked, then its line deleted; another
+  # A unit entry's starts: a key marked, then its line deleted; another
   # handed over.
   keepStartRun =
     let
@@ -353,7 +309,6 @@ let
         systemdUnitDropInsOf (nixosConfig (_: {
           systemd.services.app.serviceConfig.ExecStart = "/bin/app";
           environment.managedJson."app.json" = unitEntry // {
-            mode = "startPath";
             inherit settings;
           };
         })) "app";
@@ -363,12 +318,10 @@ let
           dropIns = startsWith settings;
         in
         ''
-          rm -rf creds
-          credentials ${lib.escapeShellArgs dropIns.credentials}
           start ${lib.escapeShellArgs dropIns.preStartLines} || fail "a start failed"
         '';
     in
-    pkgs.runCommand "config-graft-module-keep-start-path" { nativeBuildInputs = [ pkgs.jq ]; } ''
+    pkgs.runCommand "config-graft-module-keep-start" { nativeBuildInputs = [ pkgs.jq ]; } ''
       ${startUnit}
       fail() { echo "$1"; cat out; exit 1; }
       holds() { [ "$(jq -cS . app.json)" = "$1" ] || fail "app.json is $(cat app.json), expected $1"; }
@@ -386,7 +339,7 @@ let
       holds '{"a":1,"app":1,"id":"p1","theme":"dark"}'
       ${startScript { b = 1; }}
       holds '{"app":1,"b":1,"id":"p1","theme":"dark"}'
-      echo "_keep in the start path ok" > $out
+      echo "_keep at a unit's start ok" > $out
     '';
 
   # A domain's reconciler, through the stub `defaults`: one managed key handed
@@ -442,7 +395,6 @@ in
 {
   inherit
     keepRun
-    keepSkippedRun
     keepSourceRun
     keepStartRun
     keepDomainRun

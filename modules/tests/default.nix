@@ -9,19 +9,19 @@
 # `homeBaseRun`, `mergeKeyRun`, `argsRun`, `xmlCommentRun`, `xmlRun`,
 # `xmlSourceRun`, `xmlDoctypeRun`, `domainRuns`, `runningRuns`, `restartRuns`,
 # `meetingBarRun`, `failingSystemRun`, `systemBaseRun`, `movedTargetRun`,
-# `caseRenameRun`, `movedBasePathRun`, `spacedSourceRun`,
-# `removeRuns`, `unitRun`, `createRuns`, `guardRun`, `enterRun`, `seriesRuns`,
-# `dryActivateRun`, `keepRun`, `keepSkippedRun`,
+# `caseRenameRun`, `movedBasePathRun`, `spacedSourceRun`, `removeRuns`,
+# `unitRun`, `createRuns`, `enterRun`, `seriesRun`, `dryActivateRun`, `keepRun`,
 # `keepSourceRun`, `keepStartRun`, `keepDomainRun`, `spacedNameRun`,
-# `reconcilerOptionRun` and `onChangeRun` are the exceptions: they run the generated script (for
-# `unitRun`, `seriesRuns`, `keepSourceRun` and `keepStartRun`, the drop-in's
-# `ExecStartPre=` lines), with the real binary, against files the builder makes. `yamlDefaultRun` runs the real binary
-# itself, on the DESIRED the module generates. A `systemdService` entry inside
-# systemd is vm-units.nix's, a VM test. `hmActivation` evaluates the
-# home-manager module itself, with home-manager's own pieces stubbed,
-# `homeBaseRun` runs its activation, `failingSystemRun` the system module
-# itself, `systemBaseRun` and `meetingBarRun` the NixOS and nix-darwin modules, and
-# `realNixosConfig` the NixOS module in a real NixOS evaluation.
+# `reconcilerOptionRun` and `onChangeRun` are the exceptions: they run the
+# generated script (for `unitRun`, `seriesRun`, `keepSourceRun` and
+# `keepStartRun`, the drop-in's `ExecStartPre=` lines), with the real binary,
+# against files the builder makes. `yamlDefaultRun` runs the real binary itself, on
+# the DESIRED the module generates. A `systemdService` entry inside systemd is
+# vm-units.nix's, a VM test. `hmActivation` evaluates the home-manager module
+# itself, with home-manager's own pieces stubbed, `homeBaseRun` runs its
+# activation, `failingSystemRun` the system module itself, `systemBaseRun` and
+# `meetingBarRun` the NixOS and nix-darwin modules, and `realNixosConfig` the NixOS
+# module in a real NixOS evaluation.
 #
 # harness.nix holds the shared helpers; each other file is one area and returns
 # its bindings and its `cases`. Every file reads the others' bindings from `t`,
@@ -105,14 +105,12 @@ pkgs.runCommand "config-graft-module-tests" { } ''
   cat ${t.removeRuns} >> $out
   cat ${t.unitRun} >> $out
   cat ${t.createRuns} >> $out
-  cat ${t.guardRun} >> $out
   cat ${t.homeBaseRun} >> $out
   cat ${t.enterRun} >> $out
-  cat ${t.seriesRuns.activation} ${t.seriesRuns.startPath} >> $out
+  cat ${t.seriesRun} >> $out
   cat ${t.movedBasePathRun} >> $out
   cat ${t.dryActivateRun} >> $out
   cat ${t.keepRun} >> $out
-  cat ${t.keepSkippedRun} >> $out
   cat ${t.keepSourceRun} >> $out
   cat ${t.keepStartRun} >> $out
   cat ${t.keepDomainRun} >> $out

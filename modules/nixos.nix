@@ -8,16 +8,14 @@
 # It imports what NixOS shares with nix-darwin (./lib/system.nix) and adds what
 # only NixOS has beside it, by ordinary module merging:
 # - the options of an entry tied to a systemd unit (`unitOptions`: `systemdService`,
-#   `mode`, `createIfMissing`), declared by declaring each
-#   `environment.managed<Format>` option again with this submodule, which merges
-#   with the shared one. Such an entry is merged only while that unit is stopped,
-#   in activation or in the unit's start path (`mode`), and restarts the unit when
-#   the entry changes, through a drop-in its reconciler holds, in
-#   `systemd.packages`;
+#   `createIfMissing`), declared by declaring each `environment.managed<Format>`
+#   option again with this submodule, which merges with the shared one. Such an
+#   entry is merged at each start of that unit, before its app reads the file, and
+#   restarts the unit when the entry changes, through a drop-in its reconciler
+#   holds, in `systemd.packages`;
 # - every entry's reconciler builder (`reconciler/platforms/`, picked by
-#   `platformBuilder`, its unit options mapped to its arguments): Linux's,
-#   `mkSystemdReconciler` for a file entry tied to a service, and
-#   `mkStartPathReconciler` for a `"startPath"` one;
+#   `platformBuilder`, its unit options mapped to its arguments): Linux's, or
+#   `mkSystemdReconciler` for a file entry tied to a service;
 # - the checks on unit entries.
 { self }:
 {
@@ -51,61 +49,42 @@ let
             description = ''
               The systemd service that owns {option}`target`, without
               `.service`, for an app that keeps its configuration in memory and
-              rewrites the whole file. The entry is then merged only while that
-              unit is stopped, where {option}`mode` says, and a change to the
-              entry restarts the unit, through a systemd drop-in
+              rewrites the whole file. The entry is then merged at every start of
+              that service, before the app reads the file, and never during
+              activation; a change to the entry restarts the service, and an update
+              of config-graft alone does not. All of it is
+              in a systemd drop-in
               ({file}`<name>.service.d/zz-config-graft-<format>-<entry>.conf`)
               the entry's reconciler holds.
+
+              An `ExecStartPre`, after the service's own `preStart`, runs the
+              entry's reconciler as root, and config-graft itself as the
+              service's user, with its groups and no capabilities, so a file it
+              creates belongs to that user. A failed merge fails the start.
+
+              The step runs as root with the service's environment. Keep an
+              {option}`EnvironmentFile` where the service's user can't change or
+              replace it: whoever can write that file can run commands as root at
+              the next start.
+
+              The step runs outside the service's sandbox but sees its mounts, so
+              the start fails when one hides {file}`/nix/var/nix/gcroots`, where
+              BASE is kept, and the build fails for a service that runs in a root
+              directory of its own.
+
+              {option}`source` may then name an absolute path outside the store,
+              such as a rendered sops-nix template, which root reads, so any
+              service can use one only root can read. Its BASE, which has no
+              store path to link, is a copy in {file}`/var/lib/config-graft`,
+              which only root can read. A change to such a file restarts nothing
+              by itself; have its producer restart the service (sops-nix's
+              `restartUnits`).
+
               A missing target is left for the app to create unless
               {option}`createIfMissing` is set, and {option}`skipIfRunning` does
               not apply. A name NixOS does not define gets a drop-in for no
-              service, and the build warns. See the module docs for what moving
-              an entry into or out of `"startPath"`, `reloadIfChanged`,
-              `PermissionsStartOnly` or a change of static `User=` does.
-            '';
-          };
-
-          mode = lib.mkOption {
-            type = lib.types.enum [
-              "activation"
-              "startPath"
-            ];
-            default = "activation";
-            example = "startPath";
-            description = ''
-              Where an entry with {option}`systemdService` is merged. Ignored
-              without {option}`systemdService`, and `"startPath"` without it
-              fails the build.
-
-              - `"activation"`: during system activation, as root.
-                switch-to-configuration stops a unit whose entry changed before
-                activation and starts it after, so the unit must keep
-                `stopIfChanged` and `restartIfChanged` true and
-                `reloadIfChanged` false (asserted). Updating config-graft alone
-                does not restart it. While the unit is running, on a switch that
-                did not change the entry, the entry is left alone, with a warning
-                if an earlier failure left it unapplied; a boot merges it before
-                the unit starts. A unit with `DynamicUser`, or a
-                {option}`target` under the unit's `StateDirectory`,
-                `RuntimeDirectory`, `CacheDirectory` or `LogsDirectory`, fails
-                the build: systemd sets those up for the unit at its start.
-              - `"startPath"`: at every start of the unit. An `ExecStartPre`,
-                after the unit's own `preStart`, runs config-graft as the unit's
-                user, with DESIRED from `LoadCredential`, and a second one, as
-                root, records what it applied as BASE. A failed merge fails the
-                start. A unit that hides {file}`/nix/var/nix/gcroots` from its
-                processes, or runs in a root directory of its own, fails the
-                build, since BASE is kept there. A {option}`source` outside the
-                store needs this mode.
-
-              With {option}`systemdService` set and `"startPath"`,
-              {option}`source` may name an absolute path outside the store,
-              such as a rendered sops-nix template. The file reaches the unit as
-              a credential, so one only root can read works for any unit user,
-              and its BASE, which has no store path to link, is a copy kept
-              beside {option}`target`, as `.<name>.config-graft-base`. A change
-              to such a file restarts nothing by itself; have its producer
-              restart the unit (sops-nix's `restartUnits`).
+              service, and the build warns. See the module docs for a service
+              that a switch only reloads or leaves running.
             '';
           };
 
@@ -116,13 +95,10 @@ let
             description = ''
               Whether a missing or empty {option}`target` is created from
               DESIRED. When false the merge is skipped, with a log line, and the
-              app creates the file: an entry with {option}`systemdService`
-              merges at the next start of the unit (`"startPath"`), or at the
-              next activation that finds the unit stopped (`"activation"`: a
-              switch that changes the entry, or a boot); an entry
-              without it, at the next activation. Use it for a file only the app
-              may create, such as Home Assistant's {file}`.storage` files. In
-              `"activation"` a file created here is created by root.
+              app creates the file: an entry with {option}`systemdService` is
+              merged at the next start of the service, one without it at the next
+              activation. Use it for a file only the app may create, such as Home
+              Assistant's {file}`.storage` files.
             '';
           };
         };
@@ -133,22 +109,13 @@ let
     inherit config lib pkgs;
     defaultPackage = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
     # An entry's builder over its format's: Linux's, but for a file entry tied to a
-    # `systemdService`, which takes NixOS's own, by whether it is merged in that
-    # unit's start path, with its options mapped to the arguments (its credential
-    # is named by a hash of its name). Each reports a dry run in the "would ..."
-    # words of NixOS's own dry activation.
+    # `systemdService`, which takes NixOS's own, with its options mapped to the
+    # arguments. Each reports a dry run in the "would ..." words of NixOS's own dry
+    # activation.
     platformBuilder =
-      {
-        name,
-        entry,
-        format,
-      }:
+      { entry, format, ... }:
       let
-        inherit (configGraftLib.reconciler)
-          withLinux
-          mkSystemdReconciler
-          mkStartPathReconciler
-          ;
+        inherit (configGraftLib.reconciler) withLinux mkSystemdReconciler;
         dryRunPrefix = "config-graft: would run ";
       in
       if (entry.systemdService or null) == null || (entry.cfprefsdDomain or null) != null then
@@ -158,188 +125,90 @@ let
         }
       else
         {
-          builder = if entry.mode == "startPath" then mkStartPathReconciler else mkSystemdReconciler;
+          builder = mkSystemdReconciler;
           args = {
             inherit dryRunPrefix;
             systemd = config.systemd.package;
             inherit (utils) escapeSystemdExecArgs;
-            inherit (config.environment.managed) baseRoot;
+            startDirectory = "/etc/${startDirectory}";
+            inherit (config.environment.managed) baseRoot runtimeBaseRoot;
             unit = entry.systemdService;
             # As written, `_keep` markers included.
             desiredFrom =
               if entry.source != null then { inherit (entry) source; } else { inherit (entry) settings; };
-            credentialId = "config-graft-${format.name}-${
-              builtins.substring 0 16 (builtins.hashString "sha256" name)
-            }";
           };
         };
   };
 
-  inherit (systemModule) activeEntries activationEntries unitEntries;
+  inherit (systemModule) activeEntries unitEntries;
 
-  unitOf = e: e.drv.unit or null;
-
-  # Every entry that keeps its BASE at `basePath`: a runtime `source`'s.
-  basePathEntries = builtins.filter (e: e.drv.basePath != null) unitEntries;
+  # The name under `/etc` of the programs the units' starts run.
+  startDirectory = "config-graft/start";
 
   # Every declared entry tied to a unit, active or not: each reconciler holds its
   # own drop-in for its unit, so one that went inactive keeps a drop-in, now
   # without triggers, whose change restarts the unit. Nothing goes into
   # `systemd.services`, so an entry's `settings` may read any of it, its own
   # unit's included.
-  unitReconcilers = map (e: e.drv) (
-    builtins.filter (e: unitOf e != null) systemModule.declaredEntries
+  unitReconcilers = builtins.filter (drv: drv ? systemdUnitDropIn) (
+    map (e: e.drv) systemModule.declaredEntries
   );
 
   declaredUnits = lib.unique (map (drv: drv.unit) unitReconcilers);
 
-  # A unit as the configuration defines it, an instance (`app@one`) that has no
-  # definition of its own as its template (`app@`).
-  serviceOf =
+  # The `serviceConfig` the configuration gives a unit: an instance's (`app@one`)
+  # is its template's (`app@`) when it has no definition of its own, and its own on
+  # top of its template's when that is only a drop-in.
+  serviceConfigOf =
     unit:
     let
       inherit (config.systemd) services;
       template = builtins.match "([^@]+@).+" unit;
+      templateConfig =
+        if template == null then { } else services.${builtins.head template}.serviceConfig or { };
+      own = services.${unit} or { overrideStrategy = "asDropin"; };
     in
-    services.${unit} or (if template == null then { } else services.${builtins.head template} or { });
+    lib.optionalAttrs (own.overrideStrategy or null == "asDropin") templateConfig
+    // own.serviceConfig or { };
 
-  # The directories systemd sets up for a unit at its start (and, for
-  # `RuntimeDirectory`, removes at its stop), each under its fixed root; a
-  # `DynamicUser` unit's state, cache and logs live under `private/` behind a link.
-  unitDirectories =
+  # The setting that gives a unit a root of its own, or null. A `+` step skips the
+  # sandbox but not that, and the root holds neither the step's program nor BASE.
+  ownRootOf =
     serviceConfig:
-    lib.concatMap
-      (
-        { key, root }:
-        map (dir: "${root}/${dir}") (
-          builtins.filter (dir: dir != "") (
-            map (spec: builtins.head (lib.splitString ":" spec)) (
-              lib.concatMap (lib.splitString " ") (lib.toList (serviceConfig.${key} or [ ]))
-            )
-          )
-        )
-      )
-      [
-        {
-          key = "StateDirectory";
-          root = "/var/lib";
-        }
-        {
-          key = "StateDirectory";
-          root = "/var/lib/private";
-        }
-        {
-          key = "RuntimeDirectory";
-          root = "/run";
-        }
-        {
-          key = "CacheDirectory";
-          root = "/var/cache";
-        }
-        {
-          key = "CacheDirectory";
-          root = "/var/cache/private";
-        }
-        {
-          key = "LogsDirectory";
-          root = "/var/log";
-        }
-        {
-          key = "LogsDirectory";
-          root = "/var/log/private";
-        }
+    if unitOptionEnabled (serviceConfig.RootDirectoryStartOnly or false) then
+      null
+    else
+      lib.findFirst (key: builtins.match "/*" (toString (serviceConfig.${key} or "")) == null) null [
+        "RootDirectory"
+        "RootImage"
+        "RootMStack"
       ];
 
-  inherit (config.environment.managed) baseRoot;
-
-  # Whether a start-path entry's unit runs in nixpkgs' `confinement` chroot.
-  confined = e: (serviceOf e.drv.unit).confinement.enable or false;
-
-  # The words of a unit setting, given as one string or a list of them.
-  words =
-    value:
-    builtins.filter (word: word != "") (
-      lib.concatMap (line: lib.splitString " " (toString line)) (lib.toList value)
-    );
-
-  # The setting of a unit that keeps `baseRoot` from its start path, or null: a
-  # root of its own, an inaccessible path over it, under which systemd mounts
-  # nothing, or whatever else is mounted at the deepest path that covers it.
-  # There, only a writable bind of the path to itself shows it.
-  hidesBaseRoot =
-    serviceConfig:
-    let
-      covers = path: path == "/" || path == baseRoot || lib.hasPrefix "${path}/" baseRoot;
-      # As systemd simplifies a path: no trailing or doubled `/`, and no `.`.
-      simplified =
-        path:
-        "/"
-        + lib.concatStringsSep "/" (
-          builtins.filter (part: part != "" && part != ".") (lib.splitString "/" path)
-        );
-      clean = path: lib.removePrefix "+" (lib.removePrefix "-" path);
-      mountsOf =
-        key: parse:
-        map (word: { inherit key; } // parse (lib.splitString ":" (clean word))) (
-          words (serviceConfig.${key} or [ ])
-        );
-      bind =
-        writable: parts:
-        let
-          source = simplified (builtins.head parts);
-          path = if builtins.length parts > 1 then simplified (builtins.elemAt parts 1) else source;
-        in
-        {
-          inherit path;
-          shows = writable && path == source;
-        };
-      at = parts: bind false [ (builtins.head parts) ];
-      mounts = builtins.filter (mount: covers mount.path) (
-        mountsOf "TemporaryFileSystem" at
-        ++ mountsOf "BindReadOnlyPaths" (bind false)
-        ++ mountsOf "BindPaths" (bind true)
-      );
-      depth = mount: builtins.stringLength mount.path;
-      deepest = lib.foldl' lib.max 0 (map depth mounts);
-      hiding =
-        builtins.filter (mount: covers mount.path) (mountsOf "InaccessiblePaths" at)
-        ++ builtins.filter (mount: depth mount == deepest && !mount.shows) mounts;
-      ownRoot =
-        lib.findFirst
-          (
-            key:
-            !(builtins.elem (serviceConfig.${key} or null) [
-              null
-              ""
-              "/"
-            ])
-          )
-          null
-          [
-            "RootDirectory"
-            "RootImage"
-          ];
-    in
-    if ownRoot != null && !(unitOptionEnabled (serviceConfig.RootDirectoryStartOnly or false)) then
-      ownRoot
-    else if hiding != [ ] then
-      (builtins.head hiding).key
-    else
-      null;
-
-  # Whether a unit setting is a systemd boolean that is on.
+  # Whether a unit setting is a systemd boolean that is on (`parse_boolean`).
   unitOptionEnabled =
     value:
-    builtins.elem value [
-      true
-      "yes"
-      "true"
-      "on"
+    builtins.elem (lib.toLower (toString value)) [
       "1"
+      "yes"
+      "y"
+      "true"
+      "t"
+      "on"
     ];
 in
 {
   imports = [ systemModule.module ] ++ map unitOptions formats;
+
+  options.environment.managed.runtimeBaseRoot = lib.mkOption {
+    type = lib.types.str;
+    default = "/var/lib/config-graft/base";
+    internal = true;
+    description = ''
+      The directory only root can read that holds the BASE of each entry with
+      `systemdService` whose `source` is outside the store. An option only so
+      that this flake's tests can keep theirs elsewhere.
+    '';
+  };
 
   config = lib.mkMerge [
     {
@@ -357,36 +226,46 @@ in
 
       environment.managed.dryRunCondition = dryActivate;
 
-      # The restart trigger, and a start-path entry's merge.
+      # Each unit entry's restart trigger and merge.
       systemd.packages = unitReconcilers;
+
+      # The programs those merges are, by a path that stays the same when one is
+      # rebuilt. One fixed name, since an entry may read `environment.etc`.
+      environment.etc.${startDirectory} = {
+        enable = unitReconcilers != [ ];
+        source = pkgs.linkFarm "config-graft-start" (
+          lib.listToAttrs (
+            map (e: lib.nameValuePair e.drv.systemdUnitDropIn.program "${e.drv}/bin/reconcile") unitEntries
+          )
+        );
+      };
 
       # A warning, not an assertion: a unit from `systemd.packages` with only
       # NixOS overrides has no `ExecStart` here either, and works.
       warnings = map (unit: ''
         `systemdService = "${unit}"` names a service with no ExecStart in this
-        configuration, so its drop-in may apply to no unit. A misspelt name
-        merges its "activation" entries at every switch, under the running app,
-        and its "startPath" entries never. Ignore this if `${unit}` comes from
+        configuration, so its drop-in may apply to no unit, and its entries are
+        then never merged. Ignore this if `${unit}` comes from
         `systemd.packages`.
-      '') (builtins.filter (unit: !(((serviceOf unit).serviceConfig or { }) ? ExecStart)) declaredUnits);
+      '') (builtins.filter (unit: !(serviceConfigOf unit ? ExecStart)) declaredUnits);
     }
 
     (lib.mkIf (activeEntries != [ ]) {
       assertions =
-        map (e: {
-          assertion = (e.entry.mode or "activation") == "activation";
-          message = ''
-            ${e.option}."${e.name}".mode is "startPath" without
-            `systemdService`. Set `systemdService` to the service whose start
-            path merges it.
-          '';
-        }) (builtins.filter (e: e.entry.systemdService == null) activeEntries)
-        ++ lib.concatMap (e: [
+        lib.concatMap (e: [
           {
             assertion = !(lib.hasSuffix ".service" e.drv.unit);
             message = ''
               ${e.option}."${e.name}".systemdService is
               `${e.drv.unit}`; name the service without `.service`.
+            '';
+          }
+          {
+            assertion = !(lib.hasSuffix "@" e.drv.unit);
+            message = ''
+              ${e.option}."${e.name}".systemdService is
+              `${e.drv.unit}`, a template, which never starts itself; name an
+              instance of it, such as `${e.drv.unit}one`.
             '';
           }
           {
@@ -397,107 +276,23 @@ in
               stopped. Drop `skipIfRunning`.
             '';
           }
-        ]) (builtins.filter (e: unitOf e != null) activeEntries)
-        # An activation entry is merged while switch-to-configuration has the
-        # unit stopped, which takes all three flags and a unit it may stop; a
-        # reload or a restart after activation would let the app's save on stop
-        # overwrite the merge. These read the unit's options, which is safe only
-        # in an assertion: nothing in `systemd.services` depends on `assertions`.
-        ++ lib.concatMap (
-          e:
-          let
-            unit = e.drv.unit;
-            service = serviceOf unit;
-            unitDirectory = lib.findFirst (dir: lib.hasPrefix "${dir}/" e.drv.target) null (
-              unitDirectories (service.serviceConfig or { })
-            );
-          in
-          [
-            {
-              assertion =
-                (service.stopIfChanged or true)
-                && (service.restartIfChanged or true)
-                && !(service.reloadIfChanged or false);
-              message = ''
-                ${e.option}."${e.name}" is merged during activation, while
-                switch-to-configuration has `${unit}` stopped, which needs
-                systemd.services."${unit}" to keep stopIfChanged and
-                restartIfChanged true and reloadIfChanged false. Otherwise the
-                unit is restarted after activation, or reloaded, and the app's
-                own save overwrites the merge. Keep them, or set
-                `mode = "startPath"`.
-              '';
-            }
-            {
-              assertion =
-                !(unitOptionEnabled (service.unitConfig.RefuseManualStop or false))
-                && !(unitOptionEnabled (service.unitConfig.X-OnlyManualStart or false));
-              message = ''
-                ${e.option}."${e.name}" is merged during activation, while
-                switch-to-configuration has `${unit}` stopped, but `${unit}`
-                sets RefuseManualStop or X-OnlyManualStart, so a switch never
-                stops it and the entry would never be merged. Set
-                `mode = "startPath"`.
-              '';
-            }
-            {
-              assertion = !(unitOptionEnabled (service.serviceConfig.DynamicUser or false));
-              message = ''
-                ${e.option}."${e.name}" is merged during activation, as root,
-                but `${unit}` has a DynamicUser, whose user and state systemd
-                sets up only at the unit's start. Set `mode = "startPath"`.
-              '';
-            }
-            {
-              assertion = unitDirectory == null;
-              message = ''
-                ${e.option}."${e.name}" is merged during activation, as root,
-                but its target is under `${toString unitDirectory}`, which
-                systemd sets up for `${unit}` only at its start. Set
-                `mode = "startPath"`.
-              '';
-            }
-          ]
-        ) (builtins.filter (e: unitOf e != null) activationEntries)
-        # Confinement binds into its chroot only what the unit's own options
-        # name, never the drop-in's `ExecStartPre`.
-        ++ map (e: {
-          assertion = !(confined e);
-          message = ''
-            ${e.option}."${e.name}" is merged in the start path of
-            `${e.drv.unit}`, which sets confinement.enable: its chroot holds only
-            what the unit's own options name, so the merge could not run. Set
-            `mode = "activation"`, or turn confinement off.
-          '';
-        }) unitEntries
-        # The merge reads its BASE link as the unit's user, and the step after it
-        # writes the link as root, but in the unit's own view of the file system.
-        # A confined unit's is hidden too, which the check above has said.
+        ]) unitEntries
         ++ map (
           e:
           let
-            hiding = hidesBaseRoot ((serviceOf e.drv.unit).serviceConfig or { });
+            ownRoot = ownRootOf (serviceConfigOf e.drv.unit);
           in
           {
-            assertion = hiding == null;
+            assertion = ownRoot == null;
             message = ''
-              ${e.option}."${e.name}" is merged in the start path of
-              `${e.drv.unit}`, whose ${toString hiding} hides or replaces
-              `${baseRoot}`, where the entry's BASE is kept, so nothing dropped
-              from the entry would ever be pruned. Drop that setting, set
-              `mode = "activation"`, or, for a mount over it, bind it back with
-              `BindPaths = [ "${baseRoot}" ]`.
+              ${e.option}."${e.name}" is merged at the start of
+              `${e.drv.unit}`, whose ${ownRoot} gives it a root of its own,
+              without the programs the merge runs and what it recorded. Drop that
+              setting, or set `RootDirectoryStartOnly = true`, which
+              confinement.enable does not allow.
             '';
           }
-        ) (builtins.filter (e: !(confined e)) unitEntries)
-        ++ map (e: {
-          assertion = !(builtins.elem e.drv.basePath (map (other: other.drv.target) activeEntries));
-          message = ''
-            `${e.drv.basePath}`, where ${e.option}."${e.name}" keeps the BASE
-            of its runtime `source`, is also the target of a managed entry.
-            Give that entry another target.
-          '';
-        }) basePathEntries;
+        ) unitEntries;
     })
   ];
 }

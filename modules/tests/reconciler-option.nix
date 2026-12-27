@@ -1,5 +1,5 @@
 # An entry's `decode` and `encode` options, and its `reconciler` on top of them:
-# how the module applies it (a function over the module's reconciler, a start-path
+# how the module applies it (a function over the module's reconciler, a unit
 # entry's included, one definition only), the changes it refuses, the variables
 # table in docs/reconciler.md, and `args` refusing what the reconciler passes; then
 # `reconcilerOptionRun`, which runs a gzipped entry whose override fills in hooks
@@ -383,11 +383,10 @@ in
           };
     }
     {
-      # One override for both: it applies on top of the start-path reconciler.
-      name = "a start-path entry's override applies on top of its start-path reconciler";
+      # One override for both: it applies on top of the unit reconciler.
+      name = "a unit entry's override applies on top of its unit reconciler";
       expected = {
-        startPath = true;
-        runsGuard = false;
+        unit = "app";
         postGraft = "touch done\n";
       };
       actual =
@@ -396,16 +395,13 @@ in
             (unitConfig {
               "/srv/a.json" = {
                 systemdService = "app";
-                mode = "startPath";
                 settings.a = 1;
                 reconciler = _: { postGraft = "touch done\n"; };
               };
             }).environment.managed.reconcilers.managedJson."/srv/a.json";
         in
         {
-          inherit (drv) startPath;
-          runsGuard = builtins.elem "guard" drv.phases;
-          inherit (drv) postGraft;
+          inherit (drv) unit postGraft;
         };
     }
     {
@@ -420,8 +416,7 @@ in
         domain = "`target`";
         directory = "`baseLinkPath`";
         nixos = "`unit`";
-        activation = "`target`, `unit`, `startPath`, `baseKey`, `baseLinkPath`, `basePath`";
-        startPath = "`startPath`, `baseKey`";
+        inUnit = "`target`, `unit`, `baseKey`, `baseLinkPath`, `basePath`";
         inactive = "`baseKey`";
         inactiveHome = "`baseLinkPath`";
         same = null;
@@ -458,7 +453,6 @@ in
           all = {
             target = "/srv/b.json";
             unit = "other";
-            startPath = true;
             baseKey = "other";
             baseLinkPath = "json/other";
             basePath = "/srv/.other";
@@ -474,17 +468,7 @@ in
             baseLinkPath = "directory/other";
           };
           nixos = nixos { } { unit = "app"; };
-          activation = nixos { systemdService = "app"; } all;
-          startPath =
-            nixos
-              {
-                systemdService = "app";
-                mode = "startPath";
-              }
-              {
-                inherit (all) baseKey;
-                startPath = false;
-              };
+          inUnit = nixos { systemdService = "app"; } all;
           inactive = nixos {
             systemdService = "app";
             settings = { };
@@ -546,13 +530,6 @@ in
               (unitConfig {
                 "/srv/a.json" = {
                   systemdService = "app";
-                  settings.a = 1;
-                };
-              }).environment.managed.reconcilers.managedJson."/srv/a.json"
-              (unitConfig {
-                "/srv/a.json" = {
-                  systemdService = "app";
-                  mode = "startPath";
                   settings.a = 1;
                 };
               }).environment.managed.reconcilers.managedJson."/srv/a.json"

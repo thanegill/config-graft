@@ -43,7 +43,21 @@ let
       # The entry's own settings, or a `dns.port` AdGuard Home can't read.
       reconcileWith =
         settings:
-        (reconciler.mkReconciler {
+        (reconciler.mkSystemdReconciler {
+          # A service with no `User=`, so `asServiceUser` runs a command as whoever
+          # builds this.
+          systemd = pkgs.writeShellScriptBin "systemctl" "echo User=";
+          escapeSystemdExecArgs = lib.escapeShellArgs;
+          startDirectory = "/start";
+          baseRoot = "gcroots";
+          runtimeBaseRoot = "runtime-base";
+          hostRoot = "/";
+          privateCopy = "copy";
+          baseLinkPath = "yaml/AdGuardHome.yaml";
+          baseKey = "AdGuardHome.yaml";
+          unit = adguardhome.systemdService;
+          desiredFrom = { inherit settings; };
+          createIfMissing = false;
           format = "yaml";
           target = "AdGuardHome.yaml";
           desired = (pkgs.formats.yaml { }).generate "AdGuardHome.yaml" settings;

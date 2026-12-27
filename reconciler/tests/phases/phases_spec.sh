@@ -25,12 +25,17 @@ Describe 'reconciler phases'
 
   # A stub config-graft logs its argv and appends the DESIRED it was given to the
   # target, or fails for the DESIRED named by $STUB_FAILS. With --check it logs to
-  # $CHECKS instead, prints $STUB_WARNING, and exits $STUB_CHECK. A stub systemctl
-  # prints $STUB_STATE (if any) and exits $STUB_STATUS. A stub defaults answers
-  # `read` with $STUB_READ, and `export` as $STUB_EXPORT says (fail, empty or
-  # good), and fails `import` when $STUB_IMPORT is `fail`. A stub guard exits
+  # $CHECKS instead, prints $STUB_WARNING, and exits $STUB_CHECK. A stub defaults
+  # answers `read` with $STUB_READ, and `export` as $STUB_EXPORT says (fail, empty
+  # or good), and fails `import` when $STUB_IMPORT is `fail`. A stub guard exits
   # $STUB_SKIP for `skip`, writes an app to the quit list and exits $STUB_QUIT for
   # `quit`, and exits $STUB_RELAUNCH for `relaunch`. pgrep is only ever named.
+  # A stub systemctl prints $STUB_SERVICE, by default a user with the ids of
+  # whoever runs the spec, so `install` may give it files; getent names that user
+  # $STUB_USER, in the groups $STUB_GROUPS; and setpriv runs what follows its
+  # `--`, as the same user.
+  service() { printf '%s\n' "UID=$2" "GID=$3" "User=$1" "SupplementaryGroups=${4-}"; }
+
   setup() {
     work="$SHELLSPEC_TMPBASE/work"
     rm -rf "$work"
@@ -39,10 +44,14 @@ Describe 'reconciler phases'
     export CALLS=$work/calls.log CHECKS=$work/checks.log
     : >"$CALLS"
     export PATH="$work/bin:$SPEC_BASE_PATH"
-    export STUB_STATUS=0 STUB_READ=0 STUB_EXPORT=good STUB_IMPORT=ok
+    export STUB_READ=0 STUB_EXPORT=good STUB_IMPORT=ok
     export STUB_SKIP=0 STUB_QUIT=0 STUB_RELAUNCH=0 STUB_CHECK=3
-    unset STUB_FAILS STUB_STATE STUB_WARNING CREDENTIALS_DIRECTORY RECONCILER_PRE_GUARD RECONCILER_POST_GRAFT
+    unset STUB_FAILS STUB_WARNING RECONCILER_PRE_GUARD RECONCILER_POST_GRAFT
     unset RECONCILER_PRE_RECORD RECONCILER_ON_CHANGE
+    ids="$(id -u) $(id -g)"
+    export STUB_USER=app STUB_GROUPS=
+    STUB_SERVICE=$(service app "${ids% *}" "${ids#* }")
+    export STUB_SERVICE
     {
       printf '#!%s\n' "$(command -v bash)"
       cat <<'STUB'
@@ -60,11 +69,6 @@ if [ "$1" != directory ]; then echo "$3" >> "$2"; fi
 STUB
     } >"$work/bin/config-graft"
     chmod +x "$work/bin/config-graft"
-    tool systemctl <<'STUB'
-echo "Running in chroot, ignoring command 'is-active'" >&2
-[ -z "${STUB_STATE:-}" ] || echo "$STUB_STATE"
-exit "$STUB_STATUS"
-STUB
     tool defaults <<'STUB'
 case $1:$STUB_EXPORT in
   read:*) exit "$STUB_READ" ;;
@@ -87,6 +91,21 @@ esac
 STUB
     tool config-graft-base </dev/null
     tool pgrep </dev/null
+    tool systemctl <<'STUB'
+[ -n "$STUB_SERVICE" ] || exit 1
+echo "$STUB_SERVICE"
+STUB
+    tool getent <<'STUB'
+case $1 in
+  passwd) [ -n "$STUB_USER" ] || exit 2; echo "$STUB_USER:x:$2:1::/:/bin/sh" ;;
+  initgroups) echo "$2 $STUB_GROUPS" ;;
+esac
+STUB
+    tool setpriv <<'STUB'
+while [ "$1" != -- ]; do shift; done
+shift
+exec "$@"
+STUB
     format=json
     target=app.json
     desired=/desired.json
@@ -96,8 +115,8 @@ STUB
     base=
     basePath=
     baseRecord=
-    appliedMarker=
-    credentialId=
+    privateCopy=$work/copy
+    hostRoot=/
     quitTimeout=10
     asUser=
     pgrepNameLimit=15
@@ -107,6 +126,12 @@ STUB
     decodeEncodeFlags=()
   }
   BeforeEach 'setup'
+
+  # Makes a DESIRED that exists, which a unit entry copies.
+  real_desired() {
+    echo desired >desired.json
+    desired=$work/desired.json
+  }
 
   # Whether the stub's log holds exactly `$1` as a line.
   called_exactly() { grep -qxF -- "$1" "$CALLS"; }
@@ -133,7 +158,7 @@ STUB
     probe=$1
     shift
     declare -p format target desired createIfMissing removing unit base basePath \
-      baseRecord appliedMarker credentialId quitTimeout asUser pgrepNameLimit configGraftArgs \
+      baseRecord privateCopy hostRoot quitTimeout asUser pgrepNameLimit configGraftArgs \
       skipIfRunning restartIfChanged decodeEncodeFlags >"$work/attrs.sh"
     RECONCILER_ATTRS=$work/attrs.sh "$root/$probe" "$@"
   }
@@ -178,46 +203,6 @@ STUB
       Assert called 'config-graft json app.json /desired.json /other-base.json'
     End
 
-    It 'refuses a start path outside a unit'
-      credentialId=config-graft-json-x
-      When run reconcile startPath
-      The status should equal 2
-      The stderr should include 'CREDENTIALS_DIRECTORY is not set'
-      Assert not_called 'config-graft '
-    End
-
-    It 'takes DESIRED from its credential, and creates files private'
-      credentialId=config-graft-json-x
-      basePath=$work/.app.json.base
-      appliedMarker=$work/.applied
-      export CREDENTIALS_DIRECTORY=$work/creds
-      mkdir creds
-      echo desired >creds/config-graft-json-x
-      When run reconcile startPath
-      The status should be success
-      The output should include 'Reconciling managed json file app.json'
-      Assert called_exactly "config-graft json app.json $work/creds/config-graft-json-x "
-      The contents of file .app.json.base should equal desired
-      Assert test "$(stat -c %a app.json 2>/dev/null || stat -f %Lp app.json)" = 600
-    End
-
-    It "starts a start path's phases with setup, runs no guard, and names each phase under CONFIG_GRAFT_DEBUG"
-      export CONFIG_GRAFT_DEBUG=1
-      credentialId=config-graft-json-x
-      basePath=$work/.app.json.base
-      appliedMarker=$work/.applied
-      export CREDENTIALS_DIRECTORY=$work/creds
-      mkdir creds
-      echo desired >creds/config-graft-json-x
-      When run reconcile startPath
-      The status should be success
-      The line 1 of output should equal 'config-graft: running setup'
-      The line 2 of output should equal 'config-graft: running checkTarget'
-      The output should include 'config-graft: running record'
-      The output should not include 'config-graft: running guard'
-      The output should not include 'config-graft: running checkUnit'
-    End
-
     It 'removes the quit list once it exits'
       restartIfChanged=(com.example.App)
       When run reconcile darwinFile
@@ -237,7 +222,7 @@ STUB
 
     It 'reconciles while no listed process runs, on Linux cutting names'
       skipIfRunning=('Other App' MeetingBar)
-      When run reconcile unitFile
+      When run reconcile linuxFile
       The status should be success
       The output should include 'Reconciling'
       Assert called "config-graft-running-apps skip --entry app.json --pgrep $work/bin/pgrep --name-limit 15 -- Other App MeetingBar"
@@ -466,9 +451,12 @@ STUB
     Parameters
       domain
       directory
-      unitFile
+      linuxFile
+      unit
       darwinFile
     End
+
+    BeforeEach 'real_desired'
 
     It "runs the $1 entry's guard before the merge"
       skipIfRunning=(MeetingBar)
@@ -501,9 +489,9 @@ STUB
       file --dry-run
       domain --dry-run
       directory --dry-run
-      unitFile --dry-run
+      linuxFile --dry-run
       darwinFile --dry-run
-      startPath --dry-run
+      unit --dry-run
       file --help
     End
 
@@ -521,7 +509,7 @@ STUB
       file ' --add-root'
       domain ' --add-root'
       directory ' --add-root'
-      unitFile ''
+      linuxFile ''
       darwinFile ''
     End
 
@@ -619,41 +607,36 @@ STUB
   End
 
   Describe 'onChangePhase'
-    # Each probe, its target, and whether it is a start path's.
+    # Each probe and its target.
     Parameters
-      file app.json ''
-      domain com.example.app ''
-      directory tree ''
-      unitFile app.json ''
-      startPath app.json 1
-      darwinFile app.json ''
+      file app.json
+      domain com.example.app
+      directory tree
+      linuxFile app.json
+      unit app.json
+      darwinFile app.json
     End
 
     entry() {
       target=$1
-      if [ -n "$2" ]; then
-        credentialId=cred
-        export CREDENTIALS_DIRECTORY=$work/creds
-        appliedMarker=$work/.applied
-        mkdir creds
-        echo desired >creds/cred
-      fi
-      baseRecord=/record
-      export RECONCILER_ON_CHANGE='cp -- "$CALLS" on-change.log; ls -A >files'
+      real_desired
+      mkdir record
+      echo desired >record/base
+      baseRecord=$work/record
+      export RECONCILER_ON_CHANGE='cp -- "$CALLS" on-change.log'
     }
 
     # Whether what the merge leaves once it is done was there when `onChange` ran.
     ran_last() {
       grep -q '^config-graft ' on-change.log || return
       case $1 in
-        startPath) grep -qx .applied files ;;
         domain) grep -q '^defaults import' on-change.log && grep -q '^config-graft-base record' on-change.log ;;
         *) grep -q '^config-graft-base record' on-change.log ;;
       esac
     }
 
     It "runs onChange last when the $1 entry's merge changes the target"
-      entry "$2" "$3"
+      entry "$2"
       export STUB_WARNING='stub: a warning'
       When run reconcile "$1" link
       The status should be success
@@ -662,21 +645,25 @@ STUB
       Assert test "$(wc -l <"$CHECKS")" -eq 1
     End
 
+    # A unit entry's check is in the log too, as what setpriv ran.
+    only_checked_and_recorded() {
+      ! grep -q '^config-graft ' "$CALLS" && grep -q '^config-graft-base record' "$CALLS"
+    }
+
     It "neither merges nor runs onChange when the $1 entry's merge would change nothing, and records it"
-      entry "$2" "$3"
+      entry "$2"
       export STUB_CHECK=0 STUB_WARNING='stub: a warning'
       When run reconcile "$1" link
       The status should be success
       The output should include 'Reconciling'
       The stderr should equal 'stub: a warning'
-      Assert not_called 'config-graft '
       Assert not_called 'defaults import'
       Assert test ! -e on-change.log
-      Assert [ "$1" = startPath -o -n "$(grep '^config-graft-base record' "$CALLS")" ]
+      Assert only_checked_and_recorded
     End
 
     It "merges the $1 entry, and runs onChange, when the check fails"
-      entry "$2" "$3"
+      entry "$2"
       export STUB_CHECK=1
       When run reconcile "$1" link
       The status should be success
@@ -685,8 +672,8 @@ STUB
     End
 
     It "fails the $1 entry when its onChange, which runs last, fails"
-      entry "$2" "$3"
-      export RECONCILER_ON_CHANGE='cp -- "$CALLS" on-change.log; ls -A >files; exit 7'
+      entry "$2"
+      export RECONCILER_ON_CHANGE='cp -- "$CALLS" on-change.log; exit 7'
       When run reconcile "$1" link
       The status should equal 7
       The output should include 'Reconciling'
@@ -697,7 +684,7 @@ STUB
     ran_once() { [ "$(cat ran 2>/dev/null)" = ran ]; }
 
     It "runs onChange when a step after the $1 entry's merge fails, and keeps that status"
-      entry "$2" "$3"
+      entry "$2"
       export RECONCILER_ON_CHANGE='echo ran >>ran; tempFiles+=("$PWD/temporary"); : >temporary; exit 7'
       export RECONCILER_PRE_RECORD='exit 6'
       When run reconcile "$1" link
@@ -708,9 +695,9 @@ STUB
     End
 
     It "runs no onChange when the $1 entry's merge fails"
-      entry "$2" "$3"
-      export RECONCILER_ON_CHANGE='echo ran >>ran' STUB_FAILS=${desired}
-      [ -z "$3" ] || STUB_FAILS=$work/creds/cred
+      entry "$2"
+      export RECONCILER_ON_CHANGE='echo ran >>ran' STUB_FAILS=$desired
+      [ "$1" != unit ] || STUB_FAILS=$privateCopy-desired
       When run reconcile "$1" link
       The status should be failure
       The output should include 'Reconciling'
@@ -719,7 +706,7 @@ STUB
     End
 
     It "runs no onChange on a dry run of the $1 entry whose later step fails"
-      entry "$2" "$3"
+      entry "$2"
       export RECONCILER_ON_CHANGE='echo ran >>ran' RECONCILER_PRE_RECORD='exit 6'
       When run reconcile "$1" link --dry-run
       The status should equal 6
@@ -728,7 +715,7 @@ STUB
     End
 
     It "says on a dry run that the $1 entry would run onChange, only when it would"
-      entry "$2" "$3"
+      entry "$2"
       When run reconcile "$1" link --dry-run
       The status should be success
       The output should include "config-graft: Would run onChange for $2"
@@ -736,7 +723,7 @@ STUB
     End
 
     It "says nothing of onChange on a dry run that would change nothing for the $1 entry"
-      entry "$2" "$3"
+      entry "$2"
       export STUB_CHECK=0
       When run reconcile "$1" link --dry-run
       The status should be success
@@ -836,7 +823,7 @@ STUB
   It 'fails an entry whose BASE cannot be recorded'
     baseRecord=/record
     tool config-graft-base <<<'exit 6'
-    When run reconcile unitFile link
+    When run reconcile linuxFile link
     The status should equal 6
     The output should include 'Reconciling'
   End
@@ -848,11 +835,13 @@ STUB
       file
       domain
       directory
-      unitFile
+      linuxFile
+      unit
       darwinFile
     End
 
     It "names each of the $1 entry's phases before it runs"
+      real_desired
       export CONFIG_GRAFT_DEBUG=1
       When run reconcile "$1"
       The status should be success
@@ -900,182 +889,19 @@ STUB
     End
   End
 
-  Describe "a unit entry's running unit"
-    Parameters
-      active
-      activating
-      deactivating
-      reloading
-      refreshing
-    End
-
-    It "leaves the target alone while the unit is $1"
-      export STUB_STATE=$1
-      When run reconcile unitFile
-      The status should be success
-      The output should equal 'config-graft: Leaving app.json alone: app is running, and this entry did not change'
-      Assert called 'systemctl is-active app.service'
-      Assert not_called 'config-graft '
-    End
-  End
-
-  # Makes `record`, what a unit entry records: `$1`, for the example's target.
-  recording() {
-    mkdir record
-    echo "$1" >record/base
-    echo "$target" >record/target
-    baseRecord=$work/record
-    export STUB_STATE=active
-  }
-
-  Describe "a running unit's entry that was not applied"
-    not_applied='config-graft: warning: Leaving app.json alone: app is running, so this entry is still not applied. Stop app and switch again to apply it.'
-
-    It 'warns when the link holds something else'
-      applied
-      recording new
-      When run reconcile unitFile link
-      The status should be success
-      The stderr should equal "$not_applied"
-      Assert not_called 'config-graft '
-    End
-
-    It 'warns when the link is for another target'
-      applied elsewhere.json
-      recording last
-      When run reconcile unitFile link
-      The status should be success
-      The stderr should equal "$not_applied"
-    End
-
-    # BASE cannot show a change to only the entry's flags, phases or markers.
-    It 'warns when the link was recorded for the entry as it was'
-      applied
-      echo old >link/entry
-      recording last
-      echo new >record/entry
-      When run reconcile unitFile link
-      The status should be success
-      The stderr should equal "$not_applied"
-    End
-
-    It 'warns when there is no link'
-      recording new
-      When run reconcile unitFile link
-      The status should be success
-      The stderr should equal "$not_applied"
-    End
-
-    It 'says on a dry run when a switch applies it'
-      applied
-      recording new
-      When run reconcile unitFile link --dry-run
-      The status should be success
-      The output should equal 'config-graft: Leaving app.json alone: app is running, and this entry is not applied yet. A switch stops app first if the entry changed; otherwise stop it before you switch.'
-    End
-  End
-
-  Describe "a running unit's entry that needs no warning"
-    unchanged='config-graft: Leaving app.json alone: app is running, and this entry did not change'
-
-    It 'has the same contents recorded, under another store path'
-      applied
-      recording last
-      When run reconcile unitFile link
-      The status should be success
-      The output should equal "$unchanged"
-    End
-
-    It 'has the same entry recorded, whose generator writes it otherwise'
-      applied
-      echo same >link/entry
-      recording new
-      echo same >record/entry
-      When run reconcile unitFile link
-      The status should be success
-      The output should equal "$unchanged"
-    End
-
-    # Recorded in a start path, or before the link held an entry.
-    It 'has the same contents in a link that names no entry'
-      applied
-      recording last
-      echo new >record/entry
-      When run reconcile unitFile link
-      The status should be success
-      The output should equal "$unchanged"
-    End
-
-    It 'has a DESIRED outside the store, which no link records'
-      applied
-      export STUB_STATE=active
-      When run reconcile unitFile link
-      The status should be success
-      The output should equal "$unchanged"
-    End
-
-    It 'is given no link'
-      recording new
-      When run reconcile unitFile
-      The status should be success
-      The output should equal "$unchanged"
-    End
-
-    It 'has a missing target that is the app to create'
-      createIfMissing=
-      recording new
-      When run reconcile unitFile link
-      The status should be success
-      The output should equal "$unchanged"
-    End
-  End
-
-  It 'says on a dry run that a switch stops a running unit first'
-    export STUB_STATE=active
-    When run reconcile unitFile link --dry-run
-    The status should be success
-    The output should equal 'config-graft: Leaving app.json alone: app is running; a switch stops it first if this entry changed'
-    Assert not_called 'config-graft '
-  End
-
-  # Never read as "not running": the merge would land under the running app.
-  It 'fails a unit entry when systemctl is not on PATH'
-    rm "$work/bin/systemctl"
-    When run reconcile unitFile link
-    The status should equal 1
-    The stderr should include 'warning: Leaving app.json alone: systemctl is not on PATH, so whether app is running is unknown'
-    Assert not_called 'config-graft '
-  End
-
-  Describe 'a stopped unit'
-    Parameters
-      'inactive' inactive 3
-      'failed' failed 3
-      "the initrd's silent chroot" '' 0
-    End
-
-    It "merges when systemctl reports $1"
-      export STUB_STATE=$2 STUB_STATUS=$3
-      When run reconcile unitFile
-      The status should be success
-      The output should equal 'config-graft: Reconciling managed json file app.json'
-      Assert called 'config-graft json app.json'
-    End
-  End
-
-  It "grafts a unit entry through the decode and encode programs"
+  It "grafts a file entry through the decode and encode programs"
     configGraftArgs=(--merge-key=name)
     decodeEncodeFlags=(--decode /bin/decode --encode /bin/encode)
     applied
-    When run reconcile unitFile link
+    When run reconcile linuxFile link
     The status should be success
     The output should include 'Reconciling'
     Assert called_exactly 'config-graft json app.json /desired.json link/base --merge-key=name --decode /bin/decode --encode /bin/encode'
   End
 
-  It "leaves a unit entry's missing target alone without createIfMissing"
+  It "leaves a file entry's missing target alone without createIfMissing, on Linux too"
     createIfMissing=
-    When run reconcile unitFile
+    When run reconcile linuxFile
     The status should be success
     The output should equal "$(printf '%s\n' \
       'config-graft: Reconciling managed json file app.json' \
@@ -1083,10 +909,10 @@ STUB
     Assert not_called 'config-graft '
   End
 
-  It "says what a unit entry would do on a dry run"
+  It "words a dry run as its dryRunPrefix says"
     applied
     baseRecord=/record
-    When run reconcile unitFile link --dry-run
+    When run reconcile linuxFile link --dry-run
     The status should be success
     The line 1 of output should equal 'config-graft: Reconciling managed json file app.json'
     The line 2 of output should equal 'config-graft: would run config-graft json app.json /desired.json link/base'
@@ -1096,175 +922,502 @@ STUB
     Assert not_called 'config-graft '
   End
 
-  # A start-path entry's credentials directory, holding DESIRED as `cred`.
-  credentials() {
-    export CREDENTIALS_DIRECTORY=$work/creds
-    credentialId=cred
-    appliedMarker=$work/.applied
-    mkdir -p creds
-  }
+  Describe "a unit entry's phases"
+    # DESIRED, and the record of one in the store or, with `outside`, not in it.
+    unit_entry() {
+      real_desired
+      basePath=$work/runtime/json/app.json
+      baseRecord=$work/record
+      mkdir record
+      echo desired >record/base
+    }
+    BeforeEach 'unit_entry'
 
-  Describe "a start-path entry's phases"
-    BeforeEach 'credentials'
+    outside() { rm record/base; }
 
-    It 'looks for no process and leaves a missing target alone without createIfMissing'
-      skipIfRunning=(MeetingBar)
-      restartIfChanged=(com.example.App)
+    # Makes `basePath`, what a merge of a DESIRED outside the store left.
+    recorded_outside() {
+      mkdir -p "$(dirname "$basePath")"
+      echo old >"$basePath"
+    }
+
+    mode_of() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
+
+    no_copies() { [ -z "$(find "$work" -name 'copy*')" ]; }
+
+    It 'merges copies of DESIRED and BASE that only the user of the service can read, and removes them'
+      applied
+      export RECONCILER_POST_GRAFT='stat -c "%a %u %g" -- "$desired" "$base" >modes; cat -- "$desired" "$base" >copied'
+      When run reconcile unit link
+      The status should be success
+      The output should equal 'config-graft: Reconciling managed json file app.json'
+      Assert called_exactly "config-graft json app.json $work/copy-desired $work/copy-base"
+      The contents of file modes should equal "$(printf '%s\n' "400 $ids" "400 $ids")"
+      The contents of file copied should equal "$(printf '%s\n' desired last)"
+      Assert no_copies
+    End
+
+    It 'creates files private'
+      When run reconcile unit link
+      The status should be success
+      The output should include 'Reconciling'
+      Assert test "$(mode_of app.json)" = 600
+    End
+
+    It 'removes its copies when the merge fails, and records nothing'
+      outside
+      applied_outside
+      recorded_outside
+      export STUB_FAILS=$work/copy-desired
+      When run reconcile unit link
+      The status should equal 3
+      The output should include 'Reconciling'
+      The stderr should equal 'stub: refused app.json'
+      The contents of file "$basePath" should equal old
+      Assert not_called config-graft-base
+      Assert no_copies
+    End
+
+    Describe 'who runs config-graft'
+      # `SupplementaryGroups`, what the group database says, and what setpriv is
+      # given beside the primary group.
+      Parameters
+        'its primary group' '' '' ''
+        'the groups of SupplementaryGroups' '7 8' '' ',7,8'
+        'the groups the database gives it' '7' '21 22' ',21,22,7'
+      End
+
+      It "is the user of the service, with $1 and no capability"
+        STUB_SERVICE=$(service app "${ids% *}" "${ids#* }" "$2")
+        STUB_GROUPS=$3
+        When run reconcile unit link
+        The status should be success
+        The output should include 'Reconciling'
+        Assert called_exactly "systemctl show -p User,UID,GID,SupplementaryGroups app.service"
+        Assert called_exactly "setpriv --reuid ${ids% *} --regid ${ids#* } --groups ${ids#* }$4 --inh-caps=-all --ambient-caps=-all --bounding-set=-all --no-new-privs -- env config-graft json app.json $work/copy-desired "
+      End
+    End
+
+    # As for a `DynamicUser` when a mount of the service hides /run.
+    It 'asks for the groups of a user the database has no entry for by the name systemd has'
+      STUB_USER=
+      STUB_GROUPS=21
+      STUB_SERVICE=$(service dynamic "${ids% *}" "${ids#* }" 7)
+      When run reconcile unit link
+      The status should be success
+      The output should include 'Reconciling'
+      Assert called_exactly 'getent initgroups dynamic'
+      Assert called "setpriv --reuid ${ids% *} --regid ${ids#* } --groups ${ids#* },21,7 "
+    End
+
+    It "runs a hook's command as the user of the service"
+      export RECONCILER_POST_GRAFT='run asServiceUser touch -- "$target.touched"'
+      When run reconcile unit link
+      The status should be success
+      The output should include 'Reconciling'
+      Assert called '--no-new-privs -- touch -- app.json.touched'
+      Assert test -e app.json.touched
+    End
+
+    Describe 'a service that runs as root'
+      Parameters
+        'no User=' '' '[not set]' '[not set]'
+        'User=root' root 0 0
+      End
+
+      It "merges copies only root can read, as no other user, with $1"
+        applied
+        STUB_SERVICE=$(service "$2" "$3" "$4")
+        export RECONCILER_POST_GRAFT='stat -c "%a %u %g" -- "$desired" "$base" >modes'
+        When run reconcile unit link
+        The status should be success
+        The output should include 'Reconciling'
+        Assert called_exactly "config-graft json app.json $work/copy-desired $work/copy-base"
+        The contents of file modes should equal "$(printf '%s\n' "400 $ids" "400 $ids")"
+        Assert not_called setpriv
+        Assert no_copies
+      End
+    End
+
+    Describe 'a service that runs as root in groups of its own'
+      # Its `User=`, UID, GID and `SupplementaryGroups`, and what setpriv is given.
+      Parameters
+        'Group= alone' '' '[not set]' 5 '' '--regid 5 --groups 5'
+        'Group= and SupplementaryGroups=' '' '[not set]' 5 '7 8' '--regid 5 --groups 5,7,8'
+        'SupplementaryGroups= alone' '' '[not set]' '[not set]' 7 '--regid 0 --groups 0,7'
+        'User=root and Group=' root 0 5 7 '--regid 5 --groups 5,21,7'
+        'User=root and SupplementaryGroups=' root 0 0 7 '--regid 0 --groups 0,7'
+      End
+
+      It "merges as root with them, given $1"
+        STUB_SERVICE=$(service "$2" "$3" "$4" "$5")
+        STUB_USER=root STUB_GROUPS=21
+        When run reconcile unit link
+        The status should be success
+        The output should include 'Reconciling'
+        Assert called_exactly "setpriv $6 -- env config-graft json app.json $work/copy-desired "
+      End
+    End
+
+    It 'records what it merged when DESIRED changes meanwhile, as root too'
+      outside
+      STUB_SERVICE='User='
+      export RECONCILER_POST_GRAFT='echo changed >desired.json'
+      When run reconcile unit link
+      The status should be success
+      The output should include 'Reconciling'
+      The contents of file "$basePath" should equal desired
+    End
+
+    Describe 'a service whose user systemd cannot say'
+      Parameters
+        'no ids' 'User=ghost'
+        'no group' "$(printf '%s\n' 'User=ghost' 'UID=1234' 'GID=[not set]')"
+        'nothing' 'Other='
+        'no property' 'Running in chroot, ignoring command'
+      End
+
+      It "fails its start, given $1"
+        STUB_SERVICE=$2
+        When run reconcile unit link
+        The status should equal 1
+        The stderr should equal 'config-graft: warning: Cannot merge app.json at the start of app: systemd has no user and group for the service'
+        Assert not_called 'config-graft '
+        Assert no_copies
+      End
+    End
+
+    It 'goes by the properties among what else systemctl prints'
+      STUB_SERVICE=$(printf '%s\n' 'a warning' '=odd' "$STUB_SERVICE")
+      When run reconcile unit link
+      The status should be success
+      The output should include 'Reconciling'
+      Assert called "setpriv --reuid ${ids% *} --regid ${ids#* } --groups ${ids#* } "
+    End
+
+    It 'fails when systemd does not answer'
+      STUB_SERVICE=
+      When run reconcile unit link
+      The status should equal 1
+      The stderr should equal 'config-graft: warning: Cannot merge app.json at the start of app: systemctl cannot ask systemd for its user, as when a mount of the service hides /run'
+      Assert not_called 'config-graft '
+    End
+
+    Describe 'a group database that fails'
+      Parameters
+        passwd 'the user'
+        initgroups 'the groups of the user'
+      End
+
+      It "fails the start for getent $1"
+        export STUB_GETENT_FAILS=$1
+        tool getent <<'STUB'
+[ "$1" != "$STUB_GETENT_FAILS" ] || exit 1
+echo "$STUB_USER:x:$2:1::/:/bin/sh"
+STUB
+        When run reconcile unit link
+        The status should equal 1
+        The stderr should equal "config-graft: warning: Cannot merge app.json at the start of app: getent cannot look up $2 ${ids% *}"
+        Assert not_called 'config-graft '
+      End
+    End
+
+    Describe 'a mount of the service'
+      # `$work` with no symlink in it, as the messages name it, and a view of the
+      # host, `host`, that holds it but none of its neighbours.
+      host_view() {
+        real=$(realpath "$work")
+        hostRoot=$real/host
+        mkdir -p "$hostRoot${real%/*}"
+        ln -s "$real" "$hostRoot$real"
+        neighbour=${real%/*}/neighbour
+        rm -rf "$neighbour"
+      }
+      BeforeEach 'host_view'
+
+      # What a start that fails before anything else says, given what the mount does.
+      refusal() {
+        echo "config-graft: warning: Cannot merge app.json at the start of app: a mount of the service $1"
+      }
+
+      It 'that hides nothing the merge records in is fine'
+        outside
+        When run reconcile unit link
+        The status should be success
+        The output should include 'Reconciling'
+        The contents of file "$basePath" should equal desired
+      End
+
+      It 'that hides /proc fails the start'
+        hostRoot=$real/nowhere
+        When run reconcile unit link
+        The status should equal 1
+        The stderr should equal "$(refusal 'hides /proc, which the merge needs')"
+        Assert test ! -s "$CALLS"
+      End
+
+      It "that hides the link's directory fails the start, which has made it"
+        When run reconcile unit "$neighbour/json/link"
+        The status should equal 1
+        The stderr should equal "$(refusal "hides $neighbour/json, where the merge records what it applied")"
+        Assert test ! -s "$CALLS"
+        Assert test "$(mode_of "$neighbour/json")" = 755
+      End
+
+      It "that hides basePath's directory fails the start of an entry with a DESIRED outside the store"
+        outside
+        basePath=$neighbour/json/app.json
+        When run reconcile unit link
+        The status should equal 1
+        The stderr should equal "$(refusal "hides $neighbour/json, where the merge records what it applied")"
+        Assert test ! -s "$CALLS"
+        Assert test "$(mode_of "$neighbour/json")" = 700
+      End
+
+      It "that hides basePath's directory is fine for a DESIRED in the store"
+        basePath=$neighbour/json/app.json
+        When run reconcile unit link
+        The status should be success
+        The output should include 'Reconciling'
+        Assert test ! -e "$neighbour"
+      End
+
+      It "that hides basePath's directory fails the start of an entry that leaves a DESIRED outside the store"
+        applied_outside
+        basePath=$neighbour/json/app.json
+        When run reconcile unit link
+        The status should equal 1
+        The stderr should equal "$(refusal "hides $neighbour/json, where the merge records what it applied")"
+        Assert test ! -s "$CALLS"
+      End
+
+      It "that hides basePath's directory is fine once another target got a DESIRED outside the store"
+        applied_outside elsewhere.json
+        basePath=$neighbour/json/app.json
+        When run reconcile unit link
+        The status should be success
+        The output should include 'Starting fresh on app.json'
+        Assert test ! -e "$neighbour"
+      End
+
+      It 'is not blamed for a directory that cannot be made'
+        ln -s "$real/gone" links
+        When run reconcile unit links/json/link
+        The status should equal 1
+        The stderr should include 'mkdir: '
+        The stderr should include "Cannot merge app.json at the start of app: $real/gone/json, where the merge records what it applied, could not be made"
+        The stderr should not include 'a mount'
+        Assert test ! -s "$CALLS"
+      End
+
+      # A symlink's absolute target is looked up in the step's view, below `hostRoot` too.
+      It 'that hides where a symlink leads fails the start'
+        mkdir "$neighbour"
+        ln -s "$neighbour" links
+        When run reconcile unit links/link
+        The status should equal 1
+        The stderr should equal "$(refusal "hides $neighbour, where the merge records what it applied")"
+        Assert test ! -s "$CALLS"
+      End
+
+      Describe 'that is read-only'
+        read_only() {
+          mkdir read-only
+          chmod 500 read-only
+        }
+        writable_again() { chmod 700 read-only; }
+        BeforeEach 'read_only'
+        AfterEach 'writable_again'
+        Skip if 'root writes anywhere' [ "$(id -u)" = 0 ]
+
+        It "fails the start when it holds the link"
+          When run reconcile unit read-only/link
+          The status should equal 1
+          The stderr should equal "$(refusal "keeps the merge from writing in $real/read-only")"
+          Assert test ! -s "$CALLS"
+        End
+
+        It "fails the start when it holds the link's missing directory"
+          When run reconcile unit read-only/json/link
+          The status should equal 1
+          The stderr should include 'Permission denied'
+          The stderr should include "$real/read-only/json, where the merge records what it applied, could not be made"
+          Assert test ! -s "$CALLS"
+        End
+
+        It "fails the start when it holds the copies"
+          privateCopy=$real/read-only/copy
+          When run reconcile unit link
+          The status should equal 1
+          The stderr should equal "$(refusal "keeps the merge from writing in $real/read-only")"
+          Assert test ! -s "$CALLS"
+        End
+      End
+    End
+
+    # What a start whose last step fails leaves for the next one.
+    Describe 'whose record fails'
+      BeforeEach 'recorded_outside'
+      BeforeEach 'fails_to_record'
+      fails_to_record() { tool config-graft-base <<<'exit 6'; }
+
+      It 'fails the start, and keeps the basePath a DESIRED in the store replaces'
+        applied_outside
+        When run reconcile unit link
+        The status should equal 6
+        The output should include 'Reconciling'
+        The contents of file "$basePath" should equal old
+        Assert test -L link
+      End
+
+      It 'has replaced basePath for a DESIRED outside the store, under a link that stands for it'
+        outside
+        applied_outside
+        When run reconcile unit link
+        The status should equal 6
+        The output should include 'Reconciling'
+        The contents of file "$basePath" should equal desired
+        Assert test -L link
+      End
+
+      It 'leaves no link that takes the new basePath for what another target got'
+        outside
+        applied_outside elsewhere.json
+        When run reconcile unit link
+        The status should equal 6
+        The output should include 'Starting fresh on app.json'
+        The contents of file "$basePath" should equal desired
+        Assert test ! -L link
+      End
+    End
+
+    It 'leaves a missing target alone without createIfMissing, and records nothing'
       createIfMissing=
-      When run reconcile startPath
+      When run reconcile unit link
       The status should be success
       The output should equal "$(printf '%s\n' \
         'config-graft: Reconciling managed json file app.json' \
         'config-graft: Leaving app.json alone: it does not exist yet or is empty')"
-      Assert not_called config-graft-running-apps
-      Assert test ! -e .base
-      Assert test ! -e .applied
+      Assert not_called config-graft-base
+      Assert no_copies
+    End
+
+    It 'records a DESIRED in the store, and drops the basePath an earlier one left'
+      applied_outside
+      recorded_outside
+      When run reconcile unit link
+      The status should be success
+      The output should include 'Reconciling'
+      Assert called_exactly "config-graft-base record --link link --base $work/record"
+      Assert test ! -e "$basePath"
+    End
+
+    It 'keeps a DESIRED outside the store at basePath, which only root can read'
+      outside
+      When run reconcile unit link
+      The status should be success
+      The output should include 'Reconciling'
+      Assert called_exactly "config-graft-base record --link link --base $work/record"
+      The contents of file "$basePath" should equal desired
+      Assert test "$(mode_of "$basePath")" = 600
+      Assert test "$(mode_of runtime)" = 700
+      Assert test "$(ls -A runtime/json)" = app.json
     End
 
     It 'merges against the basePath its link says it last recorded, and replaces it'
+      outside
       applied_outside
-      basePath=$work/.base
-      echo old >.base
-      echo desired >creds/cred
-      When run reconcile startPath link
+      recorded_outside
+      export RECONCILER_POST_GRAFT='cat -- "$base" >was'
+      When run reconcile unit link
       The status should be success
       The output should equal 'config-graft: Reconciling managed json file app.json'
-      Assert called "config-graft json app.json $work/creds/cred $work/.base"
-      The contents of file .base should equal desired
-      Assert test -e .applied
+      Assert called_exactly "config-graft json app.json $work/copy-desired $work/copy-base"
+      The contents of file was should equal old
+      The contents of file "$basePath" should equal desired
     End
 
     Describe 'with a basePath that is not the last BASE recorded'
       Parameters
-        'a link that holds BASE' applied link/base
+        'a link that holds BASE' applied last
         'a link for another target' 'applied_outside elsewhere.json' ''
         'no link' true ''
       End
 
       It "goes by $1"
         $2
-        basePath=$work/.base
-        echo old >.base
-        echo desired >creds/cred
-        When run reconcile startPath link
+        outside
+        recorded_outside
+        export RECONCILER_POST_GRAFT='if [[ -n $base ]]; then cat -- "$base"; fi >was'
+        When run reconcile unit link
         The status should be success
         The output should include 'Reconciling'
-        Assert called_exactly "config-graft json app.json $work/creds/cred $3"
-        The contents of file .base should equal desired
+        The contents of file was should equal "$3"
+        The contents of file "$basePath" should equal desired
       End
     End
 
-    It 'never follows a basePath that is a symlink, and says it prunes nothing'
+    It 'says it prunes nothing when the basePath its link stands for is gone'
       applied_outside
-      basePath=$work/.base
-      echo last >elsewhere
-      ln -s elsewhere .base
-      echo desired >creds/cred
-      When run reconcile startPath link
+      When run reconcile unit link
       The status should be success
       The output should include 'Pruning nothing from app.json: what was last applied came from outside the Nix store'
-      Assert called_exactly "config-graft json app.json $work/creds/cred "
-      The contents of file elsewhere should equal last
-      Assert test ! -L .base
+      Assert called_exactly "config-graft json app.json $work/copy-desired "
     End
 
-    It 'gives way to a BASE a hook set'
+    It 'gives way to a BASE a hook set, as a copy'
       applied_outside
-      basePath=$work/.base
-      echo old >.base
-      echo desired >creds/cred
-      base=/other-base.json
-      When run reconcile startPath link
+      recorded_outside
+      echo hook >other-base.json
+      export RECONCILER_PRE_GUARD='base=$PWD/other-base.json'
+      export RECONCILER_POST_GRAFT='cat -- "$base" >was'
+      When run reconcile unit link
       The status should be success
       The output should include 'Reconciling'
-      Assert called "config-graft json app.json $work/creds/cred /other-base.json"
+      The contents of file was should equal hook
     End
 
     It "takes no BASE from another target's link"
       applied elsewhere.json
-      echo desired >creds/cred
-      When run reconcile startPath link
+      When run reconcile unit link
       The status should be success
       The output should include 'Starting fresh on app.json: this entry last applied to elsewhere.json'
-      Assert called_exactly "config-graft json app.json $work/creds/cred "
+      Assert called_exactly "config-graft json app.json $work/copy-desired "
     End
 
     It "warns when what its link points at is gone"
       ln -s collected link
-      basePath=$work/.base
-      echo old >.base
-      echo desired >creds/cred
-      When run reconcile startPath link
+      recorded_outside
+      When run reconcile unit link
       The status should be success
       The output should include 'Reconciling'
       The stderr should include 'Pruning nothing from app.json'
     End
 
-    It 'marks a DESIRED in the store as applied, for the step that records it'
-      applied
-      echo desired >creds/cred
-      When run reconcile startPath link
+    It 'prints a dry run, which asks for no user, copies nothing and touches no BASE'
+      outside
+      applied_outside
+      recorded_outside
+      hostRoot=$work/nowhere
+      When run reconcile unit link --dry-run
       The status should be success
-      The output should equal 'config-graft: Reconciling managed json file app.json'
-      Assert called "config-graft json app.json $work/creds/cred link/base"
-      Assert not_called config-graft-base
-      Assert test ! -s .applied
-      Assert test -e .applied
-      Assert test ! -e .base
+      The line 2 of output should equal "config-graft json app.json $work/desired.json $basePath"
+      The output should include "config-graft-base record --link link --base $work/record"
+      Assert test ! -s "$CALLS"
+      The contents of file "$basePath" should equal old
+      Assert no_copies
     End
 
-    It 'clears the marker of an earlier start before it can skip or fail'
-      : >.applied
-      createIfMissing=
-      When run reconcile startPath link
-      The status should be success
-      The output should include 'Leaving app.json alone'
-      Assert test ! -e .applied
-    End
-  End
-
-  Describe "a start-path entry's dry run"
-    BeforeEach 'credentials'
-
-    It 'prints the merge, and touches neither BASE nor the marker'
-      echo desired >creds/cred
-      : >.applied
-      When run reconcile startPath "" --dry-run
-      The status should be success
-      The line 1 of output should equal "rm -f -- $work/.applied"
-      The line 3 of output should equal "config-graft json app.json $work/creds/cred "
-      Assert not_called 'config-graft '
-      Assert test ! -e .base
-      Assert test -e .applied
-    End
-  End
-
-  Describe "a start-path entry's recordPhase at basePath"
-    BeforeEach 'credentials'
-
-    It 'keeps the old BASE when the merge fails'
-      basePath=$work/.base
-      echo old >.base
-      echo desired >creds/cred
-      export STUB_FAILS=$work/creds/cred
-      When run reconcile startPath
-      The status should equal 3
-      The output should include 'Reconciling'
-      The stderr should equal 'stub: refused app.json'
-      The contents of file .base should equal old
-      Assert test ! -e .applied
-    End
-
-    It 'keeps the old BASE, and no copy, when DESIRED cannot be copied'
-      basePath=$work/.base
-      echo old >.base
-      When run reconcile startPath
+    It 'keeps the old BASE when DESIRED cannot be read'
+      outside
+      applied_outside
+      recorded_outside
+      rm desired.json
+      When run reconcile unit link
       The status should equal 1
-      The output should include 'Reconciling'
-      The stderr should include 'creds/cred'
-      The contents of file .base should equal old
-      Assert test -z "$(find . -name '.base.*')"
-      Assert test ! -e .applied
+      The stderr should include 'desired.json'
+      The contents of file "$basePath" should equal old
+      Assert no_copies
     End
   End
 

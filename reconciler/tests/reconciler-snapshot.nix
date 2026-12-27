@@ -33,7 +33,6 @@ let
     withDarwin
     withHomeManager
     mkSystemdReconciler
-    mkStartPathReconciler
     ;
   base = mkBaseReconciler { };
   inherit (base) phaseAttrsOf;
@@ -91,12 +90,15 @@ let
   nixosArgs = {
     systemd = "/systemd";
     escapeSystemdExecArgs = lib.escapeShellArgs;
+    startDirectory = "/start";
     baseRoot = "/gcroots";
+    runtimeBaseRoot = "/runtime-base";
     desiredFrom = null;
     baseLinkPath = "json/app.json";
+    baseKey = "app.json";
+    format = "json";
     target = "/srv/app.json";
     unit = "app";
-    credentialId = "config-graft-json-app";
     createIfMissing = false;
   };
 
@@ -108,8 +110,7 @@ let
     directory = mkDirectoryReconciler { };
     homeManager = withHomeManager (withLinux mkFileReconciler) { };
     darwin = withDarwin mkFileReconciler { asUser = "alice"; };
-    nixosActivation = mkSystemdReconciler nixosArgs;
-    nixosStartPath = mkStartPathReconciler nixosArgs;
+    nixosUnit = mkSystemdReconciler nixosArgs;
   };
 
   generated = (pkgs.formats.json { }).generate "reconciler-snapshot.json" (

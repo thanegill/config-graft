@@ -65,7 +65,6 @@ in
       moved = builtins.filter (attr: (reconciler.${attr} or null) != (built.${attr} or null)) [
         "target"
         "unit"
-        "startPath"
         "baseKey"
         "baseLinkPath"
         "basePath"

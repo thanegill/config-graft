@@ -133,7 +133,7 @@ let
   declaredEntries = lib.concatMap entriesOf fileGroups;
 
   # `activeEntries` are the active ones: `activationEntries` are reconciled in
-  # activation, `unitEntries` (NixOS `mode = "startPath"`) in their unit.
+  # activation, `unitEntries` (NixOS's `systemdService`) at their unit's start.
   activeEntries = builtins.filter (e: e.drv.active) declaredEntries;
 
   directoryEntries = entriesOf directories;
@@ -144,13 +144,12 @@ let
   targetEntries = builtins.filter (e: !(e.drv.isDomain or false)) (activeEntries ++ directoryEntries);
   domainEntries = builtins.filter (e: e.drv.isDomain or false) activeEntries;
 
-  # Whether an entry is merged somewhere other than activation (a NixOS
-  # `"startPath"` entry, as its extension records).
-  inStartPath = e: e.drv.startPath or false;
+  # Whether an entry is tied to a unit: only NixOS's builder for one makes a drop-in.
+  inUnit = e: e.drv ? systemdUnitDropIn;
 
-  activationEntries = builtins.filter (e: !(inStartPath e)) activeEntries;
+  activationEntries = builtins.filter (e: !(inUnit e)) activeEntries;
 
-  unitEntries = builtins.filter inStartPath activeEntries;
+  unitEntries = builtins.filter inUnit activeEntries;
 
   inherit (config.environment.managed) baseRoot;
 
@@ -166,8 +165,8 @@ let
   # entry, a `||`-guarded probe) never trips the trap.
   #
   # First, the links of entries no longer declared are removed, so a removed entry
-  # is forgotten; a start-path entry's is its unit's, and a declared entry with
-  # nothing to apply keeps its own.
+  # is forgotten; a unit entry's is recorded at its unit's start, and a declared
+  # entry with nothing to apply keeps its own.
   #
   # Under the wrapper's `managed.dryRunCondition` (NixOS's dry-activate), every
   # program takes `--dry-run`.
@@ -211,9 +210,7 @@ in
   inherit
     declaredEntries
     activeEntries
-    activationEntries
     unitEntries
-    directoryEntries
     activationScript
     ;
 
@@ -444,8 +441,8 @@ in
               the Nix store. An entry reconciled in activation keeps BASE as a link
               into the store, and this one would link the live file, so nothing
               dropped from it would ever be pruned. Use a path literal or a store
-              path (on NixOS, or set `systemdService` and `mode = "startPath"` to
-              merge it in that unit's start path).
+              path (on NixOS, or set `systemdService` to merge it at that service's
+              start).
             '';
           }) activationEntries;
       })

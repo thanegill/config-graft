@@ -6,13 +6,10 @@
 # link is a garbage collector root, so BASE outlives the generation that applied
 # it.
 #
-#   record --link <link> --base <store path> [--applied <marker>] [--add-root]
+#   record --link <link> --base <store path> [--add-root]
 #     Points --link at --base, creating its directory. The replacement is a
 #     rename, so a reader sees the old BASE or the new one. A link already
 #     pointing there is left alone.
-#     --applied is for a merge that ran in another process, a unit's
-#     `ExecStartPre=`, which leaves <marker> only when it applied: without it
-#     nothing is recorded, and with it <marker> is removed once the link is made.
 #     --add-root registers a link outside Nix's own `gcroots` directory, through
 #     `nix-store` from PATH, which an unprivileged user can do. A link already
 #     pointing there is left alone only when Nix lists it too (`listedRoot`).
@@ -24,13 +21,12 @@
 #     --root when it is missing: a unit that binds it needs it to exist.
 #     --dry-run names each link it would remove instead, and changes nothing.
 
-# A unit's `UMask=0077` reaches its `+` steps, and would hide the link from the
-# unit's own user.
+# Any user may read the links, and a unit's merge runs this under umask 0077.
 umask 022
 
 usage() {
   cat >&2 <<'USAGE'
-usage: config-graft-base record --link <link> --base <store path> [--applied <marker>] [--add-root]
+usage: config-graft-base record --link <link> --base <store path> [--add-root]
        config-graft-base sweep --root <dir> [--keep <format>/<key>]... [--dry-run]
 USAGE
   exit 2
@@ -51,7 +47,7 @@ listedRoot() {
 }
 
 record() {
-  local link="" base="" applied="" addRoot="" directory pointsThere=""
+  local link="" base="" addRoot="" directory pointsThere=""
   while (($# > 0)); do
     case $1 in
       --add-root)
@@ -61,16 +57,12 @@ record() {
         ;;
       --link) link=${2-} ;;
       --base) base=${2-} ;;
-      --applied) applied=${2-} ;;
       *) usage ;;
     esac
     shift 2 || usage
   done
   [[ $link == */* && -n $base ]] || usage
 
-  if [[ -n $applied && ! -e $applied ]]; then
-    return 0
-  fi
   directory=${link%/*}
   if [[ -L $link && $(readlink -- "$link") == "$base" ]]; then
     pointsThere=1
@@ -85,9 +77,6 @@ record() {
     # No key starts with a `.`, so this name is no other entry's link.
     ln -sfn -- "$base" "$directory/.${link##*/}.new"
     mv -fT -- "$directory/.${link##*/}.new" "$link"
-  fi
-  if [[ -n $applied ]]; then
-    rm -f -- "$applied"
   fi
 }
 

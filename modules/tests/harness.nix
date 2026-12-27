@@ -458,7 +458,8 @@ let
   nixosSinks.systemd = {
     services = sink (lib.types.attrsOf lib.types.anything) { };
     packages = sink (lib.types.listOf lib.types.package) [ ];
-    package = sink lib.types.raw "/systemd";
+    # A service with no `User=`, whose merge therefore runs as whoever starts it.
+    package = sink lib.types.raw (pkgs.writeShellScriptBin "systemctl" "echo User=");
   };
 
   darwinSinks.system.primaryUser = sink (lib.types.nullOr lib.types.str) null;
@@ -506,11 +507,15 @@ let
   );
 
   # The NixOS module itself, wired into activation as nixos.nix wires it.
-  nixosConfig = systemModuleConfig (
-    import ../nixos.nix {
-      self.packages.${pkgs.stdenv.hostPlatform.system}.default = package;
-    }
-  );
+  nixosConfig = systemModuleConfig {
+    imports = [
+      (import ../nixos.nix {
+        self.packages.${pkgs.stdenv.hostPlatform.system}.default = package;
+      })
+    ];
+    # As `testBaseRoot`, for an entry whose `source` is outside the store.
+    config.environment.managed.runtimeBaseRoot = "runtime-base";
+  };
 
   # What the NixOS module's own definitions are tagged with, so module-snapshot.nix can
   # tell them from every other module's.
@@ -610,9 +615,9 @@ let
   };
 
   # What the drop-ins the reconcilers give `unit` hold, in systemd's order (by
-  # file name): their `ExecStartPre` lines, the `LoadCredential` values and how
-  # many triggers, and whether systemd reads each after NixOS's
-  # `overrides.conf`.
+  # file name): their `ExecStartPre` lines, how many triggers, and whether systemd
+  # reads each after NixOS's `overrides.conf`. A line names its program by the
+  # store path behind its place in `/etc`, which a test can run.
   systemdUnitDropInsOf =
     config: unit:
     let
@@ -632,9 +637,10 @@ let
         systemdUnitDropIn: builtins.lessThan "overrides.conf" systemdUnitDropIn.file
       ) systemdUnitDropIns;
       files = map (systemdUnitDropIn: systemdUnitDropIn.file) systemdUnitDropIns;
-      preStarts = builtins.length (values "ExecStartPre");
-      preStartLines = values "ExecStartPre";
-      credentials = values "LoadCredential";
+      preStartLines = map (lib.replaceStrings
+        [ "/etc/config-graft/start/" ]
+        [ "${config.environment.etc."config-graft/start".source}/" ]
+      ) (values "ExecStartPre");
       triggers = builtins.length (values "X-ConfigGraft-Triggers");
     };
 in

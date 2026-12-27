@@ -317,33 +317,28 @@ let
     + "touch $out"
   );
 
-  # The trigger an activation entry's drop-in holds changes with the entry, and
-  # with nothing else; a start path's names the program its unit runs, so it
-  # changes with that.
+  # The trigger a unit entry's drop-in holds changes with the entry, and with
+  # nothing else.
   triggerRun =
     let
       args = unitArgs // {
-        format = "json";
-        target = "/srv/app.json";
-        desired = pkgs.writeText "a.json" "{}";
         desiredFrom.settings = {
           a = 1;
           b.c = true;
         };
       };
-      activation = reconciler.mkSystemdReconciler;
-      startPath = reconciler.mkStartPathReconciler;
+      unitEntry = reconciler.mkSystemdReconciler;
       updated = {
         coreutils = pkgs.hello;
         config-graft = pkgs.hello;
       };
       same = {
-        tools = activation.override updated args;
+        tools = unitEntry.override updated args;
         # How a dry run words its report is no part of the entry.
-        dryRunPrefix = activation (args // { dryRunPrefix = "would run "; });
+        dryRunPrefix = unitEntry (args // { dryRunPrefix = "would run "; });
         # An update of what generates DESIRED moves its store path, and may write
         # the same values otherwise.
-        generator = activation (
+        generator = unitEntry (
           args
           // {
             desired = pkgs.writeText "b.json" "{ }";
@@ -351,19 +346,11 @@ let
           }
         );
         # The builder's own phase order, written out.
-        checkPhases = activation (
-          args
-          // {
-            checkPhases = [
-              "guard"
-              "checkUnit"
-            ];
-          }
-        );
+        checkPhases = unitEntry (args // { checkPhases = [ "guard" ]; });
       };
       different = {
-        settings = activation (args // { desiredFrom.settings.a = 1; });
-        kept = activation (
+        settings = unitEntry (args // { desiredFrom.settings.a = 1; });
+        kept = unitEntry (
           args
           // {
             desiredFrom.settings = args.desiredFrom.settings // {
@@ -374,49 +361,46 @@ let
             };
           }
         );
-        source = activation (args // { desiredFrom.source = "/nix/store/a.json"; });
-        desired = (activation args).overrideAttrs { desired = pkgs.writeText "a.json" "{ }"; };
-        nextBase = (activation args).overrideAttrs { nextBase = pkgs.writeText "a.json" "{ }"; };
-        flags = activation (args // { configGraftArgs = [ "--keep=a" ]; });
-        target = activation (args // { target = "/srv/other.json"; });
-        format = activation (args // { format = "yaml"; });
-        createIfMissing = activation (args // { createIfMissing = false; });
-        hook = (activation args).overrideAttrs { postGraft = "info merged"; };
-        phase = (activation args).overrideAttrs (old: {
+        source = unitEntry (args // { desiredFrom.source = "/nix/store/a.json"; });
+        desired = (unitEntry args).overrideAttrs { desired = pkgs.writeText "a.json" "{ }"; };
+        nextBase = (unitEntry args).overrideAttrs { nextBase = pkgs.writeText "a.json" "{ }"; };
+        flags = unitEntry (args // { configGraftArgs = [ "--keep=a" ]; });
+        target = unitEntry (args // { target = "/srv/other.json"; });
+        format = unitEntry (args // { format = "yaml"; });
+        createIfMissing = unitEntry (args // { createIfMissing = false; });
+        hook = (unitEntry args).overrideAttrs { postGraft = "info merged"; };
+        phase = (unitEntry args).overrideAttrs (old: {
           graftPhase = old.graftPhase + "info merged";
         });
-        argument = activation (args // { postGraft = "info merged"; });
-        phases = (activation args).overrideAttrs { checkPhases = [ "guard" ]; };
-        encode = (activation args).overrideAttrs { encodePhase = "cat \"$in\" >\"$out\""; };
-        attribute = (activation args).overrideAttrs { mine = "x"; };
-        decodeEncodeFlags = (activation args).overrideAttrs (old: {
+        argument = unitEntry (args // { postGraft = "info merged"; });
+        phases = (unitEntry args).overrideAttrs { checkPhases = [ ]; };
+        encode = (unitEntry args).overrideAttrs { encodePhase = "cat \"$in\" >\"$out\""; };
+        attribute = (unitEntry args).overrideAttrs { mine = "x"; };
+        decodeEncodeFlags = (unitEntry args).overrideAttrs (old: {
           decodeEncodeFlags = old.decodeEncodeFlags ++ [ "--no-encode-check" ];
         });
-        tool = (activation args).overrideAttrs (old: {
+        tool = (unitEntry args).overrideAttrs (old: {
           runtimeInputs = old.runtimeInputs ++ [ pkgs.gzip ];
         });
-        startPathTools = startPath.override updated args;
       };
       triggerOf =
         drv: "$(grep -h ^X-ConfigGraft-Triggers= ${drv}/lib/systemd/system/app.service.d/*.conf)";
+      dropInOf = drv: "$(cat ${drv}/lib/systemd/system/app.service.d/*.conf)";
     in
     pkgs.runCommand "config-graft-reconciler-trigger" { } (
       ''
         fail() { echo "$1"; exit 1; }
-        entry=${triggerOf (activation args)}
+        dropIn=${dropInOf (unitEntry args)}
+        entry=${triggerOf (unitEntry args)}
         echo "$entry" | grep -qxE 'X-ConfigGraft-Triggers=[0-9a-f]{64}' || fail "not a hash: $entry"
-        startPath=${triggerOf (startPath args)}
-        [ "X-ConfigGraft-Triggers=$(cat ${(activation args).baseRecord}/entry)" = "$entry" ] \
-          || fail "the record holds another hash than the trigger"
-        [ ! -e ${(startPath args).baseRecord}/entry ] || fail "a start path records a hash it does not go by"
       ''
       + lib.concatStrings (
         lib.mapAttrsToList (name: drv: ''
-          [ "${triggerOf drv}" = "$entry" ] || fail "${name}: restarts the unit"
+          [ "${dropInOf drv}" = "$dropIn" ] || fail "${name}: restarts the unit"
         '') same
         ++ lib.mapAttrsToList (name: drv: ''
           other=${triggerOf drv}
-          [ "$other" != "$entry" ] && [ "$other" != "$startPath" ] || fail "${name}: does not restart the unit"
+          [ "$other" != "$entry" ] || fail "${name}: does not restart the unit"
         '') different
       )
       + ''
@@ -434,12 +418,16 @@ let
   unitArgs = {
     systemd = "/systemd";
     escapeSystemdExecArgs = lib.escapeShellArgs;
+    startDirectory = "/start";
     baseRoot = "/gcroots";
+    runtimeBaseRoot = "/runtime-base";
     desiredFrom = null;
     baseLinkPath = "json/app.json";
     baseKey = "app.json";
     unit = "app";
-    credentialId = "config-graft-json-app";
+    format = "json";
+    target = "/srv/app.json";
+    desired = pkgs.writeText "a.json" "{}";
   };
 
   cases = [
@@ -471,6 +459,16 @@ let
         .systemdUnitDropIn.unit;
     }
     {
+      # The prologue is no phase, so whatever an override runs comes after it.
+      name = "an override that drops every phase keeps a unit entry's check of the service's mounts";
+      expected = true;
+      actual =
+        lib.hasInfix "\n  checkMounts\n"
+          ((reconciler.mkSystemdReconciler unitArgs).overrideAttrs {
+            phases = [ ];
+          }).apps.reconcile.text;
+    }
+    {
       name = "a reconciler passes `--decode` and `--encode` only for the programs it builds";
       expected = {
         encodeOnly = [
@@ -485,7 +483,7 @@ let
       };
     }
     {
-      name = "a unit entry's hash tells what an override did to `decodeEncodeFlags`, not where its programs are";
+      name = "a unit entry's trigger tells what an override did to `decodeEncodeFlags`, not where its programs are";
       expected = {
         updated = true;
         updatedOverride = true;
@@ -504,11 +502,16 @@ let
               decodeEncodeFlags = old.decodeEncodeFlags ++ [ "--no-encode-check" ];
             });
           entry = mkSystemdReconciler args;
+          triggerOf =
+            drv:
+            lib.findFirst (lib.hasPrefix "X-ConfigGraft-Triggers=") null (
+              lib.splitString "\n" drv.systemdUnitDropIn.text
+            );
         in
         {
-          updated = updated.entryHash == entry.entryHash;
-          updatedOverride = (unchecked updated).entryHash == (unchecked entry).entryHash;
-          dropped = (entry.overrideAttrs { decodeEncodeFlags = [ ]; }).entryHash == entry.entryHash;
+          updated = triggerOf updated == triggerOf entry;
+          updatedOverride = triggerOf (unchecked updated) == triggerOf (unchecked entry);
+          dropped = triggerOf (entry.overrideAttrs { decodeEncodeFlags = [ ]; }) == triggerOf entry;
         };
     }
     {

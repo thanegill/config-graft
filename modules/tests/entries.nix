@@ -541,11 +541,14 @@ in
       actual = packageDefaultText "environment" "directory";
     }
     {
-      # The modules define nothing in `environment.etc`, which would have to come
-      # from no entry's `source` or `settings`.
+      # The names the modules define in `environment.etc` come from no entry's
+      # `source` or `settings`.
       name = "an entry whose source reads environment.etc evaluates, on NixOS and nix-darwin";
       expected = {
-        nixos = [ "app.json" ];
+        nixos = [
+          "app.json"
+          "config-graft/start"
+        ];
         darwin = [ "app.json" ];
       };
       actual =
