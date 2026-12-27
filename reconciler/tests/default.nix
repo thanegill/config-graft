@@ -568,20 +568,19 @@ let
       };
     }
     {
-      name = "stdenv's own attributes are no variables of the program, and one of the user's is";
-      expected = [ "myVariable" ];
+      name = "an attribute of the user's is a variable of the program, whatever its name, and the build's own are not";
+      expected = [
+        "myVariable"
+        "src"
+      ];
       actual =
         lib.subtractLists (reconciler.mkReconciler { }).exportedAttributes
           (reconciler.mkReconciler {
-            pname = "app";
-            version = "1";
+            name = "app";
             src = ./.;
             env.LANG = "C";
-            nativeBuildInputs = [ pkgs.jq ];
-            buildInputs = [ pkgs.jq ];
-            strictDeps = true;
-            doCheck = false;
-            dontUnpack = true;
+            buildCommand = "";
+            preferLocalBuild = false;
             meta.description = "x";
             passthru.x = 1;
             myVariable = "y";

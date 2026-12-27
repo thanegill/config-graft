@@ -157,80 +157,19 @@ let
   ## Attributes
 
   # What `bin/reconcile` sets before its text, through
-  # `writeShellApplication`'s `runtimeEnv`: every attribute but the phases,
-  # those only the modules and the build read, and stdenv's own
+  # `writeShellApplication`'s `runtimeEnv`: every attribute but the phases, those
+  # only the modules and the build read, and those of stdenv's a reconciler has
   # (`stdenvAttributes`). `desired` is the file the run reads: DESIRED's own store
   # path, or a DESIRED outside the store where it is.
-  #
-  # Of stdenv's, by nixpkgs' manual, a phase would find the build's value under a
-  # name it may use itself (`src`, `out`), and every tool of `nativeBuildInputs`
-  # would become a runtime dependency.
   stdenvAttributes = [
     "name"
-    "pname"
-    "version"
-    "src"
-    "srcs"
-    "sourceRoot"
-    "unpackCmd"
-    "patches"
-    "env"
     "passthru"
     "meta"
-    "pos"
-    "outputs"
-    "separateDebugInfo"
+    "env"
     "buildCommand"
-    "buildCommandPath"
-    "passAsFile"
-    "strictDeps"
-    "enableParallelBuilding"
-    "depsBuildBuild"
-    "depsBuildBuildPropagated"
-    "nativeBuildInputs"
-    "propagatedNativeBuildInputs"
-    "depsBuildTarget"
-    "depsBuildTargetPropagated"
-    "depsHostHost"
-    "depsHostHostPropagated"
-    "buildInputs"
-    "propagatedBuildInputs"
-    "depsTargetTarget"
-    "depsTargetTargetPropagated"
-    "configureFlags"
-    "cmakeFlags"
-    "mesonFlags"
-    "makeFlags"
-    "buildFlags"
-    "installFlags"
-    "checkFlags"
-    "installCheckFlags"
-    "doCheck"
-    "doInstallCheck"
-    "checkInputs"
-    "nativeCheckInputs"
-    "installCheckInputs"
-    "nativeInstallCheckInputs"
-    "hardeningEnable"
-    "hardeningDisable"
-    "sandboxProfile"
-    "propagatedSandboxProfile"
-    "requiredSystemFeatures"
-    "allowedReferences"
-    "allowedRequisites"
-    "disallowedReferences"
-    "disallowedRequisites"
-    "exportReferencesGraph"
-    "impureEnvVars"
     "preferLocalBuild"
     "allowSubstitutes"
-    "outputHash"
-    "outputHashAlgo"
-    "outputHashMode"
     "__structuredAttrs"
-    "__darwinAllowLocalNetworking"
-    "__impureHostDeps"
-    "__contentAddressed"
     "finalPackage"
     "overrideAttrs"
   ];
@@ -239,7 +178,6 @@ let
     attrs:
     builtins.removeAttrs attrs (
       stdenvAttributes
-      ++ builtins.filter (lib.hasPrefix "dont") (builtins.attrNames attrs)
       ++ [
         "active"
         "baseKey"

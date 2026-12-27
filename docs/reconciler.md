@@ -170,7 +170,7 @@ It runs in a subshell then, so what it sets is gone afterwards, and without `pre
 
 ## The variables a phase reads
 
-Every phase runs in one bash under errexit, nounset and pipefail. These are the shell variables it can read, by what sets them. An attribute you add is one too, but for the names stdenv gives a meaning (`src`, `version`, `env`, `nativeBuildInputs`, ...), which stay the build's. A variable marked read-only is in `readonlyAttributes`: a phase or hook that assigns it fails the run.
+Every phase runs in one bash under errexit, nounset and pipefail. These are the shell variables it can read, by what sets them. An attribute you add is one too, whatever its name, but for `env`, `meta`, `passthru` and `buildCommand`, which stay the build's. A variable marked read-only is in `readonlyAttributes`: a phase or hook that assigns it fails the run.
 
 | Variable | Set by | Read-only | What it holds |
 |---|---|---|---|
