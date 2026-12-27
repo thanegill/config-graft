@@ -51,7 +51,8 @@ let
               `.service`, for an app that keeps its configuration in memory and
               rewrites the whole file. The entry is then merged at every start of
               that service, before the app reads the file, and never during
-              activation; a change to the entry restarts the service. All of it is
+              activation; a change to the entry restarts the service, and an update
+              of config-graft alone does not. All of it is
               in a systemd drop-in
               ({file}`<name>.service.d/zz-config-graft-<format>-<entry>.conf`)
               the entry's reconciler holds.
@@ -129,6 +130,7 @@ let
             inherit dryRunPrefix;
             systemd = config.systemd.package;
             inherit (utils) escapeSystemdExecArgs;
+            startDirectory = "/etc/${startDirectory}";
             inherit (config.environment.managed) baseRoot runtimeBaseRoot;
             unit = entry.systemdService;
             # As written, `_keep` markers included.
@@ -139,6 +141,9 @@ let
   };
 
   inherit (systemModule) activeEntries unitEntries;
+
+  # The name under `/etc` of the programs the units' starts run.
+  startDirectory = "config-graft/start";
 
   # Every declared entry tied to a unit, active or not: each reconciler holds its
   # own drop-in for its unit, so one that went inactive keeps a drop-in, now
@@ -223,6 +228,17 @@ in
 
       # Each unit entry's restart trigger and merge.
       systemd.packages = unitReconcilers;
+
+      # The programs those merges are, by a path that stays the same when one is
+      # rebuilt. One fixed name, since an entry may read `environment.etc`.
+      environment.etc.${startDirectory} = {
+        enable = unitReconcilers != [ ];
+        source = pkgs.linkFarm "config-graft-start" (
+          lib.listToAttrs (
+            map (e: lib.nameValuePair e.drv.systemdUnitDropIn.program "${e.drv}/bin/reconcile") unitEntries
+          )
+        );
+      };
 
       # A warning, not an assertion: a unit from `systemd.packages` with only
       # NixOS overrides has no `ExecStart` here either, and works.

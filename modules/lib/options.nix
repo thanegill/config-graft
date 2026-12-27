@@ -324,8 +324,8 @@ in
               module-level {option}`${parent}.managed.package` (itself defaulting to
               this flake's own build), which the activation script calls by store
               path, so no overlay or `PATH` entry is needed. On NixOS, changing
-              it restarts the service of an entry with `systemdService`, whose
-              start runs it.
+              it does not restart the service of an entry with `systemdService`:
+              the next start of the service runs it.
             '';
           };
 

@@ -90,6 +90,7 @@ let
   nixosArgs = {
     systemd = "/systemd";
     escapeSystemdExecArgs = lib.escapeShellArgs;
+    startDirectory = "/start";
     baseRoot = "/gcroots";
     runtimeBaseRoot = "/runtime-base";
     desiredFrom = null;

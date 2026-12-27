@@ -14,10 +14,11 @@
 # - `pkgapp` is a unit a package ships, so NixOS puts its `preStart` in an
 #   `overrides.conf` drop-in, which the module's own drop-in must follow. `app`
 #   and `pkgapp` each have a `preStart` that overwrites a managed file.
-# - `rootapp` has no `User=`, and `legacy` sets what a merge at a start has to live
-#   with: `PrivateUsers`, `PermissionsStartOnly` and `RefuseManualStop`, and
-#   `reloadIfChanged`, so a switch only reloads it. It has two entries, `a.json.gz`,
-#   behind `decode` and `encode`, and `b.json`, which merges after it.
+# - `rootapp` has no `User=`, and `legacy` sets what a merge at a start has to
+#   live with: `PrivateUsers`, `PermissionsStartOnly` and `RefuseManualStop`,
+#   and `reloadIfChanged`, so a switch only reloads it. It has two entries,
+#   `a.json.gz`, behind `decode` and `encode`, and `b-side.json`, whose BASE
+#   name has an escaped `-`, which merges after it.
 #
 # `rootapp` and `hass` also start with a mount, or a `Group=`, that a drop-in in
 # /run gives them, since what a mount leaves a `+` step to see only systemd shows.
@@ -300,7 +301,7 @@
           encode = "${pkgs.gzip}/bin/gzip -cn \"$in\" >\"$out\"";
         };
 
-        "/var/lib/legacy/b.json" = {
+        "/var/lib/legacy/b-side.json" = {
           systemdService = "legacy";
           createIfMissing = true;
           mergeKeys = [ "servers=name" ];
@@ -457,12 +458,12 @@
     with subtest("a unit with no User= is merged as root, and one behind decode and encode as its user"):
         got = owner_mode("/var/lib/rootapp/settings.json")
         assert got == "root 600", got
-        for target in ("a.json.gz", "b.json"):
+        for target in ("a.json.gz", "b-side.json"):
             got = owner_mode(f"/var/lib/legacy/{target}")
             assert got == "hass 600", got
         got = json.loads(machine.succeed("gzip -dc /var/lib/legacy/a.json.gz"))
         assert got == {"a": 1}, got
-        assert read("/var/lib/legacy/b.json") == {"servers": [{"name": "one", "port": 1}]}
+        assert read("/var/lib/legacy/b-side.json") == {"servers": [{"name": "one", "port": 1}]}
 
     # Stopped first: the running app copies the old mode onto each save.
     machine.succeed("systemctl stop app.service")
@@ -672,15 +673,22 @@
         targets = machine.succeed("grep -h '^target=' " + " ".join(reconcilers)).replace("'", "")
         assert targets == f"target={enter}\n", targets
 
-    with subtest("an update of config-graft restarts the units, whose start runs it"):
-        before = {unit: invocation(unit) for unit in ("app", "hass", "pkgapp")}
+    with subtest("an update of config-graft restarts nothing, and the next start runs it"):
+        before = {unit: invocation(unit) for unit in ("app", "hass", "pkgapp", "rootapp", "legacy")}
         switch("updated")
-        for unit in before:
+        assert {unit: invocation(unit) for unit in before} == before
+        programs = machine.succeed(
+            "systemctl cat app.service | grep ^ExecStartPre=+ | grep -o '/etc/config-graft/start/[^\"]*'"
+        ).split()
+        assert len(programs) == 3, programs
+        for program in programs:
             machine.succeed(
-                f"nix-store --query --requisites $(systemctl cat {unit}.service | grep ^ExecStartPre="
-                " | grep -o '/nix/store/[^ \"]*-reconcile/bin') | grep config-graft-updated"
+                f"nix-store --query --requisites $(readlink -f {program}) | grep config-graft-updated"
             )
-            assert invocation(unit) != before[unit], unit
+        machine.succeed("systemctl restart app.service")
+        wait_for_apps()
+        settle()
+        assert read(settings)["theme"] == "dark", read(settings)
 
     with subtest("a settings change restarts both apps and prunes what was dropped, but no kept key"):
         before = {unit: invocation(unit) for unit in ("app", "hass")}

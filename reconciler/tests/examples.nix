@@ -48,6 +48,7 @@ let
           # builds this.
           systemd = pkgs.writeShellScriptBin "systemctl" "echo User=";
           escapeSystemdExecArgs = lib.escapeShellArgs;
+          startDirectory = "/start";
           baseRoot = "gcroots";
           runtimeBaseRoot = "runtime-base";
           hostRoot = "/";

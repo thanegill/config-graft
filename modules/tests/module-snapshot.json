@@ -1678,7 +1678,14 @@
         ""
       ],
       "definitions": {
-        "environment.etc": [],
+        "environment.etc": [
+          {
+            "config-graft/start": {
+              "enable": false,
+              "source": "/nix/store/<hash>-config-graft-start"
+            }
+          }
+        ],
         "system.activationScripts": [
           {
             "config-graft": {
@@ -1763,7 +1770,14 @@
         ""
       ],
       "definitions": {
-        "environment.etc": [],
+        "environment.etc": [
+          {
+            "config-graft/start": {
+              "enable": true,
+              "source": "/nix/store/<hash>-config-graft-start"
+            }
+          }
+        ],
         "system.activationScripts": [
           {
             "config-graft": {
@@ -2146,96 +2160,104 @@
       "systemdUnitDropIns": [
         {
           "file": "zz-config-graft-json-etc-app-packed.json.gz.conf",
+          "program": "json/etc-app-packed.json.gz",
           "text": [
             "[Unit]",
             "X-ConfigGraft-Triggers=21f0d6017c133be14c1a923b72a7aef2675bea1375807ede0c34eb0379eb7ffc",
             "",
             "[Service]",
-            "ExecStartPre=+\"/nix/store/<hash>-config-graft-reconciler--etc-app-packed.json.gz-reconcile/bin/config-graft-reconciler--etc-app-packed.json.gz-reconcile\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-packed.json.gz\"",
+            "ExecStartPre=+\"/etc/config-graft/start/json/etc-app-packed.json.gz\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-packed.json.gz\"",
             ""
           ],
           "unit": "app"
         },
         {
           "file": "zz-config-graft-json-etc-app-start\\x2dkeep.json.conf",
+          "program": "json/etc-app-start+x2dkeep.json",
           "text": [
             "[Unit]",
             "X-ConfigGraft-Triggers=5d4d22921a2d0a69a4e0060fe9f9303e6ddd3161bfe1b63b1473a46ae493bbb1",
             "",
             "[Service]",
-            "ExecStartPre=+\"/nix/store/<hash>-config-graft-reconciler--etc-app-start-keep.json-reconcile/bin/config-graft-reconciler--etc-app-start-keep.json-reconcile\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-start\\\\x2dkeep.json\"",
+            "ExecStartPre=+\"/etc/config-graft/start/json/etc-app-start+x2dkeep.json\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-start\\\\x2dkeep.json\"",
             ""
           ],
           "unit": "app"
         },
         {
           "file": "zz-config-graft-json-etc-app-start\\x2dremoved.json.conf",
+          "program": "json/etc-app-start+x2dremoved.json",
           "text": [
             "[Unit]",
             "X-ConfigGraft-Triggers=ded0148f1c515d7849fc76b4bcda478016622e8a1929d432819c882100e8a9e0",
             "",
             "[Service]",
-            "ExecStartPre=+\"/nix/store/<hash>-config-graft-reconciler--etc-app-start-removed.json-reconcile/bin/config-graft-reconciler--etc-app-start-removed.json-reconcile\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-start\\\\x2dremoved.json\"",
+            "ExecStartPre=+\"/etc/config-graft/start/json/etc-app-start+x2dremoved.json\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-start\\\\x2dremoved.json\"",
             ""
           ],
           "unit": "app"
         },
         {
           "file": "zz-config-graft-json-etc-app-start.json.conf",
+          "program": "json/etc-app-start.json",
           "text": [
             "[Unit]",
             "X-ConfigGraft-Triggers=d952f4b9a4a06a57b72d99a28b930631721e03f6502c4d75f142248223b74f77",
             "",
             "[Service]",
-            "ExecStartPre=+\"/nix/store/<hash>-config-graft-reconciler--etc-app-start.json-reconcile/bin/config-graft-reconciler--etc-app-start.json-reconcile\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-start.json\"",
+            "ExecStartPre=+\"/etc/config-graft/start/json/etc-app-start.json\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-start.json\"",
             ""
           ],
           "unit": "app"
         },
         {
           "file": "zz-config-graft-json-etc-app-unit.json.conf",
+          "program": "json/etc-app-unit.json",
           "text": [
             "[Unit]",
             "X-ConfigGraft-Triggers=7deba52e7cbd232b20dc0b2959ed73264828de757dd1315e4da8d9dab84a8645",
             "",
             "[Service]",
-            "ExecStartPre=+\"/nix/store/<hash>-config-graft-reconciler--etc-app-unit.json-reconcile/bin/config-graft-reconciler--etc-app-unit.json-reconcile\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-unit.json\"",
+            "ExecStartPre=+\"/etc/config-graft/start/json/etc-app-unit.json\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-unit.json\"",
             ""
           ],
           "unit": "app"
         },
         {
           "file": "zz-config-graft-json-var-lib-worker-config.json.conf",
+          "program": "json/var-lib-worker-config.json",
           "text": [
             "[Unit]",
             "X-ConfigGraft-Triggers=b8ca710626bbe75eb213d726e75b39d8a1e87d634995f3834d5698aa533e3968",
             "",
             "[Service]",
-            "ExecStartPre=+\"/nix/store/<hash>-config-graft-reconciler--var-lib-worker-config.json-reconcile/bin/config-graft-reconciler--var-lib-worker-config.json-reconcile\" \"/nix/var/nix/gcroots/config-graft/json/var-lib-worker-config.json\"",
+            "ExecStartPre=+\"/etc/config-graft/start/json/var-lib-worker-config.json\" \"/nix/var/nix/gcroots/config-graft/json/var-lib-worker-config.json\"",
             ""
           ],
           "unit": "worker"
         },
         {
           "file": "zz-config-graft-plist-etc-app-start.plist.conf",
+          "program": "plist/etc-app-start.plist",
           "text": [
             "[Unit]",
             "X-ConfigGraft-Triggers=9ce9229cd81731b7931fbff876e239098b02f7062446ffcc524e2c6c1c512dac",
             "",
             "[Service]",
-            "ExecStartPre=+\"/nix/store/<hash>-config-graft-reconciler--etc-app-start.plist-reconcile/bin/config-graft-reconciler--etc-app-start.plist-reconcile\" \"/nix/var/nix/gcroots/config-graft/plist/etc-app-start.plist\"",
+            "ExecStartPre=+\"/etc/config-graft/start/plist/etc-app-start.plist\" \"/nix/var/nix/gcroots/config-graft/plist/etc-app-start.plist\"",
             ""
           ],
           "unit": "app"
         },
         {
           "file": "zz-config-graft-xml-etc-app-start.xml.conf",
+          "program": "xml/etc-app-start.xml",
           "text": [
             "[Unit]",
             "X-ConfigGraft-Triggers=a6b87e4016ecf23cbcfc69b810ac1b9049ee427fe39aeddc33cc1ce9f4a2bb06",
             "",
             "[Service]",
-            "ExecStartPre=+\"/nix/store/<hash>-config-graft-reconciler--etc-app-start.xml-reconcile/bin/config-graft-reconciler--etc-app-start.xml-reconcile\" \"/nix/var/nix/gcroots/config-graft/xml/etc-app-start.xml\"",
+            "ExecStartPre=+\"/etc/config-graft/start/xml/etc-app-start.xml\" \"/nix/var/nix/gcroots/config-graft/xml/etc-app-start.xml\"",
             ""
           ],
           "unit": "app"

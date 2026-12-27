@@ -385,16 +385,18 @@ let
       };
       triggerOf =
         drv: "$(grep -h ^X-ConfigGraft-Triggers= ${drv}/lib/systemd/system/app.service.d/*.conf)";
+      dropInOf = drv: "$(cat ${drv}/lib/systemd/system/app.service.d/*.conf)";
     in
     pkgs.runCommand "config-graft-reconciler-trigger" { } (
       ''
         fail() { echo "$1"; exit 1; }
+        dropIn=${dropInOf (unitEntry args)}
         entry=${triggerOf (unitEntry args)}
         echo "$entry" | grep -qxE 'X-ConfigGraft-Triggers=[0-9a-f]{64}' || fail "not a hash: $entry"
       ''
       + lib.concatStrings (
         lib.mapAttrsToList (name: drv: ''
-          [ "${triggerOf drv}" = "$entry" ] || fail "${name}: restarts the unit"
+          [ "${dropInOf drv}" = "$dropIn" ] || fail "${name}: restarts the unit"
         '') same
         ++ lib.mapAttrsToList (name: drv: ''
           other=${triggerOf drv}
@@ -416,6 +418,7 @@ let
   unitArgs = {
     systemd = "/systemd";
     escapeSystemdExecArgs = lib.escapeShellArgs;
+    startDirectory = "/start";
     baseRoot = "/gcroots";
     runtimeBaseRoot = "/runtime-base";
     desiredFrom = null;

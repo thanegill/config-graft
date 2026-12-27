@@ -616,7 +616,8 @@ let
 
   # What the drop-ins the reconcilers give `unit` hold, in systemd's order (by
   # file name): their `ExecStartPre` lines, how many triggers, and whether systemd
-  # reads each after NixOS's `overrides.conf`.
+  # reads each after NixOS's `overrides.conf`. A line names its program by the
+  # store path behind its place in `/etc`, which a test can run.
   systemdUnitDropInsOf =
     config: unit:
     let
@@ -636,7 +637,10 @@ let
         systemdUnitDropIn: builtins.lessThan "overrides.conf" systemdUnitDropIn.file
       ) systemdUnitDropIns;
       files = map (systemdUnitDropIn: systemdUnitDropIn.file) systemdUnitDropIns;
-      preStartLines = values "ExecStartPre";
+      preStartLines = map (lib.replaceStrings
+        [ "/etc/config-graft/start/" ]
+        [ "${config.environment.etc."config-graft/start".source}/" ]
+      ) (values "ExecStartPre");
       triggers = builtins.length (values "X-ConfigGraft-Triggers");
     };
 in

@@ -12,18 +12,22 @@ rec {
   # A file entry merged at each start of the systemd service `unit`, while its app
   # is stopped; its arguments are what the NixOS module maps from the entry's
   # options. `systemd` and `escapeSystemdExecArgs` are NixOS's. Those two,
-  # `baseRoot`, which the BASE link the drop-in hands the program is under,
-  # `runtimeBaseRoot`, which `basePath` is, and `desiredFrom`, the values DESIRED is
-  # made from (`{ settings }` or `{ source }`), are the build's alone, so they are no
-  # attributes.
+  # `startDirectory`, where the module links each `bin/reconcile` as the drop-in's
+  # `program`, `baseRoot`, which the BASE link the drop-in hands the program is
+  # under, `runtimeBaseRoot`, which `basePath` is, and `desiredFrom`, the values
+  # DESIRED is made from (`{ settings }` or `{ source }`), are the build's alone, so
+  # they are no attributes.
   #
   # - The drop-in, `<unit>.service.d/zz-config-graft-<format>-<BASE name>.conf`,
-  #   holds the entry's trigger, `entryHash`, a change to which restarts the unit as
-  #   `restartTriggers` would, and its `ExecStartPre=`. An inactive entry's holds no
-  #   key: an empty value would clear the triggers an earlier drop-in set. systemd
-  #   reads a unit's drop-ins in file-name order after the unit file, so the `zz-`
-  #   runs the merge after NixOS's `overrides.conf` (which holds `preStart`), and a
-  #   unit's entries merge in the order of their format, then their escaped name.
+  #   holds the entry's trigger, `entryHash`, a change to which restarts the
+  #   unit as `restartTriggers` would, and its `ExecStartPre=`, which names the
+  #   program by its path in `startDirectory`, never the store's: an update of
+  #   config-graft or its tools then restarts nothing, and the next start runs
+  #   it. An inactive entry's holds no key: an empty value would clear the
+  #   triggers an earlier drop-in set. systemd reads a unit's drop-ins in
+  #   file-name order after the unit file, so the `zz-` runs the merge after
+  #   NixOS's `overrides.conf` (which holds `preStart`), and a unit's entries
+  #   merge in the order of their format, then their escaped name.
   # - The program runs as root (`+`), which reads DESIRED and BASE wherever they are
   #   and records BASE. The merge itself runs as the service's user, with the groups
   #   the service has and no capability, so the file is the app's own: `prologue`
@@ -41,6 +45,7 @@ rec {
     args@{
       systemd,
       escapeSystemdExecArgs,
+      startDirectory,
       baseRoot,
       runtimeBaseRoot,
       desiredFrom,
@@ -54,6 +59,7 @@ rec {
       defaultReconciler = mkSystemdReconciler {
         systemd = null;
         escapeSystemdExecArgs = null;
+        startDirectory = null;
         baseRoot = null;
         runtimeBaseRoot = null;
         desiredFrom = null;
@@ -111,7 +117,7 @@ rec {
           [Service]
           ExecStartPre=+${
             escapeSystemdExecArgs [
-              (lib.getExe finalAttrs.passthru.apps.reconcile)
+              "${startDirectory}/${finalAttrs.passthru.systemdUnitDropIn.program}"
               "${baseRoot}/${finalAttrs.baseLinkPath}"
             ]
           }
@@ -298,6 +304,9 @@ rec {
         '';
         systemdUnitDropIn = {
           inherit (finalAttrs) unit;
+          # systemd refuses a program whose path holds a `\`, as an escaped BASE key
+          # does, so a `+`, which no key holds, stands for it.
+          program = lib.replaceStrings [ "\\" ] [ "+" ] finalAttrs.baseLinkPath;
           file = baseNameOf systemdUnitDropInPath;
           inherit (systemdUnitDropInFile) text;
         };
@@ -310,6 +319,7 @@ rec {
     excludeDrvArgNames = [
       "systemd"
       "escapeSystemdExecArgs"
+      "startDirectory"
       "baseRoot"
       "runtimeBaseRoot"
       "desiredFrom"

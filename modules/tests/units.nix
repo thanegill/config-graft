@@ -85,8 +85,9 @@ let
   # undoing what `escapeSystemdExecArgs` writes (a JSON string per argument, `%`
   # and `$` doubled), and must be exactly what escaping those arguments again
   # gives, one word each, so a lone `%` (a specifier to systemd) or `$`, or two
-  # strings run together, fails here rather than in the unit. The program runs as it
-  # is, but for PID 1's view of the host and `/run`, which a build has not.
+  # strings run together, fails here rather than in the unit, as does a program
+  # whose path holds a quote or a `\`. The program runs as it is, but for PID 1's
+  # view of the host and `/run`, which a build has not.
   startUnit = ''
     execStartPre() {
       local args line=''${1#+}
@@ -94,6 +95,7 @@ let
       mapfile -t args < <(printf '%s' "$line" | sed 's/%%/%/g; s/\$\$/$/g' | jq -r .)
       [ "$(printf '%s\n' "''${args[@]}" | jq -R . | sed 's/%/%%/g; s/\$/$$/g' | paste -sd ' ')" = "$line" ] \
         || { echo "not one escaped word per argument: $line"; return 1; }
+      [[ ''${args[0]} != *[\\\"\']* ]] || { echo "systemd refuses this program's path: $line"; return 1; }
       mkdir -p copies
       sed 's|/proc/1/root|/|; s|/run/config-graft-|copies/config-graft-|' "''${args[0]}" > program
       bash program "''${args[@]:1}"
@@ -473,9 +475,8 @@ in
       name = "a unit entry restarts its unit when what it says changes";
       expected = {
         merged = false;
-        # Its drop-in names the program, which these change.
-        generator = true;
-        package = true;
+        generator = false;
+        package = false;
         unsetHooks = false;
         settings = true;
         decode = true;
@@ -857,7 +858,7 @@ in
           evaluates = builtins.isString config.system.build.toplevel.drvPath;
           unitPreStarts = builtins.length unitPreStarts;
           preStartInUnit = lib.hasInfix "ma-pre-start" (builtins.head unitPreStarts);
-          mergeInSystemdUnitDropIn = builtins.any (lib.hasInfix "-reconcile") (systemdUnitDropInsOf config "ma")
+          mergeInSystemdUnitDropIn = builtins.any (lib.hasInfix "-config-graft-start/") (systemdUnitDropInsOf config "ma")
           .preStartLines;
         };
     }
