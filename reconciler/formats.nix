@@ -107,30 +107,31 @@ rec {
           '';
     in
     {
-      decodePhase = args.decodePhase or "";
-      preDecode = args.preDecode or "";
-      postDecode = args.postDecode or "";
-      encodePhase = args.encodePhase or "";
-      preEncode = args.preEncode or "";
-      postEncode = args.postEncode or "";
-      createIfMissing = args.createIfMissing or true;
+      decodePhase = "";
+      preDecode = "";
+      postDecode = "";
+      encodePhase = "";
+      preEncode = "";
+      postEncode = "";
+      createIfMissing = true;
       decodeEncodeFlags = finalAttrs.passthru.programFlags;
-      checkTargetPhase =
-        args.checkTargetPhase or ''
-          info "Reconciling managed $format file $target"
-          if [[ -z $createIfMissing && ! -s $target ]]; then
-            info "Leaving $target alone: it does not exist yet or is empty"
-            exit 0
-          fi
-        '';
-      graftPhase =
-        args.graftPhase or ''
-          ${finalAttrs.passthru.beforeGraft}
-          if [[ -n $changed ]]; then
-            run ${finalAttrs.passthru.mergeCommand}
-            ${finalAttrs.passthru.afterChange}
-          fi
-        '';
+      checkTargetPhase = ''
+        info "Reconciling managed $format file $target"
+        if [[ -z $createIfMissing && ! -s $target ]]; then
+          info "Leaving $target alone: it does not exist yet or is empty"
+          exit 0
+        fi
+      '';
+      graftPhase = ''
+        ${finalAttrs.passthru.beforeGraft}
+        if [[ -n $changed ]]; then
+          run ${finalAttrs.passthru.mergeCommand}
+          ${finalAttrs.passthru.afterChange}
+        fi
+      '';
+    }
+    // args
+    // {
       buildCommand =
         lib.concatMapStrings refusedHooks programPhases
         + lib.optionalString (finalAttrs.decodePhase != "" && finalAttrs.encodePhase == "") ''
@@ -167,15 +168,15 @@ rec {
   # graft never reaches the import, which would rewrite the domain from a stale
   # export. `defaults` comes from the platform, the one that has it, and
   # `cfprefsdDomain` from the module.
-  cfprefsdExportImport = finalAttrs: args: {
-    format = args.format or "plist";
-    isDomain = args.isDomain or true;
-    createIfMissing = args.createIfMissing or true;
-    postGraftPhases = [ "import" ] ++ args.postGraftPhases or [ ];
-    preImport = args.preImport or "";
-    postImport = args.postImport or "";
-    checkTargetPhase =
-      args.checkTargetPhase or ''
+  cfprefsdExportImport =
+    finalAttrs: args:
+    {
+      format = "plist";
+      isDomain = true;
+      createIfMissing = true;
+      preImport = "";
+      postImport = "";
+      checkTargetPhase = ''
         info "Reconciling managed plist domain $target"
         if [[ -z $createIfMissing ]] && ! defaults read "$target" >/dev/null 2>&1; then
           info "Leaving plist domain $target alone: it does not exist"
@@ -185,36 +186,38 @@ rec {
         tempFiles+=("$scratch")
         ${finalAttrs.passthru.readTarget}
       '';
-    graftPhase =
-      args.graftPhase or ''
+      graftPhase = ''
         ${finalAttrs.passthru.beforeGraft}
         if [[ -n $changed ]] && ! run ${finalAttrs.passthru.mergeCommand}; then
           warn "Skipping plist domain $target: config-graft failed, so it was left untouched"
           exit 1
         fi
       '';
-    importPhase =
-      args.importPhase or ''
+      importPhase = ''
         if [[ -n $changed ]]; then
           run defaults import "$target" "$scratch"
           ${finalAttrs.passthru.afterChange}
         fi
       '';
-    passthru = {
-      readTarget = ''
-        if ! defaults export "$target" "$scratch"; then
-          warn "Skipping plist domain $target: defaults export failed, so it was left untouched"
-          exit 0
-        fi
-        if [[ ! -s $scratch ]]; then
-          warn "Skipping plist domain $target: defaults export wrote nothing, so it was left untouched"
-          exit 0
-        fi
-      '';
-      mergeCommand = ''config-graft plist "$scratch" "$desired" "$base" --plist-format binary "''${configGraftArgs[@]}"'';
     }
-    // args.passthru or { };
-  };
+    // args
+    // {
+      postGraftPhases = [ "import" ] ++ args.postGraftPhases or [ ];
+      passthru = {
+        readTarget = ''
+          if ! defaults export "$target" "$scratch"; then
+            warn "Skipping plist domain $target: defaults export failed, so it was left untouched"
+            exit 0
+          fi
+          if [[ ! -s $scratch ]]; then
+            warn "Skipping plist domain $target: defaults export wrote nothing, so it was left untouched"
+            exit 0
+          fi
+        '';
+        mergeCommand = ''config-graft plist "$scratch" "$desired" "$base" --plist-format binary "''${configGraftArgs[@]}"'';
+      }
+      // args.passthru or { };
+    };
 
   # A `cfprefsdDomain`'s reconciler builder: the base's with
   # `cfprefsdExportImport`.
@@ -222,11 +225,12 @@ rec {
 
   # A tree. A removal (`removing`, from the module) leaves a target that is not
   # a directory alone.
-  directoryTree = finalAttrs: args: {
-    format = args.format or "directory";
-    removing = args.removing or false;
-    checkTargetPhase =
-      args.checkTargetPhase or ''
+  directoryTree =
+    finalAttrs: args:
+    {
+      format = "directory";
+      removing = false;
+      checkTargetPhase = ''
         if [[ -z $removing ]]; then
           info "Reconciling managed directory tree $target"
         else
@@ -237,19 +241,21 @@ rec {
           fi
         fi
       '';
-    graftPhase =
-      args.graftPhase or ''
+      graftPhase = ''
         ${finalAttrs.passthru.beforeGraft}
         if [[ -n $changed ]]; then
           run ${finalAttrs.passthru.mergeCommand}
           ${finalAttrs.passthru.afterChange}
         fi
       '';
-    passthru = {
-      mergeCommand = ''config-graft directory "''${configGraftArgs[@]}" "$target" "$desired" "$base"'';
     }
-    // args.passthru or { };
-  };
+    // args
+    // {
+      passthru = {
+        mergeCommand = ''config-graft directory "''${configGraftArgs[@]}" "$target" "$desired" "$base"'';
+      }
+      // args.passthru or { };
+    };
 
   # A directory tree's reconciler builder: the base's with `directoryTree`.
   mkDirectoryReconciler = extendReconciler mkBaseReconciler { extendDrvArgs = directoryTree; };

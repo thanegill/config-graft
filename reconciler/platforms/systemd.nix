@@ -8,6 +8,17 @@
   mkFileReconciler,
   withLinux,
 }:
+let
+  # The arguments only the build reads, which are no attributes.
+  buildArgNames = [
+    "systemd"
+    "escapeSystemdExecArgs"
+    "startDirectory"
+    "baseRoot"
+    "runtimeBaseRoot"
+    "desiredFrom"
+  ];
+in
 rec {
   # A file entry merged at each start of the systemd service `unit`, while its app
   # is stopped; its arguments are what the NixOS module maps from the entry's
@@ -244,44 +255,44 @@ rec {
       '';
     in
     {
+      basePath = "${runtimeBaseRoot}/${finalAttrs.baseLinkPath}";
+      hostRoot = "/proc/1/root";
+      privateCopy = "/run/config-graft-${finalAttrs.format}-${finalAttrs.baseKey}";
+      basePhase = ''
+        if [[ -z $base && -f $basePath ]] && basePathIsBase; then
+          base=$basePath
+        fi
+        ${finalAttrs.passthru.linkedBasePhase}
+        if [[ -n $base ]]; then
+          copyForService "$base" "$privateCopy-base"
+          base=$copied
+        fi
+      '';
+      recordPhase = ''
+        if [[ -n $baseLink && -n $baseRecord ]]; then
+          if [[ ! -e $baseRecord/base ]]; then
+            run mkdir -p -- "$(dirname -- "$basePath")"
+            run install -T -m 600 -- "$desired" "$basePath.new"
+            if [[ -L $baseLink ]] && ! appliedToTarget; then
+              run rm -f -- "$baseLink"
+            fi
+            run mv -fT -- "$basePath.new" "$basePath"
+          fi
+          run config-graft-base record --link "$baseLink" --base "$baseRecord"
+          if [[ -e $baseRecord/base ]]; then
+            run rm -f -- "$basePath"
+          fi
+        fi
+      '';
+    }
+    // removeAttrs args buildArgNames
+    // {
       runtimeInputs = [
         systemd
         pkgs.getent
         pkgs.util-linux
       ]
       ++ args.runtimeInputs or [ ];
-      inherit unit;
-      basePath = args.basePath or "${runtimeBaseRoot}/${finalAttrs.baseLinkPath}";
-      hostRoot = args.hostRoot or "/proc/1/root";
-      privateCopy = args.privateCopy or "/run/config-graft-${finalAttrs.format}-${finalAttrs.baseKey}";
-      basePhase =
-        args.basePhase or ''
-          if [[ -z $base && -f $basePath ]] && basePathIsBase; then
-            base=$basePath
-          fi
-          ${finalAttrs.passthru.linkedBasePhase}
-          if [[ -n $base ]]; then
-            copyForService "$base" "$privateCopy-base"
-            base=$copied
-          fi
-        '';
-      recordPhase =
-        args.recordPhase or ''
-          if [[ -n $baseLink && -n $baseRecord ]]; then
-            if [[ ! -e $baseRecord/base ]]; then
-              run mkdir -p -- "$(dirname -- "$basePath")"
-              run install -T -m 600 -- "$desired" "$basePath.new"
-              if [[ -L $baseLink ]] && ! appliedToTarget; then
-                run rm -f -- "$baseLink"
-              fi
-              run mv -fT -- "$basePath.new" "$basePath"
-            fi
-            run config-graft-base record --link "$baseLink" --base "$baseRecord"
-            if [[ -e $baseRecord/base ]]; then
-              run rm -f -- "$basePath"
-            fi
-          fi
-        '';
       buildCommand = ''
         dropIn=$out/${lib.escapeShellArg systemdUnitDropInPath}
         mkdir -p "$(dirname "$dropIn")"
@@ -316,14 +327,7 @@ rec {
   # A service entry's reconciler builder: Linux's file builder with
   # `systemdService`.
   mkSystemdReconciler = extendReconciler (withLinux mkFileReconciler) {
-    excludeDrvArgNames = [
-      "systemd"
-      "escapeSystemdExecArgs"
-      "startDirectory"
-      "baseRoot"
-      "runtimeBaseRoot"
-      "desiredFrom"
-    ];
+    excludeDrvArgNames = buildArgNames;
     extendDrvArgs = systemdService;
   };
 }

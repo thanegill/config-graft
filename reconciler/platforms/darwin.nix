@@ -13,9 +13,12 @@ rec {
 
   # Apple's `/usr/bin/defaults` on PATH, for a `cfprefsdDomain` entry's export and
   # import.
-  darwinTools = _finalAttrs: args: {
-    runtimeInputs = [ (usrBin "defaults") ] ++ args.runtimeInputs or [ ];
-  };
+  darwinTools =
+    _finalAttrs: args:
+    args
+    // {
+      runtimeInputs = [ (usrBin "defaults") ] ++ args.runtimeInputs or [ ];
+    };
 
   # `restartIfChanged`, which only Darwin has: when the merge would change
   # something, quit the listed apps before it, and relaunch the ones the quit
@@ -35,51 +38,52 @@ rec {
       ) " \${asUser:+--as-user \"$asUser\"}";
     in
     {
-      restartIfChanged = args.restartIfChanged or [ ];
-      quitTimeout = args.quitTimeout or 10;
+      restartIfChanged = [ ];
+      quitTimeout = 10;
+      preQuit = "";
+      postQuit = "";
+      preRelease = "";
+      postRelease = "";
+      quitPhase = ''
+        if ((''${#restartIfChanged[@]} > 0)); then
+          checkStatus=0
+          ${finalAttrs.passthru.detectChange}
+          if ((checkStatus != 0 && checkStatus != 3)); then
+            printf '%s\n' "$checkErrors" >&2
+            warn "Leaving $target alone, and quitting no app: config-graft cannot merge it"
+            exit "$checkStatus"
+          fi
+        fi
+        if ((''${#restartIfChanged[@]} > 0)) && [[ -n $changed ]]; then
+          quitList=$(mktemp)
+          tempFiles+=("$quitList")
+          quitStatus=0
+          config-graft-running-apps quit --entry "$target"${userArgs} \
+            --quit-timeout "$quitTimeout" --quit-list "$quitList" ''${dryRun:+--dry-run} \
+            -- "''${restartIfChanged[@]}" || quitStatus=$?
+          if ((quitStatus == 1)); then
+            exit 0
+          elif ((quitStatus != 0)); then
+            exit "$quitStatus"
+          fi
+          ${lib.optionalString (finalAttrs.passthru ? readTarget) ''
+            ${finalAttrs.passthru.readTarget}
+          ''}
+        fi
+      '';
+      releasePhase = ''
+        if [[ -n ''${quitList:-} ]]; then
+          config-graft-running-apps relaunch --entry "$target"${userArgs} --quit-list "$quitList"
+        fi
+      '';
+    }
+    // args
+    // {
       preGraftPhases = [ "quit" ] ++ args.preGraftPhases or [ ];
-      preQuit = args.preQuit or "";
-      postQuit = args.postQuit or "";
       # Both, so the apps `quitPhase` quit are relaunched however the run ends.
       exitHooks = [ "release" ] ++ args.exitHooks or [ ];
       failureHooks = [ "release" ] ++ args.failureHooks or [ ];
-      preRelease = args.preRelease or "";
-      postRelease = args.postRelease or "";
       readonlyAttributes = [ "restartIfChanged" ] ++ args.readonlyAttributes or [ ];
-      quitPhase =
-        args.quitPhase or ''
-          if ((''${#restartIfChanged[@]} > 0)); then
-            checkStatus=0
-            ${finalAttrs.passthru.detectChange}
-            if ((checkStatus != 0 && checkStatus != 3)); then
-              printf '%s\n' "$checkErrors" >&2
-              warn "Leaving $target alone, and quitting no app: config-graft cannot merge it"
-              exit "$checkStatus"
-            fi
-          fi
-          if ((''${#restartIfChanged[@]} > 0)) && [[ -n $changed ]]; then
-            quitList=$(mktemp)
-            tempFiles+=("$quitList")
-            quitStatus=0
-            config-graft-running-apps quit --entry "$target"${userArgs} \
-              --quit-timeout "$quitTimeout" --quit-list "$quitList" ''${dryRun:+--dry-run} \
-              -- "''${restartIfChanged[@]}" || quitStatus=$?
-            if ((quitStatus == 1)); then
-              exit 0
-            elif ((quitStatus != 0)); then
-              exit "$quitStatus"
-            fi
-            ${lib.optionalString (finalAttrs.passthru ? readTarget) ''
-              ${finalAttrs.passthru.readTarget}
-            ''}
-          fi
-        '';
-      releasePhase =
-        args.releasePhase or ''
-          if [[ -n ''${quitList:-} ]]; then
-            config-graft-running-apps relaunch --entry "$target"${userArgs} --quit-list "$quitList"
-          fi
-        '';
     };
 
   # A reconciler builder on Darwin: `builder` (a format's) with Apple's

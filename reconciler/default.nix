@@ -323,9 +323,9 @@ in
 # `__structuredAttrs` lets an attribute be a list. The build only links its
 # programs and DESIRED, so it runs locally (`preferLocalBuild`) and is never
 # looked up in a binary cache (`allowSubstitutes = false`), which would hold
-# nothing for an entry's own derivation. Every attribute here is a default the
-# arguments replace, but the lists and sets each builder adds to, which take the
-# arguments' after the base's own.
+# nothing for an entry's own derivation. A builder gives its defaults, then the
+# arguments, which replace them, then the lists and sets it adds to, which take
+# the arguments' after its own.
 lib.extendMkDerivation {
   constructDrv = stdenvNoCC.mkDerivation;
   extendDrvArgs =
@@ -451,13 +451,13 @@ lib.extendMkDerivation {
       ) phaseLists;
     in
     {
-      name = args.name or "config-graft-reconciler";
-      format = args.format or null;
-      target = args.target or null;
-      desired = args.desired or null;
+      name = "config-graft-reconciler";
+      format = null;
+      target = null;
+      desired = null;
       # What the next run takes as BASE once this one has applied DESIRED: DESIRED
       # when null, or DESIRED less the keys no later run may prune.
-      nextBase = args.nextBase or null;
+      nextBase = null;
       # What the link points at then: a store directory whose `base` links to it,
       # and whose `target` holds the target as the entry spells it. One of its own,
       # since a program naming the reconciler that holds it would be a cycle, and a
@@ -484,56 +484,60 @@ lib.extendMkDerivation {
               fi
               printf '%s\n' "$target" >"$out/target"
             '';
-      configGraftArgs = args.configGraftArgs or [ ];
-      skipIfRunning = args.skipIfRunning or [ ];
-      dryRunPrefix = args.dryRunPrefix or "";
-      active = args.active or true;
-      baseKey = args.baseKey or null;
-      baseLinkPath = args.baseLinkPath or null;
-      guardPhase = args.guardPhase or (guardPhase finalAttrs);
-      preGuard = args.preGuard or "";
-      postGuard = args.postGuard or "";
-      preCheckTarget = args.preCheckTarget or "";
-      postCheckTarget = args.postCheckTarget or "";
-      basePhase = args.basePhase or linkedBasePhase;
-      preBase = args.preBase or "";
-      postBase = args.postBase or "";
-      recordPhase =
-        args.recordPhase or ''
-          if [[ -n $baseLink && -n $baseRecord ]]; then
-            run config-graft-base record --link "$baseLink" --base "$baseRecord"
-          fi
-        '';
-      preRecord = args.preRecord or "";
-      postRecord = args.postRecord or "";
-      preGraft = args.preGraft or "";
-      postGraft = args.postGraft or "";
-      reloadPhase = args.reloadPhase or "";
-      preReload = args.preReload or "";
-      postReload = args.postReload or "";
-      prePhases = args.prePhases or [ ];
-      checkPhases = args.checkPhases or [ "guard" ];
-      preGraftPhases = args.preGraftPhases or [ ];
-      postGraftPhases = args.postGraftPhases or [ ];
-      postPhases = args.postPhases or [ ];
-      phases =
-        args.phases or (
-          finalAttrs.prePhases
-          ++ finalAttrs.checkPhases
-          ++ [
-            "checkTarget"
-            "base"
-          ]
-          ++ finalAttrs.preGraftPhases
-          ++ [ "graft" ]
-          ++ finalAttrs.postGraftPhases
-          ++ [ "record" ]
-          ++ lib.optional (finalAttrs.reloadPhase != "") "reload"
-          ++ finalAttrs.postPhases
-        );
-      exitHooks = args.exitHooks or [ ];
-      failureHooks = args.failureHooks or [ ];
-      runtimeInputs = args.runtimeInputs or [ ];
+      configGraftArgs = [ ];
+      skipIfRunning = [ ];
+      dryRunPrefix = "";
+      active = true;
+      baseKey = null;
+      baseLinkPath = null;
+      guardPhase = guardPhase finalAttrs;
+      preGuard = "";
+      postGuard = "";
+      preCheckTarget = "";
+      postCheckTarget = "";
+      basePhase = linkedBasePhase;
+      preBase = "";
+      postBase = "";
+      recordPhase = ''
+        if [[ -n $baseLink && -n $baseRecord ]]; then
+          run config-graft-base record --link "$baseLink" --base "$baseRecord"
+        fi
+      '';
+      preRecord = "";
+      postRecord = "";
+      preGraft = "";
+      postGraft = "";
+      reloadPhase = "";
+      preReload = "";
+      postReload = "";
+      prePhases = [ ];
+      checkPhases = [ "guard" ];
+      preGraftPhases = [ ];
+      postGraftPhases = [ ];
+      postPhases = [ ];
+      phases = (
+        finalAttrs.prePhases
+        ++ finalAttrs.checkPhases
+        ++ [
+          "checkTarget"
+          "base"
+        ]
+        ++ finalAttrs.preGraftPhases
+        ++ [ "graft" ]
+        ++ finalAttrs.postGraftPhases
+        ++ [ "record" ]
+        ++ lib.optional (finalAttrs.reloadPhase != "") "reload"
+        ++ finalAttrs.postPhases
+      );
+      exitHooks = [ ];
+      failureHooks = [ ];
+      runtimeInputs = [ ];
+      __structuredAttrs = true;
+      preferLocalBuild = true;
+      allowSubstitutes = false;
+    }
+    // args
+    // {
       readonlyAttributes = [
         "target"
         "format"
@@ -544,9 +548,6 @@ lib.extendMkDerivation {
         "baseRecord"
       ]
       ++ args.readonlyAttributes or [ ];
-      __structuredAttrs = true;
-      preferLocalBuild = true;
-      allowSubstitutes = false;
       passthru = {
         inherit tools apps;
         inherit

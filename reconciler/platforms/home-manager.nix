@@ -5,14 +5,16 @@ rec {
   # BASE under the user's home, which an ordinary user can only make a garbage
   # collector root by registering it with Nix. `nix-store` is the one
   # home-manager's activation has on PATH.
-  homeManagerBase = _finalAttrs: args: {
-    recordPhase =
-      args.recordPhase or ''
+  homeManagerBase =
+    _finalAttrs: args:
+    {
+      recordPhase = ''
         if [[ -n $baseLink && -n $baseRecord ]]; then
           run config-graft-base record --link "$baseLink" --base "$baseRecord" --add-root
         fi
       '';
-  };
+    }
+    // args;
 
   # A reconciler builder under home-manager: `builder` (a platform's) with
   # `homeManagerBase`.
