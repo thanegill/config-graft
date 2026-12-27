@@ -3,8 +3,8 @@
 # is over `stdenv.mkDerivation`:
 # - `mkBaseReconciler` (`default.nix`, through `pkgs.callPackage`, given the
 #   packaged scripts `config-graft-running-apps` and `config-graft-base`);
-# - a format's over it (`formats/`): `mkFileReconciler`, `mkCfprefsdReconciler`,
-#   `mkDirectoryReconciler`;
+# - a format's over it (`formats.nix`): `mkFileReconciler`,
+#   `mkCfprefsdReconciler`, `mkDirectoryReconciler`;
 # - a platform's over a format's (`platforms/`): `withLinux` and `withDarwin`
 #   take a format's builder and return one, and `withHomeManager` a platform's;
 #   NixOS's `mkSystemdReconciler` is over Linux's file builder.
@@ -36,7 +36,7 @@ let
     inherit config-graft config-graft-running-apps config-graft-base;
   };
 
-  file = import ./formats/file.nix {
+  formats = import ./formats.nix {
     inherit
       lib
       pkgs
@@ -44,22 +44,18 @@ let
       mkBaseReconciler
       ;
   };
-  cfprefsd = import ./formats/cfprefsd.nix { inherit extendReconciler mkBaseReconciler; };
-  directory = import ./formats/directory.nix { inherit lib extendReconciler mkBaseReconciler; };
   darwin = import ./platforms/darwin.nix { inherit lib pkgs extendReconciler; };
   linux = import ./platforms/linux.nix { inherit pkgs extendReconciler; };
   homeManager = import ./platforms/home-manager.nix { inherit extendReconciler; };
   systemd = import ./platforms/systemd.nix {
     inherit lib pkgs extendReconciler;
-    inherit (file) mkFileReconciler;
+    inherit (formats) mkFileReconciler;
     inherit (linux) withLinux;
   };
 in
 {
   inherit mkBaseReconciler;
-  inherit (file) mkFileReconciler;
-  inherit (cfprefsd) mkCfprefsdReconciler;
-  inherit (directory) mkDirectoryReconciler;
+  inherit (formats) mkFileReconciler mkCfprefsdReconciler mkDirectoryReconciler;
   inherit (linux) withLinux;
   inherit (darwin) withDarwin;
   inherit (homeManager) withHomeManager;
@@ -67,5 +63,5 @@ in
 
   mkReconciler =
     (if pkgs.stdenv.hostPlatform.isDarwin then darwin.withDarwin else linux.withLinux)
-      file.mkFileReconciler;
+      formats.mkFileReconciler;
 }

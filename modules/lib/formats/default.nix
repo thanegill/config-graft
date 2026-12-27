@@ -1,6 +1,6 @@
 # One format record per byte format (`formats`), keyed by its name, which it also
 # holds as `name`, each in its own file: what it is; its reconciler builder
-# (`builder`, from `reconciler/formats/`); how the entry's options map to the
+# (`builder`, from `reconciler/formats.nix`); how the entry's options map to the
 # builder's arguments (`attributes`, given `{ name, entry }`, which
 # `entryReconciler` merges);
 # its own guards on an entry (`assertions`, given

@@ -6,9 +6,9 @@
 #
 # - Builders. A reconciler is made by a builder over this one, each made with
 #   `lib.extendMkDerivation` over the one below, as nixpkgs' `buildPythonPackage`
-#   is over `stdenv.mkDerivation`, its `extendDrvArgs` in its own file and no
+#   is over `stdenv.mkDerivation`, its `extendDrvArgs` beside it and no
 #   case on kind or platform inside any of them (`lib.nix`):
-#   1. a format's over the base (`formats/`): `mkFileReconciler`,
+#   1. a format's over the base (`formats.nix`): `mkFileReconciler`,
 #      `mkCfprefsdReconciler`, `mkDirectoryReconciler`;
 #   2. a platform's over a format's (`platforms/`): `withLinux`, `withDarwin`;
 #      home-manager's over a platform's (`withHomeManager`); NixOS's
