@@ -139,18 +139,13 @@
             config-graft-base
             ;
           # The reconciler alone, without the modules: its examples and
-          # evaluations, its phases under shellspec, and its snapshot.
+          # evaluations, and its phases under shellspec.
           reconciler = import ./reconciler/tests {
             inherit pkgs;
             inherit (pkgs) lib;
             package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
           };
           reconciler-phases = import ./reconciler/tests/phases { inherit pkgs; };
-          reconciler-snapshot = import ./reconciler/tests/reconciler-snapshot.nix {
-            inherit pkgs;
-            inherit (pkgs) lib;
-            linuxPkgs = nixpkgs.legacyPackages.x86_64-linux;
-          };
         }
         # A NixOS VM test, so Linux only; it needs KVM to build.
         // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {

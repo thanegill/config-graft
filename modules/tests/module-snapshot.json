@@ -1,4 +1,70 @@
 {
+  "baseReconciler": {
+    "attributes": {
+      "baseRecord": null,
+      "configGraftArgs": [],
+      "desired": null,
+      "dryRunPrefix": "",
+      "format": null,
+      "postCheckTarget": "",
+      "postGraft": "",
+      "preCheckTarget": "",
+      "preGraft": "",
+      "skipIfRunning": [],
+      "target": null
+    },
+    "phaseTexts": {
+      "basePhase": [
+        "if [[ -z $base && -L $baseLink ]]; then",
+        "  if [[ ! -e $baseLink ]]; then",
+        "    warn \"Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store\"",
+        "  elif ! appliedToTarget; then",
+        "    info \"Starting fresh on $target: this entry last applied to ${baseTarget:-another target}\"",
+        "  elif [[ ! -e $baseLink/base ]]; then",
+        "    info \"Pruning nothing from $target: what was last applied came from outside the Nix store\"",
+        "  else",
+        "    base=$baseLink/base",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "guardPhase": [
+        "if ((${#skipIfRunning[@]} > 0)); then",
+        "  skipStatus=0",
+        "  config-graft-running-apps skip --entry \"$target\" \\",
+        "    -- \"${skipIfRunning[@]}\" || skipStatus=$?",
+        "  if ((skipStatus == 1)); then",
+        "    exit 0",
+        "  elif ((skipStatus != 0)); then",
+        "    exit \"$skipStatus\"",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "recordPhase": [
+        "if [[ -n $baseLink && -n $baseRecord ]]; then",
+        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\"",
+        "fi",
+        ""
+      ]
+    },
+    "phases": [
+      "guard",
+      "checkTarget",
+      "base",
+      "graft",
+      "record"
+    ],
+    "readonlyAttributes": [
+      "target",
+      "format",
+      "desired",
+      "configGraftArgs",
+      "skipIfRunning",
+      "baseLink",
+      "baseRecord"
+    ]
+  },
   "home-manager": {
     "bad": {
       "darwin": {

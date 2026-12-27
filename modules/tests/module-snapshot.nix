@@ -135,6 +135,20 @@ let
     )
   );
 
+  # The base reconciler, which every other's facts are a difference from: its
+  # variables, the order of its phases, and the text of each.
+  baseFacts =
+    let
+      base = baseReconcilerFor linuxPkgs;
+    in
+    {
+      attributes = lib.getAttrs base.exportedAttributes base;
+      inherit (base) phases readonlyAttributes;
+      phaseTexts = lib.filterAttrs (_: text: text != "") (
+        builtins.intersectAttrs (lib.genAttrs (phaseAttrsOf base.drvAttrs) (_: null)) base
+      );
+    };
+
   # Every reconciler's phases in `reconcilerSets` (each a `managed.reconcilers`),
   # by key.
   reconcilerPhases =
@@ -509,6 +523,8 @@ let
       darwinGoodEvaluation;
 
   facts = {
+    baseReconciler = baseFacts;
+
     reconcilerPhases = reconcilerPhases [
       homeDarwinEvaluation.config.home.managed.reconcilers
       homeLinuxEvaluation.config.home.managed.reconcilers
