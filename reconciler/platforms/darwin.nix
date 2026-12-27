@@ -40,8 +40,6 @@ rec {
     {
       restartIfChanged = [ ];
       quitTimeout = 10;
-      preQuit = "";
-      postQuit = "";
       quitPhase = ''
         if ((''${#restartIfChanged[@]} > 0)); then
           checkStatus=0
@@ -77,7 +75,6 @@ rec {
     }
     // args
     // {
-      preGraftPhases = [ "quit" ] ++ args.preGraftPhases or [ ];
       readonlyAttributes = [ "restartIfChanged" ] ++ args.readonlyAttributes or [ ];
     };
 

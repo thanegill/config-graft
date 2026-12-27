@@ -13,7 +13,7 @@ It is built as nixpkgs builds a Python package: by builders, each made with `lib
 - a platform's over a format's: `withLinux` (the 15-byte process name cut) and `withDarwin` (Apple's `/usr/bin/defaults` on PATH, and `restartIfChanged`, asking about apps as `asUser`) each take a format's builder and return one, and `withHomeManager` (a BASE link registered with Nix) takes a platform's;
 - on NixOS, `mkSystemdReconciler`, over Linux's file builder, for an entry tied to a service.
 
-A level's parameters are its builder's arguments (`asUser`, `unit`, `basePath`, ...), and they stay attributes, which the build reads back, so an `overrideAttrs` keeps the drop-in, the programs and the phases in step. Only the arguments no phase reads are not attributes: NixOS's `systemd`, `escapeSystemdExecArgs`, `startDirectory`, `baseRoot`, `runtimeBaseRoot` and `desiredFrom` (the `settings` or `source` behind DESIRED, for [the restart trigger](#what-restarts-a-service)). A builder's own value for an attribute is a default the arguments replace, but for a list or set it adds to (`runtimeInputs`, the phase slots, `readonlyAttributes`, `passthru`), where the builder below comes first. A list of phases names only phases an attribute defines: one without its `<name>Phase` fails the build. The modules build an entry's reconciler with one call of its builder, then apply your `reconciler`.
+A level's parameters are its builder's arguments (`asUser`, `unit`, `basePath`, ...), and they stay attributes, which the build reads back, so an `overrideAttrs` keeps the drop-in, the programs and the phases in step. Only the arguments no phase reads are not attributes: NixOS's `systemd`, `escapeSystemdExecArgs`, `startDirectory`, `baseRoot`, `runtimeBaseRoot` and `desiredFrom` (the `settings` or `source` behind DESIRED, for [the restart trigger](#what-restarts-a-service)). A builder's own value for an attribute is a default the arguments replace, but for a list or set it adds to (`runtimeInputs`, `readonlyAttributes`, `passthru`), where the builder below comes first. The modules build an entry's reconciler with one call of its builder, then apply your `reconciler`.
 
 An entry's `decode` and `encode` options are its `decodePhase` and `encodePhase`. Its `reconciler` option, for what no option does, is a function applied last, with `overrideAttrs`, so `old` holds its attributes and phases, the options' text included. This one records when the entry last applied, once BASE is recorded:
 
@@ -49,7 +49,7 @@ Its attributes:
 - `runtimeInputs`: packages whose `bin` is put on `PATH` for every phase, after the inputs: the platform's `pgrep`, `systemctl` and `defaults`, and whatever an override adds.
 - `createIfMissing` (a file or domain entry): whether a missing or empty target is created; off with `settings = null`, or on NixOS `createIfMissing = false`. A directory entry has `removing` instead (`source = null`).
 - `decodeEncodeFlags` (a file entry): the `--decode` and `--encode` its graft passes ([below](#a-file-in-a-wrapper-decode-and-encode)).
-- `phases`, `prePhases`, `checkPhases`, `preGraftPhases`, `postGraftPhases` and `postPhases`: the lists of phases `bin/reconcile` runs, which are the builders' own ([below](#phases)).
+- `phases`: the phases `bin/reconcile` runs, in order ([below](#phases)).
 - `dryRunPrefix`: what a dry run prints before each command it would run: empty, or `config-graft: would run ` on NixOS.
 - `readonlyAttributes`: the attributes no phase may change, below.
 - `skipIfRunning`, and on Darwin `restartIfChanged` and `quitTimeout`: the options themselves, with nix-darwin's `asUser`, who both ask about apps as. On Linux, `pgrepNameLimit` is how many bytes of a process name its pgrep matches, 15.
@@ -60,7 +60,7 @@ Its attributes:
 
 Its phases, each a string of shell between its `pre*` and `post*` hook (`preGuard`, `guardPhase`, `postGuard`, and so on). An attribute is a phase by stdenv's naming: `<name>Phase`, with `pre<Name>` and `post<Name>`.
 
-`bin/reconcile` runs them in this order:
+`bin/reconcile` runs them in this order, which `phases` holds:
 
 1. `guard`, the check of whether this run may touch the target now;
 2. `checkTarget`;
@@ -69,11 +69,15 @@ Its phases, each a string of shell between its `pre*` and `post*` hook (`preGuar
 5. `graft`;
 6. `import`, for a domain, which imports the merge;
 7. `record`;
-8. `reload`, when its phase is set.
+8. `reload`, for you to fill in.
 
-The lists that hold this order (`phases`, `checkPhases`, `preGraftPhases`, ...) are the builders', for the phases only some entries have.
+A phase runs, with its hooks, only when it holds something. So the list is the same for every entry, and a phase an entry has no use for is empty.
 
-To add a step, fill in the hook before or after the phase it belongs to. A hook runs only in an entry that runs its phase. The hooks of `guard`, `checkTarget`, `base`, `graft` and `record` run in every entry; `preReload` and `postReload` only with a `reloadPhase`, whether or not anything changed. To change a phase, set it, or extend `old`'s. `exit 0` in any phase or hook skips the rest of the run, so nothing after it is merged or recorded, but a [`reloadPhase` the merge is owed](#a-reloadphase-the-merge-is-owed) still runs.
+- To add a step, fill in the hook before or after the phase it belongs to. The hooks of `guard`, `checkTarget`, `base`, `graft` and `record` run in every entry; `preReload` and `postReload` only with a `reloadPhase`, whether or not anything changed.
+- To change a phase, set it, or extend `old`'s. To drop one, with its hooks, set it to `""`.
+- To change the order, or add a phase of your own (`"mine"`, with a `minePhase`), set `phases`. Yours replaces the whole list, so build it from `old.phases`, or it misses a phase a later release adds. A name no attribute defines is skipped, as an empty phase is, so check your spelling.
+
+`exit 0` in any phase or hook skips the rest of the run, so nothing after it is merged or recorded, but a [`reloadPhase` the merge is owed](#a-reloadphase-the-merge-is-owed) still runs.
 
 Unlike stdenv, the driver runs each phase's `pre*` and `post*` hooks around it, so a phase never calls `runHook`, and replacing a phase keeps its hooks.
 
@@ -97,7 +101,7 @@ One bash runs them all under errexit, nounset and pipefail, so a phase sees what
 
 A NixOS reconciler tied to a service also holds that service's drop-in, `<service>.service.d/zz-config-graft-<format>-<BASE key>.conf`, with the `ExecStartPre=` that runs its `bin/reconcile` and the `X-ConfigGraft-Triggers` that [restarts the service](#what-restarts-a-service). systemd reads a service's drop-ins in file-name order, so its entries merge in the order of their format, then their name.
 
-That `ExecStartPre=` runs as root, outside the service's sandbox but among its mounts and with its environment, under umask 0077 and before the app starts. Before any phase but the `prePhases` it checks that no mount [hides where BASE is recorded](nix-modules.md#what-fails-the-start), which no override drops. Then:
+That `ExecStartPre=` runs as root, outside the service's sandbox but among its mounts and with its environment, under umask 0077 and before the app starts. Before any phase it checks that no mount [hides where BASE is recorded](nix-modules.md#what-fails-the-start), which no override drops. Then:
 
 | As root | As the service's user |
 |---|---|
@@ -211,7 +215,7 @@ Every phase runs in one bash under errexit, nounset and pipefail. These are the 
 
 ## What an override can break
 
-An override may change anything but a dry run, including what the module's own rules rest on. It may not move the entry: `target`, `unit`, `baseKey`, `baseLinkPath` and `basePath` say where the entry lives, and a function that changes one fails the build. Change the entry's own options (`target`, `systemdService`) instead. One that replaces a phase, or takes it out of a list, can turn a safety step off, and nothing warns. Keep the default in your own text (`old.graftPhase + ...`), or use a hook, to keep the step. What each protects:
+An override may change anything but a dry run, including what the module's own rules rest on. It may not move the entry: `target`, `unit`, `baseKey`, `baseLinkPath` and `basePath` say where the entry lives, and a function that changes one fails the build. Change the entry's own options (`target`, `systemdService`) instead. One that replaces a phase, or takes it out of `phases`, can turn a safety step off, and nothing warns. Keep the default in your own text (`old.graftPhase + ...`), or use a hook, to keep the step. What each protects:
 
 - `guardPhase` and `quitPhase` keep the merge from running under an app that would overwrite it.
 - `checkTargetPhase` keeps a file only the app may create from being created, and a failed or empty `defaults export` from being imported over the whole domain ([#59](https://github.com/thanegill/config-graft/issues/59)).

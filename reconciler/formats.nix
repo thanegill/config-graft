@@ -174,8 +174,6 @@ rec {
       format = "plist";
       isDomain = true;
       createIfMissing = true;
-      preImport = "";
-      postImport = "";
       checkTargetPhase = ''
         info "Reconciling managed plist domain $target"
         if [[ -z $createIfMissing ]] && ! defaults read "$target" >/dev/null 2>&1; then
@@ -202,7 +200,6 @@ rec {
     }
     // args
     // {
-      postGraftPhases = [ "import" ] ++ args.postGraftPhases or [ ];
       passthru = {
         readTarget = ''
           if ! defaults export "$target" "$scratch"; then

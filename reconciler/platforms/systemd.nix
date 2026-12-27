@@ -97,7 +97,7 @@ rec {
                 "dryRunPrefix"
                 "privateCopy"
               ] finalAttrs.passthru.exportedAttributes
-              ++ finalAttrs.passthru.phaseLists
+              ++ [ "phases" ]
               ++ finalAttrs.passthru.phaseAttrsOf finalAttrs
             ) (_: null)) finalAttrs
           )

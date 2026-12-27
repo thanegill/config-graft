@@ -23,15 +23,12 @@
 #   builder may add attributes of its own, and adds to `readonlyAttributes`
 #   (those no phase may change); docs/reconciler.md lists every variable a phase
 #   reads. The modules read them back, so the derivation is the entry's plan.
-# - Phases. As in stdenv, `phases` names what `bin/reconcile` runs, in order; by
-#   default the slot `prePhases`, `checkPhases` (`guard`), `checkTarget`, `base`,
-#   the slot `preGraftPhases` (Darwin's `quit`), `graft`, the slot
-#   `postGraftPhases`, `record`, `reload` when its phase is set, and the slot
-#   `postPhases`. Its EXIT trap runs `release`, when its phase is set, however the
-#   run ended. Each builder adds its own phases to a slot, and defines the phase
-#   and its empty `pre*`/`post*` hooks, which the driver runs around it (a phase
-#   never calls `runHook`); a phase is skipped by taking it out of its list, with
-#   no `dont*` flag. A listed phase no attribute defines fails the evaluation.
+# - Phases. As in stdenv, `phases` names what `bin/reconcile` runs, in order, and
+#   the driver runs each phase's `pre*` and `post*` hooks around it (a phase never
+#   calls `runHook`). A phase that is empty, or that no attribute defines, does not
+#   run, nor do its hooks, so the one list holds the phases only some entries have,
+#   and an override drops a phase by emptying it. The EXIT trap runs `release` so,
+#   however the run ended.
 #   An attribute is a phase by stdenv's naming, `<name>Phase` with `pre<Name>`
 #   and `post<Name>` (`phaseAttrsOf`). A phase calls its tools by name from
 #   PATH: this function's inputs, then `runtimeInputs`, to which a platform's
@@ -141,14 +138,17 @@ let
     fi
   '';
 
-  # The attributes that name phases.
-  phaseLists = [
-    "prePhases"
-    "checkPhases"
-    "preGraftPhases"
-    "postGraftPhases"
-    "postPhases"
-    "phases"
+  # What `bin/reconcile` runs, in order, each when it is set: `quit` on Darwin,
+  # `import` for a domain, `reload` when the entry fills it in.
+  defaultPhases = [
+    "guard"
+    "checkTarget"
+    "base"
+    "quit"
+    "graft"
+    "import"
+    "record"
+    "reload"
   ];
 
   ## Attributes
@@ -181,10 +181,10 @@ let
         "baseLinkPath"
         "nextBase"
         "isDomain"
+        "phases"
         "readonlyAttributes"
         "runtimeInputs"
       ]
-      ++ phaseLists
       ++ phaseAttrsOf attrs
     )
     // {
@@ -242,8 +242,13 @@ let
     }
   '';
 
-  # A phase as a program runs it: its header, then its text with its hooks.
-  runPhaseText = attrs: phase: "runningPhase ${phase}\n" + phaseText attrs phase;
+  # A phase as `bin/reconcile` runs it, nothing for an empty one: its header, then
+  # its text with its hooks.
+  runPhaseText =
+    attrs: phase:
+    lib.optionalString (attrs."${phase}Phase" or "" != "") (
+      "runningPhase ${phase}\n" + phaseText attrs phase
+    );
 
   # This function's inputs that are set, on every program's PATH ahead of
   # `runtimeInputs`.
@@ -266,14 +271,13 @@ lib.extendMkDerivation {
   extendDrvArgs =
     finalAttrs: args:
     let
-      # An entry whose `reloadPhase` is empty does not run the phase, so its merge
-      # looks for no change either.
-      runsReload = builtins.elem "reload" finalAttrs.phases;
+      # An entry that runs no `reloadPhase` looks for no change before its merge.
+      runsReload = builtins.elem "reload" finalAttrs.phases && finalAttrs.reloadPhase != "";
       # `reloadPhase` runs only once the target changed, and the EXIT trap may have
       # to run it, so it is the function `runReload`, and this is in its place.
       phaseTextOf = runPhaseText (
         finalAttrs
-        // {
+        // lib.optionalAttrs runsReload {
           reloadPhase = ''
             if [[ -n $changed && -n $dryRun ]]; then
               info "Would run reloadPhase for $target"
@@ -295,9 +299,9 @@ lib.extendMkDerivation {
       #   expansion that will not happen (an entry named `$HOME.json`);
       # - SC2089 and SC2090: it single-quotes a value holding a quote or a
       #   backslash, which reads as quoting meant for a later command.
-      # `readonlyAttributes` are read-only once the `prePhases` and the `prologue`
-      # have run (a unit entry's sets `desired` to a copy); `base` is not among
-      # them, since `basePhase` sets it.
+      # `readonlyAttributes` are read-only once the `prologue` has run (a unit
+      # entry's sets `desired` to a copy); `base` is not among them, since
+      # `basePhase` sets it.
       apps = {
         # The EXIT trap runs `releasePhase` with its hooks, however the run ended: a
         # run that failed keeps its own status, and a release that fails fails one
@@ -306,8 +310,7 @@ lib.extendMkDerivation {
         # a false `&&`, for which the phases end in `:` too. Before it, a
         # `reloadPhase` the run still owes (`reloadDue`) runs, whatever ended the
         # run, since the next one sees no change: in a subshell, for errexit to end
-        # it alone, whose temporary files are its own. The attributes turn
-        # read-only after the `prePhases` and the `prologue`.
+        # it alone, whose temporary files are its own.
         reconcile = writeShellApplication {
           name = "${finalAttrs.name}-reconcile";
           runtimeInputs = tools ++ finalAttrs.runtimeInputs;
@@ -349,35 +352,26 @@ lib.extendMkDerivation {
                 fi
               ''}
               trap 'hookStatus=$((hookStatus ? hookStatus : $?))' ERR
-              ${lib.optionalString (finalAttrs.releasePhase != "") (phaseTextOf "release")}
+              ${phaseTextOf "release"}
               exitStatus=$((exitStatus ? exitStatus : hookStatus))
               rm -f -- "''${tempFiles[@]}"
               exit "$exitStatus"
             }
             trap finish EXIT
-            ${lib.concatMapStrings phaseTextOf (
-              builtins.filter (phase: builtins.elem phase finalAttrs.prePhases) finalAttrs.phases
-            )}
             ${finalAttrs.passthru.prologue}
             readonly ${lib.concatStringsSep " " finalAttrs.readonlyAttributes}
 
-            ${lib.concatMapStrings phaseTextOf (
-              builtins.filter (phase: !builtins.elem phase finalAttrs.prePhases) finalAttrs.phases
-            )}
+            ${lib.concatMapStrings phaseTextOf finalAttrs.phases}
             # shellcheck disable=SC2317
             :
           '';
         };
       }
       // finalAttrs.passthru.extraApps;
-      undefinedPhases = lib.concatMap (
-        list:
-        map (phase: "`${phase}` in `${list}`") (
-          builtins.filter (phase: !(finalAttrs ? "${phase}Phase")) finalAttrs.${list}
-        )
-      ) phaseLists;
     in
-    {
+    # Every phase and hook starts empty, so an override may extend each.
+    lib.genAttrs (lib.concatMap hooksOf (defaultPhases ++ [ "release" ])) (_: "")
+    // {
       name = "config-graft-reconciler";
       format = null;
       target = null;
@@ -417,48 +411,14 @@ lib.extendMkDerivation {
       active = true;
       baseKey = null;
       baseLinkPath = null;
+      phases = defaultPhases;
       guardPhase = guardPhase finalAttrs;
-      preGuard = "";
-      postGuard = "";
-      preCheckTarget = "";
-      postCheckTarget = "";
       basePhase = linkedBasePhase;
-      preBase = "";
-      postBase = "";
       recordPhase = ''
         if [[ -n $baseLink && -n $baseRecord ]]; then
           run config-graft-base record --link "$baseLink" --base "$baseRecord"
         fi
       '';
-      preRecord = "";
-      postRecord = "";
-      preGraft = "";
-      postGraft = "";
-      reloadPhase = "";
-      preReload = "";
-      postReload = "";
-      releasePhase = "";
-      preRelease = "";
-      postRelease = "";
-      prePhases = [ ];
-      checkPhases = [ "guard" ];
-      preGraftPhases = [ ];
-      postGraftPhases = [ ];
-      postPhases = [ ];
-      phases = (
-        finalAttrs.prePhases
-        ++ finalAttrs.checkPhases
-        ++ [
-          "checkTarget"
-          "base"
-        ]
-        ++ finalAttrs.preGraftPhases
-        ++ [ "graft" ]
-        ++ finalAttrs.postGraftPhases
-        ++ [ "record" ]
-        ++ lib.optional (finalAttrs.reloadPhase != "") "reload"
-        ++ finalAttrs.postPhases
-      );
       runtimeInputs = [ ];
       __structuredAttrs = true;
       preferLocalBuild = true;
@@ -482,7 +442,6 @@ lib.extendMkDerivation {
           hooksOf
           phaseText
           phaseAttrsOf
-          phaseLists
           linkedBasePhase
           ;
         detectChange = detectChange finalAttrs.passthru.mergeCommand;
@@ -498,17 +457,14 @@ lib.extendMkDerivation {
       }
       // args.passthru or { };
       # Links each program into `bin/` under its own name.
-      buildCommand =
-        lib.throwIf (undefinedPhases != [ ])
-          "${finalAttrs.name} lists a phase no attribute defines: ${lib.concatStringsSep ", " undefinedPhases}. Set its `<name>Phase`, or take it out of the list."
-          ''
-            mkdir -p "$out/bin"
-          ''
-        + lib.concatStrings (
-          lib.mapAttrsToList (program: drv: ''
-            ln -s ${lib.getExe drv} "$out/bin/${program}"
-          '') apps
-        )
-        + args.buildCommand or "";
+      buildCommand = ''
+        mkdir -p "$out/bin"
+      ''
+      + lib.concatStrings (
+        lib.mapAttrsToList (program: drv: ''
+          ln -s ${lib.getExe drv} "$out/bin/${program}"
+        '') apps
+      )
+      + args.buildCommand or "";
     };
 }

@@ -1,8 +1,9 @@
 # `checks.<system>.reconciler`: reconcilers built straight from the reconciler
 # (`reconciler/lib.nix`), with the real binary, no module involved. `cases` are
 # pure evaluations; `dryRunRun` hands `--dry-run` to reconcilers whose overrides
-# replace what runs before the graft; `triggerRun` checks what a unit entry's
-# restart trigger changes with; `examplesRun` puts the decode and encode examples
+# replace what runs before the graft; `orderRun` checks which phases run, and in
+# what order; `triggerRun` checks what a unit entry's restart trigger changes
+# with; `examplesRun` puts the decode and encode examples
 # (decode-encode.nix) and an `args` element holding a comma through
 # `bin/reconcile`: a merge that keeps the app's own keys, a second run that
 # leaves the file alone and reports nothing but its check, a first apply, and
@@ -243,8 +244,11 @@ let
       plain = reconciler.mkReconciler args;
       reconcilers = {
         inherit plain;
-        prePhases = plain.overrideAttrs {
-          prePhases = [ "mine" ];
+        added = plain.overrideAttrs {
+          phases = [
+            "mine"
+            "graft"
+          ];
           minePhase = "umask 077";
         };
         phases = plain.overrideAttrs { phases = [ "graft" ]; };
@@ -330,6 +334,45 @@ let
     ''
   );
 
+  # What runs is what `phases` names, in its order, that holds something: a phase of
+  # the user's too, and neither an empty phase's hooks nor a name with no phase.
+  orderRun =
+    let
+      ran =
+        drv:
+        "$(CONFIG_GRAFT_DEBUG=1 ${drv}/bin/reconcile '' --dry-run | sed -n 's/.*: running //p' | paste -sd ' ')";
+      plain = reconciler.mkReconciler {
+        format = "json";
+        target = "order.json";
+        desired = json "order.json" { };
+        reloadPhase = "info changed";
+      };
+      reordered = plain.overrideAttrs {
+        phases = [
+          "graft"
+          "typo"
+          "mine"
+          "record"
+        ];
+        minePhase = "info mine";
+        recordPhase = "";
+        preRecord = "touch hookRan";
+        postRecord = "touch hookRan";
+      };
+    in
+    pkgs.runCommand "config-graft-reconciler-order" { } ''
+      [ "${ran plain}" = "guard checkTarget base ${
+        lib.optionalString (plain.quitPhase != "") "quit "
+      }graft record reload${
+        lib.optionalString (plain.releasePhase != "") " release"
+      }" ] || { echo "the phases ran as: ${ran plain}"; exit 1; }
+      [ "${ran reordered}" = "graft mine${
+        lib.optionalString (plain.releasePhase != "") " release"
+      }" ] || { echo "an override's phases ran as: ${ran reordered}"; exit 1; }
+      [ ! -e hookRan ] || { echo "a hook of an empty phase ran"; exit 1; }
+      touch $out
+    '';
+
   # The trigger a unit entry's drop-in holds changes with the entry, and with
   # nothing else.
   triggerRun =
@@ -359,7 +402,7 @@ let
           }
         );
         # The builder's own phase order, written out.
-        checkPhases = unitEntry (args // { checkPhases = [ "guard" ]; });
+        phases = unitEntry (args // { inherit (unitEntry args) phases; });
       };
       different = {
         settings = unitEntry (args // { desiredFrom.settings.a = 1; });
@@ -386,7 +429,9 @@ let
           graftPhase = old.graftPhase + "info merged";
         });
         argument = unitEntry (args // { postGraft = "info merged"; });
-        phases = (unitEntry args).overrideAttrs { checkPhases = [ ]; };
+        phases = (unitEntry args).overrideAttrs (old: {
+          phases = lib.remove "guard" old.phases;
+        });
         encode = (unitEntry args).overrideAttrs { encodePhase = "cat \"$in\" >\"$out\""; };
         attribute = (unitEntry args).overrideAttrs { mine = "x"; };
         decodeEncodeFlags = (unitEntry args).overrideAttrs (old: {
@@ -420,9 +465,6 @@ let
         touch $out
       ''
     );
-
-  # Whether a file reconciler with `attrs` builds, as far as evaluation can tell.
-  evaluates = attrs: (builtins.tryEval (reconciler.mkReconciler attrs).drvPath).success;
 
   # A reconciler with only an encode phase builds only `bin/encode`.
   encodeOnly = reconciler.mkReconciler { encodePhase = "cat \"$in\" >\"$out\""; };
@@ -528,12 +570,13 @@ let
         };
     }
     {
-      name = "an entry runs `reload` and its hooks, and looks for a change, only once `reloadPhase` is set";
+      name = "an entry looks for a change before its merge only once it runs a `reloadPhase`";
       expected = {
         unset = false;
         hooksAlone = false;
         set = true;
         emptied = false;
+        unlisted = false;
       };
       actual =
         let
@@ -541,10 +584,7 @@ let
           set = plain.overrideAttrs (old: {
             reloadPhase = old.reloadPhase + "info changed";
           });
-          looksForChange =
-            drv:
-            assert lib.hasInfix "--check" drv.graftPhase == builtins.elem "reload" drv.phases;
-            builtins.elem "reload" drv.phases;
+          looksForChange = drv: lib.hasInfix "--check" drv.graftPhase;
         in
         {
           unset = looksForChange plain;
@@ -556,27 +596,8 @@ let
           );
           set = looksForChange set;
           emptied = looksForChange (set.overrideAttrs { reloadPhase = ""; });
+          unlisted = looksForChange (set.overrideAttrs { phases = lib.remove "reload" set.phases; });
         };
-    }
-    {
-      name = "a phase named in any list without an attribute that defines it fails the build";
-      expected = [ ];
-      actual = builtins.filter (list: evaluates { ${list} = [ "typo" ]; }) [
-        "prePhases"
-        "checkPhases"
-        "preGraftPhases"
-        "postGraftPhases"
-        "postPhases"
-        "phases"
-      ];
-    }
-    {
-      name = "a phase a list names and an attribute defines is taken";
-      expected = true;
-      actual = evaluates {
-        postPhases = [ "mine" ];
-        minePhase = "info merged";
-      };
     }
     {
       name = "an attribute of the user's is a variable of the program, whatever its name, and the build's own are not";
@@ -609,5 +630,5 @@ pkgs.runCommand "config-graft-reconciler-tests" { } ''
   echo "${
     toString (builtins.length (cases ++ appExamples.cases))
   } reconciler assertions passed" > $out
-  cat ${examplesRun} ${dryRunRun} ${exitRun} ${triggerRun} ${toString appExamples.runs} >> $out
+  cat ${examplesRun} ${dryRunRun} ${orderRun} ${exitRun} ${triggerRun} ${toString appExamples.runs} >> $out
 ''

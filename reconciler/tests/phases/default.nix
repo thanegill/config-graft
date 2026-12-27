@@ -4,10 +4,10 @@
 # file and directory reconciler under the build host's and home-manager's, and a
 # `cfprefsdDomain`'s under Darwin's and home-manager's; a NixOS file reconciler,
 # and a unit entry's (`mkSystemdReconciler`); and Darwin's acting as a user. Each
-# ends with `testExtension`: no `runtimeInputs`, the `setup` phase, a `preSetup`
-# that sources the attributes an example sets from `$RECONCILER_ATTRS`, a
-# `preGuard` that runs `$RECONCILER_PRE_GUARD`, for a hook that sets an attribute
-# it must not, a `postGraft`, a `preRecord` and a `reloadPhase` that run
+# ends with `testExtension`: no `runtimeInputs`, a prologue that first sources the
+# attributes an example sets from `$RECONCILER_ATTRS`, a `preGuard` that runs
+# `$RECONCILER_PRE_GUARD`, for a hook that sets an attribute it must not, a
+# `postGraft`, a `preRecord` and a `reloadPhase` that run
 # `$RECONCILER_POST_GRAFT`, `$RECONCILER_PRE_RECORD` and `$RECONCILER_RELOAD`,
 # and a `reloadPhase`, a `postReload` and a `postRelease` whose last command
 # is false, which fails no run.
@@ -35,14 +35,15 @@ let
     mkSystemdReconciler
     ;
 
-  testExtension = _: {
+  testExtension = old: {
     runtimeInputs = [ ];
-    prePhases = [ "setup" ];
-    setupPhase = "";
-    preSetup = ''
-      # shellcheck source=/dev/null
-      source "$RECONCILER_ATTRS"
-    '';
+    passthru = old.passthru // {
+      prologue = ''
+        # shellcheck source=/dev/null
+        source "$RECONCILER_ATTRS"
+      ''
+      + old.passthru.prologue;
+    };
     preGuard = ''
       eval "''${RECONCILER_PRE_GUARD-}"
     '';

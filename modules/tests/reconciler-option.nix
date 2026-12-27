@@ -98,9 +98,12 @@ let
             ''
           )
           [
-            (_: { setupPhase = "umask 077"; })
+            (_: { guardPhase = "umask 077"; })
             (_: {
-              prePhases = [ "mine" ];
+              phases = [
+                "mine"
+                "graft"
+              ];
               minePhase = "umask 077";
             })
             (_: { phases = [ "graft" ]; })

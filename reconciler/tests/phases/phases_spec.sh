@@ -153,7 +153,7 @@ STUB
   }
 
   # Runs a probe's own `bin/reconcile` with `$@` (the BASE link, then `--dry-run`),
-  # its `preSetup` sourcing the attributes the example set.
+  # its prologue sourcing the attributes the example set.
   reconcile() {
     probe=$1
     shift
@@ -317,7 +317,7 @@ STUB
       export CONFIG_GRAFT_DEBUG=1 STUB_FAILS=/desired.json
       When run reconcile darwinFile
       The status should equal 3
-      The line 1 of output should equal 'config-graft: running setup'
+      The line 1 of output should equal 'config-graft: running guard'
       The output should include 'config-graft: running graft'
       The output should end with 'config-graft: running release'
       The stderr should equal 'stub: refused app.json'
@@ -845,8 +845,7 @@ STUB
       export CONFIG_GRAFT_DEBUG=1
       When run reconcile "$1"
       The status should be success
-      The line 1 of output should equal 'config-graft: running setup'
-      The line 2 of output should equal 'config-graft: running guard'
+      The line 1 of output should equal 'config-graft: running guard'
       The output should include 'config-graft: running checkTarget'
       The output should include 'config-graft: running graft'
     End
