@@ -69,11 +69,11 @@ Its phases, each a string of shell between its `pre*` and `post*` hook (`preGuar
 5. `graft`;
 6. `import`, for a domain, which imports the merge;
 7. `record`;
-8. `onChange`, when its phase is set.
+8. `reload`, when its phase is set.
 
 The lists that hold this order (`phases`, `checkPhases`, `preGraftPhases`, ...) are the builders', for the phases only some entries have.
 
-To add a step, fill in the hook before or after the phase it belongs to. A hook runs only in an entry that runs its phase. The hooks of `guard`, `checkTarget`, `base`, `graft` and `record` run in every entry; `preOnChange` and `postOnChange` only with an `onChangePhase`, whether or not anything changed. To change a phase, set it, or extend `old`'s. `exit 0` in any phase or hook skips the rest of the run, so nothing after it is merged or recorded, but an [`onChangePhase` the merge is owed](#an-onchangephase-the-merge-is-owed) still runs.
+To add a step, fill in the hook before or after the phase it belongs to. A hook runs only in an entry that runs its phase. The hooks of `guard`, `checkTarget`, `base`, `graft` and `record` run in every entry; `preReload` and `postReload` only with a `reloadPhase`, whether or not anything changed. To change a phase, set it, or extend `old`'s. `exit 0` in any phase or hook skips the rest of the run, so nothing after it is merged or recorded, but a [`reloadPhase` the merge is owed](#a-reloadphase-the-merge-is-owed) still runs.
 
 Unlike stdenv, the driver runs each phase's `pre*` and `post*` hooks around it, so a phase never calls `runHook`, and replacing a phase keeps its hooks.
 
@@ -87,10 +87,10 @@ One bash runs them all under errexit, nounset and pipefail, so a phase sees what
 - `checkTargetPhase`: whether to reconcile at all. A file entry leaves a missing or empty target alone without `createIfMissing`. A domain entry exports the domain here, and is skipped when the export fails or writes nothing; a directory entry that is `removing` is left alone when the target is not a directory.
 - `basePhase`: which BASE: the link's, when it was applied to this `target`. For an entry with `systemdService`, `basePath` when the link says that a DESIRED outside the store was applied last to this `target`, and `basePath` is there. A `base` an earlier hook set stands. That entry's service then reads a copy of BASE, `$base` from here on.
 - `quitPhase` (Darwin): `restartIfChanged`: ask `config-graft --check` whether the graft would change anything, and if so, quit the listed apps, skip the entry when one does not exit, and export a domain again, since an app saves as it quits. If the merge can't succeed, it fails the entry with config-graft's error and quits nothing. If nothing would change, it clears `$changed` and quits nothing, and nothing is grafted either: an app that keeps running may have saved since the check. BASE is recorded all the same, since DESIRED can change without changing the target.
-- `graftPhase`: the graft into the target (for a domain, into the export). For an entry with an `onChangePhase`, it asks the same question first, and grafts nothing when `$changed` is empty. A check that fails here counts as a change, so the graft runs and says what is wrong.
+- `graftPhase`: the graft into the target (for a domain, into the export). For an entry with a `reloadPhase`, it asks the same question first, and grafts nothing when `$changed` is empty. A check that fails here counts as a change, so the graft runs and says what is wrong.
 - `importPhase`: a domain's `defaults import`, before `record`, unless `$changed` is empty.
 - `recordPhase`: pointing the BASE link at what was applied. For a DESIRED outside the store, an entry with `systemdService` first replaces `basePath` with a copy of it, and removes `basePath` once one in the store is recorded.
-- `onChangePhase`: empty, for you to fill in ([below](#after-a-merge-that-changed-something-onchangephase)). It runs as the shell function `runOnChange`, unless `$changed` is empty.
+- `reloadPhase`: empty, for you to fill in ([below](#after-a-merge-that-changed-something-reloadphase)). It runs as the shell function `runReload`, unless `$changed` is empty.
 - `releasePhase` (Darwin): relaunching the apps `quitPhase` quit, from `exitHooks` and `failureHooks`, so when the run ends, after a failure too.
 
 ### At a service's start: who runs what
@@ -101,7 +101,7 @@ That `ExecStartPre=` runs as root, outside the service's sandbox but among its m
 
 | As root | As the service's user |
 |---|---|
-| every phase and hook, `preGraft`, `postGraft` and `onChangePhase` included | `config-graft`, wherever a phase or hook calls it |
+| every phase and hook, `preGraft`, `postGraft` and `reloadPhase` included | `config-graft`, wherever a phase or hook calls it |
 | reading DESIRED and BASE, and recording BASE | its `--decode` and `--encode` programs |
 | | what a hook runs through `asServiceUser` |
 
@@ -134,7 +134,7 @@ home.managedJson.".config/app/config.json" = {
 };
 ```
 
-This one keeps a copy of what each merge left, to compare with what the app writes later. What an app has to do after a change, such as reading its settings again, belongs in [`onChangePhase`](#after-a-merge-that-changed-something-onchangephase).
+This one keeps a copy of what each merge left, to compare with what the app writes later. What an app has to do after a change, such as reading its settings again, belongs in [`reloadPhase`](#after-a-merge-that-changed-something-reloadphase).
 
 - Both run on every merge, whether or not it changes the file, and neither runs for an entry that is skipped (`skipIfRunning`, a missing target the app must create). They run on [a dry run](#a-dry-run) too.
 - They run as the activating user, or, for a NixOS entry with `systemdService`, as root ([who runs what](#at-a-services-start-who-runs-what)).
@@ -143,30 +143,30 @@ This one keeps a copy of what each merge left, to compare with what the app writ
 - For a `cfprefsdDomain` entry, `postGraft` runs before the merged domain is imported.
 - [AdGuard Home](#adguard-home-check-a-merge-before-it-is-written)'s `preGraft` lets the app refuse a merge before it is written.
 
-### After a merge that changed something: `onChangePhase`
+### After a merge that changed something: `reloadPhase`
 
 ```nix
-reconciler = _: { onChangePhase = "/usr/bin/killall Dock || true"; };
+reconciler = _: { reloadPhase = "/usr/bin/killall Dock || true"; };
 ```
 
-`onChangePhase` runs once the entry's merge is done, only when the merge changed the target, as home-manager's `home.file.<name>.onChange` does for a file. Use it to tell an app to read its settings again, as [the Dock's entry](#macos-dock-restart-it-only-when-its-settings-changed) does.
+`reloadPhase` runs once the entry's merge is done, only when the merge changed the target, as home-manager's `home.file.<name>.onChange` does for a file. It holds any command, not only a reload. Use it to tell an app to read its settings again, as [the Dock's entry](#macos-dock-restart-it-only-when-its-settings-changed) does.
 
 - It runs last: a `cfprefsdDomain` is imported by then, and the merge is recorded as applied.
 - It isn't run when the merge itself, or a domain's import, fails or is interrupted, nor for an entry that is skipped. A dry run only says that it would run.
 - A change is one of the document's values, not of its layout: a file that already has every value isn't written. For a `managedDirectory` it is a file's contents, or an attribute config-graft manages on it.
-- An entry with one is compared first (`config-graft --check`), and merged only if that finds a change. An app that saves between the two can at most make `onChangePhase` run for a change the app has just made itself. When nothing would change, the hooks still run, `preGraft` and `postGraft` included, and BASE is recorded.
+- An entry with one is compared first (`config-graft --check`), and merged only if that finds a change. An app that saves between the two can at most make `reloadPhase` run for a change the app has just made itself. When nothing would change, the hooks still run, `preGraft` and `postGraft` included, and BASE is recorded.
 - One that fails fails the entry, but isn't run again: the merge is applied, so the next one changes nothing. Put `|| true` after a command that may fail.
-- An entry with `systemdService` runs it as root, before the service starts. One that fails keeps the service from starting. The merge is recorded by then, so the next start finds nothing to change and starts the service, without running `onChangePhase` again.
+- An entry with `systemdService` runs it as root, before the service starts, so there is nothing to reload there: the service reads the merged file as it starts. One that fails keeps the service from starting. The merge is recorded by then, so the next start finds nothing to change and starts the service, without running `reloadPhase` again.
 
-### An `onChangePhase` the merge is owed
+### A `reloadPhase` the merge is owed
 
-Once `graftPhase` (for a domain, `importPhase`) has changed the target, the run owes the entry its `onChangePhase`, since the next run will find nothing to change. `$onChangeDue` says so until it starts. When the run ends before that, its exit trap runs `onChangePhase` first, ahead of the exit or failure hooks, so before `releasePhase` relaunches any app. That is so after:
+Once `graftPhase` (for a domain, `importPhase`) has changed the target, the run owes the entry its `reloadPhase`, since the next run will find nothing to change. `$reloadDue` says so until it starts. When the run ends before that, its exit trap runs `reloadPhase` first, ahead of the exit or failure hooks, so before `releasePhase` relaunches any app. That is so after:
 
-- a later phase or hook that failed (`postGraft`, `recordPhase`, `preOnChange`); the run keeps that first failure's status, whatever `onChangePhase` does;
+- a later phase or hook that failed (`postGraft`, `recordPhase`, `preReload`); the run keeps that first failure's status, whatever `reloadPhase` does;
 - an `exit 0`;
 - an interrupt (Ctrl-C, or a service manager's SIGTERM), after which the run still ends by that signal. One that comes during the merge itself owes nothing, even if the merge finished writing.
 
-It runs in a subshell then, so what it sets is gone afterwards, and without `preOnChange` and `postOnChange`. It is never run twice: one that failed or was interrupted is not run again. A dry run owes nothing.
+It runs in a subshell then, so what it sets is gone afterwards, and without `preReload` and `postReload`. It is never run twice: one that failed or was interrupted is not run again. A dry run owes nothing.
 
 ## The variables a phase reads
 
@@ -182,8 +182,8 @@ Every phase runs in one bash under errexit, nounset and pipefail. These are the 
 | `baseLink` | the run | yes | the link `bin/reconcile` was given, or empty |
 | `baseRecord` | the base | yes | the store directory the link points at once DESIRED has applied, or empty when nothing is applied |
 | `base` | the run | no | the BASE `basePhase` chose; empty before it, unless a hook sets one |
-| `changed` | the run | no | `1`, until `quitPhase` or `graftPhase` finds that the graft would change nothing and empties it. A `graftPhase` you replace should empty it too when it changes nothing, or `onChangePhase` runs every time; with `restartIfChanged`, `quitPhase` may have emptied it already, and yours should then merge nothing, since it runs [while the app is open](#what-an-override-can-break) |
-| `onChangeDue` | the run | no | `1` from the moment the target is changed until `onChangePhase` starts, for an entry that has one ([above](#an-onchangephase-the-merge-is-owed)); a `graftPhase` you replace should set it once it has written |
+| `changed` | the run | no | `1`, until `quitPhase` or `graftPhase` finds that the graft would change nothing and empties it. A `graftPhase` you replace should empty it too when it changes nothing, or `reloadPhase` runs every time; with `restartIfChanged`, `quitPhase` may have emptied it already, and yours should then merge nothing, since it runs [while the app is open](#what-an-override-can-break) |
+| `reloadDue` | the run | no | `1` from the moment the target is changed until `reloadPhase` starts, for an entry that has one ([above](#a-reloadphase-the-merge-is-owed)); a `graftPhase` you replace should set it once it has written |
 | `dryRun` | the run | yes, from the start | `1` on a dry run, when `run` reports each command instead of running it |
 | `dryRunPrefix` | the base | no | what `run` prints before a command on a dry run |
 | `tempFiles` | the run | no | an array of files removed when the run ends |
@@ -376,7 +376,7 @@ environment.managedYaml."/var/lib/AdGuardHome/AdGuardHome.yaml" = {
 
 ### macOS Dock: restart it only when its settings changed
 
-An `onChangePhase` that has an app read its preferences again, under home-manager.
+A `reloadPhase` that has an app read its preferences again, under home-manager.
 
 ```nix
 home.managedPlist."com.apple.dock" = {
@@ -385,7 +385,7 @@ home.managedPlist."com.apple.dock" = {
     autohide = true;
     show-recents = false;
   };
-  reconciler = _: { onChangePhase = "/usr/bin/killall Dock || true"; };
+  reconciler = _: { reloadPhase = "/usr/bin/killall Dock || true"; };
 };
 ```
 

@@ -7,9 +7,9 @@
 # ends with `testExtension`: no `runtimeInputs`, the `setup` phase, a `preSetup`
 # that sources the attributes an example sets from `$RECONCILER_ATTRS`, a
 # `preGuard` that runs `$RECONCILER_PRE_GUARD`, for a hook that sets an attribute
-# it must not, a `postGraft`, a `preRecord` and an `onChangePhase` that run
-# `$RECONCILER_POST_GRAFT`, `$RECONCILER_PRE_RECORD` and `$RECONCILER_ON_CHANGE`,
-# and an `onChangePhase`, a `postOnChange` and a `postRelease` whose last command
+# it must not, a `postGraft`, a `preRecord` and a `reloadPhase` that run
+# `$RECONCILER_POST_GRAFT`, `$RECONCILER_PRE_RECORD` and `$RECONCILER_RELOAD`,
+# and a `reloadPhase`, a `postReload` and a `postRelease` whose last command
 # is false, which fails no run.
 # Each is given no input but coreutils (`.override`), so the spec's stub tools on
 # PATH answer every call. phases_spec.sh runs each probe's own `bin/reconcile`,
@@ -52,11 +52,11 @@ let
     preRecord = ''
       eval "''${RECONCILER_PRE_RECORD-}"
     '';
-    onChangePhase = ''
-      eval "''${RECONCILER_ON_CHANGE-}"
+    reloadPhase = ''
+      eval "''${RECONCILER_RELOAD-}"
       ${endsFalse}
     '';
-    postOnChange = endsFalse;
+    postReload = endsFalse;
     postRelease = endsFalse;
   };
 
@@ -72,7 +72,7 @@ let
         config-graft-running-apps = null;
         config-graft-base = null;
       })
-      args
+        args
     ).overrideAttrs
       testExtension;
 
@@ -107,9 +107,9 @@ let
     darwinFile = probe (withDarwin mkFileReconciler) { asUser = "alice"; };
   };
 
-  # An `onChangePhase` holding only a comment builds too.
+  # A `reloadPhase` holding only a comment builds too.
   programs = reconciler.mkReconciler {
-    onChangePhase = "# Nothing to do.";
+    reloadPhase = "# Nothing to do.";
     decodePhase = ''
       [[ $1 == "$in" && $2 == "$original" && $1 == "$2" ]]
       echo "decode format=$format target=$target resolved=$targetResolved first=$firstApply desired=$desired"

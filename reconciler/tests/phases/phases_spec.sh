@@ -47,7 +47,7 @@ Describe 'reconciler phases'
     export STUB_READ=0 STUB_EXPORT=good STUB_IMPORT=ok
     export STUB_SKIP=0 STUB_QUIT=0 STUB_RELAUNCH=0 STUB_CHECK=3
     unset STUB_FAILS STUB_WARNING RECONCILER_PRE_GUARD RECONCILER_POST_GRAFT
-    unset RECONCILER_PRE_RECORD RECONCILER_ON_CHANGE
+    unset RECONCILER_PRE_RECORD RECONCILER_RELOAD
     ids="$(id -u) $(id -g)"
     export STUB_USER=app STUB_GROUPS=
     STUB_SERVICE=$(service app "${ids% *}" "${ids#* }")
@@ -173,7 +173,7 @@ STUB
       The line 1 of output should equal 'config-graft: Reconciling managed json file app.json'
       The line 2 of output should equal "config-graft json app.json /desired.json link/base --merge-key=name"
       The line 3 of output should equal 'config-graft-base record --link link --base /record --add-root'
-      The line 4 of output should equal 'config-graft: Would run onChange for app.json'
+      The line 4 of output should equal 'config-graft: Would run reloadPhase for app.json'
       The lines of output should equal 4
       Assert test ! -s "$CALLS"
     End
@@ -355,7 +355,7 @@ STUB
       Assert test "$(wc -l <"$CHECKS")" -eq 1
     End
 
-    It "asks once about the $1 entry, before it quits an app, and again only for its onChange"
+    It "asks once about the $1 entry, before it quits an app, and again only for its reload"
       restarting "$2" "$3"
       export STUB_WARNING='stub: a warning'
       When run reconcile "$1" link
@@ -606,7 +606,7 @@ STUB
     End
   End
 
-  Describe 'onChangePhase'
+  Describe 'reloadPhase'
     # Each probe and its target.
     Parameters
       file app.json
@@ -623,19 +623,19 @@ STUB
       mkdir record
       echo desired >record/base
       baseRecord=$work/record
-      export RECONCILER_ON_CHANGE='cp -- "$CALLS" on-change.log'
+      export RECONCILER_RELOAD='cp -- "$CALLS" reload.log'
     }
 
-    # Whether what the merge leaves once it is done was there when `onChange` ran.
+    # Whether what the merge leaves once it is done was there when `reload` ran.
     ran_last() {
-      grep -q '^config-graft ' on-change.log || return
+      grep -q '^config-graft ' reload.log || return
       case $1 in
-        domain) grep -q '^defaults import' on-change.log && grep -q '^config-graft-base record' on-change.log ;;
-        *) grep -q '^config-graft-base record' on-change.log ;;
+        domain) grep -q '^defaults import' reload.log && grep -q '^config-graft-base record' reload.log ;;
+        *) grep -q '^config-graft-base record' reload.log ;;
       esac
     }
 
-    It "runs onChange last when the $1 entry's merge changes the target"
+    It "runs reload last when the $1 entry's merge changes the target"
       entry "$2"
       export STUB_WARNING='stub: a warning'
       When run reconcile "$1" link
@@ -650,7 +650,7 @@ STUB
       ! grep -q '^config-graft ' "$CALLS" && grep -q '^config-graft-base record' "$CALLS"
     }
 
-    It "neither merges nor runs onChange when the $1 entry's merge would change nothing, and records it"
+    It "neither merges nor runs reload when the $1 entry's merge would change nothing, and records it"
       entry "$2"
       export STUB_CHECK=0 STUB_WARNING='stub: a warning'
       When run reconcile "$1" link
@@ -658,11 +658,11 @@ STUB
       The output should include 'Reconciling'
       The stderr should equal 'stub: a warning'
       Assert not_called 'defaults import'
-      Assert test ! -e on-change.log
+      Assert test ! -e reload.log
       Assert only_checked_and_recorded
     End
 
-    It "merges the $1 entry, and runs onChange, when the check fails"
+    It "merges the $1 entry, and runs reload, when the check fails"
       entry "$2"
       export STUB_CHECK=1
       When run reconcile "$1" link
@@ -671,21 +671,21 @@ STUB
       Assert ran_last "$1"
     End
 
-    It "fails the $1 entry when its onChange, which runs last, fails"
+    It "fails the $1 entry when its reload, which runs last, fails"
       entry "$2"
-      export RECONCILER_ON_CHANGE='cp -- "$CALLS" on-change.log; exit 7'
+      export RECONCILER_RELOAD='cp -- "$CALLS" reload.log; exit 7'
       When run reconcile "$1" link
       The status should equal 7
       The output should include 'Reconciling'
       Assert ran_last "$1"
     End
 
-    # Whether onChange ran, once.
+    # Whether reload ran, once.
     ran_once() { [ "$(cat ran 2>/dev/null)" = ran ]; }
 
-    It "runs onChange when a step after the $1 entry's merge fails, and keeps that status"
+    It "runs reload when a step after the $1 entry's merge fails, and keeps that status"
       entry "$2"
-      export RECONCILER_ON_CHANGE='echo ran >>ran; tempFiles+=("$PWD/temporary"); : >temporary; exit 7'
+      export RECONCILER_RELOAD='echo ran >>ran; tempFiles+=("$PWD/temporary"); : >temporary; exit 7'
       export RECONCILER_PRE_RECORD='exit 6'
       When run reconcile "$1" link
       The status should equal 6
@@ -694,9 +694,9 @@ STUB
       Assert test ! -e temporary
     End
 
-    It "runs no onChange when the $1 entry's merge fails"
+    It "runs no reload when the $1 entry's merge fails"
       entry "$2"
-      export RECONCILER_ON_CHANGE='echo ran >>ran' STUB_FAILS=$desired
+      export RECONCILER_RELOAD='echo ran >>ran' STUB_FAILS=$desired
       [ "$1" != unit ] || STUB_FAILS=$privateCopy-desired
       When run reconcile "$1" link
       The status should be failure
@@ -705,39 +705,39 @@ STUB
       Assert test ! -e ran
     End
 
-    It "runs no onChange on a dry run of the $1 entry whose later step fails"
+    It "runs no reload on a dry run of the $1 entry whose later step fails"
       entry "$2"
-      export RECONCILER_ON_CHANGE='echo ran >>ran' RECONCILER_PRE_RECORD='exit 6'
+      export RECONCILER_RELOAD='echo ran >>ran' RECONCILER_PRE_RECORD='exit 6'
       When run reconcile "$1" link --dry-run
       The status should equal 6
       The output should include 'Reconciling'
       Assert test ! -e ran
     End
 
-    It "says on a dry run that the $1 entry would run onChange, only when it would"
+    It "says on a dry run that the $1 entry would run reload, only when it would"
       entry "$2"
       When run reconcile "$1" link --dry-run
       The status should be success
-      The output should include "config-graft: Would run onChange for $2"
-      Assert test ! -e on-change.log
+      The output should include "config-graft: Would run reloadPhase for $2"
+      Assert test ! -e reload.log
     End
 
-    It "says nothing of onChange on a dry run that would change nothing for the $1 entry"
+    It "says nothing of reload on a dry run that would change nothing for the $1 entry"
       entry "$2"
       export STUB_CHECK=0
       When run reconcile "$1" link --dry-run
       The status should be success
-      The output should not include 'onChange'
+      The output should not include 'reload'
       The output should not include 'config-graft plist'
       The output should not include 'defaults import'
     End
   End
 
-  Describe 'an onChange owed to a merge'
-    owed() { export RECONCILER_ON_CHANGE='echo onChange >>"$CALLS"'; }
+  Describe 'a reload owed to a merge'
+    owed() { export RECONCILER_RELOAD='echo reload >>"$CALLS"'; }
     BeforeEach 'owed'
 
-    ran() { grep -c '^onChange$' "$CALLS"; }
+    ran() { grep -c '^reload$' "$CALLS"; }
 
     It 'runs when postGraft fails'
       export RECONCILER_POST_GRAFT='exit 4'
@@ -756,14 +756,14 @@ STUB
     End
 
     It 'fails a run a hook ended early when it fails'
-      export RECONCILER_POST_GRAFT='exit 0' RECONCILER_ON_CHANGE='exit 7'
+      export RECONCILER_POST_GRAFT='exit 0' RECONCILER_RELOAD='exit 7'
       When run reconcile file
       The status should equal 7
       The output should include 'Reconciling'
     End
 
     It 'stops at its first failing command, as anywhere else'
-      export RECONCILER_POST_GRAFT='exit 4' RECONCILER_ON_CHANGE='false; echo onChange >>"$CALLS"'
+      export RECONCILER_POST_GRAFT='exit 4' RECONCILER_RELOAD='false; echo reload >>"$CALLS"'
       When run reconcile file
       The status should equal 4
       The output should include 'Reconciling'
@@ -780,7 +780,7 @@ STUB
     End
 
     It 'does not run again when it was interrupted itself'
-      export RECONCILER_ON_CHANGE='echo onChange >>"$CALLS"; kill -TERM "$$"'
+      export RECONCILER_RELOAD='echo reload >>"$CALLS"; kill -TERM "$$"'
       When run reconcile file
       The status should equal 143
       The output should include 'Reconciling'
@@ -816,7 +816,7 @@ STUB
       When run reconcile darwinFile
       The status should equal 4
       The output should include 'Reconciling'
-      Assert [ "$(grep -n '^onChange$' "$CALLS" | cut -d: -f1)" -lt "$(grep -n 'running-apps relaunch' "$CALLS" | cut -d: -f1)" ]
+      Assert [ "$(grep -n '^reload$' "$CALLS" | cut -d: -f1)" -lt "$(grep -n 'running-apps relaunch' "$CALLS" | cut -d: -f1)" ]
     End
   End
 
@@ -917,7 +917,7 @@ STUB
     The line 1 of output should equal 'config-graft: Reconciling managed json file app.json'
     The line 2 of output should equal 'config-graft: would run config-graft json app.json /desired.json link/base'
     The line 3 of output should equal 'config-graft: would run config-graft-base record --link link --base /record'
-    The line 4 of output should equal 'config-graft: Would run onChange for app.json'
+    The line 4 of output should equal 'config-graft: Would run reloadPhase for app.json'
     The lines of output should equal 4
     Assert not_called 'config-graft '
   End

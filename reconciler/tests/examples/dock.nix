@@ -5,5 +5,5 @@ _: {
     autohide = true;
     show-recents = false;
   };
-  reconciler = _: { onChangePhase = "/usr/bin/killall Dock || true"; };
+  reconciler = _: { reloadPhase = "/usr/bin/killall Dock || true"; };
 }

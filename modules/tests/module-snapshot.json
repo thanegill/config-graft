@@ -788,7 +788,7 @@
                 "quit",
                 "graft",
                 "record",
-                "onChange"
+                "reload"
               ],
               "preGraftPhases": [
                 "quit"
@@ -810,7 +810,7 @@
               ],
               "target": "/home/golden/.mozilla/firefox/default/search.json.mozlz4"
             },
-            "phases": "d6a82166465b",
+            "phases": "520a219080c1",
             "tools": [
               "coreutils",
               "config-graft",
@@ -2229,7 +2229,7 @@
           "program": "json/etc-app-packed.json.gz",
           "text": [
             "[Unit]",
-            "X-ConfigGraft-Triggers=21f0d6017c133be14c1a923b72a7aef2675bea1375807ede0c34eb0379eb7ffc",
+            "X-ConfigGraft-Triggers=cbdfb3d4008eca5b33aaf2ce05147d5bba95ff504137f26c3fc4eb7c567e179c",
             "",
             "[Service]",
             "ExecStartPre=+\"/etc/config-graft/start/json/etc-app-packed.json.gz\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-packed.json.gz\"",
@@ -2242,7 +2242,7 @@
           "program": "json/etc-app-start+x2dkeep.json",
           "text": [
             "[Unit]",
-            "X-ConfigGraft-Triggers=5d4d22921a2d0a69a4e0060fe9f9303e6ddd3161bfe1b63b1473a46ae493bbb1",
+            "X-ConfigGraft-Triggers=51080eb030791a4cdc66337f859368cfe59d013d9b31941b77572651bf410f44",
             "",
             "[Service]",
             "ExecStartPre=+\"/etc/config-graft/start/json/etc-app-start+x2dkeep.json\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-start\\\\x2dkeep.json\"",
@@ -2255,7 +2255,7 @@
           "program": "json/etc-app-start+x2dremoved.json",
           "text": [
             "[Unit]",
-            "X-ConfigGraft-Triggers=ded0148f1c515d7849fc76b4bcda478016622e8a1929d432819c882100e8a9e0",
+            "X-ConfigGraft-Triggers=7718d004dd4ec3304969f4c1840329a0c0037fa94a981ab071d5543d4be676bf",
             "",
             "[Service]",
             "ExecStartPre=+\"/etc/config-graft/start/json/etc-app-start+x2dremoved.json\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-start\\\\x2dremoved.json\"",
@@ -2268,7 +2268,7 @@
           "program": "json/etc-app-start.json",
           "text": [
             "[Unit]",
-            "X-ConfigGraft-Triggers=d952f4b9a4a06a57b72d99a28b930631721e03f6502c4d75f142248223b74f77",
+            "X-ConfigGraft-Triggers=b58f8d27f81731ea720aafd071350eabe2d21190bc36f84715855816dc141963",
             "",
             "[Service]",
             "ExecStartPre=+\"/etc/config-graft/start/json/etc-app-start.json\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-start.json\"",
@@ -2281,7 +2281,7 @@
           "program": "json/etc-app-unit.json",
           "text": [
             "[Unit]",
-            "X-ConfigGraft-Triggers=7deba52e7cbd232b20dc0b2959ed73264828de757dd1315e4da8d9dab84a8645",
+            "X-ConfigGraft-Triggers=9dc6798757db0806b98952afe78e4661d1bdd293a07df283c5b82b150fa306b3",
             "",
             "[Service]",
             "ExecStartPre=+\"/etc/config-graft/start/json/etc-app-unit.json\" \"/nix/var/nix/gcroots/config-graft/json/etc-app-unit.json\"",
@@ -2294,7 +2294,7 @@
           "program": "json/var-lib-worker-config.json",
           "text": [
             "[Unit]",
-            "X-ConfigGraft-Triggers=b8ca710626bbe75eb213d726e75b39d8a1e87d634995f3834d5698aa533e3968",
+            "X-ConfigGraft-Triggers=4346c00b5f9e8d3053be072d37966a7075d937eae31e7b3bd6c4e2a7a8a97bcb",
             "",
             "[Service]",
             "ExecStartPre=+\"/etc/config-graft/start/json/var-lib-worker-config.json\" \"/nix/var/nix/gcroots/config-graft/json/var-lib-worker-config.json\"",
@@ -2307,7 +2307,7 @@
           "program": "plist/etc-app-start.plist",
           "text": [
             "[Unit]",
-            "X-ConfigGraft-Triggers=9ce9229cd81731b7931fbff876e239098b02f7062446ffcc524e2c6c1c512dac",
+            "X-ConfigGraft-Triggers=467326e664032d7d1b2edfd6e96b03ed31b5dcd0691fbf1f16bd78f241ecf0f2",
             "",
             "[Service]",
             "ExecStartPre=+\"/etc/config-graft/start/plist/etc-app-start.plist\" \"/nix/var/nix/gcroots/config-graft/plist/etc-app-start.plist\"",
@@ -2320,7 +2320,7 @@
           "program": "xml/etc-app-start.xml",
           "text": [
             "[Unit]",
-            "X-ConfigGraft-Triggers=a6b87e4016ecf23cbcfc69b810ac1b9049ee427fe39aeddc33cc1ce9f4a2bb06",
+            "X-ConfigGraft-Triggers=134535a9a72c2173f931448c90a7266533485de5478ee8f8b66f1a59204a2052",
             "",
             "[Service]",
             "ExecStartPre=+\"/etc/config-graft/start/xml/etc-app-start.xml\" \"/nix/var/nix/gcroots/config-graft/xml/etc-app-start.xml\"",
@@ -2512,6 +2512,110 @@
         "if [[ -n ${quitList:-} ]]; then",
         "  config-graft-running-apps relaunch --entry \"$target\" ${asUser:+--as-user \"$asUser\"} --quit-list \"$quitList\"",
         "fi",
+        ""
+      ]
+    },
+    "520a219080c1": {
+      "checkTargetPhase": [
+        "info \"Reconciling managed $format file $target\"",
+        "if [[ -z $createIfMissing && ! -s $target ]]; then",
+        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
+        "  exit 0",
+        "fi",
+        ""
+      ],
+      "decodePhase": [
+        "/nix/store/<hash>-mozlz4a-2022-03-19/bin/mozlz4a -d \"$in\" \"$out\"",
+        ""
+      ],
+      "encodePhase": [
+        "/nix/store/<hash>-mozlz4a-2022-03-19/bin/mozlz4a \"$in\" \"$out\"",
+        ""
+      ],
+      "graftPhase": [
+        "if [[ -n $changed ]]; then",
+        "  checkStatus=0",
+        "  checkErrors=$(config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\" --check 2>&1 >/dev/null) || checkStatus=$?",
+        "  if ((checkStatus == 0)); then",
+        "    changed=",
+        "    if [[ -n $checkErrors ]]; then",
+        "      printf '%s\\n' \"$checkErrors\" >&2",
+        "    fi",
+        "  fi",
+        "fi",
+        "",
+        "if [[ -n $changed ]]; then",
+        "  run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
+        "  reloadDue=1",
+        "fi",
+        ""
+      ],
+      "postDecode": "",
+      "postEncode": "",
+      "postGraft": [
+        "info \"Merged $target\"",
+        ""
+      ],
+      "postQuit": "",
+      "postRelease": "",
+      "preDecode": "",
+      "preEncode": "",
+      "preGraft": [
+        "info \"Merging $target\"",
+        ""
+      ],
+      "preQuit": "",
+      "preRelease": "",
+      "quitPhase": [
+        "if ((${#restartIfChanged[@]} > 0)); then",
+        "  checkStatus=0",
+        "  if [[ -n $changed ]]; then",
+        "  checkStatus=0",
+        "  checkErrors=$(config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\" --check 2>&1 >/dev/null) || checkStatus=$?",
+        "  if ((checkStatus == 0)); then",
+        "    changed=",
+        "    if [[ -n $checkErrors ]]; then",
+        "      printf '%s\\n' \"$checkErrors\" >&2",
+        "    fi",
+        "  fi",
+        "fi",
+        "",
+        "  if ((checkStatus != 0 && checkStatus != 3)); then",
+        "    printf '%s\\n' \"$checkErrors\" >&2",
+        "    warn \"Leaving $target alone, and quitting no app: config-graft cannot merge it\"",
+        "    exit \"$checkStatus\"",
+        "  fi",
+        "fi",
+        "if ((${#restartIfChanged[@]} > 0)) && [[ -n $changed ]]; then",
+        "  quitList=$(mktemp)",
+        "  tempFiles+=(\"$quitList\")",
+        "  quitStatus=0",
+        "  config-graft-running-apps quit --entry \"$target\" \\",
+        "    --quit-timeout \"$quitTimeout\" --quit-list \"$quitList\" ${dryRun:+--dry-run} \\",
+        "    -- \"${restartIfChanged[@]}\" || quitStatus=$?",
+        "  if ((quitStatus == 1)); then",
+        "    exit 0",
+        "  elif ((quitStatus != 0)); then",
+        "    exit \"$quitStatus\"",
+        "  fi",
+        "  ",
+        "fi",
+        ""
+      ],
+      "recordPhase": [
+        "if [[ -n $baseLink && -n $baseRecord ]]; then",
+        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\" --add-root",
+        "fi",
+        ""
+      ],
+      "releasePhase": [
+        "if [[ -n ${quitList:-} ]]; then",
+        "  config-graft-running-apps relaunch --entry \"$target\" --quit-list \"$quitList\"",
+        "fi",
+        ""
+      ],
+      "reloadPhase": [
+        "info \"Changed $target\"",
         ""
       ]
     },
@@ -2949,110 +3053,6 @@
         "  if [[ -n $changed ]]; then",
         "  checkStatus=0",
         "  checkErrors=$(config-graft directory \"${configGraftArgs[@]}\" \"$target\" \"$desired\" \"$base\" --check 2>&1 >/dev/null) || checkStatus=$?",
-        "  if ((checkStatus == 0)); then",
-        "    changed=",
-        "    if [[ -n $checkErrors ]]; then",
-        "      printf '%s\\n' \"$checkErrors\" >&2",
-        "    fi",
-        "  fi",
-        "fi",
-        "",
-        "  if ((checkStatus != 0 && checkStatus != 3)); then",
-        "    printf '%s\\n' \"$checkErrors\" >&2",
-        "    warn \"Leaving $target alone, and quitting no app: config-graft cannot merge it\"",
-        "    exit \"$checkStatus\"",
-        "  fi",
-        "fi",
-        "if ((${#restartIfChanged[@]} > 0)) && [[ -n $changed ]]; then",
-        "  quitList=$(mktemp)",
-        "  tempFiles+=(\"$quitList\")",
-        "  quitStatus=0",
-        "  config-graft-running-apps quit --entry \"$target\" \\",
-        "    --quit-timeout \"$quitTimeout\" --quit-list \"$quitList\" ${dryRun:+--dry-run} \\",
-        "    -- \"${restartIfChanged[@]}\" || quitStatus=$?",
-        "  if ((quitStatus == 1)); then",
-        "    exit 0",
-        "  elif ((quitStatus != 0)); then",
-        "    exit \"$quitStatus\"",
-        "  fi",
-        "  ",
-        "fi",
-        ""
-      ],
-      "recordPhase": [
-        "if [[ -n $baseLink && -n $baseRecord ]]; then",
-        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\" --add-root",
-        "fi",
-        ""
-      ],
-      "releasePhase": [
-        "if [[ -n ${quitList:-} ]]; then",
-        "  config-graft-running-apps relaunch --entry \"$target\" --quit-list \"$quitList\"",
-        "fi",
-        ""
-      ]
-    },
-    "d6a82166465b": {
-      "checkTargetPhase": [
-        "info \"Reconciling managed $format file $target\"",
-        "if [[ -z $createIfMissing && ! -s $target ]]; then",
-        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
-        "  exit 0",
-        "fi",
-        ""
-      ],
-      "decodePhase": [
-        "/nix/store/<hash>-mozlz4a-2022-03-19/bin/mozlz4a -d \"$in\" \"$out\"",
-        ""
-      ],
-      "encodePhase": [
-        "/nix/store/<hash>-mozlz4a-2022-03-19/bin/mozlz4a \"$in\" \"$out\"",
-        ""
-      ],
-      "graftPhase": [
-        "if [[ -n $changed ]]; then",
-        "  checkStatus=0",
-        "  checkErrors=$(config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\" --check 2>&1 >/dev/null) || checkStatus=$?",
-        "  if ((checkStatus == 0)); then",
-        "    changed=",
-        "    if [[ -n $checkErrors ]]; then",
-        "      printf '%s\\n' \"$checkErrors\" >&2",
-        "    fi",
-        "  fi",
-        "fi",
-        "",
-        "if [[ -n $changed ]]; then",
-        "  run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
-        "  onChangeDue=1",
-        "fi",
-        ""
-      ],
-      "onChangePhase": [
-        "info \"Changed $target\"",
-        ""
-      ],
-      "postDecode": "",
-      "postEncode": "",
-      "postGraft": [
-        "info \"Merged $target\"",
-        ""
-      ],
-      "postQuit": "",
-      "postRelease": "",
-      "preDecode": "",
-      "preEncode": "",
-      "preGraft": [
-        "info \"Merging $target\"",
-        ""
-      ],
-      "preQuit": "",
-      "preRelease": "",
-      "quitPhase": [
-        "if ((${#restartIfChanged[@]} > 0)); then",
-        "  checkStatus=0",
-        "  if [[ -n $changed ]]; then",
-        "  checkStatus=0",
-        "  checkErrors=$(config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\" --check 2>&1 >/dev/null) || checkStatus=$?",
         "  if ((checkStatus == 0)); then",
         "    changed=",
         "    if [[ -n $checkErrors ]]; then",

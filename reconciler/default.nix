@@ -26,7 +26,7 @@
 # - Phases. As in stdenv, `phases` names what `bin/reconcile` runs, in order; by
 #   default the slot `prePhases`, `checkPhases` (`guard`), `checkTarget`, `base`,
 #   the slot `preGraftPhases` (Darwin's `quit`), `graft`, the slot
-#   `postGraftPhases`, `record`, `onChange` when its phase is set, and the slot
+#   `postGraftPhases`, `record`, `reload` when its phase is set, and the slot
 #   `postPhases`. Its EXIT trap runs `exitHooks` after a run that succeeded and
 #   `failureHooks` after one that failed, as stdenv's `exitHandler` does. Each
 #   builder adds its own phases to a slot, and defines the phase and its empty
@@ -331,19 +331,19 @@ lib.extendMkDerivation {
   extendDrvArgs =
     finalAttrs: args:
     let
-      # An entry whose `onChangePhase` is empty does not run the phase, so its merge
+      # An entry whose `reloadPhase` is empty does not run the phase, so its merge
       # looks for no change either.
-      runsOnChange = builtins.elem "onChange" finalAttrs.phases;
-      # `onChangePhase` runs only once the target changed, and the EXIT trap may have
-      # to run it, so it is the function `runOnChange`, and this is in its place.
+      runsReload = builtins.elem "reload" finalAttrs.phases;
+      # `reloadPhase` runs only once the target changed, and the EXIT trap may have
+      # to run it, so it is the function `runReload`, and this is in its place.
       phaseTextOf = runPhaseText (
         finalAttrs
         // {
-          onChangePhase = ''
+          reloadPhase = ''
             if [[ -n $changed && -n $dryRun ]]; then
-              info "Would run onChange for $target"
+              info "Would run reloadPhase for $target"
             elif [[ -n $changed ]]; then
-              runOnChange
+              runReload
             fi
           '';
         }
@@ -370,7 +370,7 @@ lib.extendMkDerivation {
         # runs whatever an earlier one did, and what fails one is what errexit
         # would stop at, which is when an ERR trap runs: never a last command that
         # is a false `&&`, for which the phases end in `:` too. Before them, an
-        # `onChangePhase` the run still owes (`onChangeDue`) runs, whatever ended
+        # `reloadPhase` the run still owes (`reloadDue`) runs, whatever ended
         # the run, since the next one sees no change: in a subshell, for errexit to
         # end it alone, whose temporary files are its own. The attributes turn
         # read-only after the `prePhases` and the `prologue`.
@@ -388,12 +388,12 @@ lib.extendMkDerivation {
           text = ''
             ${preamble}
             tempFiles=()
-            # To shellcheck, an `onChangePhase` or last hook that always exits keeps
+            # To shellcheck, a `reloadPhase` or last hook that always exits keeps
             # what follows it, and the trap, from ever running.
-            ${lib.optionalString runsOnChange ''
-              runOnChange() {
-                onChangeDue=
-                ${finalAttrs.onChangePhase}
+            ${lib.optionalString runsReload ''
+              runReload() {
+                reloadDue=
+                ${finalAttrs.reloadPhase}
                 # shellcheck disable=SC2317
                 :
               }
@@ -407,10 +407,10 @@ lib.extendMkDerivation {
             finish() {
               local exitStatus=$? hookStatus=0
               set +e
-              ${lib.optionalString runsOnChange ''
-                if [[ -n ''${onChangeDue-} && -z $dryRun ]]; then
-                  runningPhase onChange
-                  (ownTempFiles; set -e; runOnChange)
+              ${lib.optionalString runsReload ''
+                if [[ -n ''${reloadDue-} && -z $dryRun ]]; then
+                  runningPhase reload
+                  (ownTempFiles; set -e; runReload)
                   exitStatus=$((exitStatus ? exitStatus : $?))
                 fi
               ''}
@@ -508,9 +508,9 @@ lib.extendMkDerivation {
       postRecord = args.postRecord or "";
       preGraft = args.preGraft or "";
       postGraft = args.postGraft or "";
-      onChangePhase = args.onChangePhase or "";
-      preOnChange = args.preOnChange or "";
-      postOnChange = args.postOnChange or "";
+      reloadPhase = args.reloadPhase or "";
+      preReload = args.preReload or "";
+      postReload = args.postReload or "";
       prePhases = args.prePhases or [ ];
       checkPhases = args.checkPhases or [ "guard" ];
       preGraftPhases = args.preGraftPhases or [ ];
@@ -528,7 +528,7 @@ lib.extendMkDerivation {
           ++ [ "graft" ]
           ++ finalAttrs.postGraftPhases
           ++ [ "record" ]
-          ++ lib.optional (finalAttrs.onChangePhase != "") "onChange"
+          ++ lib.optional (finalAttrs.reloadPhase != "") "reload"
           ++ finalAttrs.postPhases
         );
       exitHooks = args.exitHooks or [ ];
@@ -558,9 +558,9 @@ lib.extendMkDerivation {
           ;
         detectChange = detectChange finalAttrs.passthru.mergeCommand;
         # What a graft phase starts with.
-        beforeGraft = lib.optionalString runsOnChange finalAttrs.passthru.detectChange;
+        beforeGraft = lib.optionalString runsReload finalAttrs.passthru.detectChange;
         # What the phase that changes the target does right after it.
-        afterChange = lib.optionalString runsOnChange "onChangeDue=1";
+        afterChange = lib.optionalString runsReload "reloadDue=1";
         extraApps = { };
         # Shell a builder runs before any check, where it may still set the
         # attributes in `readonlyAttributes`.

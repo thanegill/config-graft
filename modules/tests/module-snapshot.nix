@@ -331,7 +331,7 @@ let
           postGraft = ''
             info "Merged $target"
           '';
-          onChangePhase = ''
+          reloadPhase = ''
             info "Changed $target"
           '';
         };

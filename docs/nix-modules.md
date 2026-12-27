@@ -28,10 +28,10 @@ An app that keeps its settings in memory writes them back over a merge made whil
 - `restartIfChanged` (Darwin) for an app nothing is lost by quitting and opening again, such as MeetingBar.
 - `skipIfRunning` for one you don't want closed, such as an editor or a browser, and for desktop apps on Linux. A skipped entry is merged only by a later switch made while the app is closed.
 - Neither for an app that watches its file and loads what changes.
-- An [`onChangePhase`](reconciler.md#after-a-merge-that-changed-something-onchangephase) in the entry's `reconciler` for one that reads its settings again when told to, or that something else starts again, such as the Dock.
+- A [`reloadPhase`](reconciler.md#after-a-merge-that-changed-something-reloadphase) in the entry's `reconciler` for one that reads its settings again when told to, or that something else starts again, such as the Dock.
 - [`systemdService`](#entries-tied-to-a-service-nixos) for a service on NixOS.
 
-Both options are for apps, and on Darwin a launchd service isn't one. For a service that only reads its settings, restart it in `onChangePhase`: `/bin/launchctl kickstart -k "gui/$UID/<label>"` under home-manager, or `system/<label>` for a daemon under nix-darwin. That isn't safe for a service that writes its settings as it stops, since it stops after the merge.
+Both options are for apps, and on Darwin a launchd service isn't one. For a service that only reads its settings, restart it in `reloadPhase`: `/bin/launchctl kickstart -k "gui/$UID/<label>"` under home-manager, or `system/<label>` for a daemon under nix-darwin. That isn't safe for a service that writes its settings as it stops, since it stops after the merge.
 
 #### `skipIfRunning`
 
@@ -97,7 +97,7 @@ Each entry is reconciled by a derivation of its own, its reconciler, built with 
 
 The reconciler is its own part of config-graft, which the modules only build and run: [reconciler.md](reconciler.md) covers how it is built, its attributes and phases, the safety steps an override can turn off, and a file in a wrapper (`decode` and `encode`).
 
-`reconciler = old: { ... }` is applied with `overrideAttrs` to the reconciler the module builds from the entry's other options, so `old` holds its attributes and phases (`old.encodePhase` is the `encode` option's text). Use it for what no option does, such as shell just before or after the merge ([`preGraft` and `postGraft`](reconciler.md#around-the-merge-pregraft-and-postgraft)), shell that runs once a merge that changed the target is done ([`onChangePhase`](reconciler.md#after-a-merge-that-changed-something-onchangephase)), or a check of your own that skips the entry: every phase has a `pre*` and a `post*` hook to fill in, and may be changed itself. It takes only a function, and one that changes where the entry lives (`target`, `unit`, `baseKey`, `baseLinkPath` or `basePath`) fails the build: those come from the entry's own options. An entry takes one `reconciler`: a second definition fails the build, naming both files.
+`reconciler = old: { ... }` is applied with `overrideAttrs` to the reconciler the module builds from the entry's other options, so `old` holds its attributes and phases (`old.encodePhase` is the `encode` option's text). Use it for what no option does, such as shell just before or after the merge ([`preGraft` and `postGraft`](reconciler.md#around-the-merge-pregraft-and-postgraft)), shell that runs once a merge that changed the target is done ([`reloadPhase`](reconciler.md#after-a-merge-that-changed-something-reloadphase)), or a check of your own that skips the entry: every phase has a `pre*` and a `post*` hook to fill in, and may be changed itself. It takes only a function, and one that changes where the entry lives (`target`, `unit`, `baseKey`, `baseLinkPath` or `basePath`) fails the build: those come from the entry's own options. An entry takes one `reconciler`: a second definition fails the build, naming both files.
 
 ```nix
 home.managedJson."Vault/.obsidian/app.json" = {

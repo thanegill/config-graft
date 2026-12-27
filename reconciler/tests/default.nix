@@ -6,7 +6,7 @@
 # (decode-encode.nix) and an `args` element holding a comma through
 # `bin/reconcile`: a merge that keeps the app's own keys, a second run that
 # leaves the file alone and reports nothing but its check, a first apply, and
-# the example's own case; `exitRun` runs reconcilers whose `onChangePhase` or last
+# the example's own case; `exitRun` runs reconcilers whose `reloadPhase` or last
 # hook always exits, written out so that shellcheck sees the `exit`; and
 # examples.nix runs docs/reconciler.md's examples for real apps. What
 # config-graft does with `--decode` and `--encode` is the Rust suite's, and what
@@ -305,12 +305,12 @@ let
           }/bin/reconcile "" && [ -e ${name}.json ] || { echo "${name}: failed or merged nothing"; exit 1; }
         '')
         {
-          onChange.onChangePhase = "exit 0";
-          branches.onChangePhase = "if [[ -n $target ]]; then exit 0; else exit 1; fi";
+          reload.reloadPhase = "exit 0";
+          branches.reloadPhase = "if [[ -n $target ]]; then exit 0; else exit 1; fi";
           postRecord.postRecord = "exit 0";
           both = {
-            onChangePhase = "info changed";
-            postOnChange = "exit 0";
+            reloadPhase = "info changed";
+            postReload = "exit 0";
           };
         }
     )
@@ -515,7 +515,7 @@ let
         };
     }
     {
-      name = "an entry runs `onChange` and its hooks, and looks for a change, only once `onChangePhase` is set";
+      name = "an entry runs `reload` and its hooks, and looks for a change, only once `reloadPhase` is set";
       expected = {
         unset = false;
         hooksAlone = false;
@@ -526,23 +526,23 @@ let
         let
           plain = reconciler.mkReconciler { };
           set = plain.overrideAttrs (old: {
-            onChangePhase = old.onChangePhase + "info changed";
+            reloadPhase = old.reloadPhase + "info changed";
           });
           looksForChange =
             drv:
-            assert lib.hasInfix "--check" drv.graftPhase == builtins.elem "onChange" drv.phases;
-            builtins.elem "onChange" drv.phases;
+            assert lib.hasInfix "--check" drv.graftPhase == builtins.elem "reload" drv.phases;
+            builtins.elem "reload" drv.phases;
         in
         {
           unset = looksForChange plain;
           hooksAlone = looksForChange (
             plain.overrideAttrs {
-              preOnChange = "info before";
-              postOnChange = "info after";
+              preReload = "info before";
+              postReload = "info after";
             }
           );
           set = looksForChange set;
-          emptied = looksForChange (set.overrideAttrs { onChangePhase = ""; });
+          emptied = looksForChange (set.overrideAttrs { reloadPhase = ""; });
         };
     }
     {

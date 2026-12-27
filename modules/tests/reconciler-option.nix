@@ -5,7 +5,7 @@
 # `reconcilerOptionRun`, which runs a gzipped entry whose override fills in hooks
 # and adds to `encode`, an override's `configGraftArgs`, an `args` element holding
 # a comma, and a dry run of overrides that replace phases, through the generated
-# snippet and the real binary; and `onChangeRun`, which finds what counts as a
+# snippet and the real binary; and `reloadRun`, which finds what counts as a
 # change on each kind of entry. The reconciler's own examples run without the
 # modules (reconciler/tests/).
 { t }:
@@ -146,19 +146,19 @@ let
         echo "reconciler option ok" > $out
       '';
 
-  # An `onChangePhase` on a file, a domain and a tree, through the generated snippet
+  # A `reloadPhase` on a file, a domain and a tree, through the generated snippet
   # and the real binary: it runs once the target holds the merge, not when the target
   # has the merge's values already, whatever their layout, and for a tree when only
   # a mode changes. A dry run says that it would run, and runs nothing.
-  onChangeRun =
+  reloadRun =
     let
-      onChange = held: _: {
-        onChangePhase = ''
+      reload = held: _: {
+        reloadPhase = ''
           ${held}
           echo "$format" >>changes
         '';
       };
-      scripts = lib.mapAttrs (name: scenario "on-change-${name}") {
+      scripts = lib.mapAttrs (name: scenario "reload-${name}") {
         json = fileReconcile {
           inherit lib pkgs;
           format.name = "json";
@@ -166,21 +166,19 @@ let
             inherit package;
             format = pkgs.formats.json { };
             settings.a = 1;
-            reconciler = onChange "jq -e .a app.json >/dev/null";
+            reconciler = reload "jq -e .a app.json >/dev/null";
           };
           target = "app.json";
           honourDryRun = true;
         };
-        plist = domainScript (
-          domainEntry // { reconciler = onChange "[[ -e $STUB_DIR/imported.plist ]]"; }
-        );
+        plist = domainScript (domainEntry // { reconciler = reload "[[ -e $STUB_DIR/imported.plist ]]"; });
         directory = directoryReconcile {
           inherit lib pkgs;
           entry = {
             inherit package;
-            reconciler = onChange "[[ -x tree/bin ]]";
+            reconciler = reload "[[ -x tree/bin ]]";
             source = pkgs.writeTextFile {
-              name = "on-change-tree";
+              name = "reload-tree";
               text = "managed";
               executable = true;
               destination = "/bin";
@@ -193,7 +191,7 @@ let
         };
       };
     in
-    pkgs.runCommand "config-graft-module-on-change"
+    pkgs.runCommand "config-graft-module-reload"
       {
         nativeBuildInputs = [
           pkgs.jq
@@ -203,23 +201,23 @@ let
       ''
         export STRICT=1 STUB_DIR=$PWD STUB_LOG=$PWD/log STUB_EXPORT=existing
         fail() { echo "$1"; cat out; exit 1; }
-        # Runs the `$1` entry, whose onChange must have run (`$2` is its name) or not.
+        # Runs the `$1` entry, whose reload must have run (`$2` is its name) or not.
         expect() {
           : >changes
           "$1" >out 2>&1 || fail "$3 failed"
-          [ "$(cat changes)" = "$2" ] || fail "$3: onChange ran for '$(cat changes)'"
+          [ "$(cat changes)" = "$2" ] || fail "$3: reload ran for '$(cat changes)'"
         }
 
         echo '{"app": true}' >app.json
         DRY_RUN=1 expect ${scripts.json} "" "a dry run"
-        grep -q 'Would run onChange for app.json' out || fail "a dry run did not say onChange would run"
+        grep -q 'Would run reloadPhase for app.json' out || fail "a dry run did not say reload would run"
         [ "$(cat app.json)" = '{"app": true}' ] || fail "a dry run wrote"
         expect ${scripts.json} json "a merge that adds a key"
         jq -c . app.json >compact.json && cp compact.json app.json
         expect ${scripts.json} "" "a merge of equal values"
         cmp -s compact.json app.json || fail "a merge of equal values wrote"
         DRY_RUN=1 expect ${scripts.json} "" "a dry run of equal values"
-        ! grep -q onChange out || fail "a dry run said onChange would run"
+        ! grep -q reload out || fail "a dry run said reload would run"
 
         echo '<plist version="1.0"><dict><key>appOwned</key><true/></dict></plist>' >existing.xml
         plistutil -f bin -i existing.xml -o existing.plist
@@ -233,7 +231,7 @@ let
         expect ${scripts.directory} "" "a tree that has every file"
         chmod a-x tree/bin
         expect ${scripts.directory} directory "a tree whose file lost its mode"
-        echo "onChange ok" >$out
+        echo "reload ok" >$out
       '';
 
   # A home-manager entry's reconciler, as the module builds it.
@@ -250,7 +248,7 @@ in
   inherit
     gzipPrograms
     reconcilerOptionRun
-    onChangeRun
+    reloadRun
     hmReconciler
     ;
 
@@ -339,7 +337,7 @@ in
         };
     }
     {
-      name = "`preGraft`, `postGraft` and `onChangePhase` are a domain's and a directory entry's too";
+      name = "`preGraft`, `postGraft` and `reloadPhase` are a domain's and a directory entry's too";
       expected = {
         managedPlist = [
           "info before"
@@ -363,7 +361,7 @@ in
                     reconciler = old: {
                       preGraft = old.preGraft + "info before";
                       postGraft = old.postGraft + "info after";
-                      onChangePhase = old.onChangePhase + "info changed";
+                      reloadPhase = old.reloadPhase + "info changed";
                     };
                   };
                 }).home.managed.reconcilers.${option}.a;
@@ -371,7 +369,7 @@ in
             [
               reconciler.preGraft
               reconciler.postGraft
-              reconciler.onChangePhase
+              reconciler.reloadPhase
             ]
           )
           {

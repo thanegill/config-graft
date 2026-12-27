@@ -55,7 +55,7 @@ rec {
     let
       # A reconciler no entry has set anything on, whose attributes and phases are
       # the builder's own. The builder's own graft looks for a change first when
-      # there is an `onChangePhase`, so that is set here, and hashed by itself.
+      # there is a `reloadPhase`, so that is set here, and hashed by itself.
       defaultReconciler = mkSystemdReconciler {
         systemd = null;
         escapeSystemdExecArgs = null;
@@ -64,7 +64,7 @@ rec {
         runtimeBaseRoot = null;
         desiredFrom = null;
         unit = "";
-        inherit (finalAttrs) onChangePhase;
+        inherit (finalAttrs) reloadPhase;
       };
       # What an entry is, as one hash made during evaluation: what its DESIRED comes
       # from (`desiredFrom`), or the DESIRED and next BASE an override put in place of
@@ -91,7 +91,7 @@ rec {
             ) (_: null)) finalAttrs
           )
           // {
-            inherit (finalAttrs) onChangePhase;
+            inherit (finalAttrs) reloadPhase;
             decodeEncodeFlags =
               if finalAttrs.decodeEncodeFlags == finalAttrs.passthru.programFlags then
                 null

@@ -183,7 +183,7 @@
             };
           }
 
-          # `onChangePhase` runs only when the merge changed something, so a switch
+          # `reloadPhase` runs only when the merge changed something, so a switch
           # that leaves the Dock's settings alone doesn't restart it. See
           # docs/reconciler.md, "Examples".
           {
@@ -193,7 +193,7 @@
                 autohide = true;
                 show-recents = false;
               };
-              reconciler = _: { onChangePhase = "/usr/bin/killall Dock || true"; };
+              reconciler = _: { reloadPhase = "/usr/bin/killall Dock || true"; };
             };
           }
 
