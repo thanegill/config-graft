@@ -584,7 +584,7 @@ let
           set = plain.overrideAttrs (old: {
             reloadPhase = old.reloadPhase + "info changed";
           });
-          looksForChange = drv: lib.hasInfix "--check" drv.graftPhase;
+          looksForChange = drv: lib.hasInfix "\nreloads=1\n" drv.apps.reconcile.text;
         in
         {
           unset = looksForChange plain;

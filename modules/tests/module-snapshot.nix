@@ -89,8 +89,9 @@ let
       { };
   inherit (baseReconcilerFor pkgs) phaseAttrsOf;
 
-  # A reconciler's phases, each set but the base's, keyed by their hash, so the
-  # phase texts shared by many reconcilers are recorded once (`reconcilerPhases`).
+  # A reconciler's phases, each set but the base's, with the functions it defines
+  # for them, keyed by their hash, so the phase texts shared by many reconcilers are
+  # recorded once (`reconcilerPhases`).
   phasesOf =
     drv:
     let
@@ -98,7 +99,10 @@ let
     in
     lib.filterAttrs (name: value: value != (base.${name} or null)) (
       builtins.intersectAttrs (lib.genAttrs (phaseAttrsOf drv.drvAttrs) (_: null)) drv
-    );
+    )
+    // {
+      functions = lib.removePrefix base.functions drv.functions;
+    };
 
   phasesKey = phases: builtins.substring 0 12 (builtins.hashString "sha256" (builtins.toJSON phases));
 
@@ -136,14 +140,14 @@ let
   );
 
   # The base reconciler, which every other's facts are a difference from: its
-  # variables, the order of its phases, and the text of each.
+  # variables, the order of its phases, and the text of each and of its functions.
   baseFacts =
     let
       base = baseReconcilerFor linuxPkgs;
     in
     {
       attributes = lib.getAttrs base.exportedAttributes base;
-      inherit (base) phases readonlyAttributes;
+      inherit (base) phases readonlyAttributes functions;
       phaseTexts = lib.filterAttrs (_: text: text != "") (
         builtins.intersectAttrs (lib.genAttrs (phaseAttrsOf base.drvAttrs) (_: null)) base
       );

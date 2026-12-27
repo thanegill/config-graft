@@ -10,7 +10,8 @@
 # `postGraft`, a `preRecord` and a `reloadPhase` that run
 # `$RECONCILER_POST_GRAFT`, `$RECONCILER_PRE_RECORD` and `$RECONCILER_RELOAD`,
 # and a `reloadPhase`, a `postReload` and a `postRelease` whose last command
-# is false, which fails no run.
+# is false, which fails no run. The unit entry's `releasePhase`, empty for it
+# otherwise, runs `$RECONCILER_RELEASE`.
 # Each is given no input but coreutils (`.override`), so the spec's stub tools on
 # PATH answer every call. phases_spec.sh runs each probe's own `bin/reconcile`,
 # copied into `probes` so kcov measures those files; on a Linux build it is held
@@ -104,6 +105,9 @@ let
       unit = "app";
       target = "/unset";
       desired = "/unset.json";
+      releasePhase = ''
+        eval "''${RECONCILER_RELEASE-}"
+      '';
     };
     darwinFile = probe (withDarwin mkFileReconciler) { asUser = "alice"; };
   };

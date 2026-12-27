@@ -122,13 +122,6 @@ rec {
           exit 0
         fi
       '';
-      graftPhase = ''
-        ${finalAttrs.passthru.beforeGraft}
-        if [[ -n $changed ]]; then
-          run ${finalAttrs.passthru.mergeCommand}
-          ${finalAttrs.passthru.afterChange}
-        fi
-      '';
     }
     // args
     // {
@@ -139,11 +132,14 @@ rec {
           exit 1
         ''
         + args.buildCommand or "";
-      passthru = {
-        mergeCommand = ''config-graft "$format" "$target" "$desired" "$base" "''${configGraftArgs[@]}" "''${decodeEncodeFlags[@]}"'';
-      }
-      // args.passthru or { }
-      // {
+      passthru = args.passthru or { } // {
+        functions = ''
+          merge() {
+            "''${1:-run}" config-graft "$format" "$target" "$desired" "$base" \
+              "''${configGraftArgs[@]}" "''${decodeEncodeFlags[@]}"
+          }
+        ''
+        + args.passthru.functions or "";
         programFlags = lib.concatLists (
           lib.mapAttrsToList (program: drv: [
             "--${program}"
@@ -169,7 +165,7 @@ rec {
   # export. `defaults` comes from the platform, the one that has it, and
   # `cfprefsdDomain` from the module.
   cfprefsdExportImport =
-    finalAttrs: args:
+    _finalAttrs: args:
     {
       format = "plist";
       isDomain = true;
@@ -182,11 +178,13 @@ rec {
         fi
         scratch=$(mktemp)
         tempFiles+=("$scratch")
-        ${finalAttrs.passthru.readTarget}
+        readTarget
       '';
       graftPhase = ''
-        ${finalAttrs.passthru.beforeGraft}
-        if [[ -n $changed ]] && ! run ${finalAttrs.passthru.mergeCommand}; then
+        if [[ -n $reloads ]]; then
+          detectChange
+        fi
+        if [[ -n $changed ]] && ! merge; then
           warn "Skipping plist domain $target: config-graft failed, so it was left untouched"
           exit 1
         fi
@@ -194,26 +192,31 @@ rec {
       importPhase = ''
         if [[ -n $changed ]]; then
           run defaults import "$target" "$scratch"
-          ${finalAttrs.passthru.afterChange}
+          reloadDue=$reloads
         fi
       '';
     }
     // args
     // {
-      passthru = {
-        readTarget = ''
-          if ! defaults export "$target" "$scratch"; then
-            warn "Skipping plist domain $target: defaults export failed, so it was left untouched"
-            exit 0
-          fi
-          if [[ ! -s $scratch ]]; then
-            warn "Skipping plist domain $target: defaults export wrote nothing, so it was left untouched"
-            exit 0
-          fi
-        '';
-        mergeCommand = ''config-graft plist "$scratch" "$desired" "$base" --plist-format binary "''${configGraftArgs[@]}"'';
-      }
-      // args.passthru or { };
+      passthru = args.passthru or { } // {
+        functions = ''
+          readTarget() {
+            if ! defaults export "$target" "$scratch"; then
+              warn "Skipping plist domain $target: defaults export failed, so it was left untouched"
+              exit 0
+            fi
+            if [[ ! -s $scratch ]]; then
+              warn "Skipping plist domain $target: defaults export wrote nothing, so it was left untouched"
+              exit 0
+            fi
+          }
+          merge() {
+            "''${1:-run}" config-graft plist "$scratch" "$desired" "$base" --plist-format binary \
+              "''${configGraftArgs[@]}"
+          }
+        ''
+        + args.passthru.functions or "";
+      };
     };
 
   # A `cfprefsdDomain`'s reconciler builder: the base's with
@@ -223,7 +226,7 @@ rec {
   # A tree. A removal (`removing`, from the module) leaves a target that is not
   # a directory alone.
   directoryTree =
-    finalAttrs: args:
+    _finalAttrs: args:
     {
       format = "directory";
       removing = false;
@@ -238,20 +241,17 @@ rec {
           fi
         fi
       '';
-      graftPhase = ''
-        ${finalAttrs.passthru.beforeGraft}
-        if [[ -n $changed ]]; then
-          run ${finalAttrs.passthru.mergeCommand}
-          ${finalAttrs.passthru.afterChange}
-        fi
-      '';
     }
     // args
     // {
-      passthru = {
-        mergeCommand = ''config-graft directory "''${configGraftArgs[@]}" "$target" "$desired" "$base"'';
-      }
-      // args.passthru or { };
+      passthru = args.passthru or { } // {
+        functions = ''
+          merge() {
+            "''${1:-run}" config-graft directory "''${configGraftArgs[@]}" "$target" "$desired" "$base"
+          }
+        ''
+        + args.passthru.functions or "";
+      };
     };
 
   # A directory tree's reconciler builder: the base's with `directoryTree`.

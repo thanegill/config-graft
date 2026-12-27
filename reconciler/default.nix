@@ -103,39 +103,58 @@ let
     fi
   '';
 
-  # The BASE link's `base`, when it was applied to this target. One with no `base`
-  # is left by a DESIRED outside the store, whose BASE is not the link's to give.
-  linkedBasePhase = ''
-    if [[ -z $base && -L $baseLink ]]; then
-      if [[ ! -e $baseLink ]]; then
-        warn "Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store"
-      elif ! appliedToTarget; then
-        info "Starting fresh on $target: this entry last applied to ''${baseTarget:-another target}"
-      elif [[ ! -e $baseLink/base ]]; then
-        info "Pruning nothing from $target: what was last applied came from outside the Nix store"
-      else
-        base=$baseLink/base
-      fi
-    fi
-  '';
-
-  # Clears `changed` when the merge would change nothing. The graft is skipped
-  # then, so that an app saving in between cannot make it change what the check did
-  # not, and a later check never sets `changed` again. A check that fails (neither
-  # 0 nor 3) is no answer: `changed` stays set, and the graft fails by itself,
-  # unless the phase goes by `checkStatus` first (Darwin's `quitPhase`). What it
-  # printed is shown only when there is no graft to print it.
-  detectChange = mergeCommand: ''
-    if [[ -n $changed ]]; then
-      checkStatus=0
-      checkErrors=$(${mergeCommand} --check 2>&1 >/dev/null) || checkStatus=$?
-      if ((checkStatus == 0)); then
-        changed=
-        if [[ -n $checkErrors ]]; then
-          printf '%s\n' "$checkErrors" >&2
+  # The shell the phases share, each a function its builder defines (passthru
+  # `functions`), which a builder over it may define again:
+  # - `appliedToTarget`: whether the BASE link was applied to this target, which it
+  #   leaves in `baseTarget` (`read` keeps the newlines a target may end in, which
+  #   `$(...)` would drop).
+  # - `baseFromLink`: sets `base` to the BASE link's, when it was applied to this
+  #   target. One with no `base` is left by a DESIRED outside the store, whose BASE
+  #   is not the link's to give.
+  # - `readTarget`: reads again what the run has read of the target, for a builder
+  #   whose run reads it (a domain's export).
+  # - `detectChange`: clears `changed` when the merge would change nothing, by a
+  #   format's `merge`, which grafts, or as `merge check` only asks whether that
+  #   would change anything. The graft is skipped then, so that an app saving in
+  #   between cannot make it change what the check did not, and a later check never
+  #   sets `changed` again. A check that fails (neither 0 nor 3) is no answer:
+  #   `changed` stays set, and the graft fails by itself, unless the phase goes by
+  #   `checkStatus` first (Darwin's `quitPhase`). What it printed is shown only when
+  #   there is no graft to print it.
+  functions = ''
+    appliedToTarget() {
+      baseTarget=
+      IFS= read -r -d ''' baseTarget 2>/dev/null <"$baseLink/target" || true
+      baseTarget=''${baseTarget%$'\n'}
+      [[ $baseTarget == "$target" ]]
+    }
+    baseFromLink() {
+      if [[ -z $base && -L $baseLink ]]; then
+        if [[ ! -e $baseLink ]]; then
+          warn "Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store"
+        elif ! appliedToTarget; then
+          info "Starting fresh on $target: this entry last applied to ''${baseTarget:-another target}"
+        elif [[ ! -e $baseLink/base ]]; then
+          info "Pruning nothing from $target: what was last applied came from outside the Nix store"
+        else
+          base=$baseLink/base
         fi
       fi
-    fi
+    }
+    readTarget() { :; }
+    check() { "$@" --check; }
+    detectChange() {
+      if [[ -n $changed ]]; then
+        checkStatus=0
+        checkErrors=$(merge check 2>&1 >/dev/null) || checkStatus=$?
+        if ((checkStatus == 0)); then
+          changed=
+          if [[ -n $checkErrors ]]; then
+            printf '%s\n' "$checkErrors" >&2
+          fi
+        fi
+      fi
+    }
   '';
 
   # What `bin/reconcile` runs, in order, each when it is set: `quit` on Darwin,
@@ -198,14 +217,12 @@ let
   # nothing, and `$2` `--dry-run` on a dry run. Anything else is refused, or a
   # lone `--dry-run`, taken as the link, or a misspelt one would be a real run.
   # `changed` is whether the merge changes the target, until a phase finds that it
-  # does not.
+  # does not; `reloads` is whether the run has a `reloadPhase`, and `reloadDue`
+  # whether it owes the entry one.
   # Then the helpers every phase may call, `info`, `warn` and `run`, which runs a
-  # command, or on a dry run prints it after `dryRunPrefix`; `appliedToTarget`,
-  # whether the BASE link was applied to this target, which it leaves in
-  # `baseTarget` (`read` keeps the newlines a target may end in, which `$(...)`
-  # would drop); and the header line before each phase, printed only under
-  # `CONFIG_GRAFT_DEBUG`.
-  preamble = ''
+  # command, or on a dry run prints it after `dryRunPrefix`, and the header line
+  # before each phase, printed only under `CONFIG_GRAFT_DEBUG`.
+  preamble = runsReload: ''
     if [[ ''${1-} == -* || (-n ''${2-} && $2 != --dry-run) || $# -gt 2 ]]; then
       printf 'config-graft: unexpected arguments: %s; usage: %s [<link> [--dry-run]]\n' "$*" "$0" >&2
       exit 2
@@ -213,12 +230,14 @@ let
     baseLink=''${1-}
     base=
     changed=1
+    reloads=${lib.optionalString runsReload "1"}
+    reloadDue=
     dryRun=
     if [[ ''${2-} == --dry-run ]]; then
       dryRun=1
     fi
     readonly dryRun
-    export base baseLink changed dryRun
+    export base baseLink changed dryRun reloads reloadDue
     info() { printf 'config-graft: %s\n' "$1"; }
     warn() { printf 'config-graft: warning: %s\n' "$1" >&2; }
     run() {
@@ -227,13 +246,6 @@ let
       else
         "$@"
       fi
-    }
-    # shellcheck disable=SC2329
-    appliedToTarget() {
-      baseTarget=
-      IFS= read -r -d ''' baseTarget 2>/dev/null <"$baseLink/target" || true
-      baseTarget=''${baseTarget%$'\n'}
-      [[ $baseTarget == "$target" ]]
     }
     runningPhase() {
       if [[ -n ''${CONFIG_GRAFT_DEBUG-} ]]; then
@@ -299,6 +311,9 @@ lib.extendMkDerivation {
       #   expansion that will not happen (an entry named `$HOME.json`);
       # - SC2089 and SC2090: it single-quotes a value holding a quote or a
       #   backslash, which reads as quoting meant for a later command.
+      # SC2317 and SC2329 are off too: not every entry calls every function, and to
+      # shellcheck a phase or hook that always exits keeps what follows it, and the
+      # trap, from ever running.
       # `readonlyAttributes` are read-only once the `prologue` has run (a unit
       # entry's sets `desired` to a copy); `base` is not among them, since
       # `basePhase` sets it.
@@ -321,48 +336,45 @@ lib.extendMkDerivation {
             "SC2089"
             "SC2090"
             "SC2100"
+            "SC2317"
+            "SC2329"
           ];
           text = ''
-            ${preamble}
+            ${preamble runsReload}
+            ${finalAttrs.passthru.functions}
             tempFiles=()
-            # To shellcheck, a `reloadPhase` or last hook that always exits keeps
-            # what follows it, and the trap, from ever running.
             ${lib.optionalString runsReload ''
               runReload() {
                 reloadDue=
                 ${finalAttrs.reloadPhase}
-                # shellcheck disable=SC2317
                 :
               }
-              # shellcheck disable=SC2329
               ownTempFiles() {
                 tempFiles=()
                 trap 'rm -f -- "''${tempFiles[@]}"' EXIT
               }
             ''}
-            # shellcheck disable=SC2329
             finish() {
-              local exitStatus=$? hookStatus=0
+              local configGraftExitStatus=$? configGraftHookStatus=0
               set +e
               ${lib.optionalString runsReload ''
-                if [[ -n ''${reloadDue-} && -z $dryRun ]]; then
+                if [[ -n $reloadDue && -z $dryRun ]]; then
                   runningPhase reload
                   (ownTempFiles; set -e; runReload)
-                  exitStatus=$((exitStatus ? exitStatus : $?))
+                  configGraftExitStatus=$((configGraftExitStatus ? configGraftExitStatus : $?))
                 fi
               ''}
-              trap 'hookStatus=$((hookStatus ? hookStatus : $?))' ERR
+              trap 'configGraftHookStatus=$((configGraftHookStatus ? configGraftHookStatus : $?))' ERR
               ${phaseTextOf "release"}
-              exitStatus=$((exitStatus ? exitStatus : hookStatus))
+              configGraftExitStatus=$((configGraftExitStatus ? configGraftExitStatus : configGraftHookStatus))
               rm -f -- "''${tempFiles[@]}"
-              exit "$exitStatus"
+              exit "$configGraftExitStatus"
             }
             trap finish EXIT
             ${finalAttrs.passthru.prologue}
             readonly ${lib.concatStringsSep " " finalAttrs.readonlyAttributes}
 
             ${lib.concatMapStrings phaseTextOf finalAttrs.phases}
-            # shellcheck disable=SC2317
             :
           '';
         };
@@ -413,7 +425,16 @@ lib.extendMkDerivation {
       baseLinkPath = null;
       phases = defaultPhases;
       guardPhase = guardPhase finalAttrs;
-      basePhase = linkedBasePhase;
+      basePhase = "baseFromLink\n";
+      graftPhase = ''
+        if [[ -n $reloads ]]; then
+          detectChange
+        fi
+        if [[ -n $changed ]]; then
+          merge
+          reloadDue=$reloads
+        fi
+      '';
       recordPhase = ''
         if [[ -n $baseLink && -n $baseRecord ]]; then
           run config-graft-base record --link "$baseLink" --base "$baseRecord"
@@ -437,25 +458,23 @@ lib.extendMkDerivation {
       ]
       ++ args.readonlyAttributes or [ ];
       passthru = {
-        inherit tools apps;
         inherit
+          tools
+          apps
           hooksOf
           phaseText
           phaseAttrsOf
-          linkedBasePhase
           ;
-        detectChange = detectChange finalAttrs.passthru.mergeCommand;
-        # What a graft phase starts with.
-        beforeGraft = lib.optionalString runsReload finalAttrs.passthru.detectChange;
-        # What the phase that changes the target does right after it.
-        afterChange = lib.optionalString runsReload "reloadDue=1";
         extraApps = { };
         # Shell a builder runs before any check, where it may still set the
         # attributes in `readonlyAttributes`.
         prologue = "";
         exportedAttributes = builtins.attrNames (runtimeEnvOf finalAttrs);
       }
-      // args.passthru or { };
+      // args.passthru or { }
+      // {
+        functions = functions + args.passthru.functions or "";
+      };
       # Links each program into `bin/` under its own name.
       buildCommand = ''
         mkdir -p "$out/bin"

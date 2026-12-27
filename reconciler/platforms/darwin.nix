@@ -43,7 +43,7 @@ rec {
       quitPhase = ''
         if ((''${#restartIfChanged[@]} > 0)); then
           checkStatus=0
-          ${finalAttrs.passthru.detectChange}
+          detectChange
           if ((checkStatus != 0 && checkStatus != 3)); then
             printf '%s\n' "$checkErrors" >&2
             warn "Leaving $target alone, and quitting no app: config-graft cannot merge it"
@@ -62,9 +62,7 @@ rec {
           elif ((quitStatus != 0)); then
             exit "$quitStatus"
           fi
-          ${lib.optionalString (finalAttrs.passthru ? readTarget) ''
-            ${finalAttrs.passthru.readTarget}
-          ''}
+          readTarget
         fi
       '';
       releasePhase = ''

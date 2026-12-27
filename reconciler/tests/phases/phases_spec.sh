@@ -47,7 +47,7 @@ Describe 'reconciler phases'
     export STUB_READ=0 STUB_EXPORT=good STUB_IMPORT=ok
     export STUB_SKIP=0 STUB_QUIT=0 STUB_RELAUNCH=0 STUB_CHECK=3
     unset STUB_FAILS STUB_WARNING RECONCILER_PRE_GUARD RECONCILER_POST_GRAFT
-    unset RECONCILER_PRE_RECORD RECONCILER_RELOAD
+    unset RECONCILER_PRE_RECORD RECONCILER_RELOAD RECONCILER_RELEASE
     ids="$(id -u) $(id -g)"
     export STUB_USER=app STUB_GROUPS=
     STUB_SERVICE=$(service app "${ids% *}" "${ids#* }")
@@ -124,6 +124,7 @@ STUB
     skipIfRunning=()
     restartIfChanged=()
     decodeEncodeFlags=()
+    ownAttributes=()
   }
   BeforeEach 'setup'
 
@@ -159,7 +160,8 @@ STUB
     shift
     declare -p format target desired createIfMissing removing unit base basePath \
       baseRecord privateCopy hostRoot quitTimeout asUser pgrepNameLimit configGraftArgs \
-      skipIfRunning restartIfChanged decodeEncodeFlags >"$work/attrs.sh"
+      skipIfRunning restartIfChanged decodeEncodeFlags \
+      "${ownAttributes[@]}" >"$work/attrs.sh"
     RECONCILER_ATTRS=$work/attrs.sh "$root/$probe" "$@"
   }
 
@@ -209,6 +211,43 @@ STUB
       The status should be success
       The output should include 'Reconciling'
       Assert test ! -e "$(grep -o -- '--quit-list [^ ]*' "$CALLS" | head -n 1 | cut -d' ' -f2)"
+    End
+  End
+
+  # Attributes an entry adds, by names a function might use for a variable of its
+  # own. The EXIT trap of a run that ends inside a function sees that one's locals.
+  Describe 'an attribute of the user'
+    # Gives the entry an attribute of each name in `$@`, and a hook, `$shows`, that
+    # prints what they hold, which should be `$own`.
+    attributes() {
+      ownAttributes=("$@")
+      shows='echo "own:' own='own:'
+      for name in "$@"; do
+        declare -g "$name=own-$name"
+        shows+=" \$$name"
+        own+=" own-$name"
+      done
+      shows+='"'
+    }
+
+    Describe 'on a unit entry whose start fails'
+      Parameters
+        'systemd does not answer' / 'systemctl cannot ask systemd for its user'
+        'a mount hides /proc' /nowhere 'a mount of the service hides /proc'
+      End
+
+      It "keeps its value for releasePhase when $1"
+        attributes directory recordedIn shown property serviceUid serviceGid userEntry \
+          userName groups group getentStatus properties userGroups service \
+          exitStatus hookStatus
+        real_desired
+        export STUB_SERVICE='' RECONCILER_RELEASE=$shows
+        hostRoot=$2
+        When run reconcile unit link
+        The status should equal 1
+        The output should equal "$own"
+        The stderr should include "$3"
+      End
     End
   End
 

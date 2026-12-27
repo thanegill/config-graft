@@ -85,7 +85,7 @@ When the run ends, however it ended, its exit trap runs `releasePhase` with its 
 
 With `CONFIG_GRAFT_DEBUG` set to anything but empty in its environment, `bin/reconcile` prints `config-graft: running <phase>` before each phase.
 
-One bash runs them all under errexit, nounset and pipefail, so a phase sees what an earlier one set, and the first failure ends the run and fails the entry. A failure is what errexit stops at, so a phase or hook that ends in a false `[[ ... ]] && ...` hasn't failed. Every phase sees the attributes, `$base` (the BASE `basePhase` chose), `$dryRun` (set on [a dry run](#a-dry-run)), and the helpers `info`, `warn` and `run`. The attributes in `readonlyAttributes` (`target`, `format`, `desired`, `configGraftArgs`, `baseLink`, `baseRecord`, `skipIfRunning` and, on Darwin, `restartIfChanged`) are read-only, so a hook that sets one fails the run; `base` stays writable. A temporary file a phase adds to the `tempFiles` array is removed when the run ends. [The variables a phase reads](#the-variables-a-phase-reads) lists every variable.
+One bash runs them all under errexit, nounset and pipefail, so a phase sees what an earlier one set, and the first failure ends the run and fails the entry. A failure is what errexit stops at, so a phase or hook that ends in a false `[[ ... ]] && ...` hasn't failed. Every phase sees the attributes, `$base` (the BASE `basePhase` chose), `$dryRun` (set on [a dry run](#a-dry-run)), and [the functions a phase may call](#the-functions-a-phase-may-call). The attributes in `readonlyAttributes` (`target`, `format`, `desired`, `configGraftArgs`, `baseLink`, `baseRecord`, `skipIfRunning` and, on Darwin, `restartIfChanged`) are read-only, so a hook that sets one fails the run; `base` stays writable. A temporary file a phase adds to the `tempFiles` array is removed when the run ends. [The variables a phase reads](#the-variables-a-phase-reads) lists every variable.
 
 - `guardPhase`: `skipIfRunning`: skip the entry while a listed app runs.
 - `checkTargetPhase`: whether to reconcile at all. A file entry leaves a missing or empty target alone without `createIfMissing`. A domain entry exports the domain here, and is skipped when the export fails or writes nothing; a directory entry that is `removing` is left alone when the target is not a directory.
@@ -187,7 +187,11 @@ Every phase runs in one bash under errexit, nounset and pipefail. These are the 
 | `baseRecord` | the base | yes | the store directory the link points at once DESIRED has applied, or empty when nothing is applied |
 | `base` | the run | no | the BASE `basePhase` chose; empty before it, unless a hook sets one |
 | `changed` | the run | no | `1`, until `quitPhase` or `graftPhase` finds that the graft would change nothing and empties it. A `graftPhase` you replace should empty it too when it changes nothing, or `reloadPhase` runs every time; with `restartIfChanged`, `quitPhase` may have emptied it already, and yours should then merge nothing, since it runs [while the app is open](#what-an-override-can-break) |
-| `reloadDue` | the run | no | `1` from the moment the target is changed until `reloadPhase` starts, for an entry that has one ([above](#a-reloadphase-the-merge-is-owed)); a `graftPhase` you replace should set it once it has written |
+| `reloads` | the run | no | `1` for an entry that has a `reloadPhase`, otherwise empty |
+| `reloadDue` | the run | no | `1` from the moment the target is changed until `reloadPhase` starts, for an entry that has one ([above](#a-reloadphase-the-merge-is-owed)); a `graftPhase` you replace should set it to `$reloads` once it has written, but not a domain's: `importPhase` sets it, once the import has succeeded |
+| `baseTarget` | the run | no | the target the BASE link was applied to, once `appliedToTarget` has looked |
+| `checkStatus` | the run | no | what `merge check` exited with, the last time `detectChange` asked |
+| `checkErrors` | the run | no | what it printed on stderr then |
 | `dryRun` | the run | yes, from the start | `1` on a dry run, when `run` reports each command instead of running it |
 | `dryRunPrefix` | the base | no | what `run` prints before a command on a dry run |
 | `tempFiles` | the run | no | an array of files removed when the run ends |
@@ -206,12 +210,42 @@ Every phase runs in one bash under errexit, nounset and pipefail. These are the 
 | `basePath` | `systemdService` (NixOS) | no | where a DESIRED outside the store keeps its BASE, `/var/lib/config-graft/base/<format>/<BASE key>` |
 | `privateCopy` | `systemdService` (NixOS) | no | what the paths of the copies of DESIRED and BASE start with, `/run/config-graft-<format>-<BASE key>` |
 | `hostRoot` | `systemdService` (NixOS) | no | the root of the system's own view of its files, `/proc/1/root` |
+| `copyOwner` | `systemdService` (NixOS) | no | an array of the `install` flags that give a copy to the service's user; empty for a service that runs as root |
 | `serviceUser` | `systemdService` (NixOS) | no | an array of the command `asServiceUser` puts before its own; empty for a service that runs as root in no group of its own |
 | `in` | decode and encode | no | the phase's input file, also `$1`: the target's bytes as read, or the encoded bytes a second decode checks (decode), or the merged document (encode) |
 | `original` | decode and encode | no | the target's bytes as read, also `$2`; an empty file on a first apply; the encoded bytes when decode checks them |
 | `out` | decode and encode | no | the file to write the phase's output to, in the program's temporary directory (not the build's `$out`) |
 | `targetResolved` | decode and encode | no | the file the write lands on, under `followSymlinks` |
 | `firstApply` | decode and encode | no | `1` when there is no target yet, otherwise `0` |
+
+## The functions a phase may call
+
+Each is defined by a builder, before the first phase runs:
+
+- `info <text>` and `warn <text>`: print a line under the `config-graft:` prefix, `warn`'s to stderr.
+- `run <command> ...`: run a command, or on [a dry run](#a-dry-run) print it.
+- `merge`: graft DESIRED into the target (for a domain, into the export) through `run`. `merge check` only asks whether that would change it, with config-graft's `--check`, also on a dry run: 0 when nothing would, 3 when something would, anything else when it can't tell.
+- `detectChange`: ask `merge check`, unless `$changed` is empty already, and empty it when nothing would change.
+- `readTarget`: export a domain again; for any other entry it does nothing.
+- `appliedToTarget`: whether the BASE link was applied to this `target`.
+- `baseFromLink`: what `basePhase` does with the link.
+- `asServiceUser <command> ...`: only for an entry with `systemdService`, run a command [as the service's user](#at-a-services-start-who-runs-what).
+
+So a `graftPhase` of your own that does something about the merge can still leave the merge itself to `merge`. This one is for a file or a directory. A domain's merge only reaches its export, so its `graftPhase` leaves out the `reloadDue` line, which `importPhase` has:
+
+```nix
+reconciler = _: {
+  graftPhase = ''
+    if [[ -n $reloads ]]; then
+      detectChange
+    fi
+    if [[ -n $changed ]]; then
+      merge || { warn "$target was not merged"; exit 1; }
+      reloadDue=$reloads
+    fi
+  '';
+};
+```
 
 ## What an override can break
 
