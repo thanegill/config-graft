@@ -49,7 +49,7 @@ Its attributes:
 - `runtimeInputs`: packages whose `bin` is put on `PATH` for every phase, after the inputs: the platform's `pgrep`, `systemctl` and `defaults`, and whatever an override adds.
 - `createIfMissing` (a file or domain entry): whether a missing or empty target is created; off with `settings = null`, or on NixOS `createIfMissing = false`. A directory entry has `removing` instead (`source = null`).
 - `decodeEncodeFlags` (a file entry): the `--decode` and `--encode` its graft passes ([below](#a-file-in-a-wrapper-decode-and-encode)).
-- `phases`, `prePhases`, `checkPhases`, `preGraftPhases`, `postGraftPhases`, `postPhases`, `exitHooks` and `failureHooks`: the lists of phases `bin/reconcile` and its exit trap run, which are the builders' own ([below](#phases)).
+- `phases`, `prePhases`, `checkPhases`, `preGraftPhases`, `postGraftPhases` and `postPhases`: the lists of phases `bin/reconcile` runs, which are the builders' own ([below](#phases)).
 - `dryRunPrefix`: what a dry run prints before each command it would run: empty, or `config-graft: would run ` on NixOS.
 - `readonlyAttributes`: the attributes no phase may change, below.
 - `skipIfRunning`, and on Darwin `restartIfChanged` and `quitTimeout`: the options themselves, with nix-darwin's `asUser`, who both ask about apps as. On Linux, `pgrepNameLimit` is how many bytes of a process name its pgrep matches, 15.
@@ -77,7 +77,7 @@ To add a step, fill in the hook before or after the phase it belongs to. A hook 
 
 Unlike stdenv, the driver runs each phase's `pre*` and `post*` hooks around it, so a phase never calls `runHook`, and replacing a phase keeps its hooks.
 
-When the run ends, its exit trap runs `exitHooks` after a run that succeeded and `failureHooks` after one that failed, as stdenv's `exitHandler` does, each a list of phases run with their hooks (stdenv's are commands). A failed run keeps its own exit status when a failure hook fails; after a run that succeeded, the first failure in the exit hooks becomes the run's. Every one of them runs, even when an earlier one failed. A hook that runs there, `postRelease` say, must not call `exit`: that ends the trap at once, so the hooks after it don't run (an app may stay closed), its status takes the place of the run's, and the temporary files stay behind. Darwin's `release` is in both, so the apps `quitPhase` quit are relaunched however the run ends; it is listed twice, rather than in a third "always" list, to keep to stdenv's two.
+When the run ends, however it ended, its exit trap runs `releasePhase` with its hooks: Darwin's relaunches the apps `quitPhase` quit, and anywhere else it is empty, for you to fill in. A run that failed keeps its own exit status when `releasePhase` or one of its hooks fails; a run that succeeded then fails with theirs. All of it runs, even after a command in it failed. Nothing there may call `exit`: that ends the trap at once, so what follows doesn't run (an app may stay closed), its status takes the place of the run's, and the temporary files stay behind.
 
 With `CONFIG_GRAFT_DEBUG` set to anything but empty in its environment, `bin/reconcile` prints `config-graft: running <phase>` before each phase.
 
@@ -91,7 +91,7 @@ One bash runs them all under errexit, nounset and pipefail, so a phase sees what
 - `importPhase`: a domain's `defaults import`, before `record`, unless `$changed` is empty.
 - `recordPhase`: pointing the BASE link at what was applied. For a DESIRED outside the store, an entry with `systemdService` first replaces `basePath` with a copy of it, and removes `basePath` once one in the store is recorded.
 - `reloadPhase`: empty, for you to fill in ([below](#after-a-merge-that-changed-something-reloadphase)). It runs as the shell function `runReload`, unless `$changed` is empty.
-- `releasePhase` (Darwin): relaunching the apps `quitPhase` quit, from `exitHooks` and `failureHooks`, so when the run ends, after a failure too.
+- `releasePhase`: on Darwin, relaunching the apps `quitPhase` quit; empty elsewhere. It runs when the run ends, after a failure too.
 
 ### At a service's start: who runs what
 
@@ -160,7 +160,7 @@ reconciler = _: { reloadPhase = "/usr/bin/killall Dock || true"; };
 
 ### A `reloadPhase` the merge is owed
 
-Once `graftPhase` (for a domain, `importPhase`) has changed the target, the run owes the entry its `reloadPhase`, since the next run will find nothing to change. `$reloadDue` says so until it starts. When the run ends before that, its exit trap runs `reloadPhase` first, ahead of the exit or failure hooks, so before `releasePhase` relaunches any app. That is so after:
+Once `graftPhase` (for a domain, `importPhase`) has changed the target, the run owes the entry its `reloadPhase`, since the next run will find nothing to change. `$reloadDue` says so until it starts. When the run ends before that, its exit trap runs `reloadPhase` first, before `releasePhase` relaunches any app. That is so after:
 
 - a later phase or hook that failed (`postGraft`, `recordPhase`, `preReload`); the run keeps that first failure's status, whatever `reloadPhase` does;
 - an `exit 0`;

@@ -314,7 +314,20 @@ let
           };
         }
     )
-    + "touch $out"
+    # `releasePhase` runs on any platform, however the run ended.
+    + ''
+      echo '{' > broken.json
+      ${
+        (reconciler.mkReconciler {
+          format = "json";
+          target = "broken.json";
+          desired = json "exit.json" { theme = "dark"; };
+        }).overrideAttrs
+          { releasePhase = "echo released >released"; }
+      }/bin/reconcile "" && { echo "a broken target was merged"; exit 1; }
+      [ "$(cat released)" = released ] || { echo "a failed run did not run releasePhase"; exit 1; }
+      touch $out
+    ''
   );
 
   # The trigger a unit entry's drop-in holds changes with the entry, and with
@@ -555,8 +568,6 @@ let
         "postGraftPhases"
         "postPhases"
         "phases"
-        "exitHooks"
-        "failureHooks"
       ];
     }
     {

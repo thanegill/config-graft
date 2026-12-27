@@ -313,7 +313,7 @@ STUB
       Assert called 'config-graft-running-apps relaunch'
     End
 
-    It 'names the relaunch under CONFIG_GRAFT_DEBUG, as the failure hook after a failed graft'
+    It 'names the relaunch under CONFIG_GRAFT_DEBUG, after a failed graft too'
       export CONFIG_GRAFT_DEBUG=1 STUB_FAILS=/desired.json
       When run reconcile darwinFile
       The status should equal 3

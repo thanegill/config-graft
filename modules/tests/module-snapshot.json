@@ -271,12 +271,6 @@
                 "--no-owner"
               ],
               "desired": "/nix/store/<hash>-empty-directory",
-              "exitHooks": [
-                "release"
-              ],
-              "failureHooks": [
-                "release"
-              ],
               "format": "directory",
               "name": "config-graft-reconciler-.config-app-old-plugins",
               "phases": [
@@ -308,7 +302,7 @@
               ],
               "target": "/home/golden/.config/app/old-plugins"
             },
-            "phases": "c24e52414aa2",
+            "phases": "306a51f049aa",
             "tools": [
               "coreutils",
               "config-graft",
@@ -327,12 +321,6 @@
                 "safe"
               ],
               "desired": "/nix/store/<hash>-a.json/plugins",
-              "exitHooks": [
-                "release"
-              ],
-              "failureHooks": [
-                "release"
-              ],
               "format": "directory",
               "name": "config-graft-reconciler-.config-app-root",
               "phases": [
@@ -366,7 +354,7 @@
               ],
               "target": "/home/golden/.config/app/root"
             },
-            "phases": "c24e52414aa2",
+            "phases": "306a51f049aa",
             "tools": [
               "coreutils",
               "config-graft",
@@ -388,12 +376,6 @@
               "createIfMissing": true,
               "decodeEncodeFlags": [],
               "desired": "/nix/store/<hash>-managed-json-.config-app-config.json",
-              "exitHooks": [
-                "release"
-              ],
-              "failureHooks": [
-                "release"
-              ],
               "format": "json",
               "name": "config-graft-reconciler-.config-app-config.json",
               "phases": [
@@ -424,7 +406,7 @@
               ],
               "target": "/home/golden/.config/app/config.json"
             },
-            "phases": "a3aa8b35969f",
+            "phases": "2c17b608e9c9",
             "tools": [
               "coreutils",
               "config-graft",
@@ -444,12 +426,6 @@
               "createIfMissing": true,
               "decodeEncodeFlags": [],
               "desired": "/nix/store/<hash>-managed-json-.config-app-forced.json",
-              "exitHooks": [
-                "release"
-              ],
-              "failureHooks": [
-                "release"
-              ],
               "format": "json",
               "name": "config-graft-reconciler-.config-app-forced.json",
               "phases": [
@@ -480,7 +456,7 @@
               ],
               "target": "/home/golden/.config/app/forced.json"
             },
-            "phases": "a3aa8b35969f",
+            "phases": "2c17b608e9c9",
             "tools": [
               "coreutils",
               "config-graft",
@@ -501,12 +477,6 @@
               "createIfMissing": true,
               "decodeEncodeFlags": [],
               "desired": "/nix/store/<hash>-managed-json-.config-app-indent.json",
-              "exitHooks": [
-                "release"
-              ],
-              "failureHooks": [
-                "release"
-              ],
               "format": "json",
               "name": "config-graft-reconciler-.config-app-indent.json",
               "phases": [
@@ -537,7 +507,7 @@
               ],
               "target": "/home/golden/.config/app/indent.json"
             },
-            "phases": "a3aa8b35969f",
+            "phases": "2c17b608e9c9",
             "tools": [
               "coreutils",
               "config-graft",
@@ -553,12 +523,6 @@
               "createIfMissing": true,
               "decodeEncodeFlags": [],
               "desired": "/nix/store/<hash>-module-snapshot-source.json",
-              "exitHooks": [
-                "release"
-              ],
-              "failureHooks": [
-                "release"
-              ],
               "format": "json",
               "name": "config-graft-reconciler-.config-app-literal.json",
               "phases": [
@@ -589,7 +553,7 @@
               ],
               "target": "/home/golden/.config/app/literal.json"
             },
-            "phases": "a3aa8b35969f",
+            "phases": "2c17b608e9c9",
             "tools": [
               "coreutils",
               "config-graft",
@@ -609,12 +573,6 @@
               "createIfMissing": true,
               "decodeEncodeFlags": [],
               "desired": "/nix/store/<hash>-managed-json-.config-app-override.json",
-              "exitHooks": [
-                "release"
-              ],
-              "failureHooks": [
-                "release"
-              ],
               "format": "json",
               "name": "config-graft-reconciler-.config-app-override.json",
               "phases": [
@@ -645,7 +603,7 @@
               ],
               "target": "/home/golden/.config/app/override.json"
             },
-            "phases": "78dfb00fc066",
+            "phases": "0ac9c4068833",
             "tools": [
               "coreutils",
               "config-graft",
@@ -661,12 +619,6 @@
               "createIfMissing": true,
               "decodeEncodeFlags": [],
               "desired": "/nix/store/<hash>-managed-json-.config-app-package.json",
-              "exitHooks": [
-                "release"
-              ],
-              "failureHooks": [
-                "release"
-              ],
               "format": "json",
               "name": "config-graft-reconciler-.config-app-package.json",
               "phases": [
@@ -697,7 +649,7 @@
               ],
               "target": "/home/golden/.config/app/package.json"
             },
-            "phases": "a3aa8b35969f",
+            "phases": "2c17b608e9c9",
             "tools": [
               "coreutils",
               "config-graft-entry",
@@ -713,12 +665,6 @@
               "createIfMissing": false,
               "decodeEncodeFlags": [],
               "desired": "/nix/store/<hash>-managed-json-.config-app-removed.json",
-              "exitHooks": [
-                "release"
-              ],
-              "failureHooks": [
-                "release"
-              ],
               "format": "json",
               "name": "config-graft-reconciler-.config-app-removed.json",
               "phases": [
@@ -749,7 +695,7 @@
               ],
               "target": "/home/golden/.config/app/removed.json"
             },
-            "phases": "a3aa8b35969f",
+            "phases": "2c17b608e9c9",
             "tools": [
               "coreutils",
               "config-graft",
@@ -773,12 +719,6 @@
                 "/nix/store/<hash>-config-graft-reconciler-.mozilla-firefox-default-search.json.mozlz4-encode/bin/config-graft-reconciler-.mozilla-firefox-default-search.json.mozlz4-encode"
               ],
               "desired": "/nix/store/<hash>-managed-json-.mozilla-firefox-default-search.json.mozlz4",
-              "exitHooks": [
-                "release"
-              ],
-              "failureHooks": [
-                "release"
-              ],
               "format": "json",
               "name": "config-graft-reconciler-.mozilla-firefox-default-search.json.mozlz4",
               "phases": [
@@ -810,7 +750,7 @@
               ],
               "target": "/home/golden/.mozilla/firefox/default/search.json.mozlz4"
             },
-            "phases": "520a219080c1",
+            "phases": "ff04cdb06099",
             "tools": [
               "coreutils",
               "config-graft",
@@ -826,12 +766,6 @@
               "createIfMissing": true,
               "decodeEncodeFlags": [],
               "desired": "/nix/store/<hash>-managed-json--home-golden-.config-app-absolute.json",
-              "exitHooks": [
-                "release"
-              ],
-              "failureHooks": [
-                "release"
-              ],
               "format": "json",
               "name": "config-graft-reconciler--home-golden-.config-app-absolute.json",
               "phases": [
@@ -862,7 +796,7 @@
               ],
               "target": "/home/golden/.config/app/absolute.json"
             },
-            "phases": "a3aa8b35969f",
+            "phases": "2c17b608e9c9",
             "tools": [
               "coreutils",
               "config-graft",
@@ -884,12 +818,6 @@
               "createIfMissing": true,
               "decodeEncodeFlags": [],
               "desired": "/nix/store/<hash>-managed-plist-Library-Preferences-com.example.binary.plist",
-              "exitHooks": [
-                "release"
-              ],
-              "failureHooks": [
-                "release"
-              ],
               "format": "plist",
               "name": "config-graft-reconciler-Library-Preferences-com.example.binary.plist",
               "phases": [
@@ -920,7 +848,7 @@
               ],
               "target": "/home/golden/Library/Preferences/com.example.binary.plist"
             },
-            "phases": "a3aa8b35969f",
+            "phases": "2c17b608e9c9",
             "tools": [
               "coreutils",
               "config-graft",
@@ -936,12 +864,6 @@
               "createIfMissing": true,
               "decodeEncodeFlags": [],
               "desired": "/nix/store/<hash>-managed-plist-Library-Preferences-com.example.format.plist",
-              "exitHooks": [
-                "release"
-              ],
-              "failureHooks": [
-                "release"
-              ],
               "format": "plist",
               "name": "config-graft-reconciler-Library-Preferences-com.example.format.plist",
               "phases": [
@@ -972,7 +894,7 @@
               ],
               "target": "/home/golden/Library/Preferences/com.example.format.plist"
             },
-            "phases": "a3aa8b35969f",
+            "phases": "2c17b608e9c9",
             "tools": [
               "coreutils",
               "config-graft",
@@ -991,12 +913,6 @@
               ],
               "createIfMissing": true,
               "desired": "/nix/store/<hash>-managed-plist-com.example.domain",
-              "exitHooks": [
-                "release"
-              ],
-              "failureHooks": [
-                "release"
-              ],
               "format": "plist",
               "isDomain": true,
               "name": "config-graft-reconciler-com.example.domain",
@@ -1034,7 +950,7 @@
               ],
               "target": "com.example.domain"
             },
-            "phases": "c0e7c3927cf2",
+            "phases": "25c69ef4052d",
             "tools": [
               "coreutils",
               "config-graft",
@@ -1058,12 +974,6 @@
               "createIfMissing": true,
               "decodeEncodeFlags": [],
               "desired": "/nix/store/<hash>-managed-xml-.config-app-config.xml",
-              "exitHooks": [
-                "release"
-              ],
-              "failureHooks": [
-                "release"
-              ],
               "format": "xml",
               "name": "config-graft-reconciler-.config-app-config.xml",
               "phases": [
@@ -1094,7 +1004,7 @@
               ],
               "target": "/home/golden/.config/app/config.xml"
             },
-            "phases": "a3aa8b35969f",
+            "phases": "2c17b608e9c9",
             "tools": [
               "coreutils",
               "config-graft",
@@ -1112,12 +1022,6 @@
               "createIfMissing": true,
               "decodeEncodeFlags": [],
               "desired": "/nix/store/<hash>-managed-yaml-.config-app-config.yaml",
-              "exitHooks": [
-                "release"
-              ],
-              "failureHooks": [
-                "release"
-              ],
               "format": "yaml",
               "name": "config-graft-reconciler-.config-app-config.yaml",
               "phases": [
@@ -1148,7 +1052,7 @@
               ],
               "target": "/home/golden/.config/app/config.yaml"
             },
-            "phases": "a3aa8b35969f",
+            "phases": "2c17b608e9c9",
             "tools": [
               "coreutils",
               "config-graft",
@@ -1372,12 +1276,6 @@
               "createIfMissing": true,
               "decodeEncodeFlags": [],
               "desired": "/nix/store/<hash>-managed-plist--Library-Preferences-com.example.file.plist",
-              "exitHooks": [
-                "release"
-              ],
-              "failureHooks": [
-                "release"
-              ],
               "format": "plist",
               "name": "config-graft-reconciler--Library-Preferences-com.example.file.plist",
               "phases": [
@@ -1408,7 +1306,7 @@
               ],
               "target": "/Library/Preferences/com.example.file.plist"
             },
-            "phases": "ff5d47370d63",
+            "phases": "71097c4498d1",
             "tools": [
               "coreutils",
               "config-graft",
@@ -1425,12 +1323,6 @@
               "cfprefsdDomain": "/Library/Preferences/com.example.path",
               "createIfMissing": true,
               "desired": "/nix/store/<hash>-managed-plist-by-path",
-              "exitHooks": [
-                "release"
-              ],
-              "failureHooks": [
-                "release"
-              ],
               "format": "plist",
               "isDomain": true,
               "name": "config-graft-reconciler-by-path",
@@ -1466,7 +1358,7 @@
               ],
               "target": "/Library/Preferences/com.example.path"
             },
-            "phases": "3450ecfa011d",
+            "phases": "63fa37afa980",
             "tools": [
               "coreutils",
               "config-graft",
@@ -1486,12 +1378,6 @@
               ],
               "createIfMissing": true,
               "desired": "/nix/store/<hash>-managed-plist-com.example.app",
-              "exitHooks": [
-                "release"
-              ],
-              "failureHooks": [
-                "release"
-              ],
               "format": "plist",
               "isDomain": true,
               "name": "config-graft-reconciler-com.example.app",
@@ -1529,7 +1415,7 @@
               ],
               "target": "/Library/Preferences/com.example.app"
             },
-            "phases": "3450ecfa011d",
+            "phases": "63fa37afa980",
             "tools": [
               "coreutils",
               "config-graft",
@@ -1546,12 +1432,6 @@
               "cfprefsdDomain": "com.example.removed",
               "createIfMissing": false,
               "desired": "/nix/store/<hash>-managed-plist-removed",
-              "exitHooks": [
-                "release"
-              ],
-              "failureHooks": [
-                "release"
-              ],
               "format": "plist",
               "isDomain": true,
               "name": "config-graft-reconciler-removed",
@@ -1587,7 +1467,7 @@
               ],
               "target": "/Library/Preferences/com.example.removed"
             },
-            "phases": "3450ecfa011d",
+            "phases": "63fa37afa980",
             "tools": [
               "coreutils",
               "config-graft",
@@ -2333,6 +2213,84 @@
     }
   },
   "reconcilerPhases": {
+    "0ac9c4068833": {
+      "checkTargetPhase": [
+        "info \"Reconciling managed $format file $target\"",
+        "if [[ -z $createIfMissing && ! -s $target ]]; then",
+        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
+        "  exit 0",
+        "fi",
+        ""
+      ],
+      "decodePhase": "",
+      "encodePhase": "",
+      "graftPhase": [
+        "",
+        "if [[ -n $changed ]]; then",
+        "  run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
+        "  ",
+        "fi",
+        ""
+      ],
+      "postDecode": "",
+      "postEncode": "",
+      "postQuit": "",
+      "preCheckTarget": [
+        "info \"Checking $target\"",
+        ""
+      ],
+      "preDecode": "",
+      "preEncode": "",
+      "preQuit": "",
+      "quitPhase": [
+        "if ((${#restartIfChanged[@]} > 0)); then",
+        "  checkStatus=0",
+        "  if [[ -n $changed ]]; then",
+        "  checkStatus=0",
+        "  checkErrors=$(config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\" --check 2>&1 >/dev/null) || checkStatus=$?",
+        "  if ((checkStatus == 0)); then",
+        "    changed=",
+        "    if [[ -n $checkErrors ]]; then",
+        "      printf '%s\\n' \"$checkErrors\" >&2",
+        "    fi",
+        "  fi",
+        "fi",
+        "",
+        "  if ((checkStatus != 0 && checkStatus != 3)); then",
+        "    printf '%s\\n' \"$checkErrors\" >&2",
+        "    warn \"Leaving $target alone, and quitting no app: config-graft cannot merge it\"",
+        "    exit \"$checkStatus\"",
+        "  fi",
+        "fi",
+        "if ((${#restartIfChanged[@]} > 0)) && [[ -n $changed ]]; then",
+        "  quitList=$(mktemp)",
+        "  tempFiles+=(\"$quitList\")",
+        "  quitStatus=0",
+        "  config-graft-running-apps quit --entry \"$target\" \\",
+        "    --quit-timeout \"$quitTimeout\" --quit-list \"$quitList\" ${dryRun:+--dry-run} \\",
+        "    -- \"${restartIfChanged[@]}\" || quitStatus=$?",
+        "  if ((quitStatus == 1)); then",
+        "    exit 0",
+        "  elif ((quitStatus != 0)); then",
+        "    exit \"$quitStatus\"",
+        "  fi",
+        "  ",
+        "fi",
+        ""
+      ],
+      "recordPhase": [
+        "if [[ -n $baseLink && -n $baseRecord ]]; then",
+        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\" --add-root",
+        "fi",
+        ""
+      ],
+      "releasePhase": [
+        "if [[ -n ${quitList:-} ]]; then",
+        "  config-graft-running-apps relaunch --entry \"$target\" --quit-list \"$quitList\"",
+        "fi",
+        ""
+      ]
+    },
     "179f85f1f2e2": {
       "basePhase": [
         "if [[ -z $base && -f $basePath ]] && basePathIsBase; then",
@@ -2409,7 +2367,250 @@
         ""
       ]
     },
-    "3450ecfa011d": {
+    "25c69ef4052d": {
+      "checkTargetPhase": [
+        "info \"Reconciling managed plist domain $target\"",
+        "if [[ -z $createIfMissing ]] && ! defaults read \"$target\" >/dev/null 2>&1; then",
+        "  info \"Leaving plist domain $target alone: it does not exist\"",
+        "  exit 0",
+        "fi",
+        "scratch=$(mktemp)",
+        "tempFiles+=(\"$scratch\")",
+        "if ! defaults export \"$target\" \"$scratch\"; then",
+        "  warn \"Skipping plist domain $target: defaults export failed, so it was left untouched\"",
+        "  exit 0",
+        "fi",
+        "if [[ ! -s $scratch ]]; then",
+        "  warn \"Skipping plist domain $target: defaults export wrote nothing, so it was left untouched\"",
+        "  exit 0",
+        "fi",
+        "",
+        ""
+      ],
+      "graftPhase": [
+        "",
+        "if [[ -n $changed ]] && ! run config-graft plist \"$scratch\" \"$desired\" \"$base\" --plist-format binary \"${configGraftArgs[@]}\"; then",
+        "  warn \"Skipping plist domain $target: config-graft failed, so it was left untouched\"",
+        "  exit 1",
+        "fi",
+        ""
+      ],
+      "importPhase": [
+        "if [[ -n $changed ]]; then",
+        "  run defaults import \"$target\" \"$scratch\"",
+        "  ",
+        "fi",
+        ""
+      ],
+      "postImport": "",
+      "postQuit": "",
+      "preImport": "",
+      "preQuit": "",
+      "quitPhase": [
+        "if ((${#restartIfChanged[@]} > 0)); then",
+        "  checkStatus=0",
+        "  if [[ -n $changed ]]; then",
+        "  checkStatus=0",
+        "  checkErrors=$(config-graft plist \"$scratch\" \"$desired\" \"$base\" --plist-format binary \"${configGraftArgs[@]}\" --check 2>&1 >/dev/null) || checkStatus=$?",
+        "  if ((checkStatus == 0)); then",
+        "    changed=",
+        "    if [[ -n $checkErrors ]]; then",
+        "      printf '%s\\n' \"$checkErrors\" >&2",
+        "    fi",
+        "  fi",
+        "fi",
+        "",
+        "  if ((checkStatus != 0 && checkStatus != 3)); then",
+        "    printf '%s\\n' \"$checkErrors\" >&2",
+        "    warn \"Leaving $target alone, and quitting no app: config-graft cannot merge it\"",
+        "    exit \"$checkStatus\"",
+        "  fi",
+        "fi",
+        "if ((${#restartIfChanged[@]} > 0)) && [[ -n $changed ]]; then",
+        "  quitList=$(mktemp)",
+        "  tempFiles+=(\"$quitList\")",
+        "  quitStatus=0",
+        "  config-graft-running-apps quit --entry \"$target\" \\",
+        "    --quit-timeout \"$quitTimeout\" --quit-list \"$quitList\" ${dryRun:+--dry-run} \\",
+        "    -- \"${restartIfChanged[@]}\" || quitStatus=$?",
+        "  if ((quitStatus == 1)); then",
+        "    exit 0",
+        "  elif ((quitStatus != 0)); then",
+        "    exit \"$quitStatus\"",
+        "  fi",
+        "  if ! defaults export \"$target\" \"$scratch\"; then",
+        "  warn \"Skipping plist domain $target: defaults export failed, so it was left untouched\"",
+        "  exit 0",
+        "fi",
+        "if [[ ! -s $scratch ]]; then",
+        "  warn \"Skipping plist domain $target: defaults export wrote nothing, so it was left untouched\"",
+        "  exit 0",
+        "fi",
+        "",
+        "",
+        "fi",
+        ""
+      ],
+      "recordPhase": [
+        "if [[ -n $baseLink && -n $baseRecord ]]; then",
+        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\" --add-root",
+        "fi",
+        ""
+      ],
+      "releasePhase": [
+        "if [[ -n ${quitList:-} ]]; then",
+        "  config-graft-running-apps relaunch --entry \"$target\" --quit-list \"$quitList\"",
+        "fi",
+        ""
+      ]
+    },
+    "2c17b608e9c9": {
+      "checkTargetPhase": [
+        "info \"Reconciling managed $format file $target\"",
+        "if [[ -z $createIfMissing && ! -s $target ]]; then",
+        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
+        "  exit 0",
+        "fi",
+        ""
+      ],
+      "decodePhase": "",
+      "encodePhase": "",
+      "graftPhase": [
+        "",
+        "if [[ -n $changed ]]; then",
+        "  run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
+        "  ",
+        "fi",
+        ""
+      ],
+      "postDecode": "",
+      "postEncode": "",
+      "postQuit": "",
+      "preDecode": "",
+      "preEncode": "",
+      "preQuit": "",
+      "quitPhase": [
+        "if ((${#restartIfChanged[@]} > 0)); then",
+        "  checkStatus=0",
+        "  if [[ -n $changed ]]; then",
+        "  checkStatus=0",
+        "  checkErrors=$(config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\" --check 2>&1 >/dev/null) || checkStatus=$?",
+        "  if ((checkStatus == 0)); then",
+        "    changed=",
+        "    if [[ -n $checkErrors ]]; then",
+        "      printf '%s\\n' \"$checkErrors\" >&2",
+        "    fi",
+        "  fi",
+        "fi",
+        "",
+        "  if ((checkStatus != 0 && checkStatus != 3)); then",
+        "    printf '%s\\n' \"$checkErrors\" >&2",
+        "    warn \"Leaving $target alone, and quitting no app: config-graft cannot merge it\"",
+        "    exit \"$checkStatus\"",
+        "  fi",
+        "fi",
+        "if ((${#restartIfChanged[@]} > 0)) && [[ -n $changed ]]; then",
+        "  quitList=$(mktemp)",
+        "  tempFiles+=(\"$quitList\")",
+        "  quitStatus=0",
+        "  config-graft-running-apps quit --entry \"$target\" \\",
+        "    --quit-timeout \"$quitTimeout\" --quit-list \"$quitList\" ${dryRun:+--dry-run} \\",
+        "    -- \"${restartIfChanged[@]}\" || quitStatus=$?",
+        "  if ((quitStatus == 1)); then",
+        "    exit 0",
+        "  elif ((quitStatus != 0)); then",
+        "    exit \"$quitStatus\"",
+        "  fi",
+        "  ",
+        "fi",
+        ""
+      ],
+      "recordPhase": [
+        "if [[ -n $baseLink && -n $baseRecord ]]; then",
+        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\" --add-root",
+        "fi",
+        ""
+      ],
+      "releasePhase": [
+        "if [[ -n ${quitList:-} ]]; then",
+        "  config-graft-running-apps relaunch --entry \"$target\" --quit-list \"$quitList\"",
+        "fi",
+        ""
+      ]
+    },
+    "306a51f049aa": {
+      "checkTargetPhase": [
+        "if [[ -z $removing ]]; then",
+        "  info \"Reconciling managed directory tree $target\"",
+        "else",
+        "  info \"Removing what was last applied to managed directory tree $target\"",
+        "  if [[ ! -d $target ]]; then",
+        "    info \"Nothing to remove from $target: it is not a directory\"",
+        "    exit 0",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "graftPhase": [
+        "",
+        "if [[ -n $changed ]]; then",
+        "  run config-graft directory \"${configGraftArgs[@]}\" \"$target\" \"$desired\" \"$base\"",
+        "  ",
+        "fi",
+        ""
+      ],
+      "postQuit": "",
+      "preQuit": "",
+      "quitPhase": [
+        "if ((${#restartIfChanged[@]} > 0)); then",
+        "  checkStatus=0",
+        "  if [[ -n $changed ]]; then",
+        "  checkStatus=0",
+        "  checkErrors=$(config-graft directory \"${configGraftArgs[@]}\" \"$target\" \"$desired\" \"$base\" --check 2>&1 >/dev/null) || checkStatus=$?",
+        "  if ((checkStatus == 0)); then",
+        "    changed=",
+        "    if [[ -n $checkErrors ]]; then",
+        "      printf '%s\\n' \"$checkErrors\" >&2",
+        "    fi",
+        "  fi",
+        "fi",
+        "",
+        "  if ((checkStatus != 0 && checkStatus != 3)); then",
+        "    printf '%s\\n' \"$checkErrors\" >&2",
+        "    warn \"Leaving $target alone, and quitting no app: config-graft cannot merge it\"",
+        "    exit \"$checkStatus\"",
+        "  fi",
+        "fi",
+        "if ((${#restartIfChanged[@]} > 0)) && [[ -n $changed ]]; then",
+        "  quitList=$(mktemp)",
+        "  tempFiles+=(\"$quitList\")",
+        "  quitStatus=0",
+        "  config-graft-running-apps quit --entry \"$target\" \\",
+        "    --quit-timeout \"$quitTimeout\" --quit-list \"$quitList\" ${dryRun:+--dry-run} \\",
+        "    -- \"${restartIfChanged[@]}\" || quitStatus=$?",
+        "  if ((quitStatus == 1)); then",
+        "    exit 0",
+        "  elif ((quitStatus != 0)); then",
+        "    exit \"$quitStatus\"",
+        "  fi",
+        "  ",
+        "fi",
+        ""
+      ],
+      "recordPhase": [
+        "if [[ -n $baseLink && -n $baseRecord ]]; then",
+        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\" --add-root",
+        "fi",
+        ""
+      ],
+      "releasePhase": [
+        "if [[ -n ${quitList:-} ]]; then",
+        "  config-graft-running-apps relaunch --entry \"$target\" --quit-list \"$quitList\"",
+        "fi",
+        ""
+      ]
+    },
+    "63fa37afa980": {
       "checkTargetPhase": [
         "info \"Reconciling managed plist domain $target\"",
         "if [[ -z $createIfMissing ]] && ! defaults read \"$target\" >/dev/null 2>&1; then",
@@ -2459,10 +2660,8 @@
       ],
       "postImport": "",
       "postQuit": "",
-      "postRelease": "",
       "preImport": "",
       "preQuit": "",
-      "preRelease": "",
       "quitPhase": [
         "if ((${#restartIfChanged[@]} > 0)); then",
         "  checkStatus=0",
@@ -2515,111 +2714,7 @@
         ""
       ]
     },
-    "520a219080c1": {
-      "checkTargetPhase": [
-        "info \"Reconciling managed $format file $target\"",
-        "if [[ -z $createIfMissing && ! -s $target ]]; then",
-        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
-        "  exit 0",
-        "fi",
-        ""
-      ],
-      "decodePhase": [
-        "/nix/store/<hash>-mozlz4a-2022-03-19/bin/mozlz4a -d \"$in\" \"$out\"",
-        ""
-      ],
-      "encodePhase": [
-        "/nix/store/<hash>-mozlz4a-2022-03-19/bin/mozlz4a \"$in\" \"$out\"",
-        ""
-      ],
-      "graftPhase": [
-        "if [[ -n $changed ]]; then",
-        "  checkStatus=0",
-        "  checkErrors=$(config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\" --check 2>&1 >/dev/null) || checkStatus=$?",
-        "  if ((checkStatus == 0)); then",
-        "    changed=",
-        "    if [[ -n $checkErrors ]]; then",
-        "      printf '%s\\n' \"$checkErrors\" >&2",
-        "    fi",
-        "  fi",
-        "fi",
-        "",
-        "if [[ -n $changed ]]; then",
-        "  run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
-        "  reloadDue=1",
-        "fi",
-        ""
-      ],
-      "postDecode": "",
-      "postEncode": "",
-      "postGraft": [
-        "info \"Merged $target\"",
-        ""
-      ],
-      "postQuit": "",
-      "postRelease": "",
-      "preDecode": "",
-      "preEncode": "",
-      "preGraft": [
-        "info \"Merging $target\"",
-        ""
-      ],
-      "preQuit": "",
-      "preRelease": "",
-      "quitPhase": [
-        "if ((${#restartIfChanged[@]} > 0)); then",
-        "  checkStatus=0",
-        "  if [[ -n $changed ]]; then",
-        "  checkStatus=0",
-        "  checkErrors=$(config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\" --check 2>&1 >/dev/null) || checkStatus=$?",
-        "  if ((checkStatus == 0)); then",
-        "    changed=",
-        "    if [[ -n $checkErrors ]]; then",
-        "      printf '%s\\n' \"$checkErrors\" >&2",
-        "    fi",
-        "  fi",
-        "fi",
-        "",
-        "  if ((checkStatus != 0 && checkStatus != 3)); then",
-        "    printf '%s\\n' \"$checkErrors\" >&2",
-        "    warn \"Leaving $target alone, and quitting no app: config-graft cannot merge it\"",
-        "    exit \"$checkStatus\"",
-        "  fi",
-        "fi",
-        "if ((${#restartIfChanged[@]} > 0)) && [[ -n $changed ]]; then",
-        "  quitList=$(mktemp)",
-        "  tempFiles+=(\"$quitList\")",
-        "  quitStatus=0",
-        "  config-graft-running-apps quit --entry \"$target\" \\",
-        "    --quit-timeout \"$quitTimeout\" --quit-list \"$quitList\" ${dryRun:+--dry-run} \\",
-        "    -- \"${restartIfChanged[@]}\" || quitStatus=$?",
-        "  if ((quitStatus == 1)); then",
-        "    exit 0",
-        "  elif ((quitStatus != 0)); then",
-        "    exit \"$quitStatus\"",
-        "  fi",
-        "  ",
-        "fi",
-        ""
-      ],
-      "recordPhase": [
-        "if [[ -n $baseLink && -n $baseRecord ]]; then",
-        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\" --add-root",
-        "fi",
-        ""
-      ],
-      "releasePhase": [
-        "if [[ -n ${quitList:-} ]]; then",
-        "  config-graft-running-apps relaunch --entry \"$target\" --quit-list \"$quitList\"",
-        "fi",
-        ""
-      ],
-      "reloadPhase": [
-        "info \"Changed $target\"",
-        ""
-      ]
-    },
-    "78dfb00fc066": {
+    "71097c4498d1": {
       "checkTargetPhase": [
         "info \"Reconciling managed $format file $target\"",
         "if [[ -z $createIfMissing && ! -s $target ]]; then",
@@ -2638,18 +2733,25 @@
         "fi",
         ""
       ],
+      "guardPhase": [
+        "if ((${#skipIfRunning[@]} > 0)); then",
+        "  skipStatus=0",
+        "  config-graft-running-apps skip --entry \"$target\" ${asUser:+--as-user \"$asUser\"} \\",
+        "    -- \"${skipIfRunning[@]}\" || skipStatus=$?",
+        "  if ((skipStatus == 1)); then",
+        "    exit 0",
+        "  elif ((skipStatus != 0)); then",
+        "    exit \"$skipStatus\"",
+        "  fi",
+        "fi",
+        ""
+      ],
       "postDecode": "",
       "postEncode": "",
       "postQuit": "",
-      "postRelease": "",
-      "preCheckTarget": [
-        "info \"Checking $target\"",
-        ""
-      ],
       "preDecode": "",
       "preEncode": "",
       "preQuit": "",
-      "preRelease": "",
       "quitPhase": [
         "if ((${#restartIfChanged[@]} > 0)); then",
         "  checkStatus=0",
@@ -2674,7 +2776,7 @@
         "  quitList=$(mktemp)",
         "  tempFiles+=(\"$quitList\")",
         "  quitStatus=0",
-        "  config-graft-running-apps quit --entry \"$target\" \\",
+        "  config-graft-running-apps quit --entry \"$target\" ${asUser:+--as-user \"$asUser\"} \\",
         "    --quit-timeout \"$quitTimeout\" --quit-list \"$quitList\" ${dryRun:+--dry-run} \\",
         "    -- \"${restartIfChanged[@]}\" || quitStatus=$?",
         "  if ((quitStatus == 1)); then",
@@ -2686,15 +2788,9 @@
         "fi",
         ""
       ],
-      "recordPhase": [
-        "if [[ -n $baseLink && -n $baseRecord ]]; then",
-        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\" --add-root",
-        "fi",
-        ""
-      ],
       "releasePhase": [
         "if [[ -n ${quitList:-} ]]; then",
-        "  config-graft-running-apps relaunch --entry \"$target\" --quit-list \"$quitList\"",
+        "  config-graft-running-apps relaunch --entry \"$target\" ${asUser:+--as-user \"$asUser\"} --quit-list \"$quitList\"",
         "fi",
         ""
       ]
@@ -2812,82 +2908,6 @@
       "preDecode": "",
       "preEncode": ""
     },
-    "a3aa8b35969f": {
-      "checkTargetPhase": [
-        "info \"Reconciling managed $format file $target\"",
-        "if [[ -z $createIfMissing && ! -s $target ]]; then",
-        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
-        "  exit 0",
-        "fi",
-        ""
-      ],
-      "decodePhase": "",
-      "encodePhase": "",
-      "graftPhase": [
-        "",
-        "if [[ -n $changed ]]; then",
-        "  run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
-        "  ",
-        "fi",
-        ""
-      ],
-      "postDecode": "",
-      "postEncode": "",
-      "postQuit": "",
-      "postRelease": "",
-      "preDecode": "",
-      "preEncode": "",
-      "preQuit": "",
-      "preRelease": "",
-      "quitPhase": [
-        "if ((${#restartIfChanged[@]} > 0)); then",
-        "  checkStatus=0",
-        "  if [[ -n $changed ]]; then",
-        "  checkStatus=0",
-        "  checkErrors=$(config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\" --check 2>&1 >/dev/null) || checkStatus=$?",
-        "  if ((checkStatus == 0)); then",
-        "    changed=",
-        "    if [[ -n $checkErrors ]]; then",
-        "      printf '%s\\n' \"$checkErrors\" >&2",
-        "    fi",
-        "  fi",
-        "fi",
-        "",
-        "  if ((checkStatus != 0 && checkStatus != 3)); then",
-        "    printf '%s\\n' \"$checkErrors\" >&2",
-        "    warn \"Leaving $target alone, and quitting no app: config-graft cannot merge it\"",
-        "    exit \"$checkStatus\"",
-        "  fi",
-        "fi",
-        "if ((${#restartIfChanged[@]} > 0)) && [[ -n $changed ]]; then",
-        "  quitList=$(mktemp)",
-        "  tempFiles+=(\"$quitList\")",
-        "  quitStatus=0",
-        "  config-graft-running-apps quit --entry \"$target\" \\",
-        "    --quit-timeout \"$quitTimeout\" --quit-list \"$quitList\" ${dryRun:+--dry-run} \\",
-        "    -- \"${restartIfChanged[@]}\" || quitStatus=$?",
-        "  if ((quitStatus == 1)); then",
-        "    exit 0",
-        "  elif ((quitStatus != 0)); then",
-        "    exit \"$quitStatus\"",
-        "  fi",
-        "  ",
-        "fi",
-        ""
-      ],
-      "recordPhase": [
-        "if [[ -n $baseLink && -n $baseRecord ]]; then",
-        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\" --add-root",
-        "fi",
-        ""
-      ],
-      "releasePhase": [
-        "if [[ -n ${quitList:-} ]]; then",
-        "  config-graft-running-apps relaunch --entry \"$target\" --quit-list \"$quitList\"",
-        "fi",
-        ""
-      ]
-    },
     "beeabe878a0f": {
       "checkTargetPhase": [
         "if [[ -z $removing ]]; then",
@@ -2919,179 +2939,6 @@
         "  elif ((skipStatus != 0)); then",
         "    exit \"$skipStatus\"",
         "  fi",
-        "fi",
-        ""
-      ]
-    },
-    "c0e7c3927cf2": {
-      "checkTargetPhase": [
-        "info \"Reconciling managed plist domain $target\"",
-        "if [[ -z $createIfMissing ]] && ! defaults read \"$target\" >/dev/null 2>&1; then",
-        "  info \"Leaving plist domain $target alone: it does not exist\"",
-        "  exit 0",
-        "fi",
-        "scratch=$(mktemp)",
-        "tempFiles+=(\"$scratch\")",
-        "if ! defaults export \"$target\" \"$scratch\"; then",
-        "  warn \"Skipping plist domain $target: defaults export failed, so it was left untouched\"",
-        "  exit 0",
-        "fi",
-        "if [[ ! -s $scratch ]]; then",
-        "  warn \"Skipping plist domain $target: defaults export wrote nothing, so it was left untouched\"",
-        "  exit 0",
-        "fi",
-        "",
-        ""
-      ],
-      "graftPhase": [
-        "",
-        "if [[ -n $changed ]] && ! run config-graft plist \"$scratch\" \"$desired\" \"$base\" --plist-format binary \"${configGraftArgs[@]}\"; then",
-        "  warn \"Skipping plist domain $target: config-graft failed, so it was left untouched\"",
-        "  exit 1",
-        "fi",
-        ""
-      ],
-      "importPhase": [
-        "if [[ -n $changed ]]; then",
-        "  run defaults import \"$target\" \"$scratch\"",
-        "  ",
-        "fi",
-        ""
-      ],
-      "postImport": "",
-      "postQuit": "",
-      "postRelease": "",
-      "preImport": "",
-      "preQuit": "",
-      "preRelease": "",
-      "quitPhase": [
-        "if ((${#restartIfChanged[@]} > 0)); then",
-        "  checkStatus=0",
-        "  if [[ -n $changed ]]; then",
-        "  checkStatus=0",
-        "  checkErrors=$(config-graft plist \"$scratch\" \"$desired\" \"$base\" --plist-format binary \"${configGraftArgs[@]}\" --check 2>&1 >/dev/null) || checkStatus=$?",
-        "  if ((checkStatus == 0)); then",
-        "    changed=",
-        "    if [[ -n $checkErrors ]]; then",
-        "      printf '%s\\n' \"$checkErrors\" >&2",
-        "    fi",
-        "  fi",
-        "fi",
-        "",
-        "  if ((checkStatus != 0 && checkStatus != 3)); then",
-        "    printf '%s\\n' \"$checkErrors\" >&2",
-        "    warn \"Leaving $target alone, and quitting no app: config-graft cannot merge it\"",
-        "    exit \"$checkStatus\"",
-        "  fi",
-        "fi",
-        "if ((${#restartIfChanged[@]} > 0)) && [[ -n $changed ]]; then",
-        "  quitList=$(mktemp)",
-        "  tempFiles+=(\"$quitList\")",
-        "  quitStatus=0",
-        "  config-graft-running-apps quit --entry \"$target\" \\",
-        "    --quit-timeout \"$quitTimeout\" --quit-list \"$quitList\" ${dryRun:+--dry-run} \\",
-        "    -- \"${restartIfChanged[@]}\" || quitStatus=$?",
-        "  if ((quitStatus == 1)); then",
-        "    exit 0",
-        "  elif ((quitStatus != 0)); then",
-        "    exit \"$quitStatus\"",
-        "  fi",
-        "  if ! defaults export \"$target\" \"$scratch\"; then",
-        "  warn \"Skipping plist domain $target: defaults export failed, so it was left untouched\"",
-        "  exit 0",
-        "fi",
-        "if [[ ! -s $scratch ]]; then",
-        "  warn \"Skipping plist domain $target: defaults export wrote nothing, so it was left untouched\"",
-        "  exit 0",
-        "fi",
-        "",
-        "",
-        "fi",
-        ""
-      ],
-      "recordPhase": [
-        "if [[ -n $baseLink && -n $baseRecord ]]; then",
-        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\" --add-root",
-        "fi",
-        ""
-      ],
-      "releasePhase": [
-        "if [[ -n ${quitList:-} ]]; then",
-        "  config-graft-running-apps relaunch --entry \"$target\" --quit-list \"$quitList\"",
-        "fi",
-        ""
-      ]
-    },
-    "c24e52414aa2": {
-      "checkTargetPhase": [
-        "if [[ -z $removing ]]; then",
-        "  info \"Reconciling managed directory tree $target\"",
-        "else",
-        "  info \"Removing what was last applied to managed directory tree $target\"",
-        "  if [[ ! -d $target ]]; then",
-        "    info \"Nothing to remove from $target: it is not a directory\"",
-        "    exit 0",
-        "  fi",
-        "fi",
-        ""
-      ],
-      "graftPhase": [
-        "",
-        "if [[ -n $changed ]]; then",
-        "  run config-graft directory \"${configGraftArgs[@]}\" \"$target\" \"$desired\" \"$base\"",
-        "  ",
-        "fi",
-        ""
-      ],
-      "postQuit": "",
-      "postRelease": "",
-      "preQuit": "",
-      "preRelease": "",
-      "quitPhase": [
-        "if ((${#restartIfChanged[@]} > 0)); then",
-        "  checkStatus=0",
-        "  if [[ -n $changed ]]; then",
-        "  checkStatus=0",
-        "  checkErrors=$(config-graft directory \"${configGraftArgs[@]}\" \"$target\" \"$desired\" \"$base\" --check 2>&1 >/dev/null) || checkStatus=$?",
-        "  if ((checkStatus == 0)); then",
-        "    changed=",
-        "    if [[ -n $checkErrors ]]; then",
-        "      printf '%s\\n' \"$checkErrors\" >&2",
-        "    fi",
-        "  fi",
-        "fi",
-        "",
-        "  if ((checkStatus != 0 && checkStatus != 3)); then",
-        "    printf '%s\\n' \"$checkErrors\" >&2",
-        "    warn \"Leaving $target alone, and quitting no app: config-graft cannot merge it\"",
-        "    exit \"$checkStatus\"",
-        "  fi",
-        "fi",
-        "if ((${#restartIfChanged[@]} > 0)) && [[ -n $changed ]]; then",
-        "  quitList=$(mktemp)",
-        "  tempFiles+=(\"$quitList\")",
-        "  quitStatus=0",
-        "  config-graft-running-apps quit --entry \"$target\" \\",
-        "    --quit-timeout \"$quitTimeout\" --quit-list \"$quitList\" ${dryRun:+--dry-run} \\",
-        "    -- \"${restartIfChanged[@]}\" || quitStatus=$?",
-        "  if ((quitStatus == 1)); then",
-        "    exit 0",
-        "  elif ((quitStatus != 0)); then",
-        "    exit \"$quitStatus\"",
-        "  fi",
-        "  ",
-        "fi",
-        ""
-      ],
-      "recordPhase": [
-        "if [[ -n $baseLink && -n $baseRecord ]]; then",
-        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\" --add-root",
-        "fi",
-        ""
-      ],
-      "releasePhase": [
-        "if [[ -n ${quitList:-} ]]; then",
-        "  config-graft-running-apps relaunch --entry \"$target\" --quit-list \"$quitList\"",
         "fi",
         ""
       ]
@@ -3139,7 +2986,7 @@
         ""
       ]
     },
-    "ff5d47370d63": {
+    "ff04cdb06099": {
       "checkTargetPhase": [
         "info \"Reconciling managed $format file $target\"",
         "if [[ -z $createIfMissing && ! -s $target ]]; then",
@@ -3148,37 +2995,46 @@
         "fi",
         ""
       ],
-      "decodePhase": "",
-      "encodePhase": "",
+      "decodePhase": [
+        "/nix/store/<hash>-mozlz4a-2022-03-19/bin/mozlz4a -d \"$in\" \"$out\"",
+        ""
+      ],
+      "encodePhase": [
+        "/nix/store/<hash>-mozlz4a-2022-03-19/bin/mozlz4a \"$in\" \"$out\"",
+        ""
+      ],
       "graftPhase": [
+        "if [[ -n $changed ]]; then",
+        "  checkStatus=0",
+        "  checkErrors=$(config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\" --check 2>&1 >/dev/null) || checkStatus=$?",
+        "  if ((checkStatus == 0)); then",
+        "    changed=",
+        "    if [[ -n $checkErrors ]]; then",
+        "      printf '%s\\n' \"$checkErrors\" >&2",
+        "    fi",
+        "  fi",
+        "fi",
         "",
         "if [[ -n $changed ]]; then",
         "  run config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
-        "  ",
-        "fi",
-        ""
-      ],
-      "guardPhase": [
-        "if ((${#skipIfRunning[@]} > 0)); then",
-        "  skipStatus=0",
-        "  config-graft-running-apps skip --entry \"$target\" ${asUser:+--as-user \"$asUser\"} \\",
-        "    -- \"${skipIfRunning[@]}\" || skipStatus=$?",
-        "  if ((skipStatus == 1)); then",
-        "    exit 0",
-        "  elif ((skipStatus != 0)); then",
-        "    exit \"$skipStatus\"",
-        "  fi",
+        "  reloadDue=1",
         "fi",
         ""
       ],
       "postDecode": "",
       "postEncode": "",
+      "postGraft": [
+        "info \"Merged $target\"",
+        ""
+      ],
       "postQuit": "",
-      "postRelease": "",
       "preDecode": "",
       "preEncode": "",
+      "preGraft": [
+        "info \"Merging $target\"",
+        ""
+      ],
       "preQuit": "",
-      "preRelease": "",
       "quitPhase": [
         "if ((${#restartIfChanged[@]} > 0)); then",
         "  checkStatus=0",
@@ -3203,7 +3059,7 @@
         "  quitList=$(mktemp)",
         "  tempFiles+=(\"$quitList\")",
         "  quitStatus=0",
-        "  config-graft-running-apps quit --entry \"$target\" ${asUser:+--as-user \"$asUser\"} \\",
+        "  config-graft-running-apps quit --entry \"$target\" \\",
         "    --quit-timeout \"$quitTimeout\" --quit-list \"$quitList\" ${dryRun:+--dry-run} \\",
         "    -- \"${restartIfChanged[@]}\" || quitStatus=$?",
         "  if ((quitStatus == 1)); then",
@@ -3215,10 +3071,20 @@
         "fi",
         ""
       ],
+      "recordPhase": [
+        "if [[ -n $baseLink && -n $baseRecord ]]; then",
+        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\" --add-root",
+        "fi",
+        ""
+      ],
       "releasePhase": [
         "if [[ -n ${quitList:-} ]]; then",
-        "  config-graft-running-apps relaunch --entry \"$target\" ${asUser:+--as-user \"$asUser\"} --quit-list \"$quitList\"",
+        "  config-graft-running-apps relaunch --entry \"$target\" --quit-list \"$quitList\"",
         "fi",
+        ""
+      ],
+      "reloadPhase": [
+        "info \"Changed $target\"",
         ""
       ]
     }

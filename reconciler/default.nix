@@ -27,12 +27,11 @@
 #   default the slot `prePhases`, `checkPhases` (`guard`), `checkTarget`, `base`,
 #   the slot `preGraftPhases` (Darwin's `quit`), `graft`, the slot
 #   `postGraftPhases`, `record`, `reload` when its phase is set, and the slot
-#   `postPhases`. Its EXIT trap runs `exitHooks` after a run that succeeded and
-#   `failureHooks` after one that failed, as stdenv's `exitHandler` does. Each
-#   builder adds its own phases to a slot, and defines the phase and its empty
-#   `pre*`/`post*` hooks, which the driver runs around it (a phase never calls
-#   `runHook`); a phase is skipped by taking it out of its list, with no `dont*`
-#   flag. A listed phase no attribute defines fails the evaluation.
+#   `postPhases`. Its EXIT trap runs `release`, when its phase is set, however the
+#   run ended. Each builder adds its own phases to a slot, and defines the phase
+#   and its empty `pre*`/`post*` hooks, which the driver runs around it (a phase
+#   never calls `runHook`); a phase is skipped by taking it out of its list, with
+#   no `dont*` flag. A listed phase no attribute defines fails the evaluation.
 #   An attribute is a phase by stdenv's naming, `<name>Phase` with `pre<Name>`
 #   and `post<Name>` (`phaseAttrsOf`). A phase calls its tools by name from
 #   PATH: this function's inputs, then `runtimeInputs`, to which a platform's
@@ -150,8 +149,6 @@ let
     "postGraftPhases"
     "postPhases"
     "phases"
-    "exitHooks"
-    "failureHooks"
   ];
 
   ## Attributes
@@ -302,15 +299,14 @@ lib.extendMkDerivation {
       # have run (a unit entry's sets `desired` to a copy); `base` is not among
       # them, since `basePhase` sets it.
       apps = {
-        # The EXIT trap runs `exitHooks` after a run that succeeded, whose
-        # failure becomes the run's, and `failureHooks` after one that failed,
-        # which keeps its own status, as stdenv's `exitHandler` does. Each hook
-        # runs whatever an earlier one did, and what fails one is what errexit
-        # would stop at, which is when an ERR trap runs: never a last command that
-        # is a false `&&`, for which the phases end in `:` too. Before them, an
-        # `reloadPhase` the run still owes (`reloadDue`) runs, whatever ended
-        # the run, since the next one sees no change: in a subshell, for errexit to
-        # end it alone, whose temporary files are its own. The attributes turn
+        # The EXIT trap runs `releasePhase` with its hooks, however the run ended: a
+        # run that failed keeps its own status, and a release that fails fails one
+        # that succeeded. Every command of it runs, and what fails it is what errexit
+        # would stop at, which is when an ERR trap runs: never a last command that is
+        # a false `&&`, for which the phases end in `:` too. Before it, a
+        # `reloadPhase` the run still owes (`reloadDue`) runs, whatever ended the
+        # run, since the next one sees no change: in a subshell, for errexit to end
+        # it alone, whose temporary files are its own. The attributes turn
         # read-only after the `prePhases` and the `prologue`.
         reconcile = writeShellApplication {
           name = "${finalAttrs.name}-reconcile";
@@ -353,14 +349,7 @@ lib.extendMkDerivation {
                 fi
               ''}
               trap 'hookStatus=$((hookStatus ? hookStatus : $?))' ERR
-              ${
-                let
-                  onExit = lib.concatMapStrings phaseTextOf finalAttrs.exitHooks;
-                  onFailure = lib.concatMapStrings phaseTextOf finalAttrs.failureHooks;
-                in
-                lib.optionalString (onExit != "") "if ((exitStatus == 0)); then\n${onExit}fi\n"
-                + lib.optionalString (onFailure != "") "if ((exitStatus != 0)); then\n${onFailure}fi\n"
-              }
+              ${lib.optionalString (finalAttrs.releasePhase != "") (phaseTextOf "release")}
               exitStatus=$((exitStatus ? exitStatus : hookStatus))
               rm -f -- "''${tempFiles[@]}"
               exit "$exitStatus"
@@ -448,6 +437,9 @@ lib.extendMkDerivation {
       reloadPhase = "";
       preReload = "";
       postReload = "";
+      releasePhase = "";
+      preRelease = "";
+      postRelease = "";
       prePhases = [ ];
       checkPhases = [ "guard" ];
       preGraftPhases = [ ];
@@ -467,8 +459,6 @@ lib.extendMkDerivation {
         ++ lib.optional (finalAttrs.reloadPhase != "") "reload"
         ++ finalAttrs.postPhases
       );
-      exitHooks = [ ];
-      failureHooks = [ ];
       runtimeInputs = [ ];
       __structuredAttrs = true;
       preferLocalBuild = true;
@@ -512,8 +502,6 @@ lib.extendMkDerivation {
         lib.throwIf (undefinedPhases != [ ])
           "${finalAttrs.name} lists a phase no attribute defines: ${lib.concatStringsSep ", " undefinedPhases}. Set its `<name>Phase`, or take it out of the list."
           ''
-            # Phase names, which stdenv would run as commands once the build ends.
-            exitHooks=() failureHooks=()
             mkdir -p "$out/bin"
           ''
         + lib.concatStrings (

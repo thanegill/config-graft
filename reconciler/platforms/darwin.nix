@@ -42,8 +42,6 @@ rec {
       quitTimeout = 10;
       preQuit = "";
       postQuit = "";
-      preRelease = "";
-      postRelease = "";
       quitPhase = ''
         if ((''${#restartIfChanged[@]} > 0)); then
           checkStatus=0
@@ -80,9 +78,6 @@ rec {
     // args
     // {
       preGraftPhases = [ "quit" ] ++ args.preGraftPhases or [ ];
-      # Both, so the apps `quitPhase` quit are relaunched however the run ends.
-      exitHooks = [ "release" ] ++ args.exitHooks or [ ];
-      failureHooks = [ "release" ] ++ args.failureHooks or [ ];
       readonlyAttributes = [ "restartIfChanged" ] ++ args.readonlyAttributes or [ ];
     };
 
