@@ -303,8 +303,9 @@ lib.extendMkDerivation {
         # would stop at, which is when an ERR trap runs: never a last command that is
         # a false `&&`, for which the phases end in `:` too. Before it, a
         # `reloadPhase` the run still owes (`reloadDue`) runs, whatever ended the
-        # run, since the next one sees no change: in a subshell, for errexit to end
-        # it alone, whose temporary files are its own.
+        # run, since the next one sees no change (and whatever the status says, often
+        # 0 in an interrupted bash): in a subshell, for errexit to end it alone, whose
+        # temporary files are its own.
         reconcile = writeShellApplication {
           name = "${finalAttrs.name}-reconcile";
           runtimeInputs = tools ++ finalAttrs.runtimeInputs;

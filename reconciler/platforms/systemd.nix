@@ -268,6 +268,8 @@ rec {
           copyForService base "$privateCopy-base"
         fi
       '';
+      # A link for another target goes before `basePath` is replaced: a record that
+      # fails after it would leave that target's link standing for this one's contents.
       recordPhase = ''
         if [[ -n $baseLink && -n $baseRecord ]]; then
           if [[ ! -e $baseRecord/base ]]; then
