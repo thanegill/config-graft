@@ -3,7 +3,7 @@
 
 use crate::format::plist::CurrentBytes;
 use crate::format::{FormatKind, ParseFailure, MAX_EXPANDED_BYTES};
-use crate::hook::{Hook, HookFailure};
+use crate::hook::{EncodeMismatch, Hook, HookFailure};
 use crate::mode::{special_bit_names, SETGID};
 use crate::render::escape_debug;
 use crate::warning::DiagnosticPath;
@@ -151,6 +151,14 @@ pub enum Error {
         target: PathBuf,
         failure: HookFailure,
     },
+    /// The `--decode` program does not turn what the `--encode` program printed for
+    /// TARGET at `target` back into the reconciled document, so nothing was written.
+    EncodeCheck {
+        encode: PathBuf,
+        decode: PathBuf,
+        target: PathBuf,
+        mismatch: Box<EncodeMismatch>,
+    },
 }
 
 impl Error {
@@ -271,6 +279,58 @@ fn write_hook_refusal(
             stderr
         }
     };
+    write_stderr(f, stderr)
+}
+
+/// The refusal of what `encode` printed for TARGET at `target`, which `decode` does
+/// not turn back into the reconciled document.
+fn write_encode_check_refusal(
+    f: &mut fmt::Formatter<'_>,
+    encode: &Path,
+    decode: &Path,
+    target: &Path,
+    mismatch: &EncodeMismatch,
+) -> fmt::Result {
+    write!(
+        f,
+        "--encode {} made bytes for {} that --decode {} does not turn back into the \
+         reconciled document: ",
+        encode.display(),
+        target.display(),
+        decode.display()
+    )?;
+    let stderr: &[u8] = match mismatch {
+        EncodeMismatch::Decode(HookFailure::Io(e)) => {
+            write!(f, "it could not be run: {e}")?;
+            &[]
+        }
+        EncodeMismatch::Decode(HookFailure::Failed { status, stderr }) => {
+            write!(f, "it failed ({status})")?;
+            stderr
+        }
+        EncodeMismatch::Decode(HookFailure::PrintedNothing { status, stderr }) => {
+            write!(f, "it printed nothing ({status})")?;
+            stderr
+        }
+        EncodeMismatch::Unreadable { kind, failure } => {
+            f.write_str("what it printed ")?;
+            write_reason(f, *kind, failure, "")?;
+            &[]
+        }
+        EncodeMismatch::OtherDocument => {
+            f.write_str("it printed another document")?;
+            &[]
+        }
+    };
+    f.write_str(
+        "; nothing was written. Pass --no-encode-check if the two are not meant to undo \
+         each other",
+    )?;
+    write_stderr(f, stderr)
+}
+
+/// The end of a refusal that quotes a program's `stderr`, if it printed any.
+fn write_stderr(f: &mut fmt::Formatter<'_>, stderr: &[u8]) -> fmt::Result {
     let stderr = String::from_utf8_lossy(stderr);
     let stderr = stderr.trim_end();
     if !stderr.is_empty() {
@@ -510,6 +570,12 @@ impl fmt::Display for Error {
                 target,
                 failure,
             } => write_hook_refusal(f, *hook, program, target, failure),
+            Error::EncodeCheck {
+                encode,
+                decode,
+                target,
+                mismatch,
+            } => write_encode_check_refusal(f, encode, decode, target, mismatch),
             Error::AppDirWouldBeDeleted(p) => write!(
                 f,
                 "refusing to replace directory {} with a file or symlink: that would \
@@ -533,6 +599,10 @@ impl std::error::Error for Error {
                 failure: HookFailure::Io(e),
                 ..
             } => Some(e),
+            Error::EncodeCheck { mismatch, .. } => match &**mismatch {
+                EncodeMismatch::Decode(HookFailure::Io(e)) => Some(e),
+                _ => None,
+            },
             Error::PlistSerialize(e) => Some(e),
             _ => None,
         }
@@ -563,6 +633,7 @@ mod tests {
 
     use super::{Error, Refusal, Role};
     use crate::format::FormatKind;
+    use crate::hook::{EncodeMismatch, HookFailure};
     use crate::warning::Step;
 
     #[test]
@@ -617,5 +688,27 @@ mod tests {
             rendered(FormatKind::Toml),
             "DESIRED must be a TOML table: d"
         );
+    }
+
+    #[test]
+    fn a_failed_decode_check_keeps_the_io_error_as_its_source() {
+        use std::error::Error as _;
+
+        let source_of = |mismatch| {
+            Error::EncodeCheck {
+                encode: "encode".into(),
+                decode: "decode".into(),
+                target: "app.json.gz".into(),
+                mismatch: Box::new(mismatch),
+            }
+            .source()
+            .map(ToString::to_string)
+        };
+        let unstarted = HookFailure::Io(std::io::Error::other("no such program"));
+        assert_eq!(
+            source_of(EncodeMismatch::Decode(unstarted)).as_deref(),
+            Some("no such program")
+        );
+        assert_eq!(source_of(EncodeMismatch::OtherDocument), None);
     }
 }

@@ -10,11 +10,11 @@
 # `xmlSourceRun`, `xmlDoctypeRun`, `domainRuns`, `runningRuns`, `restartRuns`,
 # `meetingBarRun`, `failingSystemRun`, `systemBaseRun`, `movedTargetRun`,
 # `caseRenameRun`, `movedBasePathRun`, `spacedSourceRun`,
-# `removeRuns`, `unitRun`, `createRuns`, `guardRun`, `leftoverRun`, `enterRun`,
-# `unrecordedRun`, `dryActivateRun`, `keepRun`, `keepSkippedRun`,
-# `keepSourceRun`, `keepStartRun`, `keepDomainRun`, `spacedNameRun` and
-# `reconcilerOptionRun` are the exceptions: they run the generated script (for
-# `unitRun`, `unrecordedRun`, `keepSourceRun` and `keepStartRun`, the drop-in's
+# `removeRuns`, `unitRun`, `createRuns`, `guardRun`, `enterRun`, `seriesRuns`,
+# `dryActivateRun`, `keepRun`, `keepSkippedRun`,
+# `keepSourceRun`, `keepStartRun`, `keepDomainRun`, `spacedNameRun`,
+# `reconcilerOptionRun` and `onChangeRun` are the exceptions: they run the generated script (for
+# `unitRun`, `seriesRuns`, `keepSourceRun` and `keepStartRun`, the drop-in's
 # `ExecStartPre=` lines), with the real binary, against files the builder makes. `yamlDefaultRun` runs the real binary
 # itself, on the DESIRED the module generates. A `systemdService` entry inside
 # systemd is vm-units.nix's, a VM test. `hmActivation` evaluates the
@@ -32,7 +32,6 @@
   lib,
   pkgs,
   package,
-  mkReconciler,
 }:
 let
   harness = import ./harness.nix { inherit t; };
@@ -42,7 +41,7 @@ let
     ./flags.nix
     ./plist.nix
     ./cfprefsd.nix
-    ./while-running.nix
+    ./running-apps.nix
     ./removal.nix
     ./keep.nix
     ./activation.nix
@@ -56,7 +55,6 @@ let
       lib
       pkgs
       package
-      mkReconciler
       ;
   };
 
@@ -109,9 +107,8 @@ pkgs.runCommand "config-graft-module-tests" { } ''
   cat ${t.createRuns} >> $out
   cat ${t.guardRun} >> $out
   cat ${t.homeBaseRun} >> $out
-  cat ${t.leftoverRun} >> $out
   cat ${t.enterRun} >> $out
-  cat ${t.unrecordedRun} >> $out
+  cat ${t.seriesRuns.activation} ${t.seriesRuns.startPath} >> $out
   cat ${t.movedBasePathRun} >> $out
   cat ${t.dryActivateRun} >> $out
   cat ${t.keepRun} >> $out
@@ -120,4 +117,5 @@ pkgs.runCommand "config-graft-module-tests" { } ''
   cat ${t.keepStartRun} >> $out
   cat ${t.keepDomainRun} >> $out
   cat ${t.reconcilerOptionRun} >> $out
+  cat ${t.onChangeRun} >> $out
 ''

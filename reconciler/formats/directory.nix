@@ -12,13 +12,6 @@ rec {
   directoryTree = finalAttrs: args: {
     format = args.format or "directory";
     removing = args.removing or false;
-    safetyPhases = {
-      graftPhase = "fails when the graft fails, so that BASE is recorded only after a graft that succeeded";
-    }
-    // lib.optionalAttrs finalAttrs.removing {
-      checkTargetPhase = "leaves a target that is not a directory alone, which a removal would otherwise create";
-    }
-    // args.safetyPhases or { };
     checkTargetPhase =
       args.checkTargetPhase or ''
         if [[ -z $removing ]]; then
@@ -33,8 +26,16 @@ rec {
       '';
     graftPhase =
       args.graftPhase or ''
-        run config-graft directory "''${configGraftArgs[@]}" "$target" "$desired" "$base"
+        ${finalAttrs.passthru.beforeGraft}
+        if [[ -n $changed ]]; then
+          run ${finalAttrs.passthru.mergeCommand}
+          ${finalAttrs.passthru.afterChange}
+        fi
       '';
+    passthru = {
+      mergeCommand = ''config-graft directory "''${configGraftArgs[@]}" "$target" "$desired" "$base"'';
+    }
+    // args.passthru or { };
   };
 
   # A directory tree's reconciler builder: the base's with `directoryTree`.

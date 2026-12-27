@@ -82,7 +82,8 @@ let
   # domain's included: its format and DESIRED, which holds every kept key's value;
   # `nextBase`, which holds no kept key, so no later run prunes one; and beside its
   # `args` a `--keep` for each key handed to the app, so the run that stops writing
-  # one does not prune it either. It is active with `settings` or a `source`, inert
+  # one does not prune it either; and its `decode` and `encode` as the phases, each
+  # only when set, since a domain's builder has neither. It is active with `settings` or a `source`, inert
   # with `settings = {}` and neither.
   # `createIfMissing` is NixOS's option (true where an entry has none), off for an
   # entry with nothing to write: `settings = null`, which removes what was applied,
@@ -111,7 +112,9 @@ let
         entry.args ++ map (path: "--keep=${lib.concatStringsSep format.pathSeparator path}") kept.released;
       createIfMissing = (entry.createIfMissing or true) && !nothingToWrite;
       active = entry.settings != { } || entry.source != null;
-    };
+    }
+    // lib.optionalAttrs (entry.decode != null) { decodePhase = entry.decode; }
+    // lib.optionalAttrs (entry.encode != null) { encodePhase = entry.encode; };
 
   # `--follow-symlinks` for a file entry's `followSymlinks`.
   followSymlinksArgs = config: lib.optional config.followSymlinks "--follow-symlinks";
@@ -183,8 +186,8 @@ let
     ];
 
   # A format record whose graft passes no `--decode` or `--encode`, with no file
-  # to decode or encode, refuses a `decodePhase` or `encodePhase` in the entry's
-  # `reconciler`.
+  # to decode or encode, refuses them, whether the entry's options (a domain's) or
+  # its `reconciler` sets them.
   noDecodeEncodeAssertions =
     what:
     { id, reconciler, ... }:
@@ -192,9 +195,9 @@ let
       {
         assertion = reconciler.decodePhase or "" == "" && reconciler.encodePhase or "" == "";
         message = ''
-          ${id} sets `decodePhase` or `encodePhase`
-          in its `reconciler`, but a ${what} entry's graft passes no programs:
-          it has no file to decode or encode. Unset them.
+          ${id} sets `decode` or `encode`
+          (`decodePhase` or `encodePhase` in its `reconciler`), but a
+          ${what} entry has no file to decode or encode. Unset them.
         '';
       }
     ];

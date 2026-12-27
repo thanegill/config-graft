@@ -31,10 +31,11 @@ config-graft json --keep ui.theme config.json desired.json base.json
 
 ## A file in a wrapper: --decode and --encode
 
-Some apps wrap a document that is otherwise plain JSON, plist, YAML, TOML or XML in something the format's parser can't read: compression, a comment banner, a version header. `--decode` and `--encode` name two programs that unwrap and rewrap it, so the reconcile works on the document inside. Both are optional, but `--decode` needs `--encode` (a usage error otherwise, with `--check` or `--stdout` too): without it, a write would replace the wrapped file with the bare document. If that is what you want, pass `--encode cat`. Each is run directly, not through a shell, with no arguments, with config-graft's environment and working directory, and with no timeout.
+Some apps wrap a document that is otherwise plain JSON, plist, YAML, TOML or XML in something the format's parser can't read: compression, a comment banner, a version header. `--decode` and `--encode` name two programs that unwrap and rewrap it, so the reconcile works on the document inside. Both are optional, but `--decode` needs `--encode` (a usage error otherwise, with `--check` or `--stdout` too): without it, a write would replace the wrapped file with the bare document. If that is what you want, pass `--encode cat --no-encode-check`. Each is run directly, not through a shell, with no arguments, with config-graft's environment and working directory, and with no timeout.
 
-- `--decode PROG` gets TARGET's bytes on stdin and prints the document on stdout. It runs once per pass, right after TARGET is read, and not at all when TARGET is missing or holds only whitespace, which is a first apply. Everything else in the run works on what it printed: parsing, the reconcile, `--diff`, the change check, and the in-place edit of YAML, TOML and XML, which edits the decoded text.
+- `--decode PROG` gets TARGET's bytes on stdin and prints the document on stdout. It runs right after TARGET is read, and not at all when TARGET is missing or holds only whitespace, which is a first apply. Everything else in the run works on what it printed: parsing, the reconcile, `--diff`, the change check, and the in-place edit of YAML, TOML and XML, which edits the decoded text.
 - `--encode PROG` gets the reconciled document on stdin and prints the bytes to write. It runs only for bytes that are written, or printed by `--stdout`: never under `--check` alone, and never for a run with nothing to change, so a run that changes nothing calls decode alone.
+- Decode then runs once more, on what encode printed, to [check it](#the-encode-check).
 
 Both programs find the run in their environment:
 
@@ -45,7 +46,15 @@ Both programs find the run in their environment:
 
 DESIRED and BASE are plain documents; only TARGET goes through the programs. The write itself is unchanged: just before the rename, config-graft compares the file with the bytes it read, before decoding, and if the app wrote it meanwhile, the next pass reads and decodes it again.
 
-A program that exits non-zero, or that prints nothing (or only whitespace) for input that holds something, refuses the run (exit 1) and leaves the file untouched. The message names the program and its exit status, and quotes what it printed on stderr; a program that succeeds has its stderr passed on. Encode may print nothing only for an empty document. Nothing checks that decode and encode undo each other, so a pair that loses something loses it from the file: they should split and rejoin the file's own bytes, not re-serialize them.
+A program that exits non-zero, or that prints nothing (or only whitespace) for input that holds something, refuses the run (exit 1) and leaves the file untouched. The message names the program and its exit status, and quotes what it printed on stderr; a program that succeeds has its stderr passed on. Encode may print nothing only for an empty document.
+
+### The encode check
+
+Before config-graft writes or prints what encode printed, it runs decode on those bytes and refuses the run (exit 1), leaving the file untouched, unless that gives back the reconciled document. A bug in an encode then costs an error message, not the app's file. The comparison is of values, as the format reads them, so encode may change the document's layout, but not a value in it. It can't see what only decode drops, such as a comment or a header: encode has to put that back from `CONFIG_GRAFT_ORIGINAL`.
+
+For this decode, `CONFIG_GRAFT_ORIGINAL` names the encoded bytes, which are also on its stdin, and `CONFIG_GRAFT_FIRST_APPLY` is `0`, as on the next run. The file at `CONFIG_GRAFT_TARGET` still holds the old bytes, so a decode must read its input, never TARGET itself.
+
+`--no-encode-check` (which needs `--decode`) skips the check, for a pair that is not meant to undo each other, such as `--encode cat` to unwrap the file for good. Drop `--decode` after such a run: the next one would decode the bare document.
 
 A gzipped JSON file, with two scripts holding `gzip -dc` and `gzip -cn`:
 

@@ -28,20 +28,12 @@ let
       followSymlinks = false;
       mergeKeys = [ ];
       lists = [ ];
-      reconciler = null;
-    }
-    // overrides
-    // {
-      whileRunning = whileRunning (overrides.whileRunning or { });
-    };
-
-  # `whileRunning` as the submodule would fill it in.
-  whileRunning =
-    overrides:
-    {
-      skip = [ ];
-      restart = [ ];
+      decode = null;
+      encode = null;
+      skipIfRunning = [ ];
+      restartIfChanged = [ ];
       quitTimeout = 10;
+      reconciler = null;
     }
     // overrides;
 
@@ -88,7 +80,7 @@ let
     // lib.optionalAttrs (args ? desired) { source = args.desired; };
 
   # The test platform's builder over a format's: home-manager's, as
-  # home-manager.nix builds it (Darwin's with `whileRunning.restart` as
+  # home-manager.nix builds it (Darwin's with `restartIfChanged` as
   # `restartUser`, as darwin.nix's, or Linux's; then home-manager's), then the
   # stub `defaults` (never the real one) and `commands.pgrep` ahead of the tools
   # on PATH, put there by an `overrideAttrs` on each result, since a builder
@@ -208,6 +200,9 @@ let
           given = args.entry;
         in
         {
+          skipIfRunning = [ ];
+          restartIfChanged = [ ];
+          quitTimeout = 10;
           reconciler = null;
           # As the directory format record's options define it (`formats/`).
           args =
@@ -366,7 +361,6 @@ let
               homeDirectory = lib.mkOption { type = lib.types.str; };
             };
             options.assertions = sink (lib.types.listOf lib.types.raw) [ ];
-            options.warnings = sink (lib.types.listOf lib.types.str) [ ];
             config._module.args.pkgs = pkgs;
           }
         ]
@@ -419,7 +413,7 @@ let
   # The messages of the assertions that fail for a configuration.
   failedAssertions = config: map (a: a.message) (builtins.filter (a: !a.assertion) config.assertions);
 
-  # A `pgrep` answering `STUB_FIRST` for `MeetingBar` and `STUB_SECOND` for any
+  # Linux's `pgrep`, answering `STUB_FIRST` for `MeetingBar` and `STUB_SECOND` for any
   # other name, and logging each call.
   stubPgrep = pkgs.writeShellScriptBin "pgrep" ''
     echo "$*" >> "$STUB_DIR/pgrep.log"
@@ -648,7 +642,6 @@ in
   inherit
     configGraftLib
     entry
-    whileRunning
     filledEntry
     testPlatform
     fileReconciler

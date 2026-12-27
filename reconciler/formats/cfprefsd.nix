@@ -14,19 +14,13 @@ rec {
   # graft never reaches the import, which would rewrite the domain from a stale
   # export. `defaults` comes from the platform, the one that has it, and
   # `cfprefsdDomain` from the module.
-  cfprefsdExportImport = _finalAttrs: args: {
+  cfprefsdExportImport = finalAttrs: args: {
     format = args.format or "plist";
     isDomain = args.isDomain or true;
     createIfMissing = args.createIfMissing or true;
     postGraftPhases = [ "import" ] ++ args.postGraftPhases or [ ];
     preImport = args.preImport or "";
     postImport = args.postImport or "";
-    safetyPhases = {
-      checkTargetPhase = "skips the domain when `defaults export` fails or writes nothing, which the import would otherwise write over the whole domain (#59)";
-      graftPhase = "fails when the graft fails, so that the export is imported only after a graft that succeeded";
-      importPhase = "imports the merged export, before BASE is recorded";
-    }
-    // args.safetyPhases or { };
     checkTargetPhase =
       args.checkTargetPhase or ''
         info "Reconciling managed plist domain $target"
@@ -36,6 +30,25 @@ rec {
         fi
         scratch=$(mktemp)
         tempFiles+=("$scratch")
+        ${finalAttrs.passthru.readTarget}
+      '';
+    graftPhase =
+      args.graftPhase or ''
+        ${finalAttrs.passthru.beforeGraft}
+        if [[ -n $changed ]] && ! run ${finalAttrs.passthru.mergeCommand}; then
+          warn "Skipping plist domain $target: config-graft failed, so it was left untouched"
+          exit 1
+        fi
+      '';
+    importPhase =
+      args.importPhase or ''
+        if [[ -n $changed ]]; then
+          run defaults import "$target" "$scratch"
+          ${finalAttrs.passthru.afterChange}
+        fi
+      '';
+    passthru = {
+      readTarget = ''
         if ! defaults export "$target" "$scratch"; then
           warn "Skipping plist domain $target: defaults export failed, so it was left untouched"
           exit 0
@@ -45,17 +58,9 @@ rec {
           exit 0
         fi
       '';
-    graftPhase =
-      args.graftPhase or ''
-        if ! run config-graft plist "$scratch" "$desired" "$base" --plist-format binary "''${configGraftArgs[@]}"; then
-          warn "Skipping plist domain $target: config-graft failed, so it was left untouched"
-          exit 1
-        fi
-      '';
-    importPhase =
-      args.importPhase or ''
-        run defaults import "$target" "$scratch"
-      '';
+      mergeCommand = ''config-graft plist "$scratch" "$desired" "$base" --plist-format binary "''${configGraftArgs[@]}"'';
+    }
+    // args.passthru or { };
   };
 
   # A `cfprefsdDomain`'s reconciler builder: the base's with

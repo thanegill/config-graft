@@ -14,7 +14,7 @@ let
     realNixosConfig
     splitAtEtc
     stubDefaults
-    stubPgrep
+    stubOsascript
     systemConfig
     systemSinkEval
     darwinSinks
@@ -422,9 +422,9 @@ let
   # A failing entry fails the system activation without stopping the entries after
   # it: NixOS reports the snippet and fails the switch, nix-darwin aborts at the
   # end. The script is the module's own, its domain entry's reconciler pointed at
-  # the stub `pgrep` and `defaults` through its `reconciler` option. `bad.json`
-  # sorts first and holds no JSON, so config-graft refuses it; a failed cfprefsd
-  # graft counts as a failure, while a skip and an empty pgrep probe do not.
+  # the stub `defaults` through its `reconciler` option. `bad.json` sorts first and
+  # holds no JSON, so config-graft refuses it; a failed cfprefsd graft counts as a
+  # failure, while a skip does not.
   systemScenario = systemActivation {
     managedJson = {
       "bad.json".settings.a = 1;
@@ -433,13 +433,9 @@ let
     managedPlist."com.example.app.plist" = {
       cfprefsdDomain = "com.example.app";
       settings.a = 1;
-      whileRunning.skip = [ "MeetingBar" ];
+      skipIfRunning = [ "leits.MeetingBar" ];
       reconciler = old: {
-        runtimeInputs = [
-          stubPgrep
-          stubDefaults
-        ]
-        ++ old.runtimeInputs;
+        runtimeInputs = [ stubDefaults ] ++ old.runtimeInputs;
       };
     };
   };
@@ -450,7 +446,8 @@ let
         nativeBuildInputs = [ pkgs.libplist ];
       }
       ''
-        export STUB_DIR=$PWD STUB_LOG=$PWD/log STUB_FIRST=1
+        export STUB_DIR=$PWD STUB_LOG=$PWD/log CONFIG_GRAFT_OSASCRIPT=${stubOsascript}
+        echo false > app.leits.MeetingBar
         printf '<plist version="1.0"><dict/></plist>' > empty.xml
         plistutil -f bin -i empty.xml -o empty.plist
         printf '<plist version="1.0"><dict><key>appOwned</key><string>x</string></dict></plist>' > existing.xml
@@ -487,7 +484,8 @@ let
         [ ! -e imported.plist ] || fail "the stub imported after failing"
         STUB_EXPORT=fail expect 0 "a skipped export"
         [ ! -e imported.plist ] || fail "a skipped export was imported"
-        STUB_FIRST=0 STUB_EXPORT=existing expect 0 "a skip while running"
+        echo true > app.leits.MeetingBar
+        STUB_EXPORT=existing expect 0 "a skip while running"
         [ ! -e imported.plist ] || fail "a running app's domain was reconciled"
         echo "system failure handling ok" > $out
       '';

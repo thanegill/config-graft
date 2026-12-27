@@ -1,0 +1,21 @@
+{
+  writeShellspecApplication,
+  coreutils,
+  gnused,
+  runSpecs ? true,
+}:
+
+writeShellspecApplication {
+  name = "config-graft-running-apps";
+  src = ./.;
+  inherit runSpecs;
+  specHelpers = [ ../spec_helper.sh ];
+  coverageFloor = 100;
+
+  runtimeInputs = [
+    coreutils
+    gnused
+  ];
+
+  meta.description = "An entry's running apps: skip while a process runs, quit and relaunch apps";
+}

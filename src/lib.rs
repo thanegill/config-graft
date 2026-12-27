@@ -194,8 +194,9 @@ pub(crate) struct ByteArgs {
     /// (the file the write lands on under --follow-symlinks, else TARGET),
     /// CONFIG_GRAFT_FIRST_APPLY (1 when TARGET is missing or only whitespace, else 0)
     /// and CONFIG_GRAFT_ORIGINAL (a private copy of TARGET's bytes as read, empty when
-    /// it is missing). It needs --encode, since a write would otherwise replace the
-    /// wrapped file with the bare document; to do that on purpose, pass cat.
+    /// it is missing). It runs once more on what --encode printed, to check it. It
+    /// needs --encode, since a write would otherwise replace the wrapped file with the
+    /// bare document; to do that on purpose, pass cat and --no-encode-check.
     #[arg(long, value_name = "PROG", requires = "encode")]
     decode: Option<PathBuf>,
 
@@ -206,9 +207,19 @@ pub(crate) struct ByteArgs {
     /// --stdout: not under --check alone, and not when there is nothing to write.
     /// TARGET is still replaced only while it holds what was read. A run is refused,
     /// and TARGET left untouched, when it exits non-zero or prints nothing for a
-    /// document that holds something. Run as --decode is, with the same variables.
+    /// document that holds something, or when --decode does not turn what it printed
+    /// back into the reconciled document. Run as --decode is, with the same variables.
     #[arg(long, value_name = "PROG")]
     encode: Option<PathBuf>,
+
+    /// Don't check what --encode printed. Without this, --decode is run on those bytes
+    /// before they are written or printed, given them both on stdin and in the file
+    /// CONFIG_GRAFT_ORIGINAL names, with CONFIG_GRAFT_FIRST_APPLY 0, while TARGET still
+    /// holds the old ones; the run is refused, and TARGET left untouched, unless the
+    /// result parses and holds the reconciled document's values, however it is laid
+    /// out. Pass this for a pair that is not meant to round-trip.
+    #[arg(long = "no-encode-check", requires = "decode")]
+    no_encode_check: bool,
 }
 
 /// The help of `<DESIRED>`, `--merge-key` and `--keep` on the byte subcommand for
@@ -428,6 +439,7 @@ impl<F: Format> RunArgs<ByteFlags<F>> {
             hooks: Hooks {
                 decode: byte.decode,
                 encode: byte.encode,
+                check_encode: !byte.no_encode_check,
             },
             format_flags,
         };
