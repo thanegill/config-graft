@@ -1,20 +1,20 @@
-# One format record per byte format (`formats`), keyed by its name, which it also
-# holds as `name`: JSON's, YAML's and TOML's here, from `documentFormat`'s defaults,
-# the others in a file each. A record says what the format is; its reconciler builder
-# (`builder`, from `reconciler/formats.nix`); how the entry's options map to the
-# builder's arguments (`attributes`, given `{ name, entry }`, which
+# One format record per format (`formats`), keyed by its name, which it also holds as
+# `name`: JSON's, YAML's and TOML's here, from `documentFormat`'s defaults, the others
+# in a file each, a directory tree's among them. A record says what the format is; its
+# reconciler builder (`builder`, from `reconciler/formats.nix`); how the entry's options
+# map to the builder's arguments (`attributes`, given `{ name, entry }`, which
 # `entryReconciler` merges); its own guards on an entry (`assertions`, given
 # `{ id, entry, reconciler }`); its own entry options, with their flags, as a
-# module the platform modules import (`optionsModule`, given the platform's
-# `parent` and what else its options need); how it rewrites `settings` before the
+# module `entries.nix` imports (`optionsModule`, given the platform's `parent` and
+# what else its options need), beside the ones every entry has (`options.nix`'
+# `entryOptions`, or the record's own, a tree's); how it rewrites `settings` before the
 # generator (`generatorSettings`); and how it post-processes a DESIRED generated
 # from them (`postProcessDesired`). A format whose `settings` or `mergeKeys` mean
 # something of its own says so in `settingsNote` and `mergeKeysNote`, which end
 # those options' descriptions, and one whose keys can't hold the separator, a space or
 # a quote (an XML name) sets `quotesKeys` to false.
-# plist's `cfprefsdDomain` record is `formats.plist.domain`, and a tree's is
-# `directoryFormat`. Then the helpers that build or check a format's DESIRED, which
-# the records share.
+# plist's `cfprefsdDomain` record is `formats.plist.domain`. Then the helpers that
+# build or check a format's DESIRED, which the records share.
 #
 # A format's name is also its config-graft subcommand. `settings` is serialized by
 # the `pkgs.formats` generator named by `generator` (plist included, via
@@ -32,7 +32,7 @@
   reconciler,
 }:
 let
-  inherit (import ../options.nix { inherit lib pkgs; }) entryOptionsModule;
+  inherit (import ../options.nix { inherit lib pkgs; }) entryOptionsModule directoryOptions;
   sharedLib = import ../../../lib { inherit lib; };
   inherit (sharedLib.lists) heldFlags;
   inherit (sharedLib.strings) hasXmlIllegalChar;
@@ -192,6 +192,7 @@ let
       pkgs
       reconciler
       entryOptionsModule
+      directoryOptions
       heldFlags
       byteAttributes
       followSymlinksArgs
@@ -266,9 +267,8 @@ in
     };
     plist = import ./plist.nix shared;
     xml = import ./xml.nix shared;
+    directory = import ./directory.nix shared;
   };
-
-  directoryFormat = import ./directory.nix shared;
 
   inherit mkDesired;
 }

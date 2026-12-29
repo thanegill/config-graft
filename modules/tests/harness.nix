@@ -188,7 +188,7 @@ let
       inherit (args) target;
       option = "test";
       name = "test";
-      format = (libOf args.pkgs).directoryFormat;
+      format = (libOf args.pkgs).formats.directory;
       entry =
         let
           given = args.entry;
@@ -208,7 +208,7 @@ let
             ];
         }
         // given;
-      platform = testPlatform args (libOf args.pkgs).directoryFormat;
+      platform = testPlatform args (libOf args.pkgs).formats.directory;
     };
 
   directoryReconcile = args: runReconciler (directoryReconciler args);

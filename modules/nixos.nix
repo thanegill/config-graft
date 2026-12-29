@@ -27,7 +27,6 @@
 }:
 let
   configGraftLib = import ./lib { inherit lib pkgs; };
-  formats = lib.attrValues configGraftLib.formats;
 
   # The options of an entry tied to a systemd unit, a module declaring each
   # `environment.managed<Format>` option again, whose entries merge with the
@@ -136,7 +135,10 @@ let
         };
   };
 
-  inherit (systemModule) activeEntries unitEntries;
+  # Whether an entry is tied to a unit: only the builder for one makes a drop-in.
+  inUnit = e: e.drv ? systemdUnitDropIn;
+
+  unitEntries = builtins.filter inUnit systemModule.activeEntries;
 
   # The name under `/etc` of the programs the units' starts run.
   startDirectory = "config-graft/start";
@@ -146,9 +148,7 @@ let
   # without triggers, whose change restarts the unit. Nothing goes into
   # `systemd.services`, so an entry's `settings` may read any of it, its own
   # unit's included.
-  unitReconcilers = builtins.filter (drv: drv ? systemdUnitDropIn) (
-    map (e: e.drv) systemModule.declaredEntries
-  );
+  unitReconcilers = map (e: e.drv) (builtins.filter inUnit systemModule.declaredEntries);
 
   declaredUnits = lib.unique (map (drv: drv.unit) unitReconcilers);
 
@@ -193,7 +193,11 @@ let
     ];
 in
 {
-  imports = [ systemModule.module ] ++ map unitOptions formats;
+  # A tree has no unit options.
+  imports = [
+    systemModule.module
+  ]
+  ++ map unitOptions (lib.attrValues (removeAttrs configGraftLib.formats [ "directory" ]));
 
   options.environment.managed.runtimeBaseRoot = lib.mkOption {
     type = lib.types.str;
@@ -206,91 +210,92 @@ in
     '';
   };
 
-  config = lib.mkMerge [
-    {
-      # Always, with no entry too, to forget the removed ones.
-      #
-      # `nixos-rebuild dry-activate` runs it too (`supportsDryActivation`), as NixOS
-      # tells its snippets, and it then only says what it would do.
-      system.activationScripts.config-graft = {
-        deps = [ "etc" ];
-        supportsDryActivation = true;
-        text = ''
+  config = {
+    # Always, with no entry too, to forget the removed ones.
+    #
+    # `nixos-rebuild dry-activate` runs it too (`supportsDryActivation`), as NixOS
+    # tells its snippets, and it then only says what it would do.
+    system.activationScripts.config-graft = {
+      deps = [ "etc" ];
+      supportsDryActivation = true;
+      text =
+        let
+          inherit (config.environment.managed) entries baseRoot;
+          activate = "${lib.getExe configGraftLib.activate} ${entries} ${lib.escapeShellArg baseRoot}";
+        in
+        ''
           if [[ ''${NIXOS_ACTION-} == dry-activate ]]; then
-            ${systemModule.activate} --dry-run
+            ${activate} --dry-run
           else
-            ${systemModule.activate}
+            ${activate}
           fi
         '';
-      };
+    };
 
-      # Each unit entry's restart trigger and merge.
-      systemd.packages = unitReconcilers;
+    # Each unit entry's restart trigger and merge.
+    systemd.packages = unitReconcilers;
 
-      # The programs those merges are, by a path that stays the same when one is
-      # rebuilt. One fixed name, since an entry may read `environment.etc`.
-      environment.etc.${startDirectory} = {
-        enable = unitReconcilers != [ ];
-        source = pkgs.linkFarm "config-graft-start" (
-          lib.listToAttrs (
-            map (e: lib.nameValuePair e.drv.systemdUnitDropIn.program "${e.drv}/bin/reconcile") unitEntries
-          )
-        );
-      };
+    # The programs those merges are, by a path that stays the same when one is
+    # rebuilt. One fixed name, since an entry may read `environment.etc`.
+    environment.etc.${startDirectory} = {
+      enable = unitReconcilers != [ ];
+      source = pkgs.linkFarm "config-graft-start" (
+        lib.listToAttrs (
+          map (e: lib.nameValuePair e.drv.systemdUnitDropIn.program "${e.drv}/bin/reconcile") unitEntries
+        )
+      );
+    };
 
-      # A warning, not an assertion: a unit from `systemd.packages` with only
-      # NixOS overrides has no `ExecStart` here either, and works.
-      warnings = map (unit: ''
-        `systemdService = "${unit}"` names a service with no ExecStart in this
-        configuration, so its drop-in may apply to no unit, and its entries are
-        then never merged. Ignore this if `${unit}` comes from
-        `systemd.packages`.
-      '') (builtins.filter (unit: !(serviceConfigOf unit ? ExecStart)) declaredUnits);
-    }
+    # A warning, not an assertion: a unit from `systemd.packages` with only
+    # NixOS overrides has no `ExecStart` here either, and works.
+    warnings = map (unit: ''
+      `systemdService = "${unit}"` names a service with no ExecStart in this
+      configuration, so its drop-in may apply to no unit, and its entries are
+      then never merged. Ignore this if `${unit}` comes from
+      `systemd.packages`.
+    '') (builtins.filter (unit: !(serviceConfigOf unit ? ExecStart)) declaredUnits);
 
-    (lib.mkIf (activeEntries != [ ]) {
-      assertions =
-        lib.concatMap (e: [
-          {
-            assertion = !(lib.hasSuffix ".service" e.drv.unit);
-            message = ''
-              ${e.option}."${e.name}".systemdService is
-              `${e.drv.unit}`; name the service without `.service`.
-            '';
-          }
-          {
-            assertion = !(lib.hasSuffix "@" e.drv.unit);
-            message = ''
-              ${e.option}."${e.name}".systemdService is
-              `${e.drv.unit}`, a template, which never starts itself; name an
-              instance of it, such as `${e.drv.unit}one`.
-            '';
-          }
-          {
-            assertion = e.drv.skipIfRunning == [ ];
-            message = ''
-              ${e.option}."${e.name}" sets both `systemdService` and
-              `skipIfRunning`; such an entry is merged while its app is
-              stopped. Drop `skipIfRunning`.
-            '';
-          }
-        ]) unitEntries
-        ++ map (
-          e:
-          let
-            ownRoot = ownRootOf (serviceConfigOf e.drv.unit);
-          in
-          {
-            assertion = ownRoot == null;
-            message = ''
-              ${e.option}."${e.name}" is merged at the start of
-              `${e.drv.unit}`, whose ${ownRoot} gives it a root of its own,
-              without the programs the merge runs and what it recorded. Drop that
-              setting, or set `RootDirectoryStartOnly = true`, which
-              confinement.enable does not allow.
-            '';
-          }
-        ) unitEntries;
-    })
-  ];
+    assertions =
+      lib.concatMap (e: [
+        {
+          assertion = !(lib.hasSuffix ".service" e.drv.unit);
+          message = ''
+            ${e.option}."${e.name}".systemdService is
+            `${e.drv.unit}`; name the service without `.service`.
+          '';
+        }
+        {
+          assertion = !(lib.hasSuffix "@" e.drv.unit);
+          message = ''
+            ${e.option}."${e.name}".systemdService is
+            `${e.drv.unit}`, a template, which never starts itself; name an
+            instance of it, such as `${e.drv.unit}one`.
+          '';
+        }
+        {
+          assertion = e.drv.skipIfRunning == [ ];
+          message = ''
+            ${e.option}."${e.name}" sets both `systemdService` and
+            `skipIfRunning`; such an entry is merged while its app is
+            stopped. Drop `skipIfRunning`.
+          '';
+        }
+      ]) unitEntries
+      ++ map (
+        e:
+        let
+          ownRoot = ownRootOf (serviceConfigOf e.drv.unit);
+        in
+        {
+          assertion = ownRoot == null;
+          message = ''
+            ${e.option}."${e.name}" is merged at the start of
+            `${e.drv.unit}`, whose ${ownRoot} gives it a root of its own,
+            without the programs the merge runs and what it recorded. Drop that
+            setting, or set `RootDirectoryStartOnly = true`, which
+            confinement.enable does not allow.
+          '';
+        }
+      ) unitEntries;
+  };
 }

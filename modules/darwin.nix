@@ -36,5 +36,9 @@ in
 
   # nix-darwin runs only its predefined phases, so the entries are run at the end of
   # `postActivation`; with none left, that still forgets the removed ones.
-  system.activationScripts.postActivation.text = lib.mkAfter systemModule.activate;
+  system.activationScripts.postActivation.text =
+    let
+      inherit (config.environment.managed) entries baseRoot;
+    in
+    lib.mkAfter "${lib.getExe configGraftLib.activate} ${entries} ${lib.escapeShellArg baseRoot}";
 }

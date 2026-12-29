@@ -155,15 +155,15 @@ let
           ]
         else
           [
-            (configGraftLib.directoryOptions {
+            (configGraftLib.formats.directory.entryOptions {
+              format = configGraftLib.formats.directory;
               inherit parent;
               defaultPackage = pkgs.hello;
               targetOption = lib.mkOption { type = lib.types.str; };
               sourceDescription = "test";
             })
-            (configGraftLib.directoryFormat.optionsModule {
+            (configGraftLib.formats.directory.optionsModule {
               inherit parent;
-              noOwnerDefault = false;
             })
           ]
       )
@@ -307,11 +307,49 @@ in
         };
     }
     {
+      name = "an entry runs `managed.package`, or its own `package`, a directory's too";
+      expected = {
+        home = [
+          "hello"
+          "figlet"
+          "hello"
+        ];
+        system = [
+          "hello"
+          "figlet"
+          "hello"
+        ];
+      };
+      actual =
+        let
+          entries = {
+            managed.package = pkgs.hello;
+            managedJson.a.settings.a = 1;
+            managedJson.own = {
+              package = pkgs.figlet;
+              settings.a = 1;
+            };
+            managedDirectory.tree.source = pkgs.emptyDirectory;
+          };
+          runs =
+            reconcilers:
+            map (drv: lib.getName (builtins.elemAt drv.tools 1)) [
+              reconcilers.managedJson.a
+              reconcilers.managedJson.own
+              reconcilers.managedDirectory.tree
+            ];
+        in
+        {
+          home = runs (hmConfig entries).home.managed.reconcilers;
+          system = runs (darwinConfig entries).environment.managed.reconcilers;
+        };
+    }
+    {
       name = "two entries with one target or cfprefsd domain are refused, across formats";
       expected = {
         home = [
+          "home.managedDirectory.\"tree\" and home.managedJson.\"tree\" reconcile the same target `tree`"
           "home.managedJson.\"app.json\" and home.managedYaml.\"moved\" reconcile the same target `app.json`"
-          "home.managedJson.\"tree\" and home.managedDirectory.\"tree\" reconcile the same target `tree`"
           "home.managedPlist.\"a.plist\" and home.managedPlist.\"b.plist\" reconcile the same cfprefsd domain `com.example.app`"
         ];
         system = [
@@ -353,6 +391,8 @@ in
             };
             managedPlist."c.plist" = {
               cfprefsdDomain = "com.example.other";
+              # Ignored, so no clash.
+              target = "app.json";
               settings.a = 1;
             };
           });

@@ -1,7 +1,7 @@
-# The options every entry has, as modules the platform modules import:
+# The options every entry has, as modules `entries.nix` imports:
 # `entryOptions` for a byte format, `directoryOptions` for a tree. Each declares
-# its `managed*` option again with a submodule of its own, which merges with the
-# platform's declaration and with its format record's options module
+# its `managed*` option again with a submodule of its own, which merges with
+# `entries.nix`' declaration and with its format record's options module
 # (`formats/`, `optionsModule`), and each option adds its own flags to `args`
 # beside its declaration, but `followSymlinks`, whose flag its format record
 # adds. Every format is serialized by the `pkgs.formats` generator its format
@@ -304,6 +304,7 @@ in
       defaultPackage,
       format,
       targetOption,
+      ...
     }:
     let
       inherit (lib) mkOption types literalExpression;
@@ -508,13 +509,14 @@ in
     {
       parent,
       defaultPackage,
+      format,
       targetOption,
       sourceDescription,
     }:
     let
       inherit (lib) mkOption types literalExpression;
     in
-    entryOptionsModule parent "managedDirectory" (
+    entryOptionsModule parent format.optionName (
       { name, ... }:
       {
         options = {

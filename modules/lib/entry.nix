@@ -7,7 +7,7 @@
 {
   # An entry's reconciler: one call of its builder, the platform's
   # (`platform.builder`) over its format record's (`builder`: a byte format's,
-  # plist's `domain`, or `directoryFormat`'s), with the entry's `package` as its
+  # plist's `domain`, or a tree's), with the entry's `package` as its
   # config-graft (`.override`), given `entryArgs` and the platform's arguments
   # (`platform.args`), and the entry's own `reconciler` option on top (null
   # keeps it, a function is applied with `overrideAttrs`). `option` and `name` say

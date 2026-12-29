@@ -1,395 +1,198 @@
-# What the NixOS and nix-darwin modules share: each calls this with its
-# reconcilers' `platformBuilder`, imports the `module` it returns, and adds
-# its own options and config beside it, reading the entries it returns and the
-# command that runs them, `activate`, which each places into activation its own way.
-# The module declares `environment.managed{Json,Plist,Yaml,Toml,Xml}` and
-# `managedDirectory`.
+# What the NixOS and nix-darwin modules share, over what every platform does
+# (`entries.nix`): what `environment.managed*` says, where BASE is kept, and the
+# checks of a system entry. Each calls this with its reconcilers' `platformBuilder`,
+# imports the `module` it returns, and wires activation its own way.
 #
 # Where BASE is kept: a link per entry under `environment.managed.baseRoot`, in
 # Nix's `gcroots` directory, which each reconciler points at the DESIRED it
 # applied (`config-graft-base`). A direct root needs no Nix to make, so NixOS's
 # boot activation, in the systemd initrd too, and a system without a Nix daemon
-# record as a switch does. `activate` also removes the links of entries no longer
-# declared, so it runs even with no entry left.
+# record as a switch does.
 #
 # Plist entries may set `cfprefsdDomain` to reconcile through `cfprefsd` instead of
 # editing the file, addressed by path as the system-wide domain under
 # /Library/Preferences (`systemDomain`); a build-time assertion requires Darwin.
-let
-  systemTargetExample = {
-    json = "/etc/app/config.json";
-    yaml = "/etc/app/config.yaml";
-    toml = "/etc/app/config.toml";
-    plist = "/Library/Preferences/com.example.app.plist";
-    xml = "/etc/app/config.xml";
-  };
-in
 {
   config,
   lib,
   pkgs,
   defaultPackage,
-  # The wrapper's reconciler builder for one entry, `{ name, entry, format }`
-  # (`format` its format record): `{ builder, args }`, the platform's builder
-  # over the format record's, and the arguments it adds.
+  # As `entries.nix` takes it.
   platformBuilder,
 }:
 let
   configGraftLib = import ./. { inherit lib pkgs; };
-  formats = lib.attrValues configGraftLib.formats;
 
-  managedOption =
-    format:
-    lib.mkOption {
-      default = { };
-      description = ''
-        System-level ${format.name} configuration files that an application owns and
-        writes to, but which should be partially managed declaratively. Each entry
-        deep-merges its {option}`settings` into the absolute {option}`target` during
-        system activation (via {command}`config-graft`), keeping keys the app wrote
-        that aren't managed here and pruning keys dropped from Nix. Removing an
-        entry forgets it and leaves its keys in place; set its {option}`settings` to
-        `null` for an activation first to remove them.
-      '';
-      # Each entry's options come from the modules the module `imports`.
-      type = lib.types.attrsOf (lib.types.submodule { });
-    };
+  entries = import ./entries.nix {
+    inherit
+      config
+      lib
+      pkgs
+      defaultPackage
+      platformBuilder
+      ;
+    parent = "environment";
 
-  # The `directory` subcommand option: reconcile a whole `source` tree into an
-  # absolute target directory. Distinct from the byte formats (no `settings`).
-  directoryOption = lib.mkOption {
-    default = { };
-    description = ''
-      System-level directory *trees* an application owns and writes to, which should
-      be partially managed declaratively. Each entry reconciles its {option}`source`
-      tree into the absolute {option}`target` during system activation (via
-      {command}`config-graft directory`): files the app created are kept,
-      files dropped from {option}`source` are pruned, and per-file mode/owner/xattrs
-      are reconciled. Removing an entry forgets it and leaves its files in place;
-      set its {option}`source` to `null` for an activation first to remove them.
-    '';
-    type = lib.types.attrsOf (lib.types.submodule { });
-  };
+    description =
+      format:
+      if format.name == "directory" then
+        ''
+          System-level directory *trees* an application owns and writes to, which should
+          be partially managed declaratively. Each entry reconciles its {option}`source`
+          tree into the absolute {option}`target` during system activation (via
+          {command}`config-graft directory`): files the app created are kept,
+          files dropped from {option}`source` are pruned, and per-file mode/owner/xattrs
+          are reconciled. Removing an entry forgets it and leaves its files in place;
+          set its {option}`source` to `null` for an activation first to remove them.
+        ''
+      else
+        ''
+          System-level ${format.name} configuration files that an application owns and
+          writes to, but which should be partially managed declaratively. Each entry
+          deep-merges its {option}`settings` into the absolute {option}`target` during
+          system activation (via {command}`config-graft`), keeping keys the app wrote
+          that aren't managed here and pruning keys dropped from Nix. Removing an
+          entry forgets it and leaves its keys in place; set its {option}`settings` to
+          `null` for an activation first to remove them.
+        '';
 
-  # Each option's entries and their reconcilers, by name: one group per format,
-  # then the directories. Values only; never used to build config *keys*. A
-  # domain is addressed by path (`systemDomain`): as root, a bare id would be
-  # root's own user domain.
-  fileGroups = map (
-    format:
-    let
-      option = "environment.${format.optionName}";
-      entries = config.environment.${format.optionName};
-    in
-    {
-      inherit format option entries;
-      reconcilers = lib.mapAttrs (
-        name: entry:
-        let
-          domain = format.name == "plist" && entry.cfprefsdDomain != null;
-          entryFormat = if domain then format.domain else format;
-        in
-        configGraftLib.entryReconciler {
-          inherit option name entry;
-          format = entryFormat;
-          target = if domain then configGraftLib.systemDomain entry.cfprefsdDomain else entry.target;
-          platform = platformBuilder {
-            inherit name entry;
-            format = entryFormat;
-          };
-        }
-      ) entries;
-    }
-  ) formats;
-
-  directories = rec {
-    option = "environment.managedDirectory";
-    entries = config.environment.managedDirectory;
-    reconcilers = lib.mapAttrs (
-      name: entry:
-      configGraftLib.entryReconciler {
-        inherit option name entry;
-        format = configGraftLib.directoryFormat;
-        inherit (entry) target;
-        platform = platformBuilder {
-          inherit name entry;
-          format = configGraftLib.directoryFormat;
-        };
-      }
-    ) entries;
-  };
-
-  # One option's entries as `{ option, name, entry, drv }`, `drv` the entry's
-  # reconciler, for iterating over them.
-  entriesOf =
-    group:
-    lib.mapAttrsToList (name: drv: {
-      inherit (group) option;
-      inherit name drv;
-      entry = group.entries.${name};
-    }) group.reconcilers;
-
-  declaredEntries = lib.concatMap entriesOf fileGroups;
-
-  # `activeEntries` are the active ones: `activationEntries` are reconciled in
-  # activation, `unitEntries` (NixOS's `systemdService`) at their unit's start.
-  activeEntries = builtins.filter (e: e.drv.active) declaredEntries;
-
-  directoryEntries = entriesOf directories;
-
-  # The active entries, every directory included, split by what each reconciles:
-  # its `target`, or a `cfprefsdDomain` (which its extension records), whose
-  # reconciler's target is the domain.
-  targetEntries = builtins.filter (e: !(e.drv.isDomain or false)) (activeEntries ++ directoryEntries);
-  domainEntries = builtins.filter (e: e.drv.isDomain or false) activeEntries;
-
-  # Whether an entry is tied to a unit: only NixOS's builder for one makes a drop-in.
-  inUnit = e: e.drv ? systemdUnitDropIn;
-
-  activationEntries = builtins.filter (e: !(inUnit e)) activeEntries;
-
-  unitEntries = builtins.filter inUnit activeEntries;
-
-  # The command that runs every entry, which takes `--dry-run` too.
-  activate =
-    let
-      inherit (config.environment.managed) entries baseRoot;
-    in
-    "${lib.getExe configGraftLib.activate} ${entries} ${lib.escapeShellArg baseRoot}";
-in
-{
-  # What the wrappers read beside the module: the entries, each as
-  # `{ option, name, entry, drv }`, and the command each places into activation.
-  inherit
-    declaredEntries
-    activeEntries
-    unitEntries
-    activate
-    ;
-
-  module = {
-    imports =
-      map (
-        format:
-        configGraftLib.entryOptions {
-          parent = "environment";
-          inherit format;
-          defaultPackage = config.environment.managed.package;
-          targetOption = lib.mkOption {
-            type = lib.types.str;
-            example = systemTargetExample.${format.name};
-            description = ''
+    targetOption =
+      format:
+      lib.mkOption {
+        type = lib.types.str;
+        example =
+          {
+            directory = "/etc/app";
+            plist = "/Library/Preferences/com.example.app.plist";
+          }
+          .${format.name} or "/etc/app/config.${format.name}";
+        description =
+          if format.name == "directory" then
+            ''
+              Absolute path of the managed directory. Defaults to the attribute name.
+              An entry pointed at another target starts fresh there: nothing in it is
+              pruned.
+            ''
+          else
+            ''
               Absolute path of the managed ${format.name} file. Defaults to the
               attribute name. An entry pointed at another target starts fresh there:
               nothing the app holds in it is pruned.
             '';
-          };
-        }
-      ) formats
-      ++ map (
-        format:
-        format.optionsModule {
-          parent = "environment";
-          cfprefsdDescription = ''
-            Darwin preference domain backing this system plist (e.g. `com.example.app`
-            for {file}`/Library/Preferences/com.example.app.plist`). When set,
-            {option}`settings` are reconciled through `cfprefsd` during system
-            activation instead of by editing {option}`target` in place:
-            {command}`defaults export` reads the live domain, {command}`config-graft`
-            deep-merges and prunes, and {command}`defaults import` writes it back, so
-            the change isn't lost to cfprefsd's in-memory cache. A domain id is
-            reconciled as the system-wide (any-user) domain: `com.example.app` as
-            {file}`/Library/Preferences/com.example.app`, and `NSGlobalDomain` as
-            {file}`/Library/Preferences/.GlobalPreferences`. Anything holding a `/`
-            must be an absolute path, and is used as given. A user's own value for
-            a key still overrides it for that user. Name an app that writes the
-            domain in {option}`restartIfChanged` to quit and relaunch it around
-            the reconcile (as {option}`system.primaryUser`), or in
-            {option}`skipIfRunning` to leave the domain alone while it runs.
-            {option}`target` is ignored in this mode.
-          '';
-        }
-      ) formats
-      ++ [
-        (configGraftLib.directoryOptions {
-          parent = "environment";
-          defaultPackage = config.environment.managed.package;
-          targetOption = lib.mkOption {
-            type = lib.types.str;
-            example = "/etc/app";
-            description = ''
-              Absolute path of the managed directory. Defaults to the attribute name.
-              An entry pointed at another target starts fresh there: nothing in it is
-              pruned.
-            '';
-          };
-          sourceDescription = ''
-            The directory tree reconciled into {option}`target` (a path, or a derivation
-            that builds one). Its files' modes/owner become the desired attributes; system
-            activation runs as root, so a store-owned (root) tree applies as-is.
-          '';
-        })
-        (configGraftLib.directoryFormat.optionsModule {
-          parent = "environment";
-          noOwnerDefault = false;
-        })
-      ];
-
-    options.environment =
-      builtins.listToAttrs (
-        map (format: {
-          name = format.optionName;
-          value = managedOption format;
-        }) formats
-      )
-      // {
-        managedDirectory = directoryOption;
-
-        managed.package = lib.mkOption {
-          type = lib.types.package;
-          default = defaultPackage;
-          defaultText = lib.literalExpression "config-graft.packages.\${system}.default";
-          description = ''
-            Default config-graft package for every `environment.managed*` entry. Defaults
-            to this flake's own build; override a single entry with its `package` option.
-          '';
-        };
-
-        managed.reconcilers = lib.mkOption {
-          type = lib.types.attrsOf (lib.types.attrsOf lib.types.package);
-          readOnly = true;
-          internal = true;
-          description = ''
-            Each active entry's reconciler, by option name and entry name: the
-            derivation whose `bin/reconcile` reconciles it.
-          '';
-        };
-
-        managed.entries = lib.mkOption {
-          type = lib.types.package;
-          readOnly = true;
-          internal = true;
-          description = ''
-            What activation hands `config-graft-activate`: a link to the reconciler of
-            each entry it reconciles, and to an empty file for each other declared one.
-          '';
-        };
-
-        managed.baseRoot = lib.mkOption {
-          type = lib.types.str;
-          default = "/nix/var/nix/gcroots/config-graft";
-          internal = true;
-          description = ''
-            The directory that holds each entry's BASE link, under Nix's
-            `gcroots` so garbage collection keeps what it points at. An option
-            only so that this flake's tests can keep theirs elsewhere.
-          '';
-        };
       };
 
-    config = lib.mkMerge ([
-      {
-        environment.managed.reconcilers =
-          builtins.listToAttrs (
-            map (
-              group:
-              lib.nameValuePair group.format.optionName (lib.filterAttrs (_: drv: drv.active) group.reconcilers)
-            ) fileGroups
-          )
-          // {
-            managedDirectory = directories.reconcilers;
-          };
-        environment.managed.entries = configGraftLib.entryTree (
-          map (e: e.drv) (declaredEntries ++ directoryEntries)
-        );
-        assertions = lib.concatMap (e: e.drv.reconcilerAssertions) (declaredEntries ++ directoryEntries);
-      }
-      (lib.mkIf (activeEntries != [ ] || directoryEntries != [ ]) {
-        assertions =
-          lib.concatMap (e: e.drv.assertions) (activeEntries ++ directoryEntries)
-          # A system entry acts as `system.primaryUser`, which must be set.
-          ++ map (e: {
-            assertion =
-              e.entry.skipIfRunning ++ e.entry.restartIfChanged == [ ]
-              || !pkgs.stdenv.hostPlatform.isDarwin
-              || (e.drv.asUser or null) != null;
-            message = ''
-              ${e.option}."${e.name}".${
-                if e.entry.restartIfChanged == [ ] then "skipIfRunning" else "restartIfChanged"
-              } is set, but
-              system.primaryUser is not: a system entry asks about, quits and
-              relaunches an app as that user. Set system.primaryUser.
-            '';
-          }) (activeEntries ++ directoryEntries)
-          ++ configGraftLib.mkSharedBaseAssertions {
-            entries = map (e: {
-              inherit (e) option name;
-              base = e.drv.baseLinkPath;
-            }) (declaredEntries ++ directoryEntries);
-          }
-          ++ map (e: {
-            assertion = lib.hasPrefix "/" e.drv.target;
-            message = ''
-              ${e.option}."${e.name}".target is `${e.drv.target}`, which is not an
-              absolute path. A system entry's target is used as given; start it with `/`.
-            '';
-          }) targetEntries
-          ++ map (e: {
-            assertion = !(lib.hasInfix "/" e.entry.cfprefsdDomain) || lib.hasPrefix "/" e.entry.cfprefsdDomain;
-            message = ''
-              ${e.option}."${e.name}".cfprefsdDomain is `${e.entry.cfprefsdDomain}`, a path
-              that is not absolute. A system domain holding a `/` is used as a path, as
-              given; start it with `/`, or give a bare id such as `com.example.app`.
-            '';
-          }) domainEntries
-          ++ configGraftLib.mkSharedTargetAssertions {
-            what = "target";
-            entries = map (e: {
-              inherit (e) option name;
-              inherit (e.drv) target;
-            }) targetEntries;
-          }
-          ++ configGraftLib.mkSharedTargetAssertions {
-            what = "cfprefsd domain";
-            entries = map (e: {
-              inherit (e) option name;
-              inherit (e.drv) target;
-            }) domainEntries;
-          }
-          ++ (
-            # config-graft reconciles a mutable file/tree in place; `environment.etc`
-            # symlinks an immutable store path into /etc. Reject a target that is
-            # also an etc entry (byte formats and directories alike).
-            let
-              etcTargets = map (e: "/etc/${e.target}") (lib.attrValues config.environment.etc);
-              managedTargets = map (e: e.drv.target) (activeEntries ++ directoryEntries);
-            in
-            map (target: {
-              assertion = !(lib.elem target etcTargets);
-              message = ''
-                `environment.etc` and a config-graft `managed<Format>`/`managedDirectory`
-                entry both manage `${target}`. `environment.etc` creates an immutable store
-                symlink, while config-graft reconciles a mutable path in place; declare it
-                in one.
-              '';
-            }) managedTargets
-          )
-          ++ map (e: {
-            # As `sourceType` requires: a path literal, or a path in the store.
-            assertion =
-              e.entry.source == null
-              || builtins.isPath e.entry.source
-              || lib.types.pathInStore.check e.entry.source;
-            message = ''
-              ${e.option}."${e.name}".source is `${toString e.entry.source}`, a path outside
-              the Nix store. An entry reconciled in activation keeps BASE as a link
-              into the store, and this one would link the live file, so nothing
-              dropped from it would ever be pruned. Use a path literal or a store
-              path (on NixOS, or set `systemdService` to merge it at that service's
-              start).
-            '';
-          }) activationEntries;
-      })
-    ]);
+    sourceDescription = ''
+      The directory tree reconciled into {option}`target` (a path, or a derivation
+      that builds one). Its files' modes/owner become the desired attributes; system
+      activation runs as root, so a store-owned (root) tree applies as-is.
+    '';
+
+    cfprefsdDescription = ''
+      Darwin preference domain backing this system plist (e.g. `com.example.app`
+      for {file}`/Library/Preferences/com.example.app.plist`). When set,
+      {option}`settings` are reconciled through `cfprefsd` during system
+      activation instead of by editing {option}`target` in place:
+      {command}`defaults export` reads the live domain, {command}`config-graft`
+      deep-merges and prunes, and {command}`defaults import` writes it back, so
+      the change isn't lost to cfprefsd's in-memory cache. A domain id is
+      reconciled as the system-wide (any-user) domain: `com.example.app` as
+      {file}`/Library/Preferences/com.example.app`, and `NSGlobalDomain` as
+      {file}`/Library/Preferences/.GlobalPreferences`. Anything holding a `/`
+      must be an absolute path, and is used as given. A user's own value for
+      a key still overrides it for that user. Name an app that writes the
+      domain in {option}`restartIfChanged` to quit and relaunch it around
+      the reconcile (as {option}`system.primaryUser`), or in
+      {option}`skipIfRunning` to leave the domain alone while it runs.
+      {option}`target` is ignored in this mode.
+    '';
+
+    targetPath = entry: entry.target;
+    # By path: as root, a bare id would be root's own user domain.
+    domainTarget = configGraftLib.systemDomain;
+  };
+
+  inherit (entries) activeEntries targetEntries domainEntries;
+in
+{
+  # The entries, which NixOS reads beside the module.
+  inherit (entries) declaredEntries activeEntries;
+
+  module = {
+    imports = [ entries.module ];
+
+    options.environment.managed.baseRoot = lib.mkOption {
+      type = lib.types.str;
+      default = "/nix/var/nix/gcroots/config-graft";
+      internal = true;
+      description = ''
+        The directory that holds each entry's BASE link, under Nix's
+        `gcroots` so garbage collection keeps what it points at. An option
+        only so that this flake's tests can keep theirs elsewhere.
+      '';
+    };
+
+    config.assertions =
+      # A system entry acts as `system.primaryUser`, which must be set.
+      map (e: {
+        assertion =
+          e.entry.skipIfRunning ++ e.entry.restartIfChanged == [ ]
+          || !pkgs.stdenv.hostPlatform.isDarwin
+          || (e.drv.asUser or null) != null;
+        message = ''
+          ${e.option}."${e.name}".${
+            if e.entry.restartIfChanged == [ ] then "skipIfRunning" else "restartIfChanged"
+          } is set, but
+          system.primaryUser is not: a system entry asks about, quits and
+          relaunches an app as that user. Set system.primaryUser.
+        '';
+      }) activeEntries
+      ++ map (e: {
+        assertion = lib.hasPrefix "/" e.drv.target;
+        message = ''
+          ${e.option}."${e.name}".target is `${e.drv.target}`, which is not an
+          absolute path. A system entry's target is used as given; start it with `/`.
+        '';
+      }) targetEntries
+      ++ map (e: {
+        assertion = !(lib.hasInfix "/" e.entry.cfprefsdDomain) || lib.hasPrefix "/" e.entry.cfprefsdDomain;
+        message = ''
+          ${e.option}."${e.name}".cfprefsdDomain is `${e.entry.cfprefsdDomain}`, a path
+          that is not absolute. A system domain holding a `/` is used as a path, as
+          given; start it with `/`, or give a bare id such as `com.example.app`.
+        '';
+      }) domainEntries
+      ++ (
+        # config-graft reconciles a mutable file/tree in place; `environment.etc`
+        # symlinks an immutable store path into /etc. Reject a target that is
+        # also an etc entry (byte formats and directories alike).
+        let
+          etcTargets = map (e: "/etc/${e.target}") (lib.attrValues config.environment.etc);
+          managedTargets = map (e: e.drv.target) activeEntries;
+        in
+        map (target: {
+          assertion = !(lib.elem target etcTargets);
+          message = ''
+            `environment.etc` and a config-graft `managed<Format>`/`managedDirectory`
+            entry both manage `${target}`. `environment.etc` creates an immutable store
+            symlink, while config-graft reconciles a mutable path in place; declare it
+            in one.
+          '';
+        }) managedTargets
+      )
+      ++ map (e: {
+        # As `sourceType` requires: a path literal, or a path in the store.
+        assertion =
+          e.entry.source == null
+          || builtins.isPath e.entry.source
+          || lib.types.pathInStore.check e.entry.source;
+        message = ''
+          ${e.option}."${e.name}".source is `${toString e.entry.source}`, a path outside
+          the Nix store. An entry reconciled in activation keeps BASE as a link
+          into the store, and this one would link the live file, so nothing
+          dropped from it would ever be pruned. Use a path literal or a store
+          path (on NixOS, or set `systemdService` to merge it at that service's
+          start).
+        '';
+      }) (builtins.filter (e: !(e.drv ? systemdUnitDropIn)) activeEntries);
   };
 }

@@ -4,6 +4,7 @@
   pkgs,
   reconciler,
   entryOptionsModule,
+  directoryOptions,
   noDecodeEncodeAssertions,
   ...
 }:
@@ -11,10 +12,13 @@ let
   # The directory format record: its extension, its guards, and its own options,
   # with their flags. The empty tree a removal (`source = null`) reconciles
   # against is a store directory, so managing the root then would stamp its mode
-  # and ownership onto the target. `noOwner`'s default is the platform's, since only it knows
-  # whether its activation runs as root.
+  # and ownership onto the target. `noOwner` defaults to true under home-manager
+  # alone, whose activation does not run as root.
   record = {
     name = "directory";
+    optionName = "managedDirectory";
+    # Instead of a byte format's (`options.nix`).
+    entryOptions = directoryOptions;
     builder = reconciler.mkDirectoryReconciler;
     # A removal (`source = null`) reconciles against an empty tree.
     attributes =
@@ -25,8 +29,8 @@ let
       };
     assertions = noDecodeEncodeAssertions "directory";
     optionsModule =
-      { parent, noOwnerDefault, ... }:
-      entryOptionsModule parent "managedDirectory" (
+      { parent, ... }:
+      entryOptionsModule parent record.optionName (
         { config, ... }:
         {
           options = {
@@ -41,7 +45,7 @@ let
 
             noOwner = lib.mkOption {
               type = lib.types.bool;
-              default = noOwnerDefault;
+              default = parent == "home";
               description = ''
                 Don't reconcile file/directory ownership, uid/gid (`--no-owner`). A
                 store-built {option}`source` is owned by root, which a non-root

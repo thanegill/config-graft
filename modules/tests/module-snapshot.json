@@ -137,12 +137,6 @@
             ""
           ],
           [
-            "home.managedJson.\"/etc/outside.json\".target is `/etc/outside.json`, outside the home",
-            "directory `/home/golden`. A home-manager entry's target is",
-            "relative to it; manage a file elsewhere from the NixOS or nix-darwin module.",
-            ""
-          ],
-          [
             "home.managedJson.\"shared.json\" and home.managedYaml.\"shared.json\"",
             "reconcile the same target `shared.json`, each against its own BASE: a key",
             "both set flips on every activation, and a key moved between them is pruned",
@@ -157,6 +151,12 @@
             ""
           ],
           [
+            "home.managedJson.\"/etc/outside.json\".target is `/etc/outside.json`, outside the home",
+            "directory `/home/golden`. A home-manager entry's target is",
+            "relative to it; manage a file elsewhere from the NixOS or nix-darwin module.",
+            ""
+          ],
+          [
             "`home.file.\"overlap.json\"` and a config-graft `managed<Format>`/`managedDirectory`",
             "entry both manage `overlap.json`. `home.file` creates an immutable store symlink,",
             "while config-graft reconciles a mutable path in place; declare it in one.",
@@ -167,6 +167,13 @@
       "linux": {
         "failedAssertions": [
           [
+            "home.managedDirectory.\".config/app/plugins\".restartIfChanged is set, but",
+            "quitting and relaunching an app uses osascript and open, which",
+            "exist only on Darwin (this configuration targets",
+            "x86_64-linux). Use skipIfRunning instead.",
+            ""
+          ],
+          [
             "home.managedPlist.\"com.example.app\".cfprefsdDomain is set,",
             "but cfprefsd and defaults exist only on Darwin (this configuration",
             "targets x86_64-linux). Unset it to edit the",
@@ -175,13 +182,6 @@
           ],
           [
             "home.managedPlist.\"com.example.app\".restartIfChanged is set, but",
-            "quitting and relaunching an app uses osascript and open, which",
-            "exist only on Darwin (this configuration targets",
-            "x86_64-linux). Use skipIfRunning instead.",
-            ""
-          ],
-          [
-            "home.managedDirectory.\".config/app/plugins\".restartIfChanged is set, but",
             "quitting and relaunching an app uses osascript and open, which",
             "exist only on Darwin (this configuration targets",
             "x86_64-linux). Use skipIfRunning instead.",
@@ -1014,6 +1014,13 @@
     "bad": {
       "failedAssertions": [
         [
+          "environment.managedPlist.\"/Library/Preferences/com.example.app.plist\" and environment.managedPlist.\"com.example.app\"",
+          "reconcile the same cfprefsd domain `/Library/Preferences/com.example.app`, each against its own BASE: a key",
+          "both set flips on every activation, and a key moved between them is pruned",
+          "by one and re-added by the other. Set the keys in one entry.",
+          ""
+        ],
+        [
           "environment.managedPlist.\"com.example.app\".restartIfChanged is set, but",
           "system.primaryUser is not: a system entry asks about, quits and",
           "relaunches an app as that user. Set system.primaryUser.",
@@ -1028,13 +1035,6 @@
           "environment.managedPlist.\"relative-domain\".cfprefsdDomain is `Library/com.example.relative`, a path",
           "that is not absolute. A system domain holding a `/` is used as a path, as",
           "given; start it with `/`, or give a bare id such as `com.example.app`.",
-          ""
-        ],
-        [
-          "environment.managedPlist.\"/Library/Preferences/com.example.app.plist\" and environment.managedPlist.\"com.example.app\"",
-          "reconcile the same cfprefsd domain `/Library/Preferences/com.example.app`, each against its own BASE: a key",
-          "both set flips on every activation, and a key moved between them is pruned",
-          "by one and re-added by the other. Set the keys in one entry.",
           ""
         ]
       ],
@@ -1295,15 +1295,15 @@
           ""
         ],
         [
-          "environment.managedJson.\"relative.json\".target is `relative.json`, which is not an",
-          "absolute path. A system entry's target is used as given; start it with `/`.",
-          ""
-        ],
-        [
           "environment.managedJson.\"/etc/app/shared.json\" and environment.managedYaml.\"/etc/app/shared.json\"",
           "reconcile the same target `/etc/app/shared.json`, each against its own BASE: a key",
           "both set flips on every activation, and a key moved between them is pruned",
           "by one and re-added by the other. Set the keys in one entry.",
+          ""
+        ],
+        [
+          "environment.managedJson.\"relative.json\".target is `relative.json`, which is not an",
+          "absolute path. A system entry's target is used as given; start it with `/`.",
           ""
         ],
         [
