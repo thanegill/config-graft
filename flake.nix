@@ -124,6 +124,8 @@
             inherit (pkgs) lib;
             package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
           };
+          # The program every activation runs its entries with.
+          config-graft-activate = import ./modules/tests/activate { inherit pkgs; };
           module-snapshot = moduleSnapshot;
           # Shellcheck over the shell the module snapshot's configurations generate.
           inline-shell = moduleSnapshot.inlineShell;

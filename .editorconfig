@@ -1,6 +1,6 @@
 root = true
 
-# The modules' packaged shell scripts, as shfmt formats them (checks.<system>.shfmt
+# The shell scripts, as shfmt formats them (checks.<system>.shfmt
 # runs a bare `shfmt`, so it reads these settings, as an editor does).
 [*.sh]
 indent_style = space

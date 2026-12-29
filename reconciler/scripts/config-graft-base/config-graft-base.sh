@@ -13,13 +13,6 @@
 #     --add-root registers a link outside Nix's own `gcroots` directory, through
 #     `nix-store` from PATH, which an unprivileged user can do. A link already
 #     pointing there is left alone only when Nix lists it too (`listedRoot`).
-#
-#   sweep --root <dir> [--keep <format>/<key>]... [--dry-run]
-#     Removes every link under --root but the ones named, the declared entries',
-#     so a removed entry is forgotten. A link being replaced belongs to its entry.
-#     A link it cannot remove fails the sweep, after the rest are removed. Makes
-#     --root when it is missing: a unit that binds it needs it to exist.
-#     --dry-run names each link it would remove instead, and changes nothing.
 
 # Any user may read the links, and a unit's merge runs this under umask 0077.
 umask 022
@@ -27,7 +20,6 @@ umask 022
 usage() {
   cat >&2 <<'USAGE'
 usage: config-graft-base record --link <link> --base <store path> [--add-root]
-       config-graft-base sweep --root <dir> [--keep <format>/<key>]... [--dry-run]
 USAGE
   exit 2
 }
@@ -80,55 +72,10 @@ record() {
   fi
 }
 
-sweep() {
-  local root="" dryRun="" link directory key current status=0
-  local -a keep=() links
-  while (($# > 0)); do
-    case $1 in
-      --dry-run)
-        dryRun=1
-        shift
-        continue
-        ;;
-      --root) root=${2-} ;;
-      --keep) keep+=("${2-}") ;;
-      *) usage ;;
-    esac
-    shift 2 || usage
-  done
-  [[ -n $root ]] || usage
-
-  if [[ -z $dryRun ]]; then
-    mkdir -p -- "$root"
-  fi
-  shopt -s nullglob dotglob
-  links=("$root"/*/*)
-  for link in "${links[@]}"; do
-    [[ -L $link ]] || continue
-    key=${link##*/}
-    if [[ $key == .*.new ]]; then
-      key=${key#.}
-      key=${key%.new}
-    fi
-    directory=${link%/*}
-    key=${directory##*/}/$key
-    for current in "${keep[@]}"; do
-      [[ $key != "$current" ]] || continue 2
-    done
-    if [[ -n $dryRun ]]; then
-      printf 'config-graft: would remove %s, the BASE of an entry no longer declared\n' "$link"
-    else
-      rm -f -- "$link" || status=1
-    fi
-  done
-  return "$status"
-}
-
 (($# > 0)) || usage
 command=$1
 shift
 case $command in
   record) record "$@" ;;
-  sweep) sweep "$@" ;;
   *) usage ;;
 esac

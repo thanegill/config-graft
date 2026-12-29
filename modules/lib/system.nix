@@ -1,17 +1,16 @@
 # What the NixOS and nix-darwin modules share: each calls this with its
 # reconcilers' `platformBuilder`, imports the `module` it returns, and adds
-# its own options and config beside it, reading the entries and the
-# `activationScript` it returns, which each places into activation its own way.
-# The module declares `environment.managed{Json,Plist,Yaml,Toml,Xml}`
-# and `managedDirectory` and reconciles all managed system files from a single
-# `config-graft-activation` script.
+# its own options and config beside it, reading the entries it returns and the
+# command that runs them, `activate`, which each places into activation its own way.
+# The module declares `environment.managed{Json,Plist,Yaml,Toml,Xml}` and
+# `managedDirectory`.
 #
 # Where BASE is kept: a link per entry under `environment.managed.baseRoot`, in
 # Nix's `gcroots` directory, which each reconciler points at the DESIRED it
 # applied (`config-graft-base`). A direct root needs no Nix to make, so NixOS's
 # boot activation, in the systemd initrd too, and a system without a Nix daemon
-# record as a switch does. The script ends by removing the links of entries no
-# longer declared, so it runs even with no entry left.
+# record as a switch does. `activate` also removes the links of entries no longer
+# declared, so it runs even with no entry left.
 #
 # Plist entries may set `cfprefsdDomain` to reconcile through `cfprefsd` instead of
 # editing the file, addressed by path as the system-wide domain under
@@ -151,67 +150,21 @@ let
 
   unitEntries = builtins.filter inUnit activeEntries;
 
-  inherit (config.environment.managed) baseRoot;
-
-  # Whether the wrapper's activation has a dry run (`managed.dryRunCondition`).
-  systemDryRun = config.environment.managed.dryRunCondition != null;
-
-  # A single activation script for all managed system files, running each entry's
-  # reconciler.
-  #
-  # A failing entry must not stop the ones after it, yet the activation has to see
-  # the failure: the ERR trap records it, every entry still runs, and the script
-  # exits non-zero at the end. A failure the body handles in a condition (a skipped
-  # entry, a `||`-guarded probe) never trips the trap.
-  #
-  # First, the links of entries no longer declared are removed, so a removed entry
-  # is forgotten; a unit entry's is recorded at its unit's start, and a declared
-  # entry with nothing to apply keeps its own.
-  #
-  # Under the wrapper's `managed.dryRunCondition` (NixOS's dry-activate), every
-  # program takes `--dry-run`.
-  activationScript = pkgs.writeShellScript "config-graft-activation" (
-    lib.optionalString systemDryRun ''
-      _dryRun=
-      if ${config.environment.managed.dryRunCondition}; then
-        _dryRun=1
-      fi
-    ''
-    + ''
-      _failed=0
-      trap '_failed=1' ERR
-    ''
-    + configGraftLib.sweepCommand {
-      root = lib.escapeShellArg baseRoot;
-      baseLinkPaths = map (e: e.drv.baseLinkPath) (declaredEntries ++ directoryEntries);
-      inherit systemDryRun;
-    }
-    + "\n"
-    + lib.concatMapStrings (
-      e:
-      configGraftLib.activationLine {
-        reconciler = e.drv;
-        baseLink = lib.escapeShellArg "${baseRoot}/${e.drv.baseLinkPath}";
-        inherit systemDryRun;
-      }
-    ) (activationEntries ++ directoryEntries)
-    + ''
-      if (( _failed )); then
-        printf "config-graft: a managed entry failed (see above); the others still ran\n" >&2
-        exit 1
-      fi
-    ''
-  );
+  # The command that runs every entry, which takes `--dry-run` too.
+  activate =
+    let
+      inherit (config.environment.managed) entries baseRoot;
+    in
+    "${lib.getExe configGraftLib.activate} ${entries} ${lib.escapeShellArg baseRoot}";
 in
 {
   # What the wrappers read beside the module: the entries, each as
-  # `{ option, name, entry, drv }`, and the activation script, which each places
-  # into activation.
+  # `{ option, name, entry, drv }`, and the command each places into activation.
   inherit
     declaredEntries
     activeEntries
     unitEntries
-    activationScript
+    activate
     ;
 
   module = {
@@ -312,6 +265,16 @@ in
           '';
         };
 
+        managed.entries = lib.mkOption {
+          type = lib.types.package;
+          readOnly = true;
+          internal = true;
+          description = ''
+            What activation hands `config-graft-activate`: a link to the reconciler of
+            each entry it reconciles, and to an empty file for each other declared one.
+          '';
+        };
+
         managed.baseRoot = lib.mkOption {
           type = lib.types.str;
           default = "/nix/var/nix/gcroots/config-graft";
@@ -320,27 +283,6 @@ in
             The directory that holds each entry's BASE link, under Nix's
             `gcroots` so garbage collection keeps what it points at. An option
             only so that this flake's tests can keep theirs elsewhere.
-          '';
-        };
-
-        managed.dryRunCondition = lib.mkOption {
-          type = lib.types.nullOr lib.types.str;
-          default = null;
-          internal = true;
-          description = ''
-            A shell condition under which every entry's programs run with
-            `--dry-run`, or null where the platform's activation has no dry run
-            (nix-darwin).
-          '';
-        };
-
-        managed.activationScript = lib.mkOption {
-          type = lib.types.package;
-          readOnly = true;
-          internal = true;
-          description = ''
-            The script activation runs, which the wrapper hands its activation as a
-            store path.
           '';
         };
       };
@@ -357,7 +299,9 @@ in
           // {
             managedDirectory = directories.reconcilers;
           };
-        environment.managed.activationScript = activationScript;
+        environment.managed.entries = configGraftLib.entryTree (
+          map (e: e.drv) (declaredEntries ++ directoryEntries)
+        );
         assertions = lib.concatMap (e: e.drv.reconcilerAssertions) (declaredEntries ++ directoryEntries);
       }
       (lib.mkIf (activeEntries != [ ] || directoryEntries != [ ]) {
@@ -381,7 +325,7 @@ in
             entries = map (e: {
               inherit (e) option name;
               base = e.drv.baseLinkPath;
-            }) (activeEntries ++ directoryEntries);
+            }) (declaredEntries ++ directoryEntries);
           }
           ++ map (e: {
             assertion = lib.hasPrefix "/" e.drv.target;

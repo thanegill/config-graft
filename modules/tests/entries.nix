@@ -5,12 +5,13 @@ let
   inherit (t)
     assertionFailures
     configGraftLib
+    darwinConfig
     directoryReconcile
     entry
     failedAssertions
     fileReconcile
     hmConfig
-    homeActivationContext
+    homeActivation
     homeBaseLinks
     homeModuleEval
     hostPkgs
@@ -18,7 +19,7 @@ let
     nixosConfig
     package
     pkgs
-    systemConfig
+    systemActivation
     ;
 
   # An entry whose name holds characters a store path cannot (a space here): its
@@ -26,7 +27,7 @@ let
   # `builtins.toFile`, which refuses such a name where stdenv would sanitize it,
   # and both platforms must quote its BASE path where the activation names it.
   # `/etc/a/b.json` and `/etc/a-b.json` each have their own.
-  spacedSystem = systemConfig {
+  spacedSystem = darwinConfig {
     managedJson."/Library/Application Support/x.json" = {
       target = "x.json";
       settings.a = 1;
@@ -56,7 +57,7 @@ let
   spacedNameRun =
     pkgs.runCommand "config-graft-module-spaced-name" { nativeBuildInputs = [ pkgs.jq ]; }
       ''
-        ${spacedSystem.environment.managed.activationScript}
+        ${systemActivation spacedSystem}
         base() { jq -c . "$1/base"; }
         [ "$(base 'gcroots/json/Library-Application\x20Support-x.json')" = '{"a":1}' ] \
           || { echo "the spaced name has no BASE of its own"; ls -R gcroots; exit 1; }
@@ -64,8 +65,7 @@ let
           && [ "$(base 'gcroots/json/etc-a\x2db.json')" = '{"a":2}' ] \
           || { echo "a/b.json and a-b.json do not have their own BASE"; ls -R gcroots; exit 1; }
 
-        ${homeActivationContext}
-        source ${pkgs.writeText "spaced-home-activation" spacedHome.home.activation.managedJson.data}
+        ${homeActivation spacedHome}
         [ "$(base 'state/config-graft/base/json/Library-Application\x20Support-x.json')" = '{"a":1}' ] \
           || { echo "home-manager's spaced name has no BASE of its own"; ls -R state; exit 1; }
         echo "spaced entry name ok" > $out
@@ -77,7 +77,7 @@ let
   spacedSourceFile = "${spacedSource}/my config/app.json";
   spacedSourceTree = "${spacedSource}/my config";
 
-  spacedSourceSystem = systemConfig {
+  spacedSourceSystem = darwinConfig {
     managedJson."/etc/app.json" = {
       target = "system.json";
       source = spacedSourceFile;
@@ -116,7 +116,7 @@ let
           target = "tree";
         }}
         [ "$(jq -c . tree/app.json)" = '{"a":1}' ] || { echo "the directory entry was not reconciled"; exit 1; }
-        ${spacedSourceSystem.environment.managed.activationScript}
+        ${systemActivation spacedSourceSystem}
         [ "$(jq -c . gcroots/json/etc-app.json/base)" = '{"a":1}' ] \
           && [ "$(jq -c . gcroots/directory/srv-tree/base/app.json)" = '{"a":1}' ] \
           || { echo "a source inside a store path was not recorded"; ls -lR gcroots; exit 1; }
@@ -257,7 +257,7 @@ in
           homeFiles = lib.sort lib.lessThan (
             map (message: builtins.head (lib.splitString " and a config-graft" message)) (overlapMessages home)
           );
-          system = overlaps (systemConfig {
+          system = overlaps (darwinConfig {
             etc.app.target = "app.json";
             etc.tree.target = "tree";
             managedJson."/etc/app.json".settings.a = 1;
@@ -356,7 +356,7 @@ in
               settings.a = 1;
             };
           });
-          system = shared (systemConfig {
+          system = shared (darwinConfig {
             managedJson."/etc/app.json".settings.a = 1;
             managedToml."/etc/other.toml" = {
               target = "/etc/app.json";
@@ -405,13 +405,49 @@ in
         ))
         (builtins.length (
           builtins.filter (lib.hasInfix "share\nthe BASE path") (
-            failedAssertions (systemConfig {
+            failedAssertions (darwinConfig {
               managedDirectory."/srv/tree".source = pkgs.emptyDirectory;
               managedDirectory."/srv//tree".source = pkgs.emptyDirectory;
             })
           )
         ))
       ];
+    }
+    {
+      # The inactive one's empty file would take the active one's place in what
+      # activation runs.
+      name = "an inactive entry whose name is an active one's once simplified is refused, on every platform";
+      expected = {
+        home = 1;
+        nixos = 1;
+        darwin = 1;
+      };
+      actual =
+        let
+          sharing =
+            config:
+            builtins.length (builtins.filter (lib.hasInfix "share\nthe BASE path") (failedAssertions config));
+          managedJson = {
+            "/home/probe/a.json" = { };
+            "/home/probe/./a.json" = {
+              target = "/home/probe/a.json";
+              settings.a = 1;
+            };
+          };
+        in
+        {
+          home = sharing (hmConfig {
+            inherit managedJson;
+          });
+          nixos = sharing (
+            nixosConfig (_: {
+              environment = { inherit managedJson; };
+            })
+          );
+          darwin = sharing (darwinConfig {
+            inherit managedJson;
+          });
+        };
     }
     {
       name = "two entries whose names differ only in case are refused on Darwin, whose disks usually ignore it";
@@ -466,7 +502,7 @@ in
       expected = 2;
       actual = builtins.length (
         builtins.filter (lib.hasInfix ".target is `") (
-          failedAssertions (systemConfig {
+          failedAssertions (darwinConfig {
             managedJson."etc/app.json".settings.a = 1;
             managedDirectory."srv/tree".source = pkgs.emptyDirectory;
             managedJson."/etc/ok.json".settings.a = 1;
@@ -566,7 +602,7 @@ in
         in
         {
           nixos = etcNames nixosConfig;
-          darwin = etcNames systemConfig;
+          darwin = etcNames darwinConfig;
         };
     }
     {
@@ -586,8 +622,7 @@ in
             in
             builtins.deepSeq [
               (builtins.attrNames config.home.file)
-              config.home.activation.managedJson.data
-              config.home.activation.managedBaseSweep.data
+              config.home.activation.configGraft.data
             ] (failedAssertions config);
         in
         {

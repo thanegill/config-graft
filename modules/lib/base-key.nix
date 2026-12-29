@@ -3,7 +3,7 @@
 # (`escape-systemd-path.nix`): `/` becomes `-`, and a literal `-`, a leading `.`
 # and other punctuation become `\xNN`, which is reversible, so two names that are
 # different paths never share a BASE. No key starts with a `.`, which
-# `config-graft-base` relies on for its temporary names. The path is simplified
+# `config-graft-activate` relies on for its temporary names. The path is simplified
 # first, so `a//b`, `./a`, `a/` and `/a` name the same BASE as `a/b`, `a`, `a` and
 # `a` (the modules refuse two such entries); a `..` it cannot resolve is refused
 # here, naming the entry, rather than in the escape's own message.

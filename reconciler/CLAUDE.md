@@ -23,7 +23,7 @@ A program that reconciles one target at run time: a derivation of shell phases w
 
 ## Phases
 
-- **An entry's shell lives in its reconciler's phases, tested by the phases' spec** (user). `config-graft-base`, which activation also runs, is the only script outside them; a new one needs the user's OK.
+- **An entry's shell lives in its reconciler's phases, tested by the phases' spec** (user). `config-graft-base` is the only script of the reconciler's outside them; a new one needs the user's OK.
 - **No Nix interpolation in a phase.** It reads values from attributes and calls tools by name from PATH, so an override reaches both and the spec can stub every tool.
 - Shell that phases share is a function its builder defines (passthru `functions`), never a string spliced into them (user).
 - A variable of ours has a name nobody would pick (`configGraftApp`), or is in docs/reconciler.md's table. `local` isn't enough: `exit` or a signal inside a function runs the EXIT trap with its locals in scope, so they hide the user's attributes from `releasePhase`, and one still unset stops the trap. A read-only attribute of the name fails the `local` itself.
@@ -58,7 +58,7 @@ A program that reconciles one target at run time: a derivation of shell phases w
 - It is a `writeShellspecApplication` in its own directory, reached by path through `scripts/default.nix`: no overlay, and no attribute a consumer's nixpkgs lacks.
 - No Nix interpolation in the `.sh`: values are arguments, tools come from `runtimeInputs`, and one only the suite needs from `nativeCheckInputs`.
 - A module builds it with `runSpecs = false`, so a switch never runs a suite.
-- `record` replaces a link by a rename. Neither command removes a directory, which another entry's record may be about to use.
+- It replaces a link by a rename.
 - It is formatted as a bare `shfmt` leaves it (`checks.<system>.shfmt`). The specs are indented by hand, since `shfmt` reads shellspec's DSL as commands.
 - The script builder has no self-test (user). Don't add a stand-in fixture.
 

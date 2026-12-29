@@ -5,7 +5,7 @@
 let
   inherit (t)
     assertionFailures
-    configGraftLib
+    darwinConfig
     entry
     failedAssertions
     fileReconcile
@@ -16,17 +16,12 @@ let
     reconcilerOf
     resolvedBinary
     scenario
-    testBaseLink
-    systemConfig
     ;
 
   # The cfprefsd path, run with the real binary against a stub `defaults` (never
-  # the real one) under both of the shells it runs in: home-manager's
-  # `set -euo pipefail`, and the system module's script, which sets none. A good
-  # export is grafted and imported with the domain's own keys kept; a failed
-  # export is a skip that the next entry follows; an export config-graft cannot
-  # read is never imported, and fails the activation under home-manager while the
-  # system script goes on (its ERR trap counts it; see `failingSystemRun`).
+  # the real one), with errexit and without. A good export is grafted and imported
+  # with the domain's own keys kept; a failed export is a skip; an export
+  # config-graft cannot read is never imported, and fails.
   domainEntry = entry {
     package = package;
     settings.a = 1;
@@ -103,7 +98,7 @@ in
       expected = 1;
       actual = builtins.length (
         builtins.filter (lib.hasInfix ".cfprefsdDomain is `") (
-          failedAssertions (systemConfig {
+          failedAssertions (darwinConfig {
             managedPlist = {
               "/Library/Preferences/relative.plist" = {
                 cfprefsdDomain = "Custom/com.example.relative";
@@ -207,29 +202,6 @@ in
             "/Library/Preferences/Custom/com.example.app"
             "relative/com.example.app"
           ];
-    }
-    {
-      # The reconciler cannot see home-manager's `run`, so home-manager hands it
-      # `DRY_RUN`; the system script never honours it.
-      name = "a home-manager domain hands DRY_RUN to its reconciler, a system one never";
-      expected = {
-        home = true;
-        system = false;
-      };
-      actual =
-        let
-          domainCall =
-            honourDryRun:
-            fileReconcile {
-              inherit lib pkgs honourDryRun;
-              format.name = "plist";
-              entry = entry { cfprefsdDomain = "com.example.app"; };
-            };
-        in
-        {
-          home = lib.hasSuffix "/bin/reconcile ${testBaseLink} \${DRY_RUN+--dry-run}\n" (domainCall true);
-          system = lib.hasInfix "DRY_RUN" (domainCall false);
-        };
     }
     {
       # home-manager runs as the user, whose own domain a bare id already is.

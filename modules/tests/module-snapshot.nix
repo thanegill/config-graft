@@ -184,22 +184,11 @@ let
     { config, ... }:
     {
       activation = config.home.activation;
+      entries = config.home.managed.entries.entries;
       files = config.home.file;
       reconcilers = reconcilersFacts config.home.managed.reconcilers;
       failedAssertions = failedAssertions config;
     };
-
-  # The reconcile script a system wrapper's `evaluation` records, checked to be
-  # the very script the wrapper activates (`activated`, a store path).
-  scriptOf =
-    wrapper: activated: evaluation:
-    let
-      script = evaluation.config.environment.managed.activationScript;
-    in
-    assert lib.assertMsg (activated == "${script}") ''
-      ${wrapper} activates a different script from its `environment.managed.activationScript`.
-    '';
-    script.text;
 
   darwinConfig =
     module:
@@ -217,6 +206,7 @@ let
     {
       inherit (config.system) activationScripts;
       inherit (config.environment) etc;
+      entries = config.environment.managed.entries.entries;
       reconcilers = reconcilersFacts config.environment.managed.reconcilers;
       failedAssertions = failedAssertions config;
     };
@@ -274,6 +264,7 @@ let
         )
       );
       inherit (config) warnings;
+      entries = config.environment.managed.entries.entries;
       reconcilers = reconcilersFacts config.environment.managed.reconcilers;
       failedAssertions = failedAssertions config;
     };
@@ -486,8 +477,6 @@ let
 
   nixosGoodEvaluation = nixosConfig nixosGood;
 
-  nixosEmptyEvaluation = nixosConfig { };
-
   # nixos.nix itself over the NixOS sinks, as `darwinConfig` evaluates
   # darwin.nix: the real evaluation accepts a definition of any option, and
   # the snapshot records only four, so a write the wrapper adds elsewhere fails here.
@@ -503,13 +492,6 @@ let
     ];
   };
 
-  # The NixOS reconcile script `evaluation` activates.
-  nixosScript =
-    evaluation:
-    scriptOf "nixos.nix"
-      (lib.removeSuffix "\n" evaluation.config.system.activationScripts.config-graft.text)
-      evaluation;
-
   darwinGoodEvaluation = darwinConfig darwinGood;
 
   homeLinuxEvaluation = homeConfig linuxPkgs {
@@ -518,13 +500,6 @@ let
       skipIfRunning = [ "a-very-long-process-name" ];
     };
   };
-
-  nixosGoodScript = nixosScript nixosGoodEvaluation;
-
-  darwinGoodScript =
-    scriptOf "darwin.nix"
-      darwinGoodEvaluation.config.system.activationScripts.postActivation.text.content
-      darwinGoodEvaluation;
 
   facts = {
     baseReconciler = baseFacts;
@@ -629,16 +604,11 @@ let
     };
 
     nixos = {
-      empty = nixosFacts nixosEmptyEvaluation // {
-        activationScript = nixosScript nixosEmptyEvaluation;
-      };
+      empty = nixosFacts (nixosConfig { });
 
       good =
         assert builtins.seq nixosWrapperWrites.config.system.activationScripts true;
-        nixosFacts nixosGoodEvaluation
-        // {
-          activationScript = nixosGoodScript;
-        };
+        nixosFacts nixosGoodEvaluation;
 
       bad = systemBadFacts (nixosConfig {
         environment.etc."app/etc.json".text = "{}";
@@ -700,9 +670,7 @@ let
     nix-darwin = {
       empty = darwinFacts (darwinConfig { });
 
-      good = darwinFacts darwinGoodEvaluation // {
-        activationScript = darwinGoodScript;
-      };
+      good = darwinFacts darwinGoodEvaluation;
 
       bad = systemBadFacts (darwinConfig {
         environment.managedPlist = {
@@ -728,45 +696,21 @@ let
   generated = (pkgs.formats.json { }).generate "module-snapshot.json" (withoutContext facts);
 
   # `checks.<system>.inline-shell`: shellcheck over every piece of shell the good
-  # configurations generate, as they generate it: each home-manager snippet, the
-  # system reconcile scripts and NixOS's `config-graft` snippet. A reconciler's
-  # scripts are shellchecked by its own build, and a drop-in holds no shell: each
-  # `ExecStartPre=` runs a program. Nothing is built: the text loses its string
-  # context first. A home-manager snippet runs inside its activation, so its file
-  # opens with what that declares.
-  shellFile =
-    name: preamble: text:
-    pkgs.writeText name (preamble + builtins.unsafeDiscardStringContext text);
-
-  # What home-manager's activation gives the snippets: `run`, and the `DRY_RUN`
-  # it honours.
-  homeContext = ''
-    #!/usr/bin/env bash
-    declare -x DRY_RUN
-    run() { "$@"; }
-  '';
-
-  # One file per snippet, as each is its own activation step.
-  homeSnippets =
-    platform: evaluation:
-    lib.mapAttrsToList (
-      name: entry: shellFile "home-${platform}-${name}.sh" homeContext entry.data
-    ) evaluation.config.home.activation;
+  # configurations generate, as they generate it: each platform's activation snippet.
+  # The scripts it runs are shellchecked by their own builds, and a drop-in holds no
+  # shell: each `ExecStartPre=` runs a program. Nothing is built: the text loses its
+  # string context first.
+  shellFile = name: text: pkgs.writeText name (builtins.unsafeDiscardStringContext text);
 
   inlineShell =
     pkgs.runCommand "config-graft-inline-shell"
       {
         nativeBuildInputs = [ pkgs.shellcheck ];
         scripts = [
-          (shellFile "nixos-reconcile.sh" "" nixosGoodScript)
-          (shellFile "nixos-reconcile-empty.sh" "" (nixosScript nixosEmptyEvaluation))
-          (shellFile "nixos-snippet.sh" "#!/usr/bin/env bash\n"
-            nixosGoodEvaluation.config.system.activationScripts.config-graft.text
-          )
-          (shellFile "darwin-reconcile.sh" "" darwinGoodScript)
-        ]
-        ++ homeSnippets "darwin" homeDarwinEvaluation
-        ++ homeSnippets "linux" homeLinuxEvaluation;
+          (shellFile "home-manager.sh" homeDarwinEvaluation.config.home.activation.configGraft.data)
+          (shellFile "nixos.sh" nixosGoodEvaluation.config.system.activationScripts.config-graft.text)
+          (shellFile "nix-darwin.sh" darwinGoodEvaluation.config.system.activationScripts.postActivation.text.content)
+        ];
       }
       ''
         shellcheck --shell=bash $scripts

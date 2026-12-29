@@ -3,19 +3,19 @@
 { t }:
 let
   inherit (t)
-    configGraftLib
+    darwinConfig
     directoryReconciler
     entry
+    entryNames
     fileReconciler
     formatsByName
     hmConfig
     lib
     package
     pkgs
+    runReconciler
     scenario
     setBase
-    systemConfig
-    testBaseLink
     ;
 
   removalScript =
@@ -26,15 +26,12 @@ let
       if [[ -n $PREV ]]; then
         set_base "$PREV" ${lib.escapeShellArg reconciler.target}
       fi
-      ${configGraftLib.activationLine {
-        inherit reconciler;
-        baseLink = testBaseLink;
-      }}
+      ${runReconciler reconciler}
     '';
 
   # An entry with `settings = null` (or a directory entry with `source = null`),
   # through the live reconcile script, against files the builder makes. BASE is
-  # `PREV`, what was applied last; each case runs under both shells, then again
+  # `PREV`, what was applied last; each case runs with errexit and without, then again
   # with BASE set to the empty DESIRED the first run records, which must change
   # nothing.
   removal =
@@ -233,7 +230,6 @@ in
       expected = {
         json = "{}";
         tree = "empty-directory";
-        active = true;
         system = true;
         systemJson = true;
       };
@@ -243,7 +239,7 @@ in
             managedJson."gone.json".settings = null;
             managedDirectory.tree.source = null;
           };
-          system = systemConfig {
+          system = darwinConfig {
             managedDirectory."/srv/tree".source = null;
             managedJson."/etc/gone.json".settings = null;
           };
@@ -254,7 +250,6 @@ in
         {
           json = homeReconcilers.managedJson."gone.json".desired.text;
           tree = homeReconcilers.managedDirectory.tree.desired.name;
-          active = home.home.activation ? managedJson;
           system =
             systemReconcilers.managedDirectory."/srv/tree".desired == pkgs.emptyDirectory
             && records systemReconcilers.managedDirectory."/srv/tree";
@@ -266,24 +261,13 @@ in
     {
       name = "an entry with empty settings and no source does nothing but keep its BASE, on both platforms";
       expected = {
-        activation = false;
-        homeKeeps = true;
-        systemReconciles = false;
-        systemKeeps = true;
+        home."json/idle.json" = "empty-file";
+        system."json/etc-idle.json" = "empty-file";
       };
-      actual =
-        let
-          home = hmConfig { managedJson."idle.json".settings = { }; };
-          script =
-            (systemConfig { managedJson."/etc/idle.json".settings = { }; })
-            .environment.managed.activationScript.text;
-        in
-        {
-          activation = home.home.activation ? managedJson;
-          homeKeeps = lib.hasInfix "--keep json/idle.json" home.home.activation.managedBaseSweep.data;
-          systemReconciles = lib.hasInfix "/bin/reconcile" script;
-          systemKeeps = lib.hasInfix "--keep json/etc-idle.json" script;
-        };
+      actual = {
+        home = entryNames (hmConfig { managedJson."idle.json".settings = { }; }).home;
+        system = entryNames (darwinConfig { managedJson."/etc/idle.json".settings = { }; }).environment;
+      };
     }
   ];
 }

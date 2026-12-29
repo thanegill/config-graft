@@ -3,10 +3,11 @@
 { t }:
 let
   inherit (t)
-    fileReconcile
+    darwinConfig
     entry
+    fileReconcile
     hmConfig
-    homeActivationContext
+    homeActivation
     lib
     nixosConfig
     package
@@ -14,10 +15,7 @@ let
     realNixosConfig
     splitAtEtc
     stubAppleTools
-    systemConfig
-    systemSinkEval
-    darwinSinks
-    testBaseRoot
+    systemActivation
     ;
 
   hmProbe = hmConfig {
@@ -133,31 +131,16 @@ let
     expect "an entry declared again" '["a","c"]'
   '';
 
-  # Home-manager's activation, each of its snippets in turn, with a stub
-  # `nix-store`. A dry run changes nothing. The home directory is relative, so the
-  # target lands in the build directory.
+  # Home-manager's activation, with a stub `nix-store`. A dry run changes nothing. The
+  # home directory is relative, so the target lands in the build directory.
   homeBaseRun =
     let
       generations = baseGenerations (
         managedJson:
-        let
-          inherit
-            ((hmConfig (_: {
-              home = {
-                homeDirectory = "home";
-                inherit managedJson;
-              };
-            })).home
-            )
-            activation
-            ;
-        in
-        pkgs.writeShellScript "home-base-activation" ''
-          set -euo pipefail
-          ${homeActivationContext}
-          ${activation.managedBaseSweep.data}
-          ${activation.managedJson.data or ""}
-        ''
+        homeActivation (hmConfig {
+          homeDirectory = "home";
+          inherit managedJson;
+        })
       );
     in
     pkgs.runCommand "config-graft-module-home-base" { nativeBuildInputs = [ pkgs.jq ]; } ''
@@ -183,8 +166,8 @@ let
       echo "home-manager BASE ok" > $out
     '';
 
-  # The system script, NixOS's and nix-darwin's own. It sweeps before the entries,
-  # and an entry beside a failed one records what it applied.
+  # NixOS's and nix-darwin's activation. An entry beside a failed one records what
+  # it applied.
   systemBaseRun =
     let
       runs =
@@ -192,17 +175,16 @@ let
         let
           generations = baseGenerations (
             entries:
-            (evaluate {
+            systemActivation (evaluate {
               managedJson = lib.mapAttrs (name: entry: entry // { target = "${platform}.json"; }) entries;
-            }).environment.managed.activationScript
+            })
           );
-          beside =
-            (evaluate {
-              managedJson = {
-                "bad.json".settings.a = 1;
-                "good.json".settings.a = 1;
-              };
-            }).environment.managed.activationScript;
+          beside = systemActivation (evaluate {
+            managedJson = {
+              "bad.json".settings.a = 1;
+              "good.json".settings.a = 1;
+            };
+          });
         in
         ''
           ${lib.concatStrings (lib.mapAttrsToList (name: script: "${name}=${script}\n") generations)}
@@ -279,31 +261,8 @@ let
         );
       system =
         evaluate:
-        generations (
-          entries: (evaluate (removeAttrs entries [ "managedPlist" ])).environment.managed.activationScript
-        );
-      home = generations (
-        entries:
-        let
-          inherit
-            ((hmConfig (_: {
-              home = entries // {
-                homeDirectory = "home";
-              };
-            })).home
-            )
-            activation
-            ;
-        in
-        pkgs.writeShellScript "moved-target-activation" ''
-          set -euo pipefail
-          ${homeActivationContext}
-          ${activation.managedBaseSweep.data}
-          ${lib.concatMapStringsSep "\n" (snippet: snippet.data) (
-            lib.attrValues (removeAttrs activation [ "managedBaseSweep" ])
-          )}
-        ''
-      );
+        generations (entries: systemActivation (evaluate (removeAttrs entries [ "managedPlist" ])));
+      home = generations (entries: homeActivation (hmConfig (entries // { homeDirectory = "home"; })));
       run =
         {
           platform,
@@ -370,12 +329,12 @@ let
     let
       scriptOf =
         name: settings:
-        (darwinConfig {
+        systemActivation (darwinConfig {
           managedJson.${name} = {
             target = "app.json";
             inherit settings;
           };
-        }).environment.managed.activationScript;
+        });
       settings = {
         a = 1;
         b = 2;
@@ -390,21 +349,6 @@ let
       echo "renamed entry ok" > $out
     '';
 
-  # nix-darwin's module, wired into activation as darwin.nix wires it.
-  darwinConfig =
-    managed:
-    (systemSinkEval {
-      inherit pkgs;
-      platformSinks = darwinSinks;
-      modules = [
-        (import ../darwin.nix {
-          self.packages.${pkgs.stdenv.hostPlatform.system}.default = package;
-        })
-        testBaseRoot
-        { environment = managed; }
-      ];
-    }).config;
-
   # The activate script with a classic and an overlay /etc, which reconciles after
   # `etc`.
   nixosActivateScript =
@@ -416,15 +360,11 @@ let
       systemd.sysusers.enable = lib.mkIf overlay true;
     }).system.activationScripts.script;
 
-  systemActivation = managed: (systemConfig managed).environment.managed.activationScript;
-
-  # A failing entry fails the system activation without stopping the entries after
-  # it: NixOS reports the snippet and fails the switch, nix-darwin aborts at the
-  # end. The script is the module's own, its domain entry's reconciler pointed at
-  # the stub `defaults` through its `reconciler` option. `bad.json` sorts first and
-  # holds no JSON, so config-graft refuses it; a failed cfprefsd graft counts as a
-  # failure, while a skip does not.
-  systemScenario = systemActivation {
+  # A failing entry fails nix-darwin's activation without stopping the entries after
+  # it, its domain entry's reconciler pointed at the stub `defaults` through its
+  # `reconciler` option. `bad.json` sorts first and holds no JSON, so config-graft
+  # refuses it; a failed cfprefsd graft counts as a failure, while a skip does not.
+  systemScenario = systemActivation (darwinConfig {
     managedJson = {
       "bad.json".settings.a = 1;
       "good.json".settings.a = 1;
@@ -437,7 +377,7 @@ let
         runtimeInputs = stubAppleTools ++ old.runtimeInputs;
       };
     };
-  };
+  });
 
   failingSystemRun =
     pkgs.runCommand "config-graft-module-system-failure"
@@ -467,7 +407,7 @@ let
         STUB_EXPORT=existing expect 1 "a refused file entry"
         [ "$(cat bad.json)" = 'not json' ] || fail "the refused target was touched"
         [ -e imported.plist ] || fail "the domain after the failure was not reconciled"
-        grep -q "a managed entry failed" out || fail "the failure went unreported"
+        grep -qx "config-graft: failed: json/bad.json" out || fail "the failure went unreported"
 
         echo '{"app": true}' > bad.json
         rm -f log
@@ -491,7 +431,6 @@ let
 in
 {
   inherit
-    systemActivation
     hmProbe
     hmActivation
     hmReconcilers
@@ -502,7 +441,6 @@ in
     systemBaseRun
     movedTargetRun
     caseRenameRun
-    darwinConfig
     nixosActivateScript
     systemScenario
     failingSystemRun
@@ -510,24 +448,53 @@ in
 
   cases = [
     {
-      name = "home-manager runs byte-format and directory entries after linkGeneration and the sweep";
+      # Ordered as home-manager's `lib.hm.dag.topoSort` does it, by nixpkgs'
+      # `toposort` over the steps by name, with its own steps' relations. Only
+      # Darwin has `copyApps`, which comes after the packages itself.
+      name = "home-manager runs every entry in one step, after its links, packages and apps";
       expected = {
-        managedJson = [
-          "writeBoundary"
+        darwin = [
+          "copyApps"
+          "installPackages"
           "linkGeneration"
-          "managedBaseSweep"
+          "writeBoundary"
         ];
-        managedDirectory = [
-          "writeBoundary"
+        linux = [
+          "installPackages"
           "linkGeneration"
-          "managedBaseSweep"
-        ];
-        managedBaseSweep = [
           "writeBoundary"
-          "linkGeneration"
         ];
       };
-      actual = lib.mapAttrs (_: activation: activation.after) hmActivation;
+      actual =
+        let
+          stepsBefore =
+            homeSteps:
+            let
+              steps = homeSteps // lib.mapAttrs (_: step: step.after) hmActivation;
+              sorted = lib.toposort (a: b: builtins.elem a.name b.after) (
+                lib.mapAttrsToList (name: after: { inherit name after; }) steps
+              );
+              order = map (step: step.name) sorted.result;
+            in
+            lib.naturalSort (lib.take (lib.lists.findFirstIndex (name: name == "configGraft") 0 order) order);
+          linuxSteps = {
+            writeBoundary = [ ];
+            linkGeneration = [ "writeBoundary" ];
+            installPackages = [ "writeBoundary" ];
+          };
+        in
+        {
+          linux = stepsBefore linuxSteps;
+          darwin = stepsBefore (
+            linuxSteps
+            // {
+              copyApps = [
+                "installPackages"
+                "linkGeneration"
+              ];
+            }
+          );
+        };
     }
     {
       name = "NixOS reconciles after the etc step, classic or overlay, and so with it on nixos-rebuild dry-activate";
@@ -545,8 +512,8 @@ in
               inherit (parts) count before after;
             in
             count == 2
-            && !lib.hasInfix "config-graft-activation" before
-            && lib.hasInfix "config-graft-activation" after;
+            && !lib.hasInfix "config-graft-activate" before
+            && lib.hasInfix "config-graft-activate" after;
         in
         {
           classic = reconcilesAfter false;
@@ -557,7 +524,7 @@ in
     {
       name = "every platform activates with no entries, to forget the removed ones";
       expected = {
-        home = [ "managedBaseSweep" ];
+        home = [ "configGraft" ];
         nixos = true;
         darwin = true;
       };

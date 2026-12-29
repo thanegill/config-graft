@@ -137,7 +137,6 @@ let
         "desired"
         "domainByPath"
         "restartUser"
-        "honourDryRun"
       ] (builtins.attrNames args);
       entry = filledEntry args;
       testLib = libOf args.pkgs;
@@ -161,17 +160,14 @@ let
       platform = testPlatform args (if domain then format.domain else format);
     };
 
-  # A hand-built entry's activation snippet, which takes BASE from `$_base`, a
-  # BASE link, when a test sets it (`setBase`).
-  fileReconcile =
-    args:
-    configGraftLib.activationLine {
-      reconciler = fileReconciler (removeAttrs args [ "honourDryRun" ]);
-      baseLink = testBaseLink;
-      honourDryRun = args.honourDryRun or false;
-    };
+  # Runs a hand-built entry's reconciler, as an activation does, with BASE from
+  # `$_base`, a BASE link, when a test sets it (`setBase`), and dry when it sets
+  # `$DRY_RUN`.
+  runReconciler = reconciler: ''
+    ${reconciler}/bin/reconcile "''${_base-}" ''${DRY_RUN+--dry-run}
+  '';
 
-  testBaseLink = ''"''${_base-}"'';
+  fileReconcile = args: runReconciler (fileReconciler args);
 
   # Shell that defines `set_base FILE TARGET`, which points `$_base` at a link as a
   # run that applied FILE to TARGET leaves it.
@@ -215,13 +211,7 @@ let
       platform = testPlatform args (libOf args.pkgs).directoryFormat;
     };
 
-  directoryReconcile =
-    args:
-    configGraftLib.activationLine {
-      reconciler = directoryReconciler args;
-      baseLink = testBaseLink;
-      honourDryRun = args.honourDryRun or false;
-    };
+  directoryReconcile = args: runReconciler (directoryReconciler args);
 
   # The reconciler of a plist entry with `overrides`, on a Darwin or Linux host.
   reconcilerOn =
@@ -290,10 +280,9 @@ let
     esac
   '';
 
-  # A generated reconcile script as an activation runs it: with the helpers
-  # home-manager provides, under `set -euo pipefail` when `STRICT=1` (home-manager)
-  # and without errexit otherwise (the system script), and followed by a marker
-  # that only prints if nothing aborted the run.
+  # A generated reconcile script run as home-manager's activation runs one, with its
+  # `run` and under `set -euo pipefail`, when `STRICT=1`, and without errexit
+  # otherwise, followed by a marker that only prints if nothing aborted the run.
   scenario =
     name: reconcile:
     pkgs.writeShellScript name ''
@@ -388,9 +377,9 @@ let
     );
 
   # The start of a script that runs a home-manager configuration's activation:
-  # its state directory in the build directory, a stub `nix-store` first on PATH
+  # its state directory in the build directory, and a stub `nix-store` first on PATH
   # that makes the link and logs the call (never the real one, which would
-  # register a garbage collector root), and home-manager's own `run`.
+  # register a garbage collector root).
   homeActivationContext = ''
     export XDG_STATE_HOME=$PWD/state PATH=${pkgs.writeShellScriptBin "nix-store" ''
       echo "$*" >> nix-store.log
@@ -399,14 +388,20 @@ let
       ln -sfn "$2" "$4"
       echo "$4"
     ''}/bin:$PATH
-    run() {
-      if [[ -v DRY_RUN ]]; then
-        echo "$@"
-      else
-        "$@"
-      fi
-    }
   '';
+
+  # The module's step of a home-manager configuration's activation, as a script.
+  homeActivation =
+    config:
+    pkgs.writeShellScript "home-activation" ''
+      set -euo pipefail
+      ${homeActivationContext}
+      ${config.home.activation.configGraft.data}
+    '';
+
+  # What activation is handed for each declared entry of a configuration's `home` or
+  # `environment`, by name: `empty-file` for one it does not reconcile.
+  entryNames = settings: lib.mapAttrs (_: drv: drv.name) settings.managed.entries.entries;
 
   # The messages of the assertions that fail for a configuration.
   failedAssertions = config: map (a: a.message) (builtins.filter (a: !a.assertion) config.assertions);
@@ -460,12 +455,11 @@ let
   };
 
   # A system module evaluated with `managed` as its `environment` settings, or as a
-  # whole module when it is a function, over the NixOS sinks.
+  # whole module when it is a function.
   systemModuleConfig =
-    module: managed:
+    platformSinks: module: managed:
     (systemSinkEval {
-      inherit pkgs;
-      platformSinks = nixosSinks;
+      inherit pkgs platformSinks;
       modules = [
         module
         testBaseRoot
@@ -473,30 +467,15 @@ let
       ];
     }).config;
 
-  # The system module's activation script, from a real evaluation of
-  # `lib/system.nix`, so what runs is the wiring around the shared reconcile
-  # bodies: the BASE links, their sweep and the failure handling. Its reconcilers
-  # are Darwin's, whose domain entries it runs, whatever the host.
-  systemConfig = systemModuleConfig (
-    { config, ... }:
-    {
-      imports = [
-        (import ../lib/system.nix {
-          inherit config lib pkgs;
-          defaultPackage = package;
-          platformBuilder =
-            { format, ... }:
-            {
-              builder = configGraftLib.reconciler.withDarwin format.builder;
-              args = { };
-            };
-        }).module
-      ];
+  # The nix-darwin and NixOS modules themselves, wired into activation as each wires
+  # it, whatever the host.
+  darwinConfig = systemModuleConfig darwinSinks (
+    import ../darwin.nix {
+      self.packages.${pkgs.stdenv.hostPlatform.system}.default = package;
     }
   );
 
-  # The NixOS module itself, wired into activation as nixos.nix wires it.
-  nixosConfig = systemModuleConfig {
+  nixosConfig = systemModuleConfig nixosSinks {
     imports = [
       (import ../nixos.nix {
         self.packages.${pkgs.stdenv.hostPlatform.system}.default = package;
@@ -505,6 +484,19 @@ let
     # As `testBaseRoot`, for an entry whose `source` is outside the store.
     config.environment.managed.runtimeBaseRoot = "runtime-base";
   };
+
+  # What either's `config` puts into activation, as a script of its own: nix-darwin's
+  # activation stops at a failure, and NixOS's records one from an ERR trap, which
+  # goes by the same commands as errexit.
+  systemActivation =
+    config:
+    let
+      inherit (config.system) activationScripts;
+    in
+    pkgs.writeShellScript "system-activation" ''
+      set -e
+      ${activationScripts.config-graft.text or activationScripts.postActivation.text.content}
+    '';
 
   # What the NixOS module's own definitions are tagged with, so module-snapshot.nix can
   # tell them from every other module's.
@@ -638,7 +630,6 @@ in
     configGraftLib
     entry
     filledEntry
-    testPlatform
     fileReconciler
     fileReconcile
     directoryReconciler
@@ -650,22 +641,21 @@ in
     resolvedEntryOf
     stubDefaults
     scenario
-    sink
-    linkSink
     homeModuleEval
     hmConfig
     homeBaseLinks
-    homeActivationContext
-    testBaseLink
+    homeActivation
+    runReconciler
     setBase
     testBaseRoot
+    entryNames
     failedAssertions
     systemSinkEval
     nixosSinks
     darwinSinks
-    systemModuleConfig
-    systemConfig
+    darwinConfig
     nixosConfig
+    systemActivation
     moduleFile
     nixosEval
     realNixosConfig

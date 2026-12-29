@@ -5,11 +5,10 @@
 { t }:
 let
   inherit (t)
-    configGraftLib
     darwinConfig
     entry
     failedAssertions
-    fileReconciler
+    fileReconcile
     formatsByName
     hmConfig
     lib
@@ -18,10 +17,9 @@ let
     pkgs
     scenario
     setBase
-    snippetScript
     startUnit
+    systemActivation
     systemdUnitDropInsOf
-    testBaseLink
     unitConfig
     unitEntry
     ;
@@ -174,7 +172,7 @@ let
 
   generation =
     index:
-    snippetScript "keep-${toString index}" (
+    systemActivation (
       nixosConfig (_: {
         environment = {
           managedJson = lib.mapAttrs' (
@@ -339,24 +337,19 @@ let
   # over and another dropped.
   keepDomainRun =
     let
-      script = scenario "keep-domain" (
-        configGraftLib.activationLine {
-          reconciler = fileReconciler {
-            inherit lib pkgs;
-            format = formatsByName.plist;
-            entry = entry {
-              inherit package;
-              cfprefsdDomain = "com.example.app";
-              binary = true;
-              settings = {
-                a = 1;
-                "com.app".kept = handedOver;
-              };
-            };
+      script = scenario "keep-domain" (fileReconcile {
+        inherit lib pkgs;
+        format = formatsByName.plist;
+        entry = entry {
+          inherit package;
+          cfprefsdDomain = "com.example.app";
+          binary = true;
+          settings = {
+            a = 1;
+            "com.app".kept = handedOver;
           };
-          baseLink = testBaseLink;
-        }
-      );
+        };
+      });
     in
     pkgs.runCommand "config-graft-module-keep-domain"
       {

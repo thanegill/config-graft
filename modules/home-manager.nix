@@ -1,9 +1,9 @@
 # home-manager module: declaratively manage config files an application owns and
 # writes to itself, via `home.managed{Json,Plist,Yaml,Toml,Xml}`. Declares the
-# options and wires each format's activation directly (the format records, the
-# reconciler and the shared assertions come from ./lib), so this module reads top
-# to bottom. The flake applies it with `self` so the default package is this flake's
-# own build, so no overlay or `PATH` entry is needed.
+# options and wires activation directly (the format records, the reconciler and the
+# shared assertions come from ./lib), so this module reads top to bottom. The flake
+# applies it with `self` so the default package is this flake's own build, so no
+# overlay or `PATH` entry is needed.
 #
 # BASE, the DESIRED an entry last applied, is a link per entry under the user's
 # state directory (`baseRoot`), which its reconciler replaces once it has applied
@@ -147,34 +147,18 @@ let
     reconcilers = declared;
   };
 
-  # One option's active entries as `{ option, name, entry, drv, script }`: `drv`
-  # the entry's reconciler, and `script` its activation snippet.
+  # One option's entries as `{ option, name, entry, drv }`, `drv` the entry's
+  # reconciler.
   entriesOf =
     group:
     lib.mapAttrsToList (name: drv: {
       inherit (group) option;
       inherit name drv;
       entry = group.entries.${name};
-      script = configGraftLib.activationLine {
-        reconciler = drv;
-        baseLink = "${baseRoot}/${lib.escapeShellArg drv.baseLinkPath}";
-        honourDryRun = true;
-      };
-    }) group.reconcilers;
+    }) group.declared;
 
-  directoryEntries = entriesOf directories;
-
-  # After `linkGeneration`, which removes the previous generation's stale
-  # `home.file` links: an entry moved from `home.file` would otherwise meet its old
-  # read-only store link, which config-graft cannot write.
-  activationAfter = [
-    "writeBoundary"
-    "linkGeneration"
-  ];
-  afterSweep = activationAfter ++ [ "managedBaseSweep" ];
-
-  # Every active entry, every directory included.
-  activeEntries = lib.concatMap entriesOf fileGroups ++ directoryEntries;
+  declaredEntries = lib.concatMap entriesOf (fileGroups ++ [ directories ]);
+  activeEntries = builtins.filter (e: e.drv.active) declaredEntries;
 
   # Split by what each reconciles: its `target`, or a `cfprefsdDomain` (which its
   # extension records), whose reconciler's target is the domain.
@@ -263,6 +247,16 @@ in
           derivation whose `bin/reconcile` reconciles it.
         '';
       };
+
+      managed.entries = lib.mkOption {
+        type = lib.types.package;
+        readOnly = true;
+        internal = true;
+        description = ''
+          What activation hands `config-graft-activate`: a link to the reconciler of
+          each entry it reconciles, and to an empty file for each other declared one.
+        '';
+      };
     };
 
   config = {
@@ -274,48 +268,34 @@ in
         managedDirectory = directories.reconcilers;
       };
 
-    # One activation entry per format (a static key), defined only when it has
-    # entries, and the sweep, always and before them, which forgets the entries no
-    # longer declared.
-    home.activation = builtins.listToAttrs (
-      map (group: {
-        name = group.format.optionName;
-        value = lib.mkIf (group.reconcilers != { }) (
-          lib.hm.dag.entryAfter afterSweep (lib.concatMapStringsSep "\n" (e: e.script) (entriesOf group))
-        );
-      }) fileGroups
-      ++ [
-        {
-          name = "managedDirectory";
-          value = lib.mkIf (directories.entries != { }) (
-            lib.hm.dag.entryAfter afterSweep (lib.concatMapStringsSep "\n" (e: e.script) directoryEntries)
-          );
-        }
-        {
-          name = "managedBaseSweep";
-          value = lib.hm.dag.entryAfter activationAfter ''
-            ${configGraftLib.sweepCommand {
-              root = baseRoot;
-              baseLinkPaths = lib.concatMap (
-                group: lib.mapAttrsToList (_: drv: drv.baseLinkPath) group.declared
-              ) (fileGroups ++ [ directories ]);
-              honourDryRun = true;
-            }}
-          '';
-        }
-      ]
-    );
+    home.managed.entries = configGraftLib.entryTree (map (e: e.drv) declaredEntries);
+
+    # One step for every entry, and with none left too, to forget the removed ones.
+    # After `linkGeneration`, which removes the previous generation's stale
+    # `home.file` links: an entry moved from `home.file` would otherwise meet its old
+    # read-only store link, which config-graft cannot write. After the packages and
+    # apps too, which home-manager would else order by name: a failed entry must not
+    # leave them on the old generation, nor an app be relaunched before its update.
+    home.activation.configGraft =
+      lib.hm.dag.entryAfter
+        [
+          "writeBoundary"
+          "linkGeneration"
+          "installPackages"
+          "copyApps"
+        ]
+        ''
+          ${lib.getExe configGraftLib.activate} ${config.home.managed.entries} ${baseRoot} ''${DRY_RUN+--dry-run}
+        '';
 
     assertions =
-      lib.concatMap (
-        group: lib.concatMap (drv: drv.reconcilerAssertions) (lib.attrValues group.declared)
-      ) (fileGroups ++ [ directories ])
+      lib.concatMap (e: e.drv.reconcilerAssertions) declaredEntries
       ++ lib.concatMap (e: e.drv.assertions) activeEntries
       ++ configGraftLib.mkSharedBaseAssertions {
         entries = map (e: {
           inherit (e) option name;
           base = e.drv.baseLinkPath;
-        }) activeEntries;
+        }) declaredEntries;
       }
       ++ map (e: {
         assertion = !(lib.hasPrefix "/" e.entry.target);

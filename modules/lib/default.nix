@@ -15,8 +15,8 @@
 # - `options.nix`   the options every entry has, as modules the platform modules
 #                   import, and the guards on them
 # - `entry.nix`     every entry's reconciler (`entryReconciler`), its options
-#                   mapped to the reconciler's attributes, its activation
-#                   snippet, and the sweep of undeclared entries' BASE
+#                   mapped to the reconciler's attributes, and the program that
+#                   runs them in activation (`activate`, `entryTree`)
 # - `darwin.nix`     the system modules' address of a `cfprefsdDomain`
 # - `assertions.nix`  the build-time guards across entries
 #
@@ -32,7 +32,7 @@
 # construction: a module's config keys never depend on `pkgs` (the module is chosen
 # by the file, not by `pkgs.stdenv`), and every config fragment keeps a *static*
 # top-level key whose value aggregates over the active entries (e.g. the
-# activation script built from them), so `mkIf`'s body shape is fixed and `active`
+# tree of entries built from them), so `mkIf`'s body shape is fixed and `active`
 # (hence `config`) is not forced while keys are determined.
 { lib, pkgs }:
 let
@@ -47,10 +47,7 @@ let
     inherit (scripts) config-graft-base;
   };
   options = import ./options.nix { inherit lib pkgs; };
-  entry = import ./entry.nix {
-    inherit lib pkgs;
-    inherit (scripts) config-graft-base;
-  };
+  entry = import ./entry.nix { inherit lib pkgs; };
   formats = import ./formats { inherit lib pkgs reconciler; };
   darwin = import ./darwin.nix { };
   assertions = import ./assertions.nix { inherit lib pkgs; };
@@ -62,7 +59,7 @@ in
     directoryOptions
     entryOptionsModule
     ;
-  inherit (entry) entryReconciler activationLine sweepCommand;
+  inherit (entry) entryReconciler activate entryTree;
   inherit (formats) formats directoryFormat mkDesired;
   inherit (darwin) systemDomain;
   inherit (assertions) mkSharedBaseAssertions mkSharedTargetAssertions;

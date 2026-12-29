@@ -91,7 +91,6 @@ let
                 format = pkgs.formats.json { };
                 settings.a = 1;
               };
-              honourDryRun = true;
             }
             + ''
               [ ! -e dry.json ] || fail "home-manager's dry run wrote: $(cat dry.json)"
@@ -172,7 +171,6 @@ let
             reconciler = reload "jq -e .a app.json >/dev/null";
           };
           target = "app.json";
-          honourDryRun = true;
         };
         plist = domainScript (domainEntry // { reconciler = reload "[[ -e $STUB_DIR/imported.plist ]]"; });
         directory = directoryReconcile {

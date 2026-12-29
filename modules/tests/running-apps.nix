@@ -5,16 +5,15 @@
 { t }:
 let
   inherit (t)
-    configGraftLib
     darwinSinks
-    directoryReconciler
     directoryReconcile
+    directoryReconciler
     domainEntry
     domainScript
     entry
-    filledEntry
-    fileReconciler
     fileReconcile
+    fileReconciler
+    filledEntry
     formatsByName
     homeModuleEval
     hostPkgs
@@ -26,8 +25,8 @@ let
     reconcilerOn
     scenario
     stubDefaults
+    systemActivation
     systemSinkEval
-    testBaseLink
     testBaseRoot
     ;
 
@@ -248,7 +247,6 @@ let
     };
     desired = pkgs.writeText "desired.json" ''{"a": 1}'';
     target = "target.json";
-    honourDryRun = true;
   });
 
   restartDirectoryScenario = scenario "restart-directory-scenario" (directoryReconcile {
@@ -366,7 +364,7 @@ let
         done
         echo "restartIfChanged ok" > $out
       '';
-  # darwin.nix's system script for the MeetingBar entry docs/nix-modules.md and
+  # darwin.nix's activation for the MeetingBar entry docs/nix-modules.md and
   # examples/nix-darwin show, its reconciler given the stubs of Apple's tools
   # ahead of them on PATH by its `reconciler` option. The user is one every build
   # sandbox has, for `id`.
@@ -374,30 +372,31 @@ let
     let
       darwinPkgs = hostPkgs true;
     in
-    (systemSinkEval {
-      pkgs = darwinPkgs;
-      platformSinks = darwinSinks;
-      modules = [
-        (import ../darwin.nix {
-          self.packages.${darwinPkgs.stdenv.hostPlatform.system}.default = package;
-        })
-        testBaseRoot
-        {
-          system.primaryUser = "root";
-          environment.managedPlist."/Library/Preferences/leits.MeetingBar.plist" = {
-            cfprefsdDomain = "leits.MeetingBar";
-            settings = {
-              showEventDetails = true;
-              menuEventTitleLength = 60;
+    systemActivation
+      (systemSinkEval {
+        pkgs = darwinPkgs;
+        platformSinks = darwinSinks;
+        modules = [
+          (import ../darwin.nix {
+            self.packages.${darwinPkgs.stdenv.hostPlatform.system}.default = package;
+          })
+          testBaseRoot
+          {
+            system.primaryUser = "root";
+            environment.managedPlist."/Library/Preferences/leits.MeetingBar.plist" = {
+              cfprefsdDomain = "leits.MeetingBar";
+              settings = {
+                showEventDetails = true;
+                menuEventTitleLength = 60;
+              };
+              restartIfChanged = [ "leits.MeetingBar" ];
+              reconciler = old: { runtimeInputs = stubAppleTools ++ old.runtimeInputs; };
             };
-            restartIfChanged = [ "leits.MeetingBar" ];
-            reconciler = old: { runtimeInputs = stubAppleTools ++ old.runtimeInputs; };
-          };
-        }
-      ];
-    }).config.environment.managed.activationScript;
+          }
+        ];
+      }).config;
 
-  # The MeetingBar example through the system script: the app is quit as
+  # The MeetingBar example through that activation: the app is quit as
   # `system.primaryUser` (stub `launchctl` and `sudo`), its system-wide
   # domain exported, merged with the app's own key kept, and imported, and the
   # app relaunched.
@@ -480,40 +479,23 @@ in
     }
     {
       # nix-darwin's own pattern for acting as `system.primaryUser`; home-manager
-      # runs osascript and open as the activating user, and alone hands the guard
-      # `DRY_RUN`.
+      # runs osascript and open as the activating user.
       name = "a system restart acts as system.primaryUser, a home-manager one as the user";
       expected = {
         system = {
           restartIfChanged = [ "com.example.First" ];
           asUser = "alice";
           quitTimeout = 10;
-          dryRun = false;
         };
         home = {
           restartIfChanged = [ "com.example.First" ];
           asUser = null;
           quitTimeout = 10;
-          dryRun = true;
         };
       };
       actual =
         let
-          facts =
-            user:
-            let
-              reconciler = restartReconciler user;
-            in
-            {
-              inherit (reconciler) restartIfChanged asUser quitTimeout;
-              dryRun = lib.hasInfix "DRY_RUN" (
-                configGraftLib.activationLine {
-                  inherit reconciler;
-                  baseLink = testBaseLink;
-                  honourDryRun = user == null;
-                }
-              );
-            };
+          facts = user: { inherit (restartReconciler user) restartIfChanged asUser quitTimeout; };
         in
         {
           system = facts "alice";

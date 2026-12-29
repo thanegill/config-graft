@@ -214,76 +214,6 @@ Describe 'config-graft-base'
     End
   End
 
-  Describe 'sweep'
-    sweep() { run_script "$sut" sweep --root roots "$@"; }
-    links() { find roots -type l | sort | tr '\n' ' '; }
-
-    populate() {
-      mkdir -p roots/json roots/directory
-      ln -s /nix/store/a roots/json/app.json
-      ln -s /nix/store/a roots/json/.app.json.new
-      ln -s /nix/store/b roots/json/gone.json
-      ln -s /nix/store/b roots/json/.gone.json.new
-      ln -s /nix/store/c roots/directory/app.json
-      echo mine >roots/json/file
-    }
-    BeforeEach 'populate'
-
-    It 'removes the links of undeclared entries, by format and key'
-      When call sweep --keep json/app.json
-      The status should be success
-      Assert test "$(links)" = 'roots/json/.app.json.new roots/json/app.json '
-      Assert test -e roots/json/file
-    End
-
-    It 'removes every link when nothing is declared'
-      When call sweep
-      The status should be success
-      Assert test -z "$(links)"
-    End
-
-    It 'names only the links it would remove on a dry run, and removes none'
-      before=$(links)
-      When call sweep --keep json/app.json --dry-run
-      The status should be success
-      The lines of output should equal 3
-      The line 1 of output should equal 'config-graft: would remove roots/directory/app.json, the BASE of an entry no longer declared'
-      The output should include 'would remove roots/json/gone.json,'
-      The output should include 'would remove roots/json/.gone.json.new,'
-      Assert test "$(links)" = "$before"
-    End
-
-    It 'says nothing on a dry run with nothing to remove, and makes no root'
-      rm -r roots
-      When call sweep --keep json/app.json --dry-run
-      The status should be success
-      Assert test ! -e roots
-    End
-
-    It 'makes the root before the first link, for a unit that binds it'
-      rm -r roots
-      umask 077
-      When call sweep --keep json/app.json
-      The status should be success
-      Assert test "$(stat -c %a roots)" = 755
-    End
-
-    It 'fails when a link cannot be removed, after removing the rest'
-      real_rm=$(command -v rm)
-      stand_in rm <<STUB
-if [[ \${*: -1} == roots/directory/app.json ]]; then
-  echo 'rm: Permission denied' >&2
-  exit 1
-fi
-exec $real_rm "\$@"
-STUB
-      When call sweep
-      The status should be failure
-      The stderr should include 'Permission denied'
-      Assert test "$(links)" = 'roots/directory/app.json '
-    End
-  End
-
   Describe 'usage'
     refused() { run_script "$sut" "$@"; }
 
@@ -295,9 +225,6 @@ STUB
       'record with a bare link name' record --link a --base /nix/store/a
       'record with an unknown option' record --other x
       'record with a missing value' record --link
-      'sweep without a root' sweep
-      'sweep with an unknown option' sweep --other x
-      'sweep with a missing value' sweep --root
     End
 
     It "refuses $1"

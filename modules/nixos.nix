@@ -27,10 +27,6 @@
 }:
 let
   configGraftLib = import ./lib { inherit lib pkgs; };
-
-  # Whether activation is `nixos-rebuild dry-activate`, as NixOS tells its
-  # snippets.
-  dryActivate = ''[[ "''${NIXOS_ACTION-}" == dry-activate ]]'';
   formats = lib.attrValues configGraftLib.formats;
 
   # The options of an entry tied to a systemd unit, a module declaring each
@@ -214,17 +210,19 @@ in
     {
       # Always, with no entry too, to forget the removed ones.
       #
-      # `nixos-rebuild dry-activate` runs it too (`supportsDryActivation`), and
-      # it then changes nothing: every program takes `--dry-run`
-      # (`managed.dryRunCondition`) and says what it would do, and the sweep of
-      # removed entries' BASE is only reported.
+      # `nixos-rebuild dry-activate` runs it too (`supportsDryActivation`), as NixOS
+      # tells its snippets, and it then only says what it would do.
       system.activationScripts.config-graft = {
         deps = [ "etc" ];
         supportsDryActivation = true;
-        text = "${systemModule.activationScript}\n";
+        text = ''
+          if [[ ''${NIXOS_ACTION-} == dry-activate ]]; then
+            ${systemModule.activate} --dry-run
+          else
+            ${systemModule.activate}
+          fi
+        '';
       };
-
-      environment.managed.dryRunCondition = dryActivate;
 
       # Each unit entry's restart trigger and merge.
       systemd.packages = unitReconcilers;
