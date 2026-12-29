@@ -147,7 +147,9 @@ rec {
       #   its `SupplementaryGroups`. The database lists a user's groups by name, also
       #   for one it has no entry for, as a `DynamicUser` when a mount hides `/run`.
       #   A service that runs as root keeps root and its capabilities, so the command
-      #   only sets its groups, and is empty when it has none.
+      #   only sets its groups, and is empty when it has none. Until it is set,
+      #   `serviceUserUnknown` is in its place, so that a `releasePhase`, which runs
+      #   after a start that failed here too, is told why its command did not run.
       #
       # Both name their variables `configGraft...`, since the EXIT trap of a start
       # that fails inside them sees their locals, which would stand in `releasePhase`
@@ -239,6 +241,8 @@ rec {
             serviceUser+=(--inh-caps=-all --ambient-caps=-all --bounding-set=-all --no-new-privs --)
           elif [[ $configGraftGroups != 0 ]]; then
             serviceUser=(setpriv --regid "$configGraftGid" --groups "$configGraftGroups" --)
+          else
+            serviceUser=()
           fi
         }
         # Copies the file that the variable `$1` names to `$2`, where only the service's
@@ -250,6 +254,10 @@ rec {
             install -T -m 400 "''${copyOwner[@]}" -- "''${!1}" "$2"
             printf -v "$1" %s "$2"
           fi
+        }
+        serviceUserUnknown() {
+          warn "Did not run this for $target, as the start of $unit failed before the service's user was known: $*"
+          return 1
         }
         asServiceUser() { "''${serviceUser[@]}" "$@"; }
         config-graft() { asServiceUser env config-graft "$@"; }
@@ -308,6 +316,7 @@ rec {
           serviceUser=()
           copyOwner=()
           if [[ -z $dryRun ]]; then
+            serviceUser=(serviceUserUnknown)
             checkMounts
             findServiceUser
           fi

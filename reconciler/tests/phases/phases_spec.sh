@@ -1704,6 +1704,49 @@ STUB
       Assert not_called 'config-graft '
     End
 
+    Describe "a hook's command as the user of the service"
+      BeforeEach 'releasing'
+      releasing() { export RECONCILER_RELEASE='asServiceUser touch released'; }
+
+      It 'does not run when the start fails before that user is known, and says so'
+        STUB_SERVICE=
+        RECONCILER_RELEASE+=' || echo refused'
+        When run reconcile unit link
+        The status should equal 1
+        The output should equal refused
+        The line 1 of stderr should include 'systemctl cannot ask systemd for its user'
+        The line 2 of stderr should equal "config-graft: warning: Did not run this for app.json, as the start of app failed before the service's user was known: touch released"
+        Assert test ! -e released
+      End
+
+      It 'runs after a merge that failed'
+        export STUB_FAILS=$work/copy-desired
+        When run reconcile unit link
+        The status should equal 3
+        The output should include 'Reconciling'
+        The stderr should include 'stub: refused'
+        Assert test -e released
+        Assert called '-- touch released'
+      End
+
+      It 'runs for a root service in no group of its own, as root'
+        STUB_SERVICE=$(service '' '[not set]' '[not set]')
+        When run reconcile unit link
+        The status should be success
+        The output should include 'Reconciling'
+        Assert test -e released
+        Assert not_called setpriv
+      End
+
+      It 'runs on a dry run, which asks for no user'
+        When run reconcile unit link --dry-run
+        The status should be success
+        The output should include 'Reconciling'
+        Assert test -e released
+        Assert not_called setpriv
+      End
+    End
+
     Describe 'a group database that fails'
       Parameters
         passwd 'the user'

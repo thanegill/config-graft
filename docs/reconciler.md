@@ -125,6 +125,7 @@ reconciler = _: {
 - `$desired` and `$base` are copies only that user can read, so what is recorded is what was merged, whatever happens to a runtime `source` meanwhile. They are removed when the run ends, however it ends. A hook that sets `base` in `postBase` or later has to name a file that user can read.
 - A service without `User=` runs as root, and so does everything here, with root's capabilities. A `Group=` or `SupplementaryGroups` it sets still applies to what the right column lists.
 - The user gets none of the capabilities the service has (`AmbientCapabilities`), so it must be able to write the target's directory without them.
+- When the start fails before the service's user is known (a mount that hides where BASE is recorded, or a `systemctl` that can't ask systemd), only `releasePhase` and its hooks still run. There `asServiceUser`, and so `config-graft`, runs nothing and fails with a warning that names the command.
 - On [a dry run](#a-dry-run), which only you start, by hand, everything runs as you.
 
 ### Around the merge: `preGraft` and `postGraft`
@@ -213,7 +214,7 @@ Every phase runs in one bash under errexit, nounset and pipefail. These are the 
 | `privateCopy` | `systemdService` (NixOS) | no | what the paths of the copies of DESIRED and BASE start with, `/run/config-graft-<format>-<BASE key>` |
 | `hostRoot` | `systemdService` (NixOS) | no | the root of the system's own view of its files, `/proc/1/root` |
 | `copyOwner` | `systemdService` (NixOS) | no | an array of the `install` flags that give a copy to the service's user; empty for a service that runs as root |
-| `serviceUser` | `systemdService` (NixOS) | no | an array of the command `asServiceUser` puts before its own; empty for a service that runs as root in no group of its own |
+| `serviceUser` | `systemdService` (NixOS) | no | an array of the command `asServiceUser` puts before its own: one that refuses, until the service's user is known; empty for a service that runs as root in no group of its own, and on a dry run |
 | `in` | decode and encode | no | the phase's input file, also `$1`: the target's bytes as read, or the encoded bytes a second decode checks (decode), or the merged document (encode) |
 | `original` | decode and encode | no | the target's bytes as read, also `$2`; an empty file on a first apply; the encoded bytes when decode checks them |
 | `out` | decode and encode | no | the file to write the phase's output to, in the program's temporary directory (not the build's `$out`) |
