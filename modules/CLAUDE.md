@@ -95,7 +95,7 @@ NixOS `systemdService` entries need more, since an entry's `settings` may read `
 **What stays in the module, and why** (the user's decision): what depends on the activation shell, not the entry.
 
 - Each platform's one step that runs `config-graft-activate`, and how a dry run reaches it.
-- `config-graft-activate` itself (`lib/config-graft-activate.sh`): which entries run, the sweep of the others' links, and the failures. It is a `writeShellApplication` beside the `entry.nix` that builds it, tested through the reconciler's `run-shellspec.nix` (`checks.<system>.config-graft-activate`, `tests/activate/`), to a coverage floor of 100 on a Linux build.
+- `config-graft-activate` itself (`lib/config-graft-activate.sh`): which entries run, the sweep of the others' links, and the failures. It is a `writeShellApplication` beside the `entry.nix` that builds it, tested through the reconciler's `run-shellspec.nix` (`checks.<system>.config-graft-activate`, `tests/activate/`), to a coverage floor of 100 on a Linux build, and formatted as a bare `shfmt` leaves it (the specs are indented by hand, since `shfmt` reads shellspec's DSL as commands).
 
 `checks.<system>.inline-shell` shellchecks all of it (see "Tests and examples").
 

@@ -7,8 +7,7 @@ A program that reconciles one target at run time: a derivation of shell phases w
 - `default.nix`: the base builder, the phase list, the driver and the functions every entry has.
 - `lib.nix`: the builders put together, for the modules and this flake's checks. The flake exports none of it.
 - `formats.nix`: a builder per kind of target. `platforms/`: a builder per platform over a format's.
-- `scripts/`: the shellspec build support, and the `shfmt` check.
-- `tests/`: the reconciler's own checks.
+- `tests/`: the reconciler's own checks, and `run-shellspec.nix`, which the modules' check of `config-graft-activate` uses too.
 
 ## Builders
 

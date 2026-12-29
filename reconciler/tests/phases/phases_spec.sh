@@ -1,5 +1,3 @@
-Include reconciler/scripts/spec_helper.sh
-
 Describe 'reconciler phases'
   # From the dev shell, at the repository root:
   #   d=$PWD/reconciler/tests/phases
@@ -10,10 +8,13 @@ Describe 'reconciler phases'
   root="${RECONCILER_PROBES:?set by checks.<system>.reconciler-phases}"
   programs="${RECONCILER_PROGRAMS:?set by checks.<system>.reconciler-phases}"
 
+  # The PATH before any example's stubs.
+  export SPEC_BASE_PATH="$PATH"
+
   # Writes a stub for the tool named `$1` into the example's own `bin`, which
   # only that example's PATH holds, since a phase calls each tool by its real
   # name. Its body is read from stdin as bash; every stub logs "<name> <argv>"
-  # to $CALLS, as `stub_tool`'s do.
+  # to $CALLS. The nix sandbox has no /usr/bin/env for its shebang.
   tool() {
     {
       printf '#!%s\n' "$(command -v bash)"
@@ -245,7 +246,17 @@ STUB
     desired=$work/desired.json
   }
 
-  # Whether the stub's log holds exactly `$1` as a line.
+  # Whether a line of the stubs' log holds `$1`.
+  called() { grep -qF -- "$1" "$CALLS"; }
+
+  # A missing or unreadable log is no answer, so only grep's "no match" counts.
+  not_called() {
+    grep_status=0
+    called "$1" || grep_status=$?
+    [ "$grep_status" -eq 1 ]
+  }
+
+  # Whether the stubs' log holds exactly `$1` as a line.
   called_exactly() { grep -qxF -- "$1" "$CALLS"; }
 
   # Makes `link`, a BASE link: its `base` is what an entry applied last, and its

@@ -133,7 +133,6 @@
             inherit pkgs;
             package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
           };
-          shfmt = import ./reconciler/scripts/shfmt.nix { inherit pkgs; };
           # The reconciler alone, without the modules: its examples and
           # evaluations, and its phases under shellspec.
           reconciler = import ./reconciler/tests {
