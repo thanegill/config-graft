@@ -92,7 +92,9 @@ case $1:$STUB_EXPORT in
   import:*) [ "$STUB_IMPORT" = ok ] || { echo "stub: import failed" >&2; exit 1; } ;;
 esac
 STUB
-    tool config-graft-base </dev/null
+    # As nix-store makes a garbage collector root, whose link it prints.
+    tool nix-store <<<'mkdir -p "$(dirname "$4")"; ln -sfn "$2" "$4"; echo "$4"'
+    export NIX_STATE_DIR=$work/state
     tool osascript <<'STUB'
 script="$*"
 id=${script#*application id \"}
@@ -262,6 +264,9 @@ STUB
     rm holder/base
   }
 
+  # Whether `link` points at `$1`.
+  recorded() { [ "$(readlink link)" = "$1" ]; }
+
   # Runs a probe's own `bin/reconcile` with `$@` (the BASE link, then `--dry-run`),
   # its prologue sourcing the attributes the example set.
   reconcile() {
@@ -283,7 +288,7 @@ STUB
       The status should be success
       The line 1 of output should equal 'config-graft: Reconciling managed json file app.json'
       The line 2 of output should equal "config-graft json app.json /desired.json link/base --merge-key=name"
-      The line 3 of output should equal 'config-graft-base record --link link --base /record --add-root'
+      The line 3 of output should equal 'registerBase link /record'
       The line 4 of output should equal 'config-graft: Would run reloadPhase for app.json'
       The lines of output should equal 4
       Assert test ! -s "$CALLS"
@@ -757,12 +762,13 @@ STUB
       baseRecord=/record
       restartIfChanged=(com.example.App)
       echo true >app.com.example.App
+      export RECONCILER_PRE_RECORD='echo record >>"$CALLS"'
     }
 
     # What the stubs were asked to change, in order.
     steps() {
       sed -n -e 's/^osascript .* to quit .*/quit/p' -e 's/^open .*/relaunch/p' \
-        -e 's/^\(config-graft [a-z]*\).*/\1/p' -e 's/^config-graft-base record.*/record/p' \
+        -e 's/^\(config-graft [a-z]*\).*/\1/p' -e '/^record$/p' \
         -e 's/^\(defaults import\).*/\1/p' "$CALLS" | paste -sd , -
     }
 
@@ -774,6 +780,7 @@ STUB
       The output should include 'Reconciling'
       The stderr should equal 'stub: a warning'
       Assert test "$(steps)" = record
+      Assert recorded /record
       Assert test "$(wc -l <"$CHECKS")" -eq 1
     End
 
@@ -1105,11 +1112,11 @@ STUB
   # Every probe holds its own copy of these two phases too.
   Describe 'basePhase and recordPhase'
     Parameters
-      file ' --add-root'
-      domain ' --add-root'
-      directory ' --add-root'
-      linuxFile ''
-      darwinFile ''
+      file
+      domain
+      directory
+      linuxFile
+      darwinFile
     End
 
     It "take BASE from the $1 entry's link, and record what it applied"
@@ -1119,7 +1126,7 @@ STUB
       The status should be success
       The output should include 'Reconciling'
       Assert called '/desired.json link/base'
-      Assert called_exactly "config-graft-base record --link link --base /record$2"
+      Assert recorded /record
     End
 
     It "merge the $1 entry with no BASE before its first record"
@@ -1128,7 +1135,7 @@ STUB
       The status should be success
       The output should include 'Reconciling'
       Assert not_called link/base
-      Assert called 'config-graft-base record'
+      Assert recorded /record
     End
 
     It "take no BASE from the $1 entry's link when it is another target's"
@@ -1138,7 +1145,7 @@ STUB
       The status should be success
       The output should include 'config-graft: Starting fresh on app.json: this entry last applied to elsewhere.json'
       Assert not_called link/base
-      Assert called 'config-graft-base record'
+      Assert recorded /record
     End
 
     It "take no BASE from the $1 entry's link when it names no target"
@@ -1150,13 +1157,14 @@ STUB
       Assert not_called link/base
     End
 
-    It "take BASE from the $1 entry's link when its target ends in a newline"
+    It "take BASE from the $1 entry's link when its target ends in a newline, and keep it with nothing to record"
       target=$'app.json\n'
       applied
       When run reconcile "$1" link
       The status should be success
       The output should not include 'Starting fresh'
       Assert called link/base
+      Assert recorded holder
     End
 
     It "warn when what the $1 entry's link points at is gone"
@@ -1167,7 +1175,7 @@ STUB
       The output should include 'Reconciling'
       The stderr should equal 'config-graft: warning: Pruning nothing from app.json: what was last applied, link/base, is gone from the Nix store'
       Assert not_called link/base
-      Assert called 'config-graft-base record'
+      Assert recorded /record
     End
 
     It "take no BASE for the $1 entry after a DESIRED outside the store, whose BASE its link does not hold"
@@ -1179,10 +1187,11 @@ STUB
     End
 
     It "record nothing for the $1 entry without a link"
+      baseRecord=/record
       When run reconcile "$1"
       The status should be success
       The output should include 'Reconciling'
-      Assert not_called config-graft-base
+      Assert not_called nix-store
     End
 
     It "record nothing for the $1 entry when it is skipped"
@@ -1193,7 +1202,7 @@ STUB
       When run reconcile "$1" link
       The status should be success
       The stderr should include 'MeetingBar is running'
-      Assert not_called config-graft-base
+      Assert test ! -L link
     End
 
     It "record nothing for the $1 entry when its graft fails"
@@ -1203,7 +1212,209 @@ STUB
       The status should be failure
       The output should include 'Reconciling'
       The stderr should include 'stub: refused'
-      Assert not_called config-graft-base
+      Assert test ! -L link
+    End
+  End
+
+  Describe 'the BASE link'
+    # The probes that make the link themselves.
+    Parameters
+      linuxFile
+      unit
+    End
+
+    entry() {
+      real_desired
+      mkdir -p record roots/json
+      echo desired >record/base
+      baseRecord=$work/record
+    }
+
+    # A unit's merge runs on Linux alone, where every link is readable.
+    link_is_readable() {
+      [ "$1" = unit ] || [ "$(stat -c %A roots/json/app.json | cut -c8)" = r ]
+    }
+
+    It "is made with its directory by the $1 entry, readable by any user under a private umask"
+      entry
+      rm -r roots
+      umask 077
+      When run reconcile "$1" roots/json/app.json
+      The status should be success
+      The output should include 'Reconciling'
+      Assert test "$(readlink roots/json/app.json)" = "$work/record"
+      Assert test "$(stat -c %a roots roots/json | tr '\n' ' ')" = '755 755 '
+      Assert link_is_readable "$1"
+    End
+
+    It "is replaced by the $1 entry, not written inside of, and leaves no other name behind"
+      entry
+      mkdir old
+      ln -s "$work/old" roots/json/app.json
+      ln -s "$work/old" roots/json/.app.json.new
+      When run reconcile "$1" roots/json/app.json
+      The status should be success
+      The output should include 'Reconciling'
+      Assert test "$(readlink roots/json/app.json)" = "$work/record"
+      Assert test "$(ls -A roots/json)" = app.json
+      Assert test -z "$(ls -A old)"
+    End
+
+    It "is kept by the $1 entry when it cannot be replaced"
+      entry
+      ln -s old roots/json/app.json
+      tool mv <<<'echo "mv: Read-only file system" >&2; exit 6'
+      When run reconcile "$1" roots/json/app.json
+      The status should equal 6
+      The output should include 'Reconciling'
+      The stderr should include 'Read-only file system'
+      Assert test "$(readlink roots/json/app.json)" = old
+    End
+
+    It "is left alone by the $1 entry when it already says what was applied"
+      entry
+      echo app.json >record/target
+      ln -s "$work/record" roots/json/app.json
+      tool ln <<<'exit 6'
+      When run reconcile "$1" roots/json/app.json
+      The status should be success
+      The output should equal 'config-graft: Reconciling managed json file app.json'
+    End
+  End
+
+  # Under home-manager the link is a garbage collector root only once Nix lists it.
+  Describe 'the BASE link under home-manager'
+    # Nix's `gcroots/auto`: a symlink of its own name for each registered link.
+    registered() {
+      rm -rf state
+      mkdir -p state/gcroots/auto
+      count=0
+      for listed; do
+        count=$((count + 1))
+        ln -s "$listed" "state/gcroots/auto/$count"
+      done
+    }
+    setup_root() {
+      link=$work/roots/json/app.json
+      baseRecord=$work/holder
+      applied
+      mkdir -p roots/json
+      ln -s "$work/holder" "$link"
+      registered /nix/store/x-profile "$work/other" "$link"
+    }
+    BeforeEach 'setup_root'
+
+    registers_it() { called_exactly "nix-store --realise $baseRecord --add-root $link"; }
+
+    # Each probe holds its own copy of the check.
+    Describe 'is left alone when Nix lists it and it already points there'
+      Parameters
+        file
+        domain
+        directory
+      End
+
+      It "by the $1 entry"
+        When run reconcile "$1" "$link"
+        The status should be success
+        The output should start with 'config-graft: Reconciling managed'
+        The lines of output should equal 1
+        Assert not_called nix-store
+      End
+    End
+
+    It 'is registered when Nix lists it and it points elsewhere'
+      baseRecord=/record
+      When run reconcile file "$link"
+      The status should be success
+      The output should equal 'config-graft: Reconciling managed json file app.json'
+      Assert registers_it
+    End
+
+    # What Nix lists beside the link, or in its place, and is not it.
+    Describe 'is registered when Nix does not list it:'
+      unlisted() {
+        case $1 in
+          'no such directory') rm -r state ;;
+          'nothing listed') registered ;;
+          'an unreadable directory') chmod 000 state/gcroots/auto ;;
+          'a file of its name')
+            registered
+            printf '%s' "$link" >state/gcroots/auto/1
+            ;;
+          'a pattern that matches it') registered "$work/roots/json/*" "$work/roots/json/app?json" ;;
+          'a longer or shorter path') registered "$link.bak" "$work/roots/json" "x$link" ;;
+          'another spelling of it') registered "$work/roots//json/app.json" ;;
+        esac
+      }
+
+      Parameters
+        'no such directory'
+        'nothing listed'
+        'an unreadable directory'
+        'a file of its name'
+        'a pattern that matches it'
+        'a longer or shorter path'
+        'another spelling of it'
+      End
+
+      It "$1"
+        Skip if 'root reads any directory' [ "$1:$(id -u)" = 'an unreadable directory:0' ]
+        unlisted "$1"
+        When run reconcile file "$link"
+        The status should be success
+        The output should include 'Reconciling'
+        Assert registers_it
+        if [[ $1 == 'an unreadable directory' ]]; then chmod 755 state/gcroots/auto; fi
+      End
+    End
+
+    # Names a pattern would match by another's, and what the list holds instead.
+    Describe 'takes an odd name as it is:'
+      Parameters
+        '*.json' 'app.json'
+        '[a]pp.json' 'app.json'
+        'back\x2dslash.json' 'back-slash.json'
+      End
+
+      It "$1"
+        link=$work/roots/json/$1
+        ln -sfn "$work/holder" "$link"
+        registered "$work/roots/json/$2"
+        When run reconcile file "$link"
+        The status should be success
+        The output should include 'Reconciling'
+        Assert registers_it
+      End
+
+      It "$1, when Nix lists it"
+        link=$work/roots/json/$1
+        ln -sfn "$work/holder" "$link"
+        registered "$link"
+        When run reconcile file "$link"
+        The status should be success
+        The output should include 'Reconciling'
+        Assert not_called nix-store
+      End
+    End
+
+    # The list is read as lines, so such a name is registered every time.
+    Describe 'is never taken as listed for a name a line could be mistaken for:'
+      Parameters
+        'one line of a listed name' app.json $'x\n'"$SHELLSPEC_TMPBASE/work/roots/json/app.json"$'\ny'
+        'a listed name with a newline' $'two\nlines' "$SHELLSPEC_TMPBASE/work/roots/json/"$'two\nlines'
+        'a newline by another byte' $'two\001lines' "$SHELLSPEC_TMPBASE/work/roots/json/"$'two\nlines'
+      End
+
+      It "$1"
+        link=$work/roots/json/$2
+        ln -sfn "$work/holder" "$link"
+        registered "$3"
+        When run reconcile file "$link"
+        The status should be success
+        The output should include 'Reconciling'
+        Assert called 'nix-store --realise'
+      End
     End
   End
 
@@ -1224,16 +1435,14 @@ STUB
       mkdir record
       echo desired >record/base
       baseRecord=$work/record
-      export RECONCILER_RELOAD='cp -- "$CALLS" reload.log'
+      export RECONCILER_RELOAD='cp -- "$CALLS" reload.log; readlink -- "$baseLink" >>reload.log'
     }
 
     # Whether what the merge leaves once it is done was there when `reload` ran.
     ran_last() {
       grep -q '^config-graft ' reload.log || return
-      case $1 in
-        domain) grep -q '^defaults import' reload.log && grep -q '^config-graft-base record' reload.log ;;
-        *) grep -q '^config-graft-base record' reload.log ;;
-      esac
+      grep -qxF "$work/record" reload.log || return
+      [ "$1" != domain ] || grep -q '^defaults import' reload.log
     }
 
     It "runs reload last when the $1 entry's merge changes the target"
@@ -1248,7 +1457,7 @@ STUB
 
     # A unit entry's check is in the log too, as what setpriv ran.
     only_checked_and_recorded() {
-      ! grep -q '^config-graft ' "$CALLS" && grep -q '^config-graft-base record' "$CALLS"
+      ! grep -q '^config-graft ' "$CALLS" && recorded "$work/record"
     }
 
     It "neither merges nor runs reload when the $1 entry's merge would change nothing, and records it"
@@ -1274,7 +1483,7 @@ STUB
 
     It "fails the $1 entry when its reload, which runs last, fails"
       entry "$2"
-      export RECONCILER_RELOAD='cp -- "$CALLS" reload.log; exit 7'
+      RECONCILER_RELOAD+='; exit 7'
       When run reconcile "$1" link
       The status should equal 7
       The output should include 'Reconciling'
@@ -1424,7 +1633,7 @@ STUB
 
   It 'fails an entry whose BASE cannot be recorded'
     baseRecord=/record
-    tool config-graft-base <<<'exit 6'
+    tool ln <<<'exit 6'
     When run reconcile linuxFile link
     The status should equal 6
     The output should include 'Reconciling'
@@ -1517,9 +1726,12 @@ STUB
     The status should be success
     The line 1 of output should equal 'config-graft: Reconciling managed json file app.json'
     The line 2 of output should equal 'config-graft: would run config-graft json app.json /desired.json link/base'
-    The line 3 of output should equal 'config-graft: would run config-graft-base record --link link --base /record'
-    The line 4 of output should equal 'config-graft: Would run reloadPhase for app.json'
-    The lines of output should equal 4
+    The line 3 of output should equal 'config-graft: would run mkdir -p -- .'
+    The line 4 of output should equal 'config-graft: would run ln -sfn -- /record ./.link.new'
+    The line 5 of output should equal 'config-graft: would run mv -fT -- ./.link.new link'
+    The line 6 of output should equal 'config-graft: Would run reloadPhase for app.json'
+    The lines of output should equal 6
+    Assert recorded holder
     Assert not_called 'config-graft '
   End
 
@@ -1575,7 +1787,7 @@ STUB
       The output should include 'Reconciling'
       The stderr should equal 'stub: refused app.json'
       The contents of file "$basePath" should equal old
-      Assert not_called config-graft-base
+      Assert recorded holder
       Assert no_copies
     End
 
@@ -1903,7 +2115,7 @@ STUB
     Describe 'whose record fails'
       BeforeEach 'recorded_outside'
       BeforeEach 'fails_to_record'
-      fails_to_record() { tool config-graft-base <<<'exit 6'; }
+      fails_to_record() { tool ln <<<'[ "$1" != -sfn ] || exit 6; PATH=$SPEC_BASE_PATH ln "$@"'; }
 
       It 'fails the start, and keeps the basePath a DESIRED in the store replaces'
         applied_outside
@@ -1942,7 +2154,7 @@ STUB
       The output should equal "$(printf '%s\n' \
         'config-graft: Reconciling managed json file app.json' \
         'config-graft: Leaving app.json alone: it does not exist yet or is empty')"
-      Assert not_called config-graft-base
+      Assert test ! -L link
       Assert no_copies
     End
 
@@ -1952,7 +2164,7 @@ STUB
       When run reconcile unit link
       The status should be success
       The output should include 'Reconciling'
-      Assert called_exactly "config-graft-base record --link link --base $work/record"
+      Assert recorded "$work/record"
       Assert test ! -e "$basePath"
     End
 
@@ -1961,7 +2173,7 @@ STUB
       When run reconcile unit link
       The status should be success
       The output should include 'Reconciling'
-      Assert called_exactly "config-graft-base record --link link --base $work/record"
+      Assert recorded "$work/record"
       The contents of file "$basePath" should equal desired
       Assert test "$(mode_of "$basePath")" = 600
       Assert test "$(mode_of runtime)" = 700
@@ -2046,7 +2258,8 @@ STUB
       When run reconcile unit link --dry-run
       The status should be success
       The line 2 of output should equal "config-graft json app.json $work/desired.json $basePath"
-      The output should include "config-graft-base record --link link --base $work/record"
+      The output should include "ln -sfn -- $work/record ./.link.new"
+      Assert recorded holder
       Assert test ! -s "$CALLS"
       The contents of file "$basePath" should equal old
       Assert no_copies

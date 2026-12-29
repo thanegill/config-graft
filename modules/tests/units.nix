@@ -361,7 +361,7 @@ let
       grep -q '^config-graft: would run config-graft json app.json /nix/store/[^ ]* $' out \
         || fail "the graft was not reported"
       ! grep -q unit.json out || fail "a unit entry was reported"
-      grep -q '^config-graft: would run config-graft-base record --link gcroots/json/app.json --base /nix/store/' out \
+      grep -q '^config-graft: would run ln -sfn -- /nix/store/[^ ]*-base gcroots/json/.app.json.new$' out \
         || fail "the record was not reported"
       grep -qxF 'config-graft: would remove gcroots/json/removed.json, the BASE of an entry no longer declared' out \
         || fail "the removed entry's link was not reported"

@@ -21,13 +21,6 @@ let
   reconciler = import ../lib.nix {
     inherit lib pkgs;
     config-graft = package;
-    inherit
-      (import ../scripts {
-        inherit pkgs;
-        runSpecs = false;
-      })
-      config-graft-base
-      ;
   };
   examples = import ./decode-encode.nix { inherit lib pkgs; };
   appExamples = import ./examples.nix { inherit lib pkgs reconciler; };
@@ -491,7 +484,6 @@ let
         tools = [
           "coreutils"
           (lib.getName package)
-          "config-graft-base"
         ];
         target = "a.json";
       };

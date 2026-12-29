@@ -134,11 +134,6 @@
             package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
           };
           shfmt = import ./reconciler/scripts/shfmt.nix { inherit pkgs; };
-          shellspec-all = import ./reconciler/scripts/shellspec-all.nix { inherit pkgs; };
-          # Each packaged script with its suite, which a module's build never runs.
-          inherit (import ./reconciler/scripts { inherit pkgs; })
-            config-graft-base
-            ;
           # The reconciler alone, without the modules: its examples and
           # evaluations, and its phases under shellspec.
           reconciler = import ./reconciler/tests {

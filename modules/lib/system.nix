@@ -5,9 +5,8 @@
 #
 # Where BASE is kept: a link per entry under `environment.managed.baseRoot`, in
 # Nix's `gcroots` directory, which each reconciler points at the DESIRED it
-# applied (`config-graft-base`). A direct root needs no Nix to make, so NixOS's
-# boot activation, in the systemd initrd too, and a system without a Nix daemon
-# record as a switch does.
+# applied. A direct root needs no Nix to make, so NixOS's boot activation, in the
+# systemd initrd too, and a system without a Nix daemon record as a switch does.
 #
 # Plist entries may set `cfprefsdDomain` to reconcile through `cfprefsd` instead of
 # editing the file, addressed by path as the system-wide domain under

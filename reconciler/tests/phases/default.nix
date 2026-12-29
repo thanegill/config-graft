@@ -23,10 +23,7 @@
 { pkgs }:
 let
   inherit (pkgs) lib;
-  reconciler = import ../../lib.nix {
-    inherit lib pkgs;
-    config-graft-base = null;
-  };
+  reconciler = import ../../lib.nix { inherit lib pkgs; };
   inherit (reconciler)
     mkFileReconciler
     mkCfprefsdReconciler
@@ -81,7 +78,6 @@ let
       (builder.override {
         coreutils = null;
         config-graft = null;
-        config-graft-base = null;
       })
         args
     ).overrideAttrs
