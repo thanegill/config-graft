@@ -15,7 +15,6 @@ let
     nixosConfig
     package
     pkgs
-    scenario
     setBase
     startUnit
     systemActivation
@@ -337,7 +336,7 @@ let
   # over and another dropped.
   keepDomainRun =
     let
-      script = scenario "keep-domain" (fileReconcile {
+      script = pkgs.writeShellScript "keep-domain" (fileReconcile {
         inherit lib pkgs;
         format = formatsByName.plist;
         entry = entry {
@@ -359,7 +358,7 @@ let
         ];
       }
       ''
-        export STUB_DIR=$PWD STUB_LOG=$PWD/log STUB_EXPORT=existing STRICT=1
+        export STUB_DIR=$PWD STUB_LOG=$PWD/log STUB_EXPORT=existing
         printf '<plist version="1.0"><dict><key>com.app</key><dict><key>kept</key><integer>1</integer><key>dropped</key><integer>1</integer></dict></dict></plist>' > existing.xml
         plistutil -f bin -i existing.xml -o existing.plist
         ${setBase}

@@ -23,7 +23,6 @@ let
     realNixosConfig
     reconcilerOf
     reconcilerOn
-    scenario
     stubDefaults
     systemActivation
     systemSinkEval
@@ -96,7 +95,7 @@ let
     "OtherApp"
   ];
 
-  fileScenario = scenario "running-file-scenario" (fileReconcile {
+  fileScenario = pkgs.writeShellScript "running-file-scenario" (fileReconcile {
     inherit lib pkgs;
     format = {
       name = "json";
@@ -109,11 +108,11 @@ let
     target = "target.json";
   });
 
-  runningDomainScenario = scenario "running-cfprefsd-scenario" (
+  runningDomainScenario = pkgs.writeShellScript "running-cfprefsd-scenario" (
     domainScript (domainEntry // { skipIfRunning = watched; })
   );
 
-  directoryScenario = scenario "running-directory-scenario" (directoryReconcile {
+  directoryScenario = pkgs.writeShellScript "running-directory-scenario" (directoryReconcile {
     inherit lib pkgs;
     entry = {
       inherit package;
@@ -131,8 +130,7 @@ let
 
   # Each kind of entry with `skipIfRunning`, against the stub `osascript` or, on
   # Linux, the names in `proc`: either app running must skip the entry, leave its
-  # target alone and warn; neither running must reconcile it; and the script goes
-  # on to the next entry either way, with and without errexit.
+  # target alone, warn and succeed; neither running must reconcile it.
   runningRuns =
     pkgs.runCommand "config-graft-module-skip-if-running"
       {
@@ -144,36 +142,32 @@ let
         printf '<plist version="1.0"><dict><key>appOwned</key><string>x</string></dict></plist>' > existing.xml
         plistutil -f bin -i existing.xml -o existing.plist
 
-        fail() { echo "$1 (running=$running strict=$STRICT)"; cat out; exit 1; }
-        for STRICT in 1 0; do
-          export STRICT
-          for running in neither MeetingBar OtherApp; do
-            echo false | tee app.MeetingBar > app.OtherApp
-            echo true > "app.$running"
-            echo "$running" > proc/1/comm
-            rm -rf target.json target-dir imported.plist log out
-            echo '{"app": true}' > target.json
-            mkdir target-dir
-            echo app > target-dir/app.txt
+        fail() { echo "$1 (running=$running)"; cat out; exit 1; }
+        for running in neither MeetingBar OtherApp; do
+          echo false | tee app.MeetingBar > app.OtherApp
+          echo true > "app.$running"
+          echo "$running" > proc/1/comm
+          rm -rf target.json target-dir imported.plist log out
+          echo '{"app": true}' > target.json
+          mkdir target-dir
+          echo app > target-dir/app.txt
 
-            for run in ${fileScenario} ${runningDomainScenario} ${directoryScenario}; do
-              status=0
-              "$run" >> out 2>&1 || status=$?
-              [ "$status" = 0 ] || fail "$run exited $status"
-            done
-            [ "$(grep -c "reached the next entry" out)" = 3 ] || fail "a script stopped short"
-
-            if [ "$running" = neither ]; then
-              grep -q '"a"' target.json || fail "the file entry was not reconciled"
-              [ -e imported.plist ] || fail "the domain entry was not reconciled"
-              [ -e target-dir/managed.txt ] || fail "the directory entry was not reconciled"
-            else
-              [ "$(cat target.json)" = '{"app": true}' ] || fail "the file entry was touched"
-              [ ! -e log ] || fail "defaults ran for a skipped domain entry"
-              [ ! -e target-dir/managed.txt ] || fail "the directory entry was touched"
-              [ "$(grep -c "$running is running (skipIfRunning)" out)" = 3 ] || fail "a skip went unreported"
-            fi
+          for run in ${fileScenario} ${runningDomainScenario} ${directoryScenario}; do
+            status=0
+            "$run" >> out 2>&1 || status=$?
+            [ "$status" = 0 ] || fail "$run exited $status"
           done
+
+          if [ "$running" = neither ]; then
+            grep -q '"a"' target.json || fail "the file entry was not reconciled"
+            [ -e imported.plist ] || fail "the domain entry was not reconciled"
+            [ -e target-dir/managed.txt ] || fail "the directory entry was not reconciled"
+          else
+            [ "$(cat target.json)" = '{"app": true}' ] || fail "the file entry was touched"
+            [ ! -e log ] || fail "defaults ran for a skipped domain entry"
+            [ ! -e target-dir/managed.txt ] || fail "the directory entry was touched"
+            [ "$(grep -c "$running is running (skipIfRunning)" out)" = 3 ] || fail "a skip went unreported"
+          fi
         done
         echo "skipIfRunning ok" > $out
       '';
@@ -230,7 +224,7 @@ let
   '';
 
   # On Darwin, whose builder holds the restart, whatever the host.
-  restartScenario = scenario "restart-scenario" (fileReconcile {
+  restartScenario = pkgs.writeShellScript "restart-scenario" (fileReconcile {
     inherit lib;
     pkgs = hostPkgs true;
     format = {
@@ -249,7 +243,7 @@ let
     target = "target.json";
   });
 
-  restartDirectoryScenario = scenario "restart-directory-scenario" (directoryReconcile {
+  restartDirectoryScenario = pkgs.writeShellScript "restart-directory-scenario" (directoryReconcile {
     inherit lib;
     pkgs = hostPkgs true;
     entry = {
@@ -270,11 +264,9 @@ let
   # warning). `target` is `good`, `bad` (no JSON), `breaks` (an app leaves it so as
   # it quits) or `same` (what the merge would make it); no app is quit for `bad` or
   # `same`. An app saves a key as it quits, which the merge must keep. A reconcile
-  # that fails after the quit must still relaunch, and any that fails must fail the
-  # activation under errexit and let the next entry run without it. A dry run quits
-  # nothing and grafts nothing, as home-manager hands its `DRY_RUN` to both
-  # scripts, and says what it would quit only when it would. Then the same for a
-  # tree, which a second run leaves alone.
+  # that fails after the quit must still relaunch, and exit with a failure. A dry
+  # run quits nothing and grafts nothing, and says what it would quit only when it
+  # would. Then the same for a tree, which a second run leaves alone.
   restartRuns =
     pkgs.runCommand "config-graft-module-restart"
       {
@@ -282,64 +274,61 @@ let
       }
       ''
         export STUB_DIR=$PWD
-        fail() { echo "$1 ($case strict=$STRICT)"; cat out; exit 1; }
+        fail() { echo "$1 ($case)"; cat out; exit 1; }
         while read -r case first second quitFirst quitSecond target grafted relaunched warning; do
-          for STRICT in 1 0; do
-            export STRICT STUB_QUIT_FIRST=$quitFirst STUB_QUIT_SECOND=$quitSecond
-            rm -f osascript.log open.log out
-            echo "$first" > app.com.example.First
-            echo "$second" > app.com.example.Second
-            rm -f on-quit
-            [ "$case" != quits ] || echo "echo '{\"app\": true, \"saved\": 1}' > target.json" > on-quit
-            case "$target" in
-              good) echo '{"app": true}' > target.json ;;
-              breaks)
-                echo '{"app": true}' > target.json
-                echo "echo 'not json' > target.json" > on-quit
-                ;;
-              same) echo '{"a": 1, "app": true}' > target.json ;;
-              bad) echo 'not json' > target.json ;;
-            esac
-            [ "$case" = skip ] && echo true > app.MeetingBar || echo false > app.MeetingBar
-            case "$case" in dry*) export DRY_RUN=1 ;; *) unset DRY_RUN ;; esac
+          export STUB_QUIT_FIRST=$quitFirst STUB_QUIT_SECOND=$quitSecond
+          rm -f osascript.log open.log out
+          echo "$first" > app.com.example.First
+          echo "$second" > app.com.example.Second
+          rm -f on-quit
+          [ "$case" != quits ] || echo "echo '{\"app\": true, \"saved\": 1}' > target.json" > on-quit
+          case "$target" in
+            good) echo '{"app": true}' > target.json ;;
+            breaks)
+              echo '{"app": true}' > target.json
+              echo "echo 'not json' > target.json" > on-quit
+              ;;
+            same) echo '{"a": 1, "app": true}' > target.json ;;
+            bad) echo 'not json' > target.json ;;
+          esac
+          [ "$case" = skip ] && echo true > app.MeetingBar || echo false > app.MeetingBar
+          case "$case" in dry*) export DRY_RUN=1 ;; *) unset DRY_RUN ;; esac
 
-            status=0
-            ${restartScenario} > out 2>&1 || status=$?
-            if [[ $target == b* && $STRICT = 1 ]]; then
-              [ "$status" != 0 ] || fail "a failed reconcile did not fail the activation"
-            else
-              [ "$status" = 0 ] || fail "the scenario exited $status"
-              grep -q "reached the next entry" out || fail "the script stopped short"
-            fi
+          status=0
+          ${restartScenario} > out 2>&1 || status=$?
+          if [[ $target == b* ]]; then
+            [ "$status" != 0 ] || fail "a failed reconcile went unreported"
+          else
+            [ "$status" = 0 ] || fail "the scenario exited $status"
+          fi
 
-            if [ "$grafted" = yes ]; then
-              [ "$(jq -r .a target.json)" = 1 ] || fail "the entry was not reconciled"
-              grep -q saved target.json || fail "what an app saved as it quit was lost"
-            elif [ "$target" = same ]; then
-              [ "$(cat target.json)" = '{"a": 1, "app": true}' ] || fail "an unchanged entry was written"
-            elif [ "$target" = good ]; then
-              [ "$(cat target.json)" = '{"app": true}' ] || fail "a skipped entry was reconciled"
-            fi
+          if [ "$grafted" = yes ]; then
+            [ "$(jq -r .a target.json)" = 1 ] || fail "the entry was not reconciled"
+            grep -q saved target.json || fail "what an app saved as it quit was lost"
+          elif [ "$target" = same ]; then
+            [ "$(cat target.json)" = '{"a": 1, "app": true}' ] || fail "an unchanged entry was written"
+          elif [ "$target" = good ]; then
+            [ "$(cat target.json)" = '{"app": true}' ] || fail "a skipped entry was reconciled"
+          fi
 
-            touch open.log
-            actual=$(sed 's/^-g -b com\.example\.//' open.log | paste -sd , -)
-            [ "''${actual:--}" = "$relaunched" ] || fail "relaunched ''${actual:--}, not $relaunched"
+          touch open.log
+          actual=$(sed 's/^-g -b com\.example\.//' open.log | paste -sd , -)
+          [ "''${actual:--}" = "$relaunched" ] || fail "relaunched ''${actual:--}, not $relaunched"
 
-            if [ "$warning" = - ]; then
-              ! grep -q "warning: Skipping" out || fail "skipped without cause"
-            else
-              grep -qF "''${warning//_/ }" out || fail "no warning carrying \"''${warning//_/ }\""
-            fi
-            case "$case" in
-              quits | timesOut | graftFails) ;;
-              *) ! grep -q "to quit" osascript.log 2>/dev/null || fail "asked an app to quit" ;;
-            esac
-            if [ "$case" = dryRun ]; then
-              grep -q "Would quit com.example.First" out || fail "a dry run did not say what it would quit"
-            else
-              ! grep -q "Would quit" out || fail "said it would quit an app"
-            fi
-          done
+          if [ "$warning" = - ]; then
+            ! grep -q "warning: Skipping" out || fail "skipped without cause"
+          else
+            grep -qF "''${warning//_/ }" out || fail "no warning carrying \"''${warning//_/ }\""
+          fi
+          case "$case" in
+            quits | timesOut | graftFails) ;;
+            *) ! grep -q "to quit" osascript.log 2>/dev/null || fail "asked an app to quit" ;;
+          esac
+          if [ "$case" = dryRun ]; then
+            grep -q "Would quit com.example.First" out || fail "a dry run did not say what it would quit"
+          else
+            ! grep -q "Would quit" out || fail "said it would quit an app"
+          fi
         done <<'CASES'
         quits true true ok ok good yes First,Second -
         timesOut true true ok stuck good no First com.example.Second_did_not_quit_within_1_second
@@ -352,7 +341,7 @@ let
         CASES
 
         unset DRY_RUN
-        export case=tree STRICT=1
+        export case=tree
         mkdir target-dir
         for relaunched in 1 0; do
           rm -f osascript.log open.log

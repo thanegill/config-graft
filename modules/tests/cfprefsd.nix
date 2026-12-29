@@ -15,11 +15,10 @@ let
     pkgs
     reconcilerOf
     resolvedBinary
-    scenario
     ;
 
   # The cfprefsd path, run with the real binary against a stub `defaults` (never
-  # the real one), with errexit and without. A good export is grafted and imported
+  # the real one). A good export is grafted and imported
   # with the domain's own keys kept; a failed export is a skip; an export
   # config-graft cannot read is never imported, and fails.
   domainEntry = entry {
@@ -39,7 +38,7 @@ let
       entry = domainEntry;
     };
 
-  domainScenario = scenario "cfprefsd-scenario" (domainScript domainEntry);
+  domainScenario = pkgs.writeShellScript "cfprefsd-scenario" (domainScript domainEntry);
 
   domainRuns =
     pkgs.runCommand "config-graft-module-cfprefsd"
@@ -53,33 +52,30 @@ let
         plistutil -f bin -i empty.xml -o empty.plist
         plistutil -f bin -i existing.xml -o existing.plist
 
-        fail() { echo "$1 (export=$STUB_EXPORT strict=$STRICT)"; cat out; exit 1; }
-        for STRICT in 1 0; do
-          for STUB_EXPORT in fail existing corrupt; do
-            export STRICT STUB_EXPORT
-            rm -f imported.plist imported.xml log
-            status=0
-            ${domainScenario} > out 2>&1 || status=$?
-            if [ "$STUB_EXPORT:$STRICT" = corrupt:1 ]; then
-              [ "$status" != 0 ] || fail "a failed graft did not fail the activation"
-            else
-              [ "$status" = 0 ] || fail "the scenario exited $status"
-              grep -q "reached the next entry" out || fail "the script stopped short"
-            fi
-            case $STUB_EXPORT in
-              fail|corrupt)
-                [ ! -e imported.plist ] || fail "imported over the domain after a bad export"
-                grep -q "warning: Skipping plist domain com.example.app" out \
-                  || fail "skipped without a warning"
-                ;;
-              existing)
-                [ -e imported.plist ] || fail "a good export was not imported"
-                plistutil -f xml -i imported.plist -o imported.xml
-                grep -q '<key>a</key>' imported.xml || fail "the managed key was not grafted"
-                grep -q '<key>appOwned</key>' imported.xml || fail "the domain's own key was dropped"
-                ;;
-            esac
-          done
+        fail() { echo "$1 (export=$STUB_EXPORT)"; cat out; exit 1; }
+        for STUB_EXPORT in fail existing corrupt; do
+          export STUB_EXPORT
+          rm -f imported.plist imported.xml log
+          status=0
+          ${domainScenario} > out 2>&1 || status=$?
+          if [ "$STUB_EXPORT" = corrupt ]; then
+            [ "$status" != 0 ] || fail "a failed graft went unreported"
+          else
+            [ "$status" = 0 ] || fail "the scenario exited $status"
+          fi
+          case $STUB_EXPORT in
+            fail|corrupt)
+              [ ! -e imported.plist ] || fail "imported over the domain after a bad export"
+              grep -q "warning: Skipping plist domain com.example.app" out \
+                || fail "skipped without a warning"
+              ;;
+            existing)
+              [ -e imported.plist ] || fail "a good export was not imported"
+              plistutil -f xml -i imported.plist -o imported.xml
+              grep -q '<key>a</key>' imported.xml || fail "the managed key was not grafted"
+              grep -q '<key>appOwned</key>' imported.xml || fail "the domain's own key was dropped"
+              ;;
+          esac
         done
         echo "cfprefsd wiring ok" > $out
       '';

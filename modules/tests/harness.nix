@@ -280,18 +280,6 @@ let
     esac
   '';
 
-  # A generated reconcile script run as home-manager's activation runs one, with its
-  # `run` and under `set -euo pipefail`, when `STRICT=1`, and without errexit
-  # otherwise, followed by a marker that only prints if nothing aborted the run.
-  scenario =
-    name: reconcile:
-    pkgs.writeShellScript name ''
-      if [[ $STRICT == 1 ]]; then set -euo pipefail; fi
-      run() { "$@"; }
-      ${reconcile}
-      echo "reached the next entry"
-    '';
-
   sink =
     type: default:
     lib.mkOption {
@@ -640,7 +628,6 @@ in
     resolvedEntry
     resolvedEntryOf
     stubDefaults
-    scenario
     homeModuleEval
     hmConfig
     homeBaseLinks
