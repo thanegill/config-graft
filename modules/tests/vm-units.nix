@@ -100,6 +100,11 @@
         ExecStart=${app} /var/lib/pkgapp/settings.json
       '';
 
+      # `enter.json`'s `skipIfRunning`, whose name the kernel cuts to 15 bytes.
+      watchedApp = pkgs.writeShellScriptBin "config-graft-watched-app" ''
+        ${pkgs.coreutils}/bin/sleep infinity
+      '';
+
       hassHttp = {
         server_port = 8123;
         use_x_forwarded_for = true;
@@ -110,6 +115,8 @@
       imports = [ self.nixosModules.default ];
 
       system.switch.enable = true;
+
+      environment.systemPackages = [ watchedApp ];
 
       # A store of the VM's own, so it can collect garbage.
       virtualisation.useNixStoreImage = true;
@@ -321,6 +328,7 @@
         };
 
         "/var/lib/hass/enter.json" = {
+          skipIfRunning = [ "config-graft-watched-app" ];
           settings = {
             keep = 1;
             drop = 1;
@@ -349,6 +357,7 @@
           };
           "/var/lib/hass/enter.json" = {
             systemdService = "hass";
+            skipIfRunning = lib.mkForce [ ];
             settings = lib.mkForce { keep = 1; };
           };
           "/var/lib/legacy/a.json.gz".settings = lib.mkForce { b = 1; };
@@ -672,6 +681,19 @@
         reconcilers = machine.succeed(f"grep -o '/nix/store/[^ ]*/bin/reconcile' {script}").split()
         targets = machine.succeed("grep -h '^target=' " + " ".join(reconcilers)).replace("'", "")
         assert targets == f"target={enter}\n", targets
+
+    with subtest("an activation leaves an entry alone while a listed process runs"):
+        link = machine.succeed(f"readlink {base_link(enter)}")
+        machine.succeed(f"rm {enter}")
+        machine.succeed("systemd-run --unit=watched --property=Type=exec config-graft-watched-app")
+        out = switch("same")
+        assert f"Skipping {enter}: config-graft-watched-app is running (skipIfRunning)" in out, out
+        machine.fail(f"test -e {enter}")
+        assert machine.succeed(f"readlink {base_link(enter)}") == link
+        machine.succeed("systemctl stop watched.service")
+        out = switch("same")
+        assert "skipIfRunning" not in out, out
+        assert read(enter) == {"keep": 1, "drop": 1}, read(enter)
 
     with subtest("an update of config-graft restarts nothing, and the next start runs it"):
         before = {unit: invocation(unit) for unit in ("app", "hass", "pkgapp", "rootapp", "legacy")}

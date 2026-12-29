@@ -17,7 +17,6 @@ let
     resolvedBinary
     scenario
     testBaseLink
-    stubPgrep
     systemConfig
     ;
 
@@ -43,7 +42,6 @@ let
         name = "plist";
       };
       entry = domainEntry;
-      commands.pgrep = stubPgrep;
     };
 
   domainScenario = scenario "cfprefsd-scenario" (domainScript domainEntry);

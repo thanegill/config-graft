@@ -12,7 +12,7 @@
 # `caseRenameRun`, `movedBasePathRun`, `spacedSourceRun`, `removeRuns`,
 # `unitRun`, `createRuns`, `enterRun`, `seriesRun`, `dryActivateRun`, `keepRun`,
 # `keepSourceRun`, `keepStartRun`, `keepDomainRun`, `spacedNameRun`,
-# `reconcilerOptionRun` and `onChangeRun` are the exceptions: they run the
+# `reconcilerOptionRun` and `reloadRun` are the exceptions: they run the
 # generated script (for `unitRun`, `seriesRun`, `keepSourceRun` and
 # `keepStartRun`, the drop-in's `ExecStartPre=` lines), with the real binary,
 # against files the builder makes. `yamlDefaultRun` runs the real binary itself, on
@@ -115,5 +115,5 @@ pkgs.runCommand "config-graft-module-tests" { } ''
   cat ${t.keepStartRun} >> $out
   cat ${t.keepDomainRun} >> $out
   cat ${t.reconcilerOptionRun} >> $out
-  cat ${t.onChangeRun} >> $out
+  cat ${t.reloadRun} >> $out
 ''

@@ -13,8 +13,7 @@ let
     pkgs
     realNixosConfig
     splitAtEtc
-    stubDefaults
-    stubOsascript
+    stubAppleTools
     systemConfig
     systemSinkEval
     darwinSinks
@@ -256,7 +255,7 @@ let
                 cfprefsdDomain = "com.example.${place}";
                 inherit settings;
                 reconciler = old: {
-                  runtimeInputs = [ stubDefaults ] ++ old.runtimeInputs;
+                  runtimeInputs = stubAppleTools ++ old.runtimeInputs;
                 };
               };
             };
@@ -435,7 +434,7 @@ let
       settings.a = 1;
       skipIfRunning = [ "leits.MeetingBar" ];
       reconciler = old: {
-        runtimeInputs = [ stubDefaults ] ++ old.runtimeInputs;
+        runtimeInputs = stubAppleTools ++ old.runtimeInputs;
       };
     };
   };
@@ -446,7 +445,7 @@ let
         nativeBuildInputs = [ pkgs.libplist ];
       }
       ''
-        export STUB_DIR=$PWD STUB_LOG=$PWD/log CONFIG_GRAFT_OSASCRIPT=${stubOsascript}
+        export STUB_DIR=$PWD STUB_LOG=$PWD/log
         echo false > app.leits.MeetingBar
         printf '<plist version="1.0"><dict/></plist>' > empty.xml
         plistutil -f bin -i empty.xml -o empty.plist

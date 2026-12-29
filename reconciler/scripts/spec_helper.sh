@@ -30,12 +30,9 @@ not_called() {
 }
 
 # Install a stub for an arbitrary command, for a script that shells out to a tool
-# that must not run for real (defaults, pgrep, osascript, open, ...). $1 is the
-# command name; its body is read from stdin as bash, with the shebang supplied.
-# Every stub logs "<name> <argv>" to $CALLS, so `called`/`not_called` work against
-# any of them. A script reaching the tool through an environment variable
-# (`OSASCRIPT=${CONFIG_GRAFT_OSASCRIPT:-/usr/bin/osascript}`) is pointed
-# at the stub with `command -v <name>`.
+# that must not run for real. $1 is the command name; its body is read from stdin
+# as bash, with the shebang supplied. Every stub logs "<name> <argv>" to $CALLS,
+# so `called`/`not_called` work against any of them.
 #
 # Resets PATH from $SPEC_BASE_PATH rather than prepending, so stubs cannot leak
 # between spec files -- they share a process, and each package's checkPhase runs

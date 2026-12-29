@@ -88,7 +88,10 @@
             pkgs.rustfmt
             pkgs.rust-analyzer
             pkgs.cargo-llvm-cov
-            pkgs.cargo-mutants
+            # Each run builds inside its own copy of the repository.
+            (pkgs.writeShellScriptBin "cargo-mutants" ''
+              CARGO_BUILD_BUILD_DIR=target exec ${pkgs.lib.getExe pkgs.cargo-mutants} "$@"
+            '')
             pkgs.pandoc
             pkgs.shellspec
             pkgs.shfmt
@@ -132,22 +135,16 @@
           shellspec-all = import ./reconciler/scripts/shellspec-all.nix { inherit pkgs; };
           # Each packaged script with its suite, which a module's build never runs.
           inherit (import ./reconciler/scripts { inherit pkgs; })
-            config-graft-running-apps
             config-graft-base
             ;
           # The reconciler alone, without the modules: its examples and
-          # evaluations, its phases under shellspec, and its snapshot.
+          # evaluations, and its phases under shellspec.
           reconciler = import ./reconciler/tests {
             inherit pkgs;
             inherit (pkgs) lib;
             package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
           };
           reconciler-phases = import ./reconciler/tests/phases { inherit pkgs; };
-          reconciler-snapshot = import ./reconciler/tests/reconciler-snapshot.nix {
-            inherit pkgs;
-            inherit (pkgs) lib;
-            linuxPkgs = nixpkgs.legacyPackages.x86_64-linux;
-          };
         }
         # A NixOS VM test, so Linux only; it needs KVM to build.
         // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {

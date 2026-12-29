@@ -6,9 +6,9 @@
 #
 # - Builders. A reconciler is made by a builder over this one, each made with
 #   `lib.extendMkDerivation` over the one below, as nixpkgs' `buildPythonPackage`
-#   is over `stdenv.mkDerivation`, its `extendDrvArgs` in its own file and no
+#   is over `stdenv.mkDerivation`, its `extendDrvArgs` beside it and no
 #   case on kind or platform inside any of them (`lib.nix`):
-#   1. a format's over the base (`formats/`): `mkFileReconciler`,
+#   1. a format's over the base (`formats.nix`): `mkFileReconciler`,
 #      `mkCfprefsdReconciler`, `mkDirectoryReconciler`;
 #   2. a platform's over a format's (`platforms/`): `withLinux`, `withDarwin`;
 #      home-manager's over a platform's (`withHomeManager`); NixOS's
@@ -23,20 +23,16 @@
 #   builder may add attributes of its own, and adds to `readonlyAttributes`
 #   (those no phase may change); docs/reconciler.md lists every variable a phase
 #   reads. The modules read them back, so the derivation is the entry's plan.
-# - Phases. As in stdenv, `phases` names what `bin/reconcile` runs, in order; by
-#   default the slot `prePhases`, `checkPhases` (`guard`), `checkTarget`, `base`,
-#   the slot `preGraftPhases` (Darwin's `quit`), `graft`, the slot
-#   `postGraftPhases`, `record`, `onChange` when its phase is set, and the slot
-#   `postPhases`. Its EXIT trap runs `exitHooks` after a run that succeeded and
-#   `failureHooks` after one that failed, as stdenv's `exitHandler` does. Each
-#   builder adds its own phases to a slot, and defines the phase and its empty
-#   `pre*`/`post*` hooks, which the driver runs around it (a phase never calls
-#   `runHook`); a phase is skipped by taking it out of its list, with no `dont*`
-#   flag. A listed phase no attribute defines fails the evaluation.
+# - Phases. As in stdenv, `phases` names what `bin/reconcile` runs, in order, and
+#   the driver runs each phase's `pre*` and `post*` hooks around it (a phase never
+#   calls `runHook`). A phase that is empty, or that no attribute defines, does not
+#   run, nor do its hooks, so the one list holds the phases only some entries have,
+#   and an override drops a phase by emptying it. The EXIT trap runs `release` so,
+#   however the run ended.
 #   An attribute is a phase by stdenv's naming, `<name>Phase` with `pre<Name>`
 #   and `post<Name>` (`phaseAttrsOf`). A phase calls its tools by name from
 #   PATH: this function's inputs, then `runtimeInputs`, to which a platform's
-#   builders add its own tools (`pgrep`, `systemctl`, `defaults`), and an
+#   builders add its own tools (`systemctl`, `defaults`), and an
 #   override what it needs.
 # - Dry run. `bin/reconcile`'s second argument may be `--dry-run`, which every
 #   reconciler takes: it is read before any phase, so no override can drop it.
@@ -57,7 +53,6 @@
   stdenvNoCC,
   writeShellApplication,
   coreutils,
-  config-graft-running-apps,
   config-graft-base,
   config-graft ? null,
   runCommandLocal,
@@ -87,150 +82,90 @@ let
       attr: lib.optionalString ((attrs.${attr} or "") != "") (lib.removeSuffix "\n" attrs.${attr} + "\n")
     ) (hooksOf phase);
 
-  # `skipIfRunning`: skip the entry while a listed app runs (the guard's exit 1).
-  # Linux finds it by process name, cut to what its pgrep matches
-  # (`pgrepNameLimit`); Darwin asks for a bundle id, nix-darwin as `asUser`.
-  guardPhase = finalAttrs: ''
-    if ((''${#skipIfRunning[@]} > 0)); then
-      skipStatus=0
-      config-graft-running-apps skip --entry "$target"${
-        lib.optionalString (
-          finalAttrs ? pgrepNameLimit
-        ) " --pgrep \"$(command -v pgrep)\" --name-limit \"$pgrepNameLimit\""
-      }${lib.optionalString (finalAttrs.asUser or null != null) " \${asUser:+--as-user \"$asUser\"}"} \
-        -- "''${skipIfRunning[@]}" || skipStatus=$?
-      if ((skipStatus == 1)); then
-        exit 0
-      elif ((skipStatus != 0)); then
-        exit "$skipStatus"
-      fi
-    fi
-  '';
-
-  # The BASE link's `base`, when it was applied to this target. One with no `base`
-  # is left by a DESIRED outside the store, whose BASE is not the link's to give.
-  linkedBasePhase = ''
-    if [[ -z $base && -L $baseLink ]]; then
-      if [[ ! -e $baseLink ]]; then
-        warn "Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store"
-      elif ! appliedToTarget; then
-        info "Starting fresh on $target: this entry last applied to ''${baseTarget:-another target}"
-      elif [[ ! -e $baseLink/base ]]; then
-        info "Pruning nothing from $target: what was last applied came from outside the Nix store"
-      else
-        base=$baseLink/base
-      fi
-    fi
-  '';
-
-  # Clears `changed` when the merge would change nothing. The graft is skipped
-  # then, so that an app saving in between cannot make it change what the check did
-  # not, and a later check never sets `changed` again. A check that fails (neither
-  # 0 nor 3) is no answer: `changed` stays set, and the graft fails by itself,
-  # unless the phase goes by `checkStatus` first (Darwin's `quitPhase`). What it
-  # printed is shown only when there is no graft to print it.
-  detectChange = mergeCommand: ''
-    if [[ -n $changed ]]; then
-      checkStatus=0
-      checkErrors=$(${mergeCommand} --check 2>&1 >/dev/null) || checkStatus=$?
-      if ((checkStatus == 0)); then
-        changed=
-        if [[ -n $checkErrors ]]; then
-          printf '%s\n' "$checkErrors" >&2
+  # The shell the phases share, each a function its builder defines (passthru
+  # `functions`), which a builder over it may define again:
+  # - `appliedToTarget`: whether the BASE link was applied to this target, which it
+  #   leaves in `baseTarget` (`read` keeps the newlines a target may end in, which
+  #   `$(...)` would drop).
+  # - `baseFromLink`: sets `base` to the BASE link's, when it was applied to this
+  #   target. One with no `base` is left by a DESIRED outside the store, whose BASE
+  #   is not the link's to give.
+  # - `readTarget`: reads again what the run has read of the target, for a builder
+  #   whose run reads it (a domain's export).
+  # - `detectChange`: clears `changed` when the merge would change nothing, by a
+  #   format's `merge`, which grafts, or as `merge check` only asks whether that
+  #   would change anything. The graft is skipped then, so that an app saving in
+  #   between cannot make it change what the check did not, and a later check never
+  #   sets `changed` again. A check that fails (neither 0 nor 3) is no answer:
+  #   `changed` stays set, and the graft fails by itself, unless the phase goes by
+  #   `checkStatus` first (Darwin's `quitPhase`). What it printed is shown only when
+  #   there is no graft to print it.
+  functions = ''
+    appliedToTarget() {
+      baseTarget=
+      IFS= read -r -d ''' baseTarget 2>/dev/null <"$baseLink/target" || true
+      baseTarget=''${baseTarget%$'\n'}
+      [[ $baseTarget == "$target" ]]
+    }
+    baseFromLink() {
+      if [[ -z $base && -L $baseLink ]]; then
+        if [[ ! -e $baseLink ]]; then
+          warn "Pruning nothing from $target: what was last applied, $baseLink/base, is gone from the Nix store"
+        elif ! appliedToTarget; then
+          info "Starting fresh on $target: this entry last applied to ''${baseTarget:-another target}"
+        elif [[ ! -e $baseLink/base ]]; then
+          info "Pruning nothing from $target: what was last applied came from outside the Nix store"
+        else
+          base=$baseLink/base
         fi
       fi
-    fi
+    }
+    readTarget() { :; }
+    check() { "$@" --check; }
+    detectChange() {
+      if [[ -n $changed ]]; then
+        checkStatus=0
+        checkErrors=$(merge check 2>&1 >/dev/null) || checkStatus=$?
+        if ((checkStatus == 0)); then
+          changed=
+          if [[ -n $checkErrors ]]; then
+            printf '%s\n' "$checkErrors" >&2
+          fi
+        fi
+      fi
+    }
   '';
 
-  # The attributes that name phases.
-  phaseLists = [
-    "prePhases"
-    "checkPhases"
-    "preGraftPhases"
-    "postGraftPhases"
-    "postPhases"
-    "phases"
-    "exitHooks"
-    "failureHooks"
+  # What `bin/reconcile` runs, in order, each when it is set: `quit` on Darwin, for
+  # an entry with `restartIfChanged`, `import` for a domain, `reload` when the entry
+  # fills it in.
+  defaultPhases = [
+    "guard"
+    "checkTarget"
+    "base"
+    "quit"
+    "graft"
+    "import"
+    "record"
+    "reload"
   ];
 
   ## Attributes
 
   # What `bin/reconcile` sets before its text, through
-  # `writeShellApplication`'s `runtimeEnv`: every attribute but the phases,
-  # those only the modules and the build read, and stdenv's own
+  # `writeShellApplication`'s `runtimeEnv`: every attribute but the phases, those
+  # only the modules and the build read, and those of stdenv's a reconciler has
   # (`stdenvAttributes`). `desired` is the file the run reads: DESIRED's own store
   # path, or a DESIRED outside the store where it is.
-  #
-  # Of stdenv's, by nixpkgs' manual, a phase would find the build's value under a
-  # name it may use itself (`src`, `out`), and every tool of `nativeBuildInputs`
-  # would become a runtime dependency.
   stdenvAttributes = [
     "name"
-    "pname"
-    "version"
-    "src"
-    "srcs"
-    "sourceRoot"
-    "unpackCmd"
-    "patches"
-    "env"
     "passthru"
     "meta"
-    "pos"
-    "outputs"
-    "separateDebugInfo"
+    "env"
     "buildCommand"
-    "buildCommandPath"
-    "passAsFile"
-    "strictDeps"
-    "enableParallelBuilding"
-    "depsBuildBuild"
-    "depsBuildBuildPropagated"
-    "nativeBuildInputs"
-    "propagatedNativeBuildInputs"
-    "depsBuildTarget"
-    "depsBuildTargetPropagated"
-    "depsHostHost"
-    "depsHostHostPropagated"
-    "buildInputs"
-    "propagatedBuildInputs"
-    "depsTargetTarget"
-    "depsTargetTargetPropagated"
-    "configureFlags"
-    "cmakeFlags"
-    "mesonFlags"
-    "makeFlags"
-    "buildFlags"
-    "installFlags"
-    "checkFlags"
-    "installCheckFlags"
-    "doCheck"
-    "doInstallCheck"
-    "checkInputs"
-    "nativeCheckInputs"
-    "installCheckInputs"
-    "nativeInstallCheckInputs"
-    "hardeningEnable"
-    "hardeningDisable"
-    "sandboxProfile"
-    "propagatedSandboxProfile"
-    "requiredSystemFeatures"
-    "allowedReferences"
-    "allowedRequisites"
-    "disallowedReferences"
-    "disallowedRequisites"
-    "exportReferencesGraph"
-    "impureEnvVars"
     "preferLocalBuild"
     "allowSubstitutes"
-    "outputHash"
-    "outputHashAlgo"
-    "outputHashMode"
     "__structuredAttrs"
-    "__darwinAllowLocalNetworking"
-    "__impureHostDeps"
-    "__contentAddressed"
     "finalPackage"
     "overrideAttrs"
   ];
@@ -239,17 +174,16 @@ let
     attrs:
     builtins.removeAttrs attrs (
       stdenvAttributes
-      ++ builtins.filter (lib.hasPrefix "dont") (builtins.attrNames attrs)
       ++ [
         "active"
         "baseKey"
         "baseLinkPath"
         "nextBase"
         "isDomain"
+        "phases"
         "readonlyAttributes"
         "runtimeInputs"
       ]
-      ++ phaseLists
       ++ phaseAttrsOf attrs
     )
     // {
@@ -263,14 +197,12 @@ let
   # nothing, and `$2` `--dry-run` on a dry run. Anything else is refused, or a
   # lone `--dry-run`, taken as the link, or a misspelt one would be a real run.
   # `changed` is whether the merge changes the target, until a phase finds that it
-  # does not.
+  # does not; `reloads` is whether the run has a `reloadPhase`, and `reloadDue`
+  # whether it owes the entry one.
   # Then the helpers every phase may call, `info`, `warn` and `run`, which runs a
-  # command, or on a dry run prints it after `dryRunPrefix`; `appliedToTarget`,
-  # whether the BASE link was applied to this target, which it leaves in
-  # `baseTarget` (`read` keeps the newlines a target may end in, which `$(...)`
-  # would drop); and the header line before each phase, printed only under
-  # `CONFIG_GRAFT_DEBUG`.
-  preamble = ''
+  # command, or on a dry run prints it after `dryRunPrefix`, and the header line
+  # before each phase, printed only under `CONFIG_GRAFT_DEBUG`.
+  preamble = runsReload: ''
     if [[ ''${1-} == -* || (-n ''${2-} && $2 != --dry-run) || $# -gt 2 ]]; then
       printf 'config-graft: unexpected arguments: %s; usage: %s [<link> [--dry-run]]\n' "$*" "$0" >&2
       exit 2
@@ -278,6 +210,8 @@ let
     baseLink=''${1-}
     base=
     changed=1
+    reloads=${lib.optionalString runsReload "1"}
+    reloadDue=
     dryRun=
     if [[ ''${2-} == --dry-run ]]; then
       dryRun=1
@@ -293,13 +227,6 @@ let
         "$@"
       fi
     }
-    # shellcheck disable=SC2329
-    appliedToTarget() {
-      baseTarget=
-      IFS= read -r -d ''' baseTarget 2>/dev/null <"$baseLink/target" || true
-      baseTarget=''${baseTarget%$'\n'}
-      [[ $baseTarget == "$target" ]]
-    }
     runningPhase() {
       if [[ -n ''${CONFIG_GRAFT_DEBUG-} ]]; then
         printf 'config-graft: running %s\n' "$1"
@@ -307,15 +234,19 @@ let
     }
   '';
 
-  # A phase as a program runs it: its header, then its text with its hooks.
-  runPhaseText = attrs: phase: "runningPhase ${phase}\n" + phaseText attrs phase;
+  # A phase as `bin/reconcile` runs it, nothing for an empty one: its header, then
+  # its text with its hooks.
+  runPhaseText =
+    attrs: phase:
+    lib.optionalString (attrs."${phase}Phase" or "" != "") (
+      "runningPhase ${phase}\n" + phaseText attrs phase
+    );
 
   # This function's inputs that are set, on every program's PATH ahead of
   # `runtimeInputs`.
   tools = builtins.filter (tool: tool != null) [
     coreutils
     config-graft
-    config-graft-running-apps
     config-graft-base
   ];
 
@@ -323,27 +254,26 @@ in
 # `__structuredAttrs` lets an attribute be a list. The build only links its
 # programs and DESIRED, so it runs locally (`preferLocalBuild`) and is never
 # looked up in a binary cache (`allowSubstitutes = false`), which would hold
-# nothing for an entry's own derivation. Every attribute here is a default the
-# arguments replace, but the lists and sets each builder adds to, which take the
-# arguments' after the base's own.
+# nothing for an entry's own derivation. A builder gives its defaults, then the
+# arguments, which replace them, then the lists and sets it adds to, which take
+# the arguments' after its own.
 lib.extendMkDerivation {
   constructDrv = stdenvNoCC.mkDerivation;
   extendDrvArgs =
     finalAttrs: args:
     let
-      # An entry whose `onChangePhase` is empty does not run the phase, so its merge
-      # looks for no change either.
-      runsOnChange = builtins.elem "onChange" finalAttrs.phases;
-      # `onChangePhase` runs only once the target changed, and the EXIT trap may have
-      # to run it, so it is the function `runOnChange`, and this is in its place.
+      # An entry that runs no `reloadPhase` looks for no change before its merge.
+      runsReload = builtins.elem "reload" finalAttrs.phases && finalAttrs.reloadPhase != "";
+      # `reloadPhase` runs only once the target changed, and the EXIT trap may have
+      # to run it, so it is the function `runReload`, and this is in its place.
       phaseTextOf = runPhaseText (
         finalAttrs
-        // {
-          onChangePhase = ''
+        // lib.optionalAttrs runsReload {
+          reloadPhase = ''
             if [[ -n $changed && -n $dryRun ]]; then
-              info "Would run onChange for $target"
+              info "Would run reloadPhase for $target"
             elif [[ -n $changed ]]; then
-              runOnChange
+              runReload
             fi
           '';
         }
@@ -360,104 +290,88 @@ lib.extendMkDerivation {
       #   expansion that will not happen (an entry named `$HOME.json`);
       # - SC2089 and SC2090: it single-quotes a value holding a quote or a
       #   backslash, which reads as quoting meant for a later command.
-      # `readonlyAttributes` are read-only once the `prePhases` and the `prologue`
-      # have run (a unit entry's sets `desired` to a copy); `base` is not among
-      # them, since `basePhase` sets it.
+      # SC2034, SC2317 and SC2329 are off too: not every entry calls every function,
+      # or reads what one sets, and to shellcheck a phase or hook that always exits
+      # keeps what follows it, and the trap, from ever running.
+      # `readonlyAttributes` are read-only once the `prologue` has run (a unit
+      # entry's sets `desired` to a copy); `base` is not among them, since
+      # `basePhase` sets it.
       apps = {
-        # The EXIT trap runs `exitHooks` after a run that succeeded, whose
-        # failure becomes the run's, and `failureHooks` after one that failed,
-        # which keeps its own status, as stdenv's `exitHandler` does. Each hook
-        # runs whatever an earlier one did, and what fails one is what errexit
-        # would stop at, which is when an ERR trap runs: never a last command that
-        # is a false `&&`, for which the phases end in `:` too. Before them, an
-        # `onChangePhase` the run still owes (`onChangeDue`) runs, whatever ended
-        # the run, since the next one sees no change: in a subshell, for errexit to
-        # end it alone, whose temporary files are its own. The attributes turn
-        # read-only after the `prePhases` and the `prologue`.
+        # The EXIT trap runs `releasePhase` with its hooks, however the run ended: a
+        # run that failed keeps its own status, and a release that fails fails one
+        # that succeeded. Every command of it runs, and what fails it is what errexit
+        # would stop at, which is when an ERR trap runs: never a last command that is
+        # a false `&&`, for which the phases end in `:` too. Before it, a
+        # `reloadPhase` the run still owes (`reloadDue`) runs, whatever ended the
+        # run, since the next one sees no change (and whatever the status says, often
+        # 0 in an interrupted bash): in a subshell, for errexit to end it alone, whose
+        # temporary files are its own.
         reconcile = writeShellApplication {
           name = "${finalAttrs.name}-reconcile";
           runtimeInputs = tools ++ finalAttrs.runtimeInputs;
           runtimeEnv = runtimeEnvOf finalAttrs;
           excludeShellChecks = [
             "SC2016"
+            "SC2034"
             "SC2054"
             "SC2089"
             "SC2090"
             "SC2100"
+            "SC2317"
+            "SC2329"
           ];
           text = ''
-            ${preamble}
+            ${preamble runsReload}
+            ${finalAttrs.passthru.functions}
             tempFiles=()
-            # To shellcheck, an `onChangePhase` or last hook that always exits keeps
-            # what follows it, and the trap, from ever running.
-            ${lib.optionalString runsOnChange ''
-              runOnChange() {
-                onChangeDue=
-                ${finalAttrs.onChangePhase}
-                # shellcheck disable=SC2317
+            ${lib.optionalString runsReload ''
+              runReload() {
+                reloadDue=
+                ${finalAttrs.reloadPhase}
                 :
               }
-              # shellcheck disable=SC2329
               ownTempFiles() {
                 tempFiles=()
                 trap 'rm -f -- "''${tempFiles[@]}"' EXIT
               }
             ''}
-            # shellcheck disable=SC2329
             finish() {
-              local exitStatus=$? hookStatus=0
+              local configGraftExitStatus=$? configGraftHookStatus=0
               set +e
-              ${lib.optionalString runsOnChange ''
-                if [[ -n ''${onChangeDue-} && -z $dryRun ]]; then
-                  runningPhase onChange
-                  (ownTempFiles; set -e; runOnChange)
-                  exitStatus=$((exitStatus ? exitStatus : $?))
+              ${lib.optionalString runsReload ''
+                if [[ -n $reloadDue && -z $dryRun ]]; then
+                  runningPhase reload
+                  (ownTempFiles; set -e; runReload)
+                  configGraftExitStatus=$((configGraftExitStatus ? configGraftExitStatus : $?))
                 fi
               ''}
-              trap 'hookStatus=$((hookStatus ? hookStatus : $?))' ERR
-              ${
-                let
-                  onExit = lib.concatMapStrings phaseTextOf finalAttrs.exitHooks;
-                  onFailure = lib.concatMapStrings phaseTextOf finalAttrs.failureHooks;
-                in
-                lib.optionalString (onExit != "") "if ((exitStatus == 0)); then\n${onExit}fi\n"
-                + lib.optionalString (onFailure != "") "if ((exitStatus != 0)); then\n${onFailure}fi\n"
-              }
-              exitStatus=$((exitStatus ? exitStatus : hookStatus))
+              trap 'configGraftHookStatus=$((configGraftHookStatus ? configGraftHookStatus : $?))' ERR
+              ${phaseTextOf "release"}
+              configGraftExitStatus=$((configGraftExitStatus ? configGraftExitStatus : configGraftHookStatus))
               rm -f -- "''${tempFiles[@]}"
-              exit "$exitStatus"
+              exit "$configGraftExitStatus"
             }
             trap finish EXIT
-            ${lib.concatMapStrings phaseTextOf (
-              builtins.filter (phase: builtins.elem phase finalAttrs.prePhases) finalAttrs.phases
-            )}
             ${finalAttrs.passthru.prologue}
             readonly ${lib.concatStringsSep " " finalAttrs.readonlyAttributes}
 
-            ${lib.concatMapStrings phaseTextOf (
-              builtins.filter (phase: !builtins.elem phase finalAttrs.prePhases) finalAttrs.phases
-            )}
-            # shellcheck disable=SC2317
+            ${lib.concatMapStrings phaseTextOf finalAttrs.phases}
             :
           '';
         };
       }
       // finalAttrs.passthru.extraApps;
-      undefinedPhases = lib.concatMap (
-        list:
-        map (phase: "`${phase}` in `${list}`") (
-          builtins.filter (phase: !(finalAttrs ? "${phase}Phase")) finalAttrs.${list}
-        )
-      ) phaseLists;
     in
-    {
-      name = args.name or "config-graft-reconciler";
-      format = args.format or null;
-      target = args.target or null;
-      desired = args.desired or null;
+    # Every phase and hook starts empty, so an override may extend each.
+    lib.genAttrs (lib.concatMap hooksOf (defaultPhases ++ [ "release" ])) (_: "")
+    // {
+      name = "config-graft-reconciler";
+      format = null;
+      target = null;
+      desired = null;
       # What the next run takes as BASE once this one has applied DESIRED: DESIRED
       # when null, or DESIRED less the keys no later run may prune.
-      nextBase = args.nextBase or null;
+      nextBase = null;
       # What the link points at then: a store directory whose `base` links to it,
       # and whose `target` holds the target as the entry spells it. One of its own,
       # since a program naming the reconciler that holds it would be a cycle, and a
@@ -484,56 +398,35 @@ lib.extendMkDerivation {
               fi
               printf '%s\n' "$target" >"$out/target"
             '';
-      configGraftArgs = args.configGraftArgs or [ ];
-      skipIfRunning = args.skipIfRunning or [ ];
-      dryRunPrefix = args.dryRunPrefix or "";
-      active = args.active or true;
-      baseKey = args.baseKey or null;
-      baseLinkPath = args.baseLinkPath or null;
-      guardPhase = args.guardPhase or (guardPhase finalAttrs);
-      preGuard = args.preGuard or "";
-      postGuard = args.postGuard or "";
-      preCheckTarget = args.preCheckTarget or "";
-      postCheckTarget = args.postCheckTarget or "";
-      basePhase = args.basePhase or linkedBasePhase;
-      preBase = args.preBase or "";
-      postBase = args.postBase or "";
-      recordPhase =
-        args.recordPhase or ''
-          if [[ -n $baseLink && -n $baseRecord ]]; then
-            run config-graft-base record --link "$baseLink" --base "$baseRecord"
-          fi
-        '';
-      preRecord = args.preRecord or "";
-      postRecord = args.postRecord or "";
-      preGraft = args.preGraft or "";
-      postGraft = args.postGraft or "";
-      onChangePhase = args.onChangePhase or "";
-      preOnChange = args.preOnChange or "";
-      postOnChange = args.postOnChange or "";
-      prePhases = args.prePhases or [ ];
-      checkPhases = args.checkPhases or [ "guard" ];
-      preGraftPhases = args.preGraftPhases or [ ];
-      postGraftPhases = args.postGraftPhases or [ ];
-      postPhases = args.postPhases or [ ];
-      phases =
-        args.phases or (
-          finalAttrs.prePhases
-          ++ finalAttrs.checkPhases
-          ++ [
-            "checkTarget"
-            "base"
-          ]
-          ++ finalAttrs.preGraftPhases
-          ++ [ "graft" ]
-          ++ finalAttrs.postGraftPhases
-          ++ [ "record" ]
-          ++ lib.optional (finalAttrs.onChangePhase != "") "onChange"
-          ++ finalAttrs.postPhases
-        );
-      exitHooks = args.exitHooks or [ ];
-      failureHooks = args.failureHooks or [ ];
-      runtimeInputs = args.runtimeInputs or [ ];
+      configGraftArgs = [ ];
+      skipIfRunning = [ ];
+      dryRunPrefix = "";
+      active = true;
+      baseKey = null;
+      baseLinkPath = null;
+      phases = defaultPhases;
+      basePhase = "baseFromLink\n";
+      graftPhase = ''
+        if [[ -n $reloads ]]; then
+          detectChange
+        fi
+        if [[ -n $changed ]]; then
+          merge
+          reloadDue=$reloads
+        fi
+      '';
+      recordPhase = ''
+        if [[ -n $baseLink && -n $baseRecord ]]; then
+          run config-graft-base record --link "$baseLink" --base "$baseRecord"
+        fi
+      '';
+      runtimeInputs = [ ];
+      __structuredAttrs = true;
+      preferLocalBuild = true;
+      allowSubstitutes = false;
+    }
+    // args
+    // {
       readonlyAttributes = [
         "target"
         "format"
@@ -544,44 +437,33 @@ lib.extendMkDerivation {
         "baseRecord"
       ]
       ++ args.readonlyAttributes or [ ];
-      __structuredAttrs = true;
-      preferLocalBuild = true;
-      allowSubstitutes = false;
       passthru = {
-        inherit tools apps;
         inherit
+          tools
+          apps
           hooksOf
           phaseText
           phaseAttrsOf
-          phaseLists
-          linkedBasePhase
           ;
-        detectChange = detectChange finalAttrs.passthru.mergeCommand;
-        # What a graft phase starts with.
-        beforeGraft = lib.optionalString runsOnChange finalAttrs.passthru.detectChange;
-        # What the phase that changes the target does right after it.
-        afterChange = lib.optionalString runsOnChange "onChangeDue=1";
         extraApps = { };
         # Shell a builder runs before any check, where it may still set the
         # attributes in `readonlyAttributes`.
         prologue = "";
         exportedAttributes = builtins.attrNames (runtimeEnvOf finalAttrs);
       }
-      // args.passthru or { };
+      // args.passthru or { }
+      // {
+        functions = functions + args.passthru.functions or "";
+      };
       # Links each program into `bin/` under its own name.
-      buildCommand =
-        lib.throwIf (undefinedPhases != [ ])
-          "${finalAttrs.name} lists a phase no attribute defines: ${lib.concatStringsSep ", " undefinedPhases}. Set its `<name>Phase`, or take it out of the list."
-          ''
-            # Phase names, which stdenv would run as commands once the build ends.
-            exitHooks=() failureHooks=()
-            mkdir -p "$out/bin"
-          ''
-        + lib.concatStrings (
-          lib.mapAttrsToList (program: drv: ''
-            ln -s ${lib.getExe drv} "$out/bin/${program}"
-          '') apps
-        )
-        + args.buildCommand or "";
+      buildCommand = ''
+        mkdir -p "$out/bin"
+      ''
+      + lib.concatStrings (
+        lib.mapAttrsToList (program: drv: ''
+          ln -s ${lib.getExe drv} "$out/bin/${program}"
+        '') apps
+      )
+      + args.buildCommand or "";
     };
 }

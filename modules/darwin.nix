@@ -18,9 +18,9 @@ let
   systemModule = import ./lib/system.nix {
     inherit config lib pkgs;
     defaultPackage = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
-    # Every entry's builder: Darwin's over its format's, with Apple's
-    # `/usr/bin/defaults` on PATH and `restartIfChanged`, asking about apps as the
-    # logged-in user nix-darwin's own launchd and defaults modules act as.
+    # Every entry's builder: Darwin's over its format's, with Apple's tools on PATH
+    # and `restartIfChanged`, asking about apps as the logged-in user nix-darwin's
+    # own launchd and defaults modules act as.
     platformBuilder =
       { format, ... }:
       {

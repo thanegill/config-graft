@@ -65,15 +65,14 @@ let
         is skipped. A command-line program has no bundle id: look for it in a
         hook such as `preCheckTarget`, set through {option}`reconciler`.
 
-        On Linux, each name is matched exactly, as {command}`pgrep -x` matches
-        it, case included, against processes of every user, by the kernel's
-        command name. That keeps only the first 15 bytes, so the name is cut the
-        same way before matching; a program wrapped by `wrapProgram` runs as
-        `.<name>-wrapped`, and many Electron apps from nixpkgs all run as
-        `electron`. A name nothing ever runs as goes unnoticed, so find it with
-        {command}`pgrep -l <part of it>` while the app runs. If
-        {command}`pgrep` itself fails, the entry is skipped too; a non-ASCII name
-        whose 15-byte cut splits a character may do that.
+        On Linux, each name is matched exactly, case included, against the
+        processes of every user, by the kernel's name for each
+        ({file}`/proc/<pid>/comm`). That keeps only the first 15 bytes, so the
+        name is cut the same way before matching; a program wrapped by
+        `wrapProgram` runs as `.<name>-wrapped`, and many Electron apps from
+        nixpkgs all run as `electron`. A name nothing ever runs as goes
+        unnoticed, so find it with {command}`pgrep -l <part of it>` while the
+        app runs. When no process can be read there, the entry is skipped too.
       '';
     };
 
@@ -109,7 +108,7 @@ let
         -1743 and the entry is skipped. An id macOS does not know is treated as in
         {option}`skipIfRunning`, and so is a running check that fails. A launchd
         service is not an app: restart one that only reads its settings in
-        `onChangePhase`, set through {option}`reconciler`. In a system
+        `reloadPhase`, set through {option}`reconciler`. In a system
         (nix-darwin) entry the app is quit and relaunched as
         {option}`system.primaryUser`, which must be set; a copy another logged-in
         user runs is not seen. A home-manager dry run only reports what it would
@@ -149,14 +148,14 @@ let
       A function that changes the derivation that reconciles this entry, for what
       no other option does: shell that runs just before or after the merge
       (`preGraft`, `postGraft`), or once a merge that changed the target is done
-      (`onChangePhase`), a check of your own, a changed phase. The activation runs
+      (`reloadPhase`), a check of your own, a changed phase. The activation runs
       its `bin/reconcile`, or, for a NixOS entry with `systemdService`, the
       service's start does. The module builds it from the entry's other options:
       its attributes are the entry's under the options' names (`target`,
       `desired`, `skipIfRunning`, ...), but for {option}`args`, which is
       `configGraftArgs`, and its phases are the shell that runs, each between its
       `pre*` and `post*` hooks: `guardPhase`, `checkTargetPhase`, `basePhase`,
-      `graftPhase`, `recordPhase` and `onChangePhase`, with what the entry's
+      `graftPhase`, `recordPhase` and `reloadPhase`, with what the entry's
       format, kind and platform add. A file entry's {option}`decode` and
       {option}`encode` are its `decodePhase` and `encodePhase`.
 

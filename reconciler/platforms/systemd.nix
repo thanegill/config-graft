@@ -8,6 +8,17 @@
   mkFileReconciler,
   withLinux,
 }:
+let
+  # The arguments only the build reads, which are no attributes.
+  buildArgNames = [
+    "systemd"
+    "escapeSystemdExecArgs"
+    "startDirectory"
+    "baseRoot"
+    "runtimeBaseRoot"
+    "desiredFrom"
+  ];
+in
 rec {
   # A file entry merged at each start of the systemd service `unit`, while its app
   # is stopped; its arguments are what the NixOS module maps from the entry's
@@ -54,8 +65,7 @@ rec {
     }:
     let
       # A reconciler no entry has set anything on, whose attributes and phases are
-      # the builder's own. The builder's own graft looks for a change first when
-      # there is an `onChangePhase`, so that is set here, and hashed by itself.
+      # the builder's own.
       defaultReconciler = mkSystemdReconciler {
         systemd = null;
         escapeSystemdExecArgs = null;
@@ -64,7 +74,6 @@ rec {
         runtimeBaseRoot = null;
         desiredFrom = null;
         unit = "";
-        inherit (finalAttrs) onChangePhase;
       };
       # What an entry is, as one hash made during evaluation: what its DESIRED comes
       # from (`desiredFrom`), or the DESIRED and next BASE an override put in place of
@@ -86,12 +95,11 @@ rec {
                 "dryRunPrefix"
                 "privateCopy"
               ] finalAttrs.passthru.exportedAttributes
-              ++ finalAttrs.passthru.phaseLists
+              ++ [ "phases" ]
               ++ finalAttrs.passthru.phaseAttrsOf finalAttrs
             ) (_: null)) finalAttrs
           )
           // {
-            inherit (finalAttrs) onChangePhase;
             decodeEncodeFlags =
               if finalAttrs.decodeEncodeFlags == finalAttrs.passthru.programFlags then
                 null
@@ -138,10 +146,15 @@ rec {
       #   its own, the user's in the group database, unless its own is root's, and
       #   its `SupplementaryGroups`. The database lists a user's groups by name, also
       #   for one it has no entry for, as a `DynamicUser` when a mount hides `/run`.
-      #   A service that runs as root keeps root and its
-      #   capabilities, so the command only sets its groups, and is empty when it has
-      #   none.
-      helpers = ''
+      #   A service that runs as root keeps root and its capabilities, so the command
+      #   only sets its groups, and is empty when it has none. Until it is set,
+      #   `serviceUserUnknown` is in its place, so that a `releasePhase`, which runs
+      #   after a start that failed here too, is told why its command did not run.
+      #
+      # Both name their variables `configGraft...`, since the EXIT trap of a start
+      # that fails inside them sees their locals, which would stand in `releasePhase`
+      # for a user's attributes of the same name.
+      functions = ''
         cannotMerge() {
           warn "Cannot merge $target at the start of $unit: $1"
           exit 1
@@ -152,136 +165,144 @@ rec {
           [[ -e $baseLink && ! -e $baseLink/base ]] && appliedToTarget
         }
         checkMounts() {
-          local directory
-          local -a recordedIn=()
+          local configGraftDirectory
+          local -a configGraftRecordedIn=()
           if [[ ! -e $hostRoot ]]; then
             cannotMerge "a mount of the service hides /proc, which the merge needs"
           fi
           if [[ -n $baseLink ]]; then
-            directory=$(dirname -- "$baseLink")
-            (umask 022 && mkdir -p -- "$directory") || true
-            recordedIn+=("$(realpath -m -- "$directory")")
+            configGraftDirectory=$(dirname -- "$baseLink")
+            (umask 022 && mkdir -p -- "$configGraftDirectory") || true
+            configGraftRecordedIn+=("$(realpath -m -- "$configGraftDirectory")")
           fi
           if [[ -n $baseRecord && ! -e $baseRecord/base ]] || basePathIsBase; then
-            directory=$(dirname -- "$basePath")
-            mkdir -p -- "$directory" || true
-            recordedIn+=("$(realpath -m -- "$directory")")
+            configGraftDirectory=$(dirname -- "$basePath")
+            mkdir -p -- "$configGraftDirectory" || true
+            configGraftRecordedIn+=("$(realpath -m -- "$configGraftDirectory")")
           fi
-          for directory in "''${recordedIn[@]}"; do
-            if [[ ! -e $directory && ! -e $hostRoot$directory ]]; then
-              cannotMerge "$directory, where the merge records what it applied, could not be made"
-            elif [[ ! $directory -ef $hostRoot$directory ]]; then
-              cannotMerge "a mount of the service hides $directory, where the merge records what it applied"
+          for configGraftDirectory in "''${configGraftRecordedIn[@]}"; do
+            if [[ ! -e $configGraftDirectory && ! -e $hostRoot$configGraftDirectory ]]; then
+              cannotMerge "$configGraftDirectory, where the merge records what it applied, could not be made"
+            elif [[ ! $configGraftDirectory -ef $hostRoot$configGraftDirectory ]]; then
+              cannotMerge "a mount of the service hides $configGraftDirectory, where the merge records what it applied"
             fi
           done
-          for directory in "''${recordedIn[@]}" "$(dirname -- "$privateCopy")"; do
-            if [[ ! -w $directory ]]; then
-              cannotMerge "a mount of the service keeps the merge from writing in $directory"
+          for configGraftDirectory in "''${configGraftRecordedIn[@]}" "$(dirname -- "$privateCopy")"; do
+            if [[ ! -w $configGraftDirectory ]]; then
+              cannotMerge "a mount of the service keeps the merge from writing in $configGraftDirectory"
             fi
           done
         }
         findServiceUser() {
-          local shown property userEntry userName groups group getentStatus=0
-          local -a properties userGroups
-          local -A service=()
-          shown=$(systemctl show -p User,UID,GID,SupplementaryGroups "$unit.service") ||
+          local configGraftShown configGraftProperty configGraftUid configGraftGid
+          local configGraftEntry configGraftUserName configGraftGroups configGraftGroup
+          local configGraftGetentStatus=0
+          local -a configGraftProperties configGraftUserGroups
+          local -A configGraftService=()
+          configGraftShown=$(systemctl show -p User,UID,GID,SupplementaryGroups "$unit.service") ||
             cannotMerge "systemctl cannot ask systemd for its user, as when a mount of the service hides /run"
-          mapfile -t properties <<<"$shown"
-          for property in "''${properties[@]}"; do
-            if [[ $property == [A-Za-z]*=* ]]; then
-              service[''${property%%=*}]=''${property#*=}
+          mapfile -t configGraftProperties <<<"$configGraftShown"
+          for configGraftProperty in "''${configGraftProperties[@]}"; do
+            if [[ $configGraftProperty == [A-Za-z]*=* ]]; then
+              configGraftService[''${configGraftProperty%%=*}]=''${configGraftProperty#*=}
             fi
           done
-          serviceUid=''${service[UID]-}
-          serviceGid=''${service[GID]-}
-          if [[ -z ''${service[User]-unknown} || $serviceUid == 0 ]]; then
-            serviceUid=0
-            if [[ ! $serviceGid =~ ^[0-9]+$ ]]; then
-              serviceGid=0
+          configGraftUid=''${configGraftService[UID]-}
+          configGraftGid=''${configGraftService[GID]-}
+          if [[ -z ''${configGraftService[User]-unknown} || $configGraftUid == 0 ]]; then
+            configGraftUid=0
+            if [[ ! $configGraftGid =~ ^[0-9]+$ ]]; then
+              configGraftGid=0
             fi
           fi
-          if [[ ! $serviceUid =~ ^[0-9]+$ || ! $serviceGid =~ ^[0-9]+$ ]]; then
+          if [[ ! $configGraftUid =~ ^[0-9]+$ || ! $configGraftGid =~ ^[0-9]+$ ]]; then
             cannotMerge "systemd has no user and group for the service"
           fi
-          groups=$serviceGid
-          if [[ -n ''${service[User]-} && $serviceGid != 0 ]]; then
-            userEntry=$(getent passwd "$serviceUid") || getentStatus=$?
-            if ((getentStatus != 0 && getentStatus != 2)); then
-              cannotMerge "getent cannot look up the user $serviceUid"
+          configGraftGroups=$configGraftGid
+          if [[ -n ''${configGraftService[User]-} && $configGraftGid != 0 ]]; then
+            configGraftEntry=$(getent passwd "$configGraftUid") || configGraftGetentStatus=$?
+            if ((configGraftGetentStatus != 0 && configGraftGetentStatus != 2)); then
+              cannotMerge "getent cannot look up the user $configGraftUid"
             fi
-            userName=''${userEntry%%:*}
-            userEntry=$(getent initgroups "''${userName:-''${service[User]}}") ||
-              cannotMerge "getent cannot look up the groups of the user $serviceUid"
-            read -ra userGroups <<<"$userEntry"
-            for group in "''${userGroups[@]:1}"; do
-              groups+=,$group
+            configGraftUserName=''${configGraftEntry%%:*}
+            configGraftEntry=$(getent initgroups "''${configGraftUserName:-''${configGraftService[User]}}") ||
+              cannotMerge "getent cannot look up the groups of the user $configGraftUid"
+            read -ra configGraftUserGroups <<<"$configGraftEntry"
+            for configGraftGroup in "''${configGraftUserGroups[@]:1}"; do
+              configGraftGroups+=,$configGraftGroup
             done
           fi
-          for group in ''${service[SupplementaryGroups]-}; do
-            groups+=,$group
+          for configGraftGroup in ''${configGraftService[SupplementaryGroups]-}; do
+            configGraftGroups+=,$configGraftGroup
           done
-          if [[ $serviceUid != 0 ]]; then
-            copyOwner=(-o "$serviceUid" -g "$serviceGid")
-            serviceUser=(setpriv --reuid "$serviceUid" --regid "$serviceGid" --groups "$groups")
+          if [[ $configGraftUid != 0 ]]; then
+            copyOwner=(-o "$configGraftUid" -g "$configGraftGid")
+            serviceUser=(setpriv --reuid "$configGraftUid" --regid "$configGraftGid" --groups "$configGraftGroups")
             serviceUser+=(--inh-caps=-all --ambient-caps=-all --bounding-set=-all --no-new-privs --)
-          elif [[ $groups != 0 ]]; then
-            serviceUser=(setpriv --regid "$serviceGid" --groups "$groups" --)
+          elif [[ $configGraftGroups != 0 ]]; then
+            serviceUser=(setpriv --regid "$configGraftGid" --groups "$configGraftGroups" --)
+          else
+            serviceUser=()
           fi
         }
-        # Sets `copied` to a copy of `$1` at `$2` that only the service's user can
-        # read, so that what is merged is what is recorded, or on a dry run to `$1`.
+        # Copies the file that the variable `$1` names to `$2`, where only the service's
+        # user can read it, so that what is merged is what is recorded, and has the
+        # variable name the copy. A dry run copies nothing.
         copyForService() {
-          copied=$1
           if [[ -z $dryRun ]]; then
-            copied=$2
-            tempFiles+=("$copied")
-            install -T -m 400 "''${copyOwner[@]}" -- "$1" "$copied"
+            tempFiles+=("$2")
+            install -T -m 400 "''${copyOwner[@]}" -- "''${!1}" "$2"
+            printf -v "$1" %s "$2"
           fi
+        }
+        serviceUserUnknown() {
+          warn "Did not run this for $target, as the start of $unit failed before the service's user was known: $*"
+          return 1
         }
         asServiceUser() { "''${serviceUser[@]}" "$@"; }
-        # shellcheck disable=SC2329
         config-graft() { asServiceUser env config-graft "$@"; }
       '';
     in
     {
+      basePath = "${runtimeBaseRoot}/${finalAttrs.baseLinkPath}";
+      hostRoot = "/proc/1/root";
+      privateCopy = "/run/config-graft-${finalAttrs.format}-${finalAttrs.baseKey}";
+      basePhase = ''
+        if [[ -z $base && -f $basePath ]] && basePathIsBase; then
+          base=$basePath
+        fi
+        baseFromLink
+        if [[ -n $base ]]; then
+          copyForService base "$privateCopy-base"
+        fi
+      '';
+      # A link for another target goes before `basePath` is replaced: a record that
+      # fails after it would leave that target's link standing for this one's contents.
+      recordPhase = ''
+        if [[ -n $baseLink && -n $baseRecord ]]; then
+          if [[ ! -e $baseRecord/base ]]; then
+            run mkdir -p -- "$(dirname -- "$basePath")"
+            run install -T -m 600 -- "$desired" "$basePath.new"
+            if [[ -L $baseLink ]] && ! appliedToTarget; then
+              run rm -f -- "$baseLink"
+            fi
+            run mv -fT -- "$basePath.new" "$basePath"
+          fi
+          run config-graft-base record --link "$baseLink" --base "$baseRecord"
+          if [[ -e $baseRecord/base ]]; then
+            run rm -f -- "$basePath"
+          fi
+        fi
+      '';
+    }
+    // removeAttrs args buildArgNames
+    // {
       runtimeInputs = [
         systemd
         pkgs.getent
         pkgs.util-linux
       ]
       ++ args.runtimeInputs or [ ];
-      inherit unit;
-      basePath = args.basePath or "${runtimeBaseRoot}/${finalAttrs.baseLinkPath}";
-      hostRoot = args.hostRoot or "/proc/1/root";
-      privateCopy = args.privateCopy or "/run/config-graft-${finalAttrs.format}-${finalAttrs.baseKey}";
-      basePhase =
-        args.basePhase or ''
-          if [[ -z $base && -f $basePath ]] && basePathIsBase; then
-            base=$basePath
-          fi
-          ${finalAttrs.passthru.linkedBasePhase}
-          if [[ -n $base ]]; then
-            copyForService "$base" "$privateCopy-base"
-            base=$copied
-          fi
-        '';
-      recordPhase =
-        args.recordPhase or ''
-          if [[ -n $baseLink && -n $baseRecord ]]; then
-            if [[ ! -e $baseRecord/base ]]; then
-              run mkdir -p -- "$(dirname -- "$basePath")"
-              run install -T -m 600 -- "$desired" "$basePath.new"
-              if [[ -L $baseLink ]] && ! appliedToTarget; then
-                run rm -f -- "$baseLink"
-              fi
-              run mv -fT -- "$basePath.new" "$basePath"
-            fi
-            run config-graft-base record --link "$baseLink" --base "$baseRecord"
-            if [[ -e $baseRecord/base ]]; then
-              run rm -f -- "$basePath"
-            fi
-          fi
-        '';
       buildCommand = ''
         dropIn=$out/${lib.escapeShellArg systemdUnitDropInPath}
         mkdir -p "$(dirname "$dropIn")"
@@ -289,17 +310,18 @@ rec {
       ''
       + args.buildCommand or "";
       passthru = args.passthru or { } // {
-        prologue = helpers + ''
+        functions = functions + args.passthru.functions or "";
+        prologue = ''
           umask 077
           serviceUser=()
           copyOwner=()
           if [[ -z $dryRun ]]; then
+            serviceUser=(serviceUserUnknown)
             checkMounts
             findServiceUser
           fi
           if [[ -n $desired ]]; then
-            copyForService "$desired" "$privateCopy-desired"
-            desired=$copied
+            copyForService desired "$privateCopy-desired"
           fi
         '';
         systemdUnitDropIn = {
@@ -316,14 +338,7 @@ rec {
   # A service entry's reconciler builder: Linux's file builder with
   # `systemdService`.
   mkSystemdReconciler = extendReconciler (withLinux mkFileReconciler) {
-    excludeDrvArgNames = [
-      "systemd"
-      "escapeSystemdExecArgs"
-      "startDirectory"
-      "baseRoot"
-      "runtimeBaseRoot"
-      "desiredFrom"
-    ];
+    excludeDrvArgNames = buildArgNames;
     extendDrvArgs = systemdService;
   };
 }

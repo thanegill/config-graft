@@ -142,9 +142,9 @@ let
         echo "$*" >>"$STUB_DIR/killall.log"
         exit 1
       '';
-      onChangePhase =
+      reloadPhase =
         lib.replaceStrings [ "/usr/bin/killall" ] [ "${stubKillall}" ]
-          (dock.reconciler { }).onChangePhase;
+          (dock.reconciler { }).reloadPhase;
       reconcile =
         (reconciler.withDarwin reconciler.mkCfprefsdReconciler {
           format = "plist";
@@ -152,7 +152,7 @@ let
           desired = (pkgs.formats.plist { }).generate "dock.plist" dock.settings;
         }).overrideAttrs
           (old: {
-            inherit onChangePhase;
+            inherit reloadPhase;
             runtimeInputs = [
               (pkgs.writeShellScriptBin "defaults" ''
                 echo "$1 $2" >>"$STUB_DIR/defaults.log"
@@ -166,8 +166,8 @@ let
           });
     in
     assert lib.assertMsg (
-      !lib.hasInfix "/usr/bin/" onChangePhase
-    ) "the Dock example would run a real tool: ${onChangePhase}";
+      !lib.hasInfix "/usr/bin/" reloadPhase
+    ) "the Dock example would run a real tool: ${reloadPhase}";
     pkgs.runCommand "config-graft-reconciler-dock" { nativeBuildInputs = [ pkgs.libplist ]; } ''
       set -euo pipefail
       fail() { echo "$1"; cat out; exit 1; }
@@ -187,7 +187,7 @@ let
       dock --dry-run
       expect "$(calls)" "export com.apple.dock" "a dry run"
       cmp before.plist prefs.plist || fail "a dry run changed the domain"
-      grep -q 'Would run onChange for com.apple.dock' out || fail "a dry run did not say it would restart the Dock"
+      grep -q 'Would run reloadPhase for com.apple.dock' out || fail "a dry run did not say it would restart the Dock"
 
       dock
       expect "$(calls)" "export com.apple.dock,import com.apple.dock,Dock" "a merge that changes the Dock"
@@ -213,18 +213,26 @@ let
           desired = (pkgs.formats.json { }).generate "app.json" obsidian.settings;
           inherit (obsidian) skipIfRunning;
         }).overrideAttrs
-          obsidian.reconciler;
+          (
+            old:
+            obsidian.reconciler old
+            // {
+              runtimeInputs = [
+                (pkgs.writeShellScriptBin "osascript" ''
+                  case "$*" in
+                    *com.apple.loginwindow*) echo true ;;
+                    *md.obsidian*) echo "$OBSIDIAN_RUNS" ;;
+                    *) exit 1 ;;
+                  esac
+                '')
+              ]
+              ++ old.runtimeInputs;
+            }
+          );
     in
     pkgs.runCommand "config-graft-reconciler-obsidian"
       {
         nativeBuildInputs = [ pkgs.jq ];
-        env.CONFIG_GRAFT_OSASCRIPT = pkgs.writeShellScript "stub-osascript" ''
-          case "$*" in
-            *com.apple.loginwindow*) echo true ;;
-            *md.obsidian*) echo "$OBSIDIAN_RUNS" ;;
-            *) exit 1 ;;
-          esac
-        '';
       }
       ''
         set -euo pipefail
