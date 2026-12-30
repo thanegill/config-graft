@@ -1,8 +1,9 @@
 use super::*;
 use crate::format::json::JsonLeaf;
 use crate::format::Json;
+use crate::render::{render_fields, render_selector};
 use crate::test_support::within_a_minute;
-use crate::warning::WarningKind;
+use crate::warning::{DiagnosticPath, WarningKind};
 use json_syntax::{Parse, Print};
 use serde_json::{json, Value};
 
@@ -23,7 +24,7 @@ fn j(node: &Node<JsonLeaf>) -> Value {
 fn options(global_keys: &[&str]) -> Options {
     Options {
         merge_keys: MergeKeys {
-            global: global_keys.iter().map(ToString::to_string).collect(),
+            global: fields(global_keys),
             scoped: HashMap::new(),
             ..MergeKeys::default()
         },
@@ -70,6 +71,11 @@ fn reconciled_keyed(
 /// A path of object keys.
 fn keys(segments: &[&str]) -> ManagedPath {
     segments.iter().map(|s| s.to_string()).collect()
+}
+
+/// Merge-key fields of one key each, by name.
+fn fields(names: &[&str]) -> Vec<ManagedPath> {
+    names.iter().map(|name| keys(&[name])).collect()
 }
 
 mod keyed {
@@ -162,6 +168,31 @@ mod keyed {
     }
 
     #[test]
+    fn a_nested_field_and_a_literal_one_are_different_keys() {
+        // `a.b` names `b` inside `a`, never a key spelled `a.b`, so the records here
+        // carry no key and are matched by value.
+        let opts = Options {
+            merge_keys: MergeKeys::parse(&["a.b".to_string()], ".").unwrap(),
+            ..Options::default()
+        };
+        let merged = |t, d| reconciled_with(t, d, None, &opts).0;
+        assert_eq!(
+            merged(
+                json!({"s": [{"a.b": 1, "v": 1}]}),
+                json!({"s": [{"a.b": 1, "v": 2}]})
+            ),
+            json!({"s": [{"a.b": 1, "v": 1}, {"a.b": 1, "v": 2}]})
+        );
+        assert_eq!(
+            merged(
+                json!({"s": [{"a": {"b": 1}, "v": 1}]}),
+                json!({"s": [{"a": {"b": 1}, "v": 2}]})
+            ),
+            json!({"s": [{"a": {"b": 1}, "v": 2}]})
+        );
+    }
+
+    #[test]
     fn keyed_inserts_desired_only_record() {
         // A keyed record present only in DESIRED is inserted.
         assert_eq!(
@@ -210,7 +241,7 @@ mod keyed {
         let opts = Options {
             merge_keys: MergeKeys {
                 global: Vec::new(),
-                scoped: HashMap::from([(keys(&["servers"]), vec!["name".to_string()])]),
+                scoped: HashMap::from([(keys(&["servers"]), fields(&["name"]))]),
                 ..MergeKeys::default()
             },
             ..Options::default()
@@ -235,7 +266,7 @@ mod keyed {
         let opts = Options {
             merge_keys: MergeKeys {
                 global: Vec::new(),
-                scoped: HashMap::from([(keys(&["a", "items"]), vec!["id".to_string()])]),
+                scoped: HashMap::from([(keys(&["a", "items"]), fields(&["id"]))]),
                 ..MergeKeys::default()
             },
             ..Options::default()
@@ -1188,15 +1219,15 @@ mod merge_keys {
     #[test]
     fn candidates_matches_exact_path_else_global() {
         let mk = MergeKeys {
-            global: vec!["gid".to_string()],
-            scoped: HashMap::from([(keys(&["a", "items"]), vec!["id".to_string()])]),
+            global: fields(&["gid"]),
+            scoped: HashMap::from([(keys(&["a", "items"]), fields(&["id"]))]),
             ..MergeKeys::default()
         };
         // Exact path -> the scope's fields.
-        assert_eq!(mk.candidates(&keys(&["a", "items"])), ["id".to_string()]);
+        assert_eq!(mk.candidates(&keys(&["a", "items"])), fields(&["id"]));
         // The same leaf name at another depth does NOT match the scope -> global.
-        assert_eq!(mk.candidates(&keys(&["items"])), ["gid".to_string()]);
-        assert_eq!(mk.candidates(&keys(&["b", "items"])), ["gid".to_string()]);
+        assert_eq!(mk.candidates(&keys(&["items"])), fields(&["gid"]));
+        assert_eq!(mk.candidates(&keys(&["b", "items"])), fields(&["gid"]));
     }
 
     #[test]
@@ -1207,21 +1238,21 @@ mod merge_keys {
     #[test]
     fn an_array_is_keyed_only_by_candidates_every_element_carries() {
         let mk = MergeKeys {
-            global: strings(&["gid"]),
-            scoped: HashMap::from([(keys(&["a"]), strings(&["id"]))]),
+            global: fields(&["gid"]),
+            scoped: HashMap::from([(keys(&["a"]), fields(&["id"]))]),
             ..MergeKeys::default()
         };
-        let carries = |fields: &[&str]| {
-            let fields = strings(fields);
-            move |candidates: &[String]| candidates == fields
+        let carries = |names: &[&str]| {
+            let fields = fields(names);
+            move |candidates: &[ManagedPath]| candidates == fields
         };
         assert_eq!(
             mk.keyed_by(&keys(&["a"]), carries(&["id"])),
-            Some(&strings(&["id"])[..])
+            Some(&fields(&["id"])[..])
         );
         assert_eq!(
             mk.keyed_by(&keys(&["b"]), carries(&["gid"])),
-            Some(&strings(&["gid"])[..])
+            Some(&fields(&["gid"])[..])
         );
         assert_eq!(mk.keyed_by(&keys(&["a"]), |_| false), None);
         assert_eq!(MergeKeys::default().keyed_by(&keys(&["a"]), |_| true), None);
@@ -1230,7 +1261,10 @@ mod merge_keys {
     /// `MergeKeys::parse` as `(global, scoped)`, with owned strings built from
     /// `&str` literals and each scope `ManagedPath` flattened to its keys, so the
     /// expectations stay readable.
-    fn parsed(specs: &[&str], sep: &str) -> (Vec<String>, HashMap<Vec<String>, Vec<String>>) {
+    fn parsed(
+        specs: &[&str],
+        sep: &str,
+    ) -> (Vec<ManagedPath>, HashMap<Vec<String>, Vec<ManagedPath>>) {
         let keys = MergeKeys::parse(&strings(specs), sep).unwrap();
         let scoped = keys
             .scoped
@@ -1247,7 +1281,7 @@ mod merge_keys {
     #[test]
     fn a_bare_field_list_is_global_and_trimmed() {
         let (global, scoped) = parsed(&[" name , id ", "a,,b"], ".");
-        assert_eq!(global, strings(&["name", "id", "a", "b"]));
+        assert_eq!(global, fields(&["name", "id", "a", "b"]));
         assert!(scoped.is_empty());
     }
 
@@ -1257,19 +1291,19 @@ mod merge_keys {
         assert!(global.is_empty());
         assert_eq!(
             scoped,
-            HashMap::from([(strings(&["spec", "containers"]), strings(&["name"]))])
+            HashMap::from([(strings(&["spec", "containers"]), fields(&["name"]))])
         );
 
         let (_, plist) = parsed(&["spec:containers=name"], ":");
         assert_eq!(
             plist,
-            HashMap::from([(strings(&["spec", "containers"]), strings(&["name"]))])
+            HashMap::from([(strings(&["spec", "containers"]), fields(&["name"]))])
         );
         // The other format's separator is part of the key, not a split.
         let (_, dotted) = parsed(&["spec:containers=name"], ".");
         assert_eq!(
             dotted,
-            HashMap::from([(strings(&["spec:containers"]), strings(&["name"]))])
+            HashMap::from([(strings(&["spec:containers"]), fields(&["name"]))])
         );
     }
 
@@ -1278,7 +1312,7 @@ mod merge_keys {
         let (_, scoped) = parsed(&[" a . b = f "], ".");
         assert_eq!(
             scoped,
-            HashMap::from([(strings(&["a", "b"]), strings(&["f"]))])
+            HashMap::from([(strings(&["a", "b"]), fields(&["f"]))])
         );
     }
 
@@ -1293,7 +1327,11 @@ mod merge_keys {
             (" =name", ":", "has an empty PATH"),
             (".=name", ".", "has an empty key"),
             ("a..b=name", ".", "has an empty key"),
-            ("a: :b=name", ":", "has an empty key"),
+            ("a: :b=name", ":", "has an empty key in its PATH"),
+            (".", ".", "has an empty key in its FIELD"),
+            ("name,meta.", ".", "has an empty key in its FIELD"),
+            ("a.b=meta..name", ".", "has an empty key in its FIELD"),
+            ("a=meta: :name", ":", "has an empty key in its FIELD"),
         ] {
             let error = MergeKeys::parse(&strings(&["id", spec]), sep)
                 .err()
@@ -1304,17 +1342,223 @@ mod merge_keys {
         let (_, scoped) = parsed(&[".=name"], ":");
         assert_eq!(
             scoped,
-            HashMap::from([(strings(&["."]), strings(&["name"]))])
+            HashMap::from([(strings(&["."]), fields(&["name"]))])
+        );
+    }
+
+    #[test]
+    fn a_quoted_key_is_taken_literally() {
+        for sep in [".", ":", "/"] {
+            let quoted = format!(r#" x {sep} "a{sep}b=c,d" {sep}" e "{sep}""= "f,g=h{sep}i" , j "#);
+            let path = [
+                "x".to_string(),
+                format!("a{sep}b=c,d"),
+                " e ".into(),
+                String::new(),
+            ];
+            let (global, scoped) = parsed(&[&quoted, r#"k,"l=m""#, r#""""#], sep);
+            assert_eq!(global, fields(&["k", "l=m", ""]));
+            assert_eq!(
+                scoped,
+                HashMap::from([(path.to_vec(), fields(&[&format!("f,g=h{sep}i"), "j"]))])
+            );
+        }
+        // JSON's escapes, an escaped quote and a backslash before the closing one.
+        let (global, _) = parsed(&[r#""a\"b\\","\u00e9\ud83d\ude00\n""#], ".");
+        assert_eq!(global, fields(&["a\"b\\", "\u{e9}\u{1f600}\n"]));
+        // Only a key that starts with a quote is quoted.
+        let (_, scoped) = parsed(&[r#"a"b.c"d=f"#], ".");
+        assert_eq!(
+            scoped,
+            HashMap::from([(strings(&["a\"b", "c\"d"]), fields(&["f"]))])
+        );
+    }
+
+    #[test]
+    fn a_malformed_quoted_key_is_refused() {
+        for (path, problem) in [
+            (r#""a"#, "and is never closed"),
+            (r#"x.""#, "and is never closed"),
+            (r#""a\""#, "and is never closed"),
+            (
+                r#""a\x""#,
+                "and is not valid JSON (unexpected character `x`)",
+            ),
+            (
+                "\"a\tb\"",
+                "and is not valid JSON (unexpected character `\\t`)",
+            ),
+            (
+                r#""\ud800""#,
+                "and is not valid JSON (missing low surrogate)",
+            ),
+            (
+                r#""\udc00""#,
+                "and is not valid JSON (invalid Unicode code point dc00)",
+            ),
+            (r#""a"b"#, "and goes on after the closing one"),
+            (r#""a" b.c"#, "and goes on after the closing one"),
+            (r#""a""b""#, "and goes on after the closing one"),
+        ] {
+            let reason = |given: &str| {
+                format!("{given:?} has a key that starts with a double quote {problem}; ")
+            };
+            for spec in [path.to_string(), format!("{path}=f"), format!("k={path}")] {
+                let error = MergeKeys::parse(&strings(&[&spec]), ".").err().unwrap();
+                assert!(error.starts_with(&reason(&spec)), "{spec}: {error}");
+            }
+            let error = KeptKeys::parse(&strings(&[path]), ".").unwrap_err();
+            assert!(error.starts_with(&reason(path)), "{path}: {error}");
+        }
+        // A `,` splits no PATH, so it cannot follow a quoted key there.
+        let error = MergeKeys::parse(&strings(&[r#""a",b=f"#]), ".")
+            .err()
+            .unwrap();
+        assert!(error.contains("goes on after the closing one"), "{error}");
+        // `--keep` trims nothing.
+        for path in [r#""a" "#, r#""a" .b"#] {
+            let error = KeptKeys::parse(&strings(&[path]), ".").unwrap_err();
+            assert!(error.contains("goes on after the closing one"), "{error}");
+        }
+        assert_eq!(
+            KeptKeys::parse(&strings(&[r#"x. "a""#]), "."),
+            Ok(KeptKeys(vec![keys(&["x", r#" "a""#])]))
+        );
+    }
+
+    /// A key path `--diff` or a warning prints, given to `--keep` or as a
+    /// `--merge-key` PATH or FIELD, names the keys it was printed for.
+    #[test]
+    fn a_printed_path_reads_back_as_its_keys() {
+        let awkward = [
+            "a",
+            "",
+            " ",
+            " a ",
+            "a b",
+            "a.b",
+            "a:b",
+            "a/b",
+            ".",
+            "a=b",
+            "=",
+            "a,b",
+            ",",
+            "\"",
+            "\"a\"",
+            "a\"b",
+            "'",
+            "a\\",
+            "\\\"",
+            "\t",
+            "\n",
+            "\u{1b}",
+            "\u{7f}",
+            "\u{85}",
+            "\u{a0}",
+            "\u{3000}",
+            "\u{202e}",
+            "\u{301}",
+            "a\u{301}",
+            "\u{e9}",
+            "\u{1f600}",
+            "\u{e0001}",
+            "<root>",
+            "[b]",
+            "a[0]",
+            "[n=\"a\"]",
+            "@id",
+            "#text",
+            "-a",
+        ];
+        for sep in [".", ":", "/"] {
+            let mut checked = 0;
+            for (first, last) in awkward
+                .iter()
+                .flat_map(|first| awkward.iter().map(move |last| (first, last)))
+            {
+                for path in [keys(&[first]), keys(&[first, "x", last])] {
+                    let warned = path
+                        .iter()
+                        .cloned()
+                        .map(Step::Key)
+                        .collect::<DiagnosticPath>()
+                        .render(sep);
+                    let document = path
+                        .iter()
+                        .rfold(json!(1), |inner, key| json!({key: inner}));
+                    let diff = n(json!({})).diff(&n(document), sep);
+                    let listed = diff
+                        .strip_prefix("+ ")
+                        .and_then(|line| line.strip_suffix(" = 1\n"))
+                        .unwrap();
+                    let field = path.to_vec();
+                    let (candidates, _) =
+                        parsed(&[&render_fields(&[field.clone(), field.clone()], sep)], sep);
+                    assert_eq!(candidates, [path.clone(), path.clone()], "{path:?}");
+                    let selector = render_selector(&field, 1, sep);
+                    let in_selector = selector
+                        .strip_prefix('[')
+                        .and_then(|rest| rest.strip_suffix("=1]"))
+                        .unwrap();
+                    let (candidates, _) = parsed(&[in_selector], sep);
+                    assert_eq!(candidates, std::slice::from_ref(&path), "{selector}");
+                    for shown in [warned.as_str(), listed] {
+                        assert_eq!(
+                            KeptKeys::parse(&strings(&[shown]), sep),
+                            Ok(KeptKeys(vec![path.clone()])),
+                            "{shown}"
+                        );
+                        let (_, scoped) = parsed(&[&format!("{shown}=id")], sep);
+                        assert_eq!(
+                            scoped,
+                            HashMap::from([(path.to_vec(), fields(&["id"]))]),
+                            "{shown}"
+                        );
+                        checked += 1;
+                    }
+                }
+            }
+            assert_eq!(checked, awkward.len() * awkward.len() * 4);
+        }
+    }
+
+    #[test]
+    fn a_field_splits_on_the_format_separator() {
+        let (global, scoped) = parsed(&["meta.name, a . b .c,id", "l=x.y,z"], ".");
+        assert_eq!(
+            global,
+            [
+                keys(&["meta", "name"]),
+                keys(&["a", "b", "c"]),
+                keys(&["id"])
+            ]
+        );
+        assert_eq!(
+            scoped,
+            HashMap::from([(strings(&["l"]), vec![keys(&["x", "y"]), keys(&["z"])])])
+        );
+        // Neither the other format's separator nor one in quotes is a split.
+        let (dotted, _) = parsed(&["meta.name"], ":");
+        assert_eq!(dotted, [keys(&["meta.name"])]);
+        let (quoted, _) = parsed(&[r#"meta."a.b,c=d".id , "x.y",z"#], ".");
+        assert_eq!(
+            quoted,
+            [
+                keys(&["meta", "a.b,c=d", "id"]),
+                keys(&["x.y"]),
+                keys(&["z"])
+            ]
         );
     }
 
     #[test]
     fn repeated_specs_extend_the_same_rule() {
         let (global, scoped) = parsed(&["servers=name", "id", "servers=id", "key"], ".");
-        assert_eq!(global, strings(&["id", "key"]));
+        assert_eq!(global, fields(&["id", "key"]));
         assert_eq!(
             scoped,
-            HashMap::from([(strings(&["servers"]), strings(&["name", "id"]))])
+            HashMap::from([(strings(&["servers"]), fields(&["name", "id"]))])
         );
     }
 }
@@ -1461,8 +1705,8 @@ mod kept_keys {
     /// whether DESIRED still holds the array, by value or by merge key, or dropped it.
     #[test]
     fn a_path_running_into_an_array_keeps_all_of_it_and_warns() {
-        let warning = "--keep `m.list.x` runs into the array `m.list`, whose elements a \
-                       PATH cannot name, so nothing in that array is pruned";
+        let path = r#""a.b".list.x"#;
+        let warning = r#"--keep `"a.b".list.x` runs into the array `"a.b".list`, whose elements a PATH cannot name, so nothing in that array is pruned"#;
         for (held, desired, merged) in [
             (
                 json!([{"x": 1, "y": 1}, 2]),
@@ -1475,20 +1719,20 @@ mod kept_keys {
                 json!([{"name": "a", "x": 1, "y": 1}, {"name": "b"}]),
             ),
         ] {
-            let held = json!({"m": {"list": held, "other": [1]}});
+            let held = json!({"a.b": {"list": held, "other": [1]}});
             assert_eq!(
                 keeping_warned(
-                    &["m.list.x"],
+                    &[path],
                     held.clone(),
-                    json!({"m": {"list": desired}}),
+                    json!({"a.b": {"list": desired}}),
                     held.clone()
                 ),
-                (json!({"m": {"list": merged}}), vec![warning.to_string()])
+                (json!({"a.b": {"list": merged}}), vec![warning.to_string()])
             );
             assert_eq!(
-                keeping_warned(&["m.list.x"], held.clone(), json!({}), held.clone()),
+                keeping_warned(&[path], held.clone(), json!({}), held.clone()),
                 (
-                    json!({"m": {"list": held["m"]["list"]}}),
+                    json!({"a.b": {"list": held["a.b"]["list"]}}),
                     vec![warning.to_string()]
                 )
             );
@@ -1625,6 +1869,10 @@ mod kept_keys {
             Ok(KeptKeys(vec![keys(&["a.b", "c"])]))
         );
         assert_eq!(parse(&[], "."), Ok(KeptKeys::default()));
+        assert_eq!(
+            parse(&[r#" x."a.b"."""#], "."),
+            Ok(KeptKeys(vec![keys(&[" x", "a.b", ""])]))
+        );
     }
 
     #[test]
@@ -1635,7 +1883,10 @@ mod kept_keys {
         for path in [".", ".a", "a.", "a..b"] {
             let error = parse(&["a", path], ".").unwrap_err();
             assert!(error.contains(&format!("{path:?}")), "{error}");
-            assert!(error.contains("empty key"), "{error}");
+            assert!(
+                error.contains(r#"empty key; a key that is empty or holds `.` is written in double quotes (`""`, `"a.b"`)"#),
+                "{error}"
+            );
         }
     }
 }

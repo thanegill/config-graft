@@ -7,7 +7,6 @@
 //! deep-merging the matched records.
 
 use super::{reconcile, ManagedPath, Options};
-use crate::render::render_selector;
 use crate::value::{Leaf, Node};
 use crate::warning::{DiagnosticPath, Source, Step, Warning, WarningKind};
 use std::borrow::Cow;
@@ -54,7 +53,7 @@ pub(super) fn merge_key_fields<'o, L: Leaf>(
     desired: &[Node<L>],
     opts: &'o Options,
     path: &ManagedPath,
-) -> Option<&'o [String]> {
+) -> Option<&'o [ManagedPath]> {
     opts.merge_keys.keyed_by(path, |keys| {
         all_keyed(target, keys) && all_keyed(desired, keys)
     })
@@ -72,7 +71,7 @@ fn ordered_merge<L: Leaf>(
     desired: &[Node<L>],
     base: &[Node<L>],
     opts: &Options,
-    keys: Option<&[String]>,
+    keys: Option<&[ManagedPath]>,
 ) -> (Vec<Node<L>>, Vec<Warning<L>>) {
     match keys {
         Some(keys) => keyed_merge(target, desired, base, opts, keys),
@@ -174,9 +173,9 @@ fn keyed_merge<'a, L: Leaf>(
     desired: &'a [Node<L>],
     base: &'a [Node<L>],
     opts: &Options,
-    keys: &[String],
+    keys: &'a [ManagedPath],
 ) -> (Vec<Node<L>>, Vec<Warning<L>>) {
-    let key = |e| key_of(e, keys);
+    let key = |e: &'a Node<L>| key_of(e, keys);
     let mut by_key: HashMap<Ident<'a, L>, KeyedRecords<'a, L>> = HashMap::new();
     for e in target {
         let k = key(e).expect("gated: every target element is keyed");
@@ -231,7 +230,7 @@ fn keyed_merge<'a, L: Leaf>(
                 let (m, conflicts) = reconcile(t, d, records.base, opts);
                 let (field, key_value) = k;
                 let selector = Step::Selector {
-                    field: field.to_string(),
+                    field: field.to_vec(),
                     value: key_value.to_string(),
                 };
                 for mut c in conflicts {
@@ -312,7 +311,6 @@ fn value_duplicates<L: Leaf>(
             path: DiagnosticPath::new(),
             kind: WarningKind::DuplicateCollapsed {
                 source,
-                identity: element.to_string(),
                 matched: element.clone(),
                 key: None,
                 held: held[value],
@@ -328,7 +326,7 @@ fn value_duplicates<L: Leaf>(
 /// names the record elsewhere.
 fn key_duplicates<L: Leaf>(
     seq: &[Node<L>],
-    keys: &[String],
+    keys: &[ManagedPath],
     out: &[Node<L>],
     source: Source,
 ) -> Vec<Warning<L>> {
@@ -346,9 +344,8 @@ fn key_duplicates<L: Leaf>(
             path: DiagnosticPath::new(),
             kind: WarningKind::DuplicateCollapsed {
                 source,
-                identity: render_selector(field, value),
                 matched: (*value).clone(),
-                key: Some(field.to_string()),
+                key: Some(field.to_vec()),
                 held: held[ident],
                 kept: kept_counts
                     .get_or_insert_with(|| tally(out.iter().filter_map(|e| key_of(e, keys))))
@@ -839,22 +836,23 @@ fn strongly_connected_components(adj: &[Vec<usize>]) -> (Vec<usize>, usize) {
     (comp, ncomp)
 }
 
-/// A record's identity for keyed matching: the first `keys` field it carries and
-/// that field's value, borrowed from the record (the field disambiguates `name:"x"`
-/// from `id:"x"`).
-type Ident<'a, L> = (&'a str, &'a Node<L>);
+/// A record's identity for keyed matching: the first `keys` field it carries, as a
+/// path from the record, and that field's value, borrowed from the record (the field
+/// disambiguates `name:"x"` from `id:"x"`).
+type Ident<'a, L> = (&'a [String], &'a Node<L>);
 
-/// The [`Ident`] of `e`, or `None` if `e` isn't an object with a candidate field.
+/// The [`Ident`] of `e`, or `None` if `e` isn't an object with a candidate field. A
+/// nested field is reached through objects only, so an element lacking a step of it,
+/// or holding anything else there, a list included, does not carry it.
 /// The engine's matching and the collapse check's both go through it, so the two
 /// agree on what a key is.
-pub(super) fn key_of<'a, L: Leaf>(e: &'a Node<L>, keys: &[String]) -> Option<Ident<'a, L>> {
-    let map = e.as_map()?;
+pub(super) fn key_of<'a, L: Leaf>(e: &'a Node<L>, keys: &'a [ManagedPath]) -> Option<Ident<'a, L>> {
     keys.iter()
-        .find_map(|f| map.get_key_value(f).map(|(f, v)| (f.as_str(), v)))
+        .find_map(|field| Some((&field[..], e.get_path(field)?)))
 }
 
 /// Whether every element of `seq` is an object carrying a candidate key field.
-fn all_keyed<L: Leaf>(seq: &[Node<L>], keys: &[String]) -> bool {
+fn all_keyed<L: Leaf>(seq: &[Node<L>], keys: &[ManagedPath]) -> bool {
     seq.iter().all(|e| key_of(e, keys).is_some())
 }
 

@@ -62,6 +62,8 @@ struct FormatInfo {
     root_mapping: &'static str,
     path_sep: &'static str,
     path_sep_words: &'static str,
+    /// Whether a key can hold what a key path quotes one for.
+    quotes_keys: bool,
     merge_key_note: &'static str,
     /// How deep a document may nest, in the units the format's syntax nests by.
     depth: (usize, &'static str),
@@ -109,6 +111,7 @@ impl FormatKind {
                 root_mapping: "a JSON object",
                 path_sep: ".",
                 path_sep_words: "a dot",
+                quotes_keys: true,
                 merge_key_note: "",
                 depth: (MAX_DEPTH, "levels"),
             },
@@ -119,6 +122,7 @@ impl FormatKind {
                 root_mapping: "a plist dictionary",
                 path_sep: ":",
                 path_sep_words: "a colon",
+                quotes_keys: true,
                 merge_key_note: "",
                 depth: (MAX_DEPTH, "levels"),
             },
@@ -129,6 +133,7 @@ impl FormatKind {
                 root_mapping: "a YAML mapping",
                 path_sep: ".",
                 path_sep_words: "a dot",
+                quotes_keys: true,
                 merge_key_note: "",
                 depth: (MAX_DEPTH, "levels"),
             },
@@ -139,6 +144,7 @@ impl FormatKind {
                 root_mapping: "a TOML table",
                 path_sep: ".",
                 path_sep_words: "a dot",
+                quotes_keys: true,
                 merge_key_note: "",
                 depth: (MAX_DEPTH, "levels"),
             },
@@ -149,9 +155,11 @@ impl FormatKind {
                 root_mapping: "an XML element",
                 path_sep: "/",
                 path_sep_words: "a slash",
+                quotes_keys: false,
                 merge_key_note: " Below the root, a name whose every element carries FIELD \
                      (only at PATH, for PATH=FIELD) is a list of records in all three \
-                     inputs, even where each holds one.",
+                     inputs, even where each holds one, but for one on the way to a \
+                     nested FIELD that keys a list.",
                 depth: (MAX_DEPTH / 2, "elements"),
             },
         }
@@ -194,6 +202,13 @@ impl FormatKind {
     /// two of [`MAX_DEPTH`]'s levels, since it may sit in a list.
     pub const fn depth(self) -> (usize, &'static str) {
         self.info().depth
+    }
+
+    /// Whether a key of this format can hold the usual reasons a key path quotes one:
+    /// the separator, a space, a quote. An XML name can hold none of them, only the
+    /// odd invisible character (a zero-width joiner), so its help leaves quoting out.
+    pub const fn quotes_keys(self) -> bool {
+        self.info().quotes_keys
     }
 
     /// What only this format's `--merge-key` does, for its help, if anything:

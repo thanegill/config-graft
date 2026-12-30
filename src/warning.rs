@@ -10,8 +10,9 @@
 use std::fmt;
 use std::path::PathBuf;
 
+use crate::format::FormatKind;
 use crate::mode::{special_bit_names, ModeCause, ModeChange};
-use crate::render::write_separated;
+use crate::render::{render_fields, render_selector, write_separated};
 use crate::value::{Leaf, Node};
 
 /// One step of a [`DiagnosticPath`].
@@ -22,9 +23,10 @@ pub enum Step {
     /// A position in an array, rendered `[n]`: the element of an input that a
     /// warning about one value is about.
     Index(usize),
-    /// The record of a keyed array, rendered `[field=value]`; `value` is the key
-    /// value's `--diff` token, so a string is already quoted.
-    Selector { field: String, value: String },
+    /// The record of a keyed array, rendered `[field=value]`; `field` is the key
+    /// field's path from the record, and `value` the key value's `--diff` token, so
+    /// a string is already quoted.
+    Selector { field: Vec<String>, value: String },
 }
 
 /// Where a diagnostic points. The engine's [`crate::reconcile::ManagedPath`] stops
@@ -103,16 +105,12 @@ pub enum WarningKind<L: Leaf> {
     /// repeats cannot all survive -- and where the value was also pruned, none do.
     DuplicateCollapsed {
         source: Source,
-        /// What repeated: an element's compact value, or a `[field=value]`
-        /// selector when the array is matched by merge key.
-        identity: String,
-        /// The node `identity` denotes -- the element itself, or the key field's
-        /// value under a merge key. Carried so a caller can find the elements it
-        /// denotes structurally rather than by rendering.
+        /// What repeated: the element itself, or the key field's value under a
+        /// merge key.
         matched: Node<L>,
-        /// The merge-key field `matched` is the value of, or `None` when the array
-        /// is matched by whole value.
-        key: Option<String>,
+        /// The merge-key field `matched` is the value of, as a path from the
+        /// record, or `None` when the array is matched by whole value.
+        key: Option<Vec<String>>,
         /// How many times it appeared in that input, and how many survived.
         held: usize,
         kept: usize,
@@ -143,9 +141,10 @@ pub enum WarningKind<L: Leaf> {
     /// Normalization made array elements (or, under a merge key, their keys) equal
     /// that an input distinguished, and membership is a set, so fewer survived.
     ArrayCollapsed {
-        /// The `[field=value]` the collapsed records now share, when the array
-        /// matches its records by merge key; `None` when it matches by value.
-        key: Option<String>,
+        /// The merge-key field and its value (a `--diff` token) the collapsed
+        /// records now share, when the array matches its records by merge key;
+        /// `None` when it matches by value.
+        key: Option<(Vec<String>, String)>,
         distinct: usize,
         kept: usize,
         because: &'static str,
@@ -153,10 +152,27 @@ pub enum WarningKind<L: Leaf> {
     /// A scoped `--merge-key` whose path named no array in any input, so it applied
     /// to nothing. `scope` is the `PATH` as the user wrote it.
     UnusedMergeKeyScope { scope: String },
+    /// An array a scoped `--merge-key` names, none of whose elements carries any of
+    /// its `fields`, each a path from the record, so the merge matches them by whole
+    /// value. `scope` is the `PATH` as the user wrote it.
+    UncarriedMergeKey {
+        scope: String,
+        fields: Vec<Vec<String>>,
+    },
+    /// The arrays past the first few `UncarriedMergeKey` names for one scope, counted
+    /// rather than named: `scope` and `fields` are as there.
+    MoreUncarriedMergeKey {
+        scope: String,
+        fields: Vec<Vec<String>>,
+        more: usize,
+    },
     /// An XML scoped `--merge-key` whose path holds an element carrying none of
-    /// its `fields` (joined by `,`), so the merge does not key it. `scope` is the
-    /// `PATH` as the user wrote it.
-    UnkeyedScope { scope: String, fields: String },
+    /// its `fields`, each a path from the record, so the merge does not key it.
+    /// `scope` is the `PATH` as the user wrote it.
+    UnkeyedScope {
+        scope: String,
+        fields: Vec<Vec<String>>,
+    },
     /// An XML `--list` path that named no element below the root element in any
     /// input, so it applied to nothing. `path` is its names joined by `/`;
     /// `names_root` says it named the root element itself, which is never a list.
@@ -219,14 +235,18 @@ impl<L: Leaf> Warning<L> {
             }
             WarningKind::DuplicateCollapsed {
                 source,
-                identity,
+                matched,
+                key,
                 held,
                 kept,
-                ..
             } => format!(
-                "array `{at}` in {} holds {identity} {held} times; array membership \
+                "array `{at}` in {} holds {} {held} times; array membership \
                  is a set, so {} in the result",
                 source.label(),
+                match key {
+                    Some(field) => render_selector(field, matched, sep),
+                    None => matched.to_string(),
+                },
                 match kept {
                     0 => "none of them are".to_string(),
                     1 => "one is".to_string(),
@@ -250,27 +270,52 @@ impl<L: Leaf> Warning<L> {
                  {because}"
             ),
             WarningKind::ArrayCollapsed {
-                key: Some(key),
+                key: Some((field, value)),
                 distinct,
                 kept,
                 because,
             } => format!(
-                "array `{at}` held {distinct} keys that normalizing made {key}, and \
+                "array `{at}` held {distinct} keys that normalizing made {}, and \
                  records sharing a key are merged, so only {kept} survived; \
-                 {because}"
+                 {because}",
+                render_selector(field, value, sep)
             ),
             WarningKind::UnusedMergeKeyScope { scope } => format!(
                 "--merge-key scope `{}` names no array in TARGET, DESIRED or BASE, so \
-                 it applies to nothing; a key a warning shows quoted \
-                 (`x{sep}\"[b]\"`) is written unquoted in a scope (`x{sep}[b]`), and \
-                 inside a keyed record a scope starts at the record",
-                as_typed(scope)
+                 it applies to nothing; {}inside a keyed record a scope starts at the \
+                 record",
+                as_typed(scope),
+                if sep == FormatKind::Xml.path_sep() {
+                    String::new()
+                } else {
+                    format!(
+                        "a key that holds `{sep}` is written in double quotes \
+                         (`x{sep}\"a{sep}b\"`), and "
+                    )
+                }
+            ),
+            WarningKind::UncarriedMergeKey { scope, fields } => format!(
+                "--merge-key scope `{}`: no element of the array `{at}` in TARGET or \
+                 DESIRED carries `{}`, so they are matched by whole value",
+                as_typed(scope),
+                render_fields(fields, sep)
+            ),
+            WarningKind::MoreUncarriedMergeKey {
+                scope,
+                fields,
+                more,
+            } => format!(
+                "--merge-key scope `{}`: no element of {more} further array{} it names \
+                 carries `{}` either",
+                as_typed(scope),
+                if *more == 1 { "" } else { "s" },
+                render_fields(fields, sep)
             ),
             WarningKind::UnkeyedScope { scope, fields } => format!(
                 "--merge-key scope `{}`: an element there carries none of `{}`, so it is \
                  not keyed and merges field by field; --list makes it a list",
                 as_typed(scope),
-                as_typed(fields)
+                render_fields(fields, sep)
             ),
             WarningKind::UnusedList {
                 path,
@@ -292,7 +337,11 @@ impl<L: Leaf> Warning<L> {
             WarningKind::KeptPathStopped { kept } => format!(
                 "--keep `{}` runs into the array `{at}`, whose elements a PATH cannot \
                  name, so nothing in that array is pruned",
-                as_typed(&kept.join(sep))
+                kept.iter()
+                    .cloned()
+                    .map(Step::Key)
+                    .collect::<DiagnosticPath>()
+                    .render(sep)
             ),
             WarningKind::XmlNilCleared => format!(
                 "`{at}` was xsi:nil in TARGET, and DESIRED gives it content, which a nil \

@@ -50,6 +50,11 @@ impl Format {
         }
     }
 
+    /// A `--merge-key` spec written with `.`, in this format's separator.
+    fn merge_key(self, spec: &str) -> String {
+        format!("--merge-key={}", spec.replace('.', self.sep()))
+    }
+
     /// The format's mapping, as a refusal of a non-mapping TARGET names it.
     fn mapping(self) -> &'static str {
         match self {
@@ -71,9 +76,8 @@ impl Format {
     }
 
     /// `doc`, a JSON object of strings, integers, floats, booleans, arrays and
-    /// objects, in this format's own syntax. Keys are written bare, as people write
-    /// them (every key here is an identifier), and strings in JSON's quoting, which
-    /// YAML and TOML read alike for ASCII text.
+    /// objects, in this format's own syntax. Keys are written as [`key_text`] says,
+    /// and strings in JSON's quoting, which YAML and TOML read alike for ASCII text.
     fn render(self, doc: &Value) -> Vec<u8> {
         match self {
             Format::Json => serde_json::to_vec_pretty(doc).unwrap(),
@@ -135,6 +139,15 @@ impl Format {
     }
 }
 
+/// `key` as YAML and TOML write it: bare, as people do, when it is an identifier, and
+/// otherwise in JSON's quoting, which both read alike for ASCII text.
+fn key_text(key: &str) -> String {
+    if !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return key.to_string();
+    }
+    Value::from(key).to_string()
+}
+
 fn yaml_document(doc: &Value) -> String {
     let mut out = String::new();
     match doc {
@@ -151,7 +164,7 @@ fn yaml_block(doc: &Value, indent: usize, out: &mut String) {
     match doc {
         Value::Object(map) => {
             for (key, value) in map {
-                write!(out, "{pad}{key}:").unwrap();
+                write!(out, "{pad}{}:", key_text(key)).unwrap();
                 yaml_entry(value, indent, out);
             }
         }
@@ -199,18 +212,18 @@ fn toml_document(doc: &Value) -> String {
     out
 }
 
-fn toml_table(map: &Map<String, Value>, path: &[&str], out: &mut String) {
+fn toml_table(map: &Map<String, Value>, path: &[String], out: &mut String) {
     fn section(value: &Value) -> Option<&Map<String, Value>> {
         value.as_object().filter(|table| !table.is_empty())
     }
     for (key, value) in map.iter().filter(|(_, value)| section(value).is_none()) {
-        writeln!(out, "{key} = {}", toml_inline(value)).unwrap();
+        writeln!(out, "{} = {}", key_text(key), toml_inline(value)).unwrap();
     }
     for (key, table) in map
         .iter()
         .filter_map(|(key, value)| Some((key, section(value)?)))
     {
-        let path = [path, &[key.as_str()]].concat();
+        let path = [path, &[key_text(key)]].concat();
         writeln!(out, "\n[{}]", path.join(".")).unwrap();
         toml_table(table, &path, out);
     }
@@ -221,7 +234,7 @@ fn toml_inline(value: &Value) -> String {
         Value::Object(map) => {
             let entries: Vec<String> = map
                 .iter()
-                .map(|(key, value)| format!("{key} = {}", toml_inline(value)))
+                .map(|(key, value)| format!("{} = {}", key_text(key), toml_inline(value)))
                 .collect();
             format!("{{{}}}", entries.join(", "))
         }
@@ -597,6 +610,353 @@ fn a_merge_key_matches_records_by_field() {
         &["--merge-key", "n"],
         &json!({"s": [{"n": "a", "v": 3, "up": true}, {"n": "c"}, {"n": "app", "v": 9}]}),
     );
+}
+
+/// A key holding what a path splits at, written in quotes: as a list's key and as the
+/// field its records are matched by, each alone and as `--diff` prints it for `--keep`.
+#[test]
+fn a_quoted_key_names_a_key_that_holds_what_splits_a_path() {
+    for format in FORMATS {
+        let odd = format!("a{}b=c, \"d", format.sep());
+        let quoted = Value::from(odd.as_str()).to_string();
+        let doc = |v: i64, app: bool| {
+            let mut record = json!({ &odd: 1, "m": { &odd: 1 }, "v": v });
+            if app {
+                record["app"] = json!(true);
+            }
+            json!({"in": {&odd: [record]}})
+        };
+        let path = format!("in{}{quoted}", format.sep());
+        for spec in [
+            quoted.clone(),
+            format!("{path}={quoted}"),
+            format!("{path}=m{}{quoted}", format.sep()),
+        ] {
+            let case = Case::new(format, Some(&doc(1, true)), &doc(2, false), None);
+            case.applies(&["--merge-key", &spec]);
+            assert_eq!(case.written(), doc(2, true), "{format:?} {spec}");
+        }
+
+        let held = json!({"in": {&odd: 1, "drop": 1}, "a": 1});
+        let case = Case::new(format, Some(&held), &json!({"a": 1}), Some(&held));
+        let diff = String::from_utf8(case.run(&["--diff", "--check"]).stdout).unwrap();
+        assert!(
+            diff.contains(&format!("- {path} = 1\n")),
+            "{format:?}: {diff}"
+        );
+        case.applies(&["--keep", &path]);
+        assert_eq!(
+            case.written(),
+            json!({"in": {&odd: 1}, "a": 1}),
+            "{format:?}"
+        );
+    }
+}
+
+/// [`writes`] under one `--merge-key`, `spec` written with `.`.
+fn writes_keyed(target: &Value, desired: &Value, base: Option<&Value>, spec: &str, want: &Value) {
+    for format in FORMATS {
+        let case = Case::new(format, Some(target), desired, base);
+        case.applies(&[&format.merge_key(spec)]);
+        assert_eq!(&case.written(), want, "{format:?} {spec}");
+    }
+}
+
+#[test]
+fn a_merge_key_matches_records_by_a_nested_field() {
+    // As the top-level key does: `a` merges field by field, beside the key too,
+    // `b` is pruned and `app` is the app's own record.
+    let target = json!({"in": {"s": [
+        {"m": {"id": {"n": "a"}, "seen": 9}, "v": 1, "up": true},
+        {"m": {"id": {"n": "b"}}, "v": 2},
+        {"m": {"id": {"n": "app"}}, "v": 9}
+    ]}});
+    let desired = json!({"in": {"s": [{"m": {"id": {"n": "a"}, "mine": 1}, "v": 3}]}});
+    let base = json!({"in": {"s": [
+        {"m": {"id": {"n": "a"}}, "v": 1},
+        {"m": {"id": {"n": "b"}}, "v": 2}
+    ]}});
+    let merged = json!({"in": {"s": [
+        {"m": {"id": {"n": "a"}, "seen": 9, "mine": 1}, "v": 3, "up": true},
+        {"m": {"id": {"n": "app"}}, "v": 9}
+    ]}});
+    for spec in ["m.id.n", "in.s=m.id.n", "in.s= m . id . n ", "x,m.x,m.id.n"] {
+        writes_keyed(&target, &desired, Some(&base), spec, &merged);
+    }
+}
+
+#[test]
+fn a_merge_key_candidate_can_be_nested_or_not_and_the_first_present_wins() {
+    // `a` carries both fields and is matched by the nested one, though its `g`
+    // changed; `spacer` carries only `g`.
+    writes_keyed(
+        &json!({"s": [
+            {"g": 1, "t": {"id": "a"}, "label": "A"},
+            {"g": 2, "kind": "spacer", "w": 5}
+        ]}),
+        &json!({"s": [{"g": 7, "t": {"id": "a"}}, {"g": 2, "kind": "gap"}]}),
+        None,
+        "s=t.id,g",
+        &json!({"s": [
+            {"g": 7, "t": {"id": "a"}, "label": "A"},
+            {"g": 2, "kind": "gap", "w": 5}
+        ]}),
+    );
+}
+
+#[test]
+fn a_nested_merge_key_is_reached_through_mappings_only() {
+    // One element lacking the field, by a missing step, a scalar or a list on the
+    // way, leaves the whole array matched by value.
+    for other in [
+        json!({"x": 1}),
+        json!({"m": {"x": 1}}),
+        json!({"m": "n"}),
+        json!({"m": [{"n": "b"}]}),
+    ] {
+        let edited = json!({"m": {"n": "a"}, "v": 1});
+        let declared = json!({"m": {"n": "a"}, "v": 2});
+        writes_keyed(
+            &json!({"s": [edited, other]}),
+            &json!({"s": [declared]}),
+            None,
+            "s=m.n",
+            &json!({"s": [edited, other, declared]}),
+        );
+    }
+}
+
+#[test]
+fn a_scope_inside_a_record_takes_a_nested_merge_key() {
+    let doc = |v: i64| json!({"s": [{"m": {"n": "a"}, "p": {"l": [{"k": {"id": 1}, "v": v}]}}]});
+    for format in FORMATS {
+        let case = Case::new(format, Some(&doc(1)), &doc(2), None);
+        case.applies(&[&format.merge_key("s=m.n"), &format.merge_key("p.l=k.id")]);
+        assert_eq!(case.written(), doc(2), "{format:?}");
+    }
+}
+
+#[test]
+fn a_diagnostic_joins_a_nested_merge_key_with_the_separator() {
+    let record = |tags: Value| json!({"m": {"n": "a"}, "tags": tags});
+    for format in FORMATS {
+        let case = Case::new(
+            format,
+            Some(&json!({"s": [record(json!(["x", "y"])), record(json!([]))]})),
+            &json!({"s": [record(json!(["y", "x"]))]}),
+            None,
+        );
+        let out = case.run(&[&format.merge_key("m.n")]);
+        assert!(out.status.success(), "{format:?}: {out:?}");
+        let err = String::from_utf8(out.stderr).unwrap();
+        let sep = format.sep();
+        for named in [
+            format!("array `s[m{sep}n=\"a\"]{sep}tags` had a contradictory reorder"),
+            format!("array `s` in TARGET holds [m{sep}n=\"a\"] 2 times"),
+        ] {
+            assert!(err.contains(&named), "{format:?}: {err}");
+        }
+    }
+}
+
+/// Stderr of a run in `format` under `specs`, each written with `.`, which must
+/// exit as it would without a warning.
+fn keyed_stderr(
+    format: Format,
+    target: Option<&Value>,
+    desired: &Value,
+    base: Option<&Value>,
+    specs: &[&str],
+) -> String {
+    let case = Case::new(format, target, desired, base);
+    let specs: Vec<String> = specs.iter().map(|spec| format.merge_key(spec)).collect();
+    let mut flags: Vec<&str> = specs.iter().map(String::as_str).collect();
+    let stdout = case.run(&[&flags[..], &["--stdout"]].concat());
+    let out = case.run(&flags);
+    assert!(out.status.success(), "{format:?} {specs:?}: {out:?}");
+    assert_eq!(stdout.stderr, out.stderr, "{format:?} {specs:?}");
+    // What the run wrote is what a second one wants, so `--check` has nothing to do
+    // and says the same.
+    if !out.stderr.is_empty() {
+        flags.push("--check");
+        let check = case.run(&flags);
+        assert_eq!(check.status.code(), Some(0), "{format:?}: {check:?}");
+        assert_eq!(check.stderr, out.stderr, "{format:?} {specs:?}");
+    }
+    String::from_utf8(out.stderr).unwrap()
+}
+
+/// The warning for the scope `scope`, whose array at `at` holds no element carrying
+/// any of `fields`; all three written with `.`.
+fn uncarried(format: Format, scope: &str, at: &str, fields: &str) -> String {
+    let [scope, at, fields] = [scope, at, fields].map(|path| path.replace('.', format.sep()));
+    format!(
+        "config-graft: warning: --merge-key scope `{scope}`: no element of the array \
+         `{at}` in TARGET or DESIRED carries `{fields}`, so they are matched by whole \
+         value\n"
+    )
+}
+
+#[test]
+fn a_scoped_merge_key_no_element_carries_is_reported() {
+    let target = json!({"in": {"s": [{"m": {"n": "a"}, "v": 1}]}});
+    let desired = json!({"in": {"s": [{"m": {"n": "a"}, "v": 2}]}});
+    for format in FORMATS {
+        // A misspelt nested field, a misspelt plain one, and two candidates. BASE's
+        // elements decide nothing about the match, so its carrying one is no help.
+        let base = json!({"in": {"s": [{"m": {"nn": "a"}}]}});
+        for (spec, fields) in [
+            ("in.s=m.nn", "m.nn"),
+            ("in.s=nn", "nn"),
+            ("in.s= m . nn ,k", "m.nn,k"),
+        ] {
+            assert_eq!(
+                keyed_stderr(format, Some(&target), &desired, Some(&base), &[spec]),
+                uncarried(format, "in.s", "in.s", fields),
+                "{format:?} {spec}"
+            );
+        }
+        // A key that holds what splits a spec is named in quotes, as it is written.
+        let quoted = format!("\"n{}x\",\"a,b\"", format.sep());
+        let case = Case::new(format, Some(&target), &desired, None);
+        let out = case.run(&[&format!("--merge-key=in{}s={quoted}", format.sep())]);
+        assert_eq!(
+            String::from_utf8(out.stderr).unwrap(),
+            uncarried(format, "in.s", "in.s", &quoted),
+            "{format:?}"
+        );
+        // A list only DESIRED holds, on the run that adds it, and one of values
+        // that are no records.
+        assert_eq!(
+            keyed_stderr(format, None, &desired, None, &["in.s=nn"]),
+            uncarried(format, "in.s", "in.s", "nn"),
+            "{format:?}"
+        );
+        assert_eq!(
+            keyed_stderr(
+                format,
+                Some(&json!({"l": []})),
+                &json!({"l": [1, 2]}),
+                None,
+                &["l=id"]
+            ),
+            uncarried(format, "l", "l", "id"),
+            "{format:?}"
+        );
+    }
+}
+
+#[test]
+fn a_merge_key_is_not_reported_where_it_says_nothing_or_some_element_carries_it() {
+    let one = |record: Value| json!({"s": [record]});
+    let (a, b) = (one(json!({"n": "a"})), one(json!({"o": "b"})));
+    let empty = json!({"s": []});
+    for format in FORMATS {
+        for (target, desired, spec) in [
+            // A bare field applies to every list, so it need not fit each.
+            (&a, &a, "x.y"),
+            (&empty, &empty, "s=x"),
+            // One element carries it, on either side.
+            (&a, &b, "s=n"),
+            (&b, &a, "s=n"),
+            // Only the app holds the list, so nothing is matched in it.
+            (&a, &json!({"t": 1}), "s=x"),
+        ] {
+            assert_eq!(
+                keyed_stderr(format, Some(target), desired, None, &[spec]),
+                "",
+                "{format:?} {spec}: {target} {desired}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_merge_key_no_element_carries_is_reported_once_for_each_list_in_a_record() {
+    let server = |name: &str, ports: Value| json!({"n": name, "p": ports});
+    let target = json!({"s": [
+        server("a", json!([{"id": 1, "v": 1}])),
+        server("b", json!([{"port": 3}])),
+        server("app", json!([{"id": 5}]))
+    ]});
+    let desired = json!({"s": [
+        server("a", json!([{"id": 1, "v": 2}])),
+        server("b", json!([{"id": 4}])),
+        server("new", json!([{"id": 6}]))
+    ]});
+    for format in FORMATS {
+        let in_record = |name: &str| uncarried(format, "p", &format!("s[n=\"{name}\"].p"), "port");
+        assert_eq!(
+            keyed_stderr(format, Some(&target), &desired, None, &["s=n", "p=port"]),
+            in_record("a") + &in_record("new"),
+            "{format:?}"
+        );
+        // A key DESIRED repeats is one record, so its list is reported once.
+        let twice =
+            json!({"s": [server("a", json!([{"id": 1}])), server("a", json!([{"id": 2}]))]});
+        let err = keyed_stderr(format, Some(&target), &twice, None, &["s=n", "p=port"]);
+        assert_eq!(err.matches("no element of the array").count(), 1, "{err}");
+        // Matched by whole value, a record is not a place a scope starts, so only
+        // the outer key is at fault.
+        assert_eq!(
+            keyed_stderr(format, Some(&target), &desired, None, &["s=nn", "p=port"]),
+            uncarried(format, "s", "s", "nn"),
+            "{format:?}"
+        );
+    }
+}
+
+/// A scope in a keyed record names a list in each, so past five they are counted, for
+/// each scope apart.
+#[test]
+fn a_merge_key_no_element_carries_is_named_for_five_lists_and_counted_past_them() {
+    for (records, rest) in [
+        (5, None),
+        (6, Some("1 further array")),
+        (8, Some("3 further arrays")),
+    ] {
+        let records: Vec<Value> = (0..records)
+            .map(|n| json!({"n": n.to_string(), "p": [{"id": n}], "q": [{"id": n}]}))
+            .collect();
+        let doc = json!({"s": records});
+        for format in FORMATS {
+            let expected: String = ["p", "q"]
+                .iter()
+                .map(|scope| {
+                    let named: String = (0..5)
+                        .map(|n| uncarried(format, scope, &format!("s[n=\"{n}\"].{scope}"), "x"))
+                        .collect();
+                    let counted = rest.map_or_else(String::new, |rest| {
+                        format!(
+                            "config-graft: warning: --merge-key scope `{scope}`: no element \
+                             of {rest} it names carries `x` either\n"
+                        )
+                    });
+                    named + &counted
+                })
+                .collect();
+            assert_eq!(
+                keyed_stderr(format, None, &doc, None, &["s=n", "p=x", "q=x"]),
+                expected,
+                "{format:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_merge_key_is_reported_as_naming_no_list_or_no_element_never_both() {
+    let doc = json!({"s": [{"n": "a"}]});
+    for format in FORMATS {
+        let err = keyed_stderr(format, Some(&doc), &doc, None, &["t=x"]);
+        assert!(
+            err.contains("scope `t` names no array"),
+            "{format:?}: {err}"
+        );
+        assert_eq!(err.lines().count(), 1, "{format:?}: {err}");
+        let err = keyed_stderr(format, Some(&doc), &doc, None, &["s=x"]);
+        assert_eq!(err, uncarried(format, "s", "s", "x"), "{format:?}");
+    }
 }
 
 #[test]
@@ -1061,6 +1421,11 @@ fn usage_errors_exit_two_and_write_nothing() {
         refused.push(vec![name, "--merge-key", &empty_key, target, desired]);
         let empty_last_key = format!("a{}", format.sep());
         refused.push(vec![name, "--keep", &empty_last_key, target, desired]);
+        for malformed in [r#""a"#, r#""a\x""#, r#""a"b"#] {
+            refused.push(vec![name, "--merge-key", malformed, target, desired]);
+            refused.push(vec![name, "--keep", malformed, target, desired]);
+        }
+        refused.push(vec![name, "--merge-key", &empty_last_key, target, desired]);
         if !matches!(format, Format::Json) {
             refused.push([&[name][..], &indent, &[target, desired]].concat());
         }

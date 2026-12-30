@@ -984,23 +984,25 @@ fn json_stderr(target: &str, desired: &str, base: Option<&str>, flags: &[&str]) 
 fn unused_scope_line(scope: &str) -> String {
     format!(
         "config-graft: warning: --merge-key scope `{scope}` names no array in TARGET, \
-         DESIRED or BASE, so it applies to nothing; a key a warning shows quoted \
-         (`x.\"[b]\"`) is written unquoted in a scope (`x.[b]`), and inside a keyed \
-         record a scope starts at the record\n"
+         DESIRED or BASE, so it applies to nothing; a key that holds `.` is written in \
+         double quotes (`x.\"a.b\"`), and inside a keyed record a scope starts at the \
+         record\n"
     )
 }
 
 #[test]
 fn a_merge_key_scope_naming_no_array_is_reported() {
-    // The quoted form a warning prints is not how a scope spells the key, so a path
-    // copied from a warning matches nothing; say so rather than merge by value.
-    let target = r#"{"x":{"[b]":[{"id":1,"v":1}]}}"#;
-    let desired = r#"{"x":{"[b]":[{"id":1,"v":2}]}}"#;
-    let err = json_stderr(target, desired, None, &["--merge-key", r#"x."[b]"=id"#]);
-    assert_eq!(err, unused_scope_line(r#"x."[b]""#));
-    // Written unquoted, the same scope names the array and says nothing.
-    let err = json_stderr(target, desired, None, &["--merge-key", "x.[b]=id"]);
+    // A key holding the separator, written bare, is a path of two.
+    let target = r#"{"x":{"a.b":[{"id":1,"v":1}]}}"#;
+    let desired = r#"{"x":{"a.b":[{"id":1,"v":2}]}}"#;
+    let err = json_stderr(target, desired, None, &["--merge-key", "x.a.b=id"]);
+    assert_eq!(err, unused_scope_line("x.a.b"));
+    // Quoted, as a warning prints it, the same scope names the array and says nothing.
+    let err = json_stderr(target, desired, None, &["--merge-key", r#"x."a.b"=id"#]);
     assert_eq!(err, "");
+    // The words are the user's own, quotes included.
+    let err = json_stderr(target, desired, None, &["--merge-key", r#"x."a.c"=id"#]);
+    assert_eq!(err, unused_scope_line(r#"x."a.c""#));
     // The same scope given twice is reported once.
     let err = json_stderr(
         target,

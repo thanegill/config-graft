@@ -141,32 +141,51 @@ fn quote_key(key: &str) -> String {
 }
 
 /// Whether a path shows `key` as written rather than [`quote_key`]d: only when it
-/// is not empty and holds no space, no `sep` and nothing [`escape_debug`] would
-/// escape. A bare key then ends at the first space or `sep`, so a key holding the
-/// separator cannot pass for a nested path, an empty one cannot pass for nothing
+/// is not empty and holds no space, no `=`, no `sep` and nothing [`escape_debug`]
+/// would escape. A bare key then ends at the first space or `sep`, so a key holding
+/// the separator cannot pass for a nested path, an empty one cannot pass for nothing
 /// at all, and a quote that opens a segment always opens a quoted key. That makes
 /// paths unambiguous as bytes, not to the eye: printable non-ASCII stays bare, so
 /// a key holding a look-alike of `sep` or of a space can still read like another
-/// path.
+/// path. `--merge-key` and `--keep` read a path shown this way back as the same
+/// keys, which is what the `=`, where a `--merge-key` PATH ends, is quoted for.
 fn shows_bare(key: &str, sep: &str) -> bool {
     !key.is_empty()
-        && !key.contains(' ')
+        && !key.contains([' ', '='])
         && !key.contains(sep)
         && key.escape_debug().eq(key.chars())
 }
 
 /// A keyed record's selector, `[field=value]`, wherever a diagnostic names one: in
-/// a path, or as the identity a merge key matched. A field holding a bracket would
-/// read as the selector's own end, so it is quoted, as a key is, and so is one
-/// opening with `"`. `value` is a `--diff` token, whose strings are already quoted.
-pub(crate) fn render_selector(field: &str, value: impl fmt::Display) -> String {
-    let field = if field.contains(['[', ']']) || field.starts_with('"') {
-        quote_key(field)
-    } else {
-        escape_debug(field)
-    };
+/// a path, or as the identity a merge key matched. `field` is the key field's path
+/// from the record. `value` is a `--diff` token, whose strings are already quoted.
+pub(crate) fn render_selector(field: &[String], value: impl fmt::Display, sep: &str) -> String {
+    let field = render_field(field, sep);
     let value = escape_debug_json(&value.to_string());
     format!("[{field}={value}]")
+}
+
+/// Merge-key candidates as `--merge-key` takes them, joined by `,`.
+pub(crate) fn render_fields(fields: &[Vec<String>], sep: &str) -> String {
+    let fields =
+        fmt::from_fn(|f| write_separated(f, fields, ",", |field| render_field(field, sep)));
+    fields.to_string()
+}
+
+/// A merge-key field as `--merge-key` takes it: its keys joined by `sep`, each shown
+/// as [`shows_bare`] says, and quoted too when it holds the `,` that ends a field
+/// there or a bracket, which would read as the end of the selector showing it.
+fn render_field(field: &[String], sep: &str) -> String {
+    let field = fmt::from_fn(|f| {
+        write_separated(f, field, sep, |key| {
+            if shows_bare(key, sep) && !key.contains([',', '[', ']']) {
+                key.clone()
+            } else {
+                quote_key(key)
+            }
+        })
+    });
+    field.to_string()
 }
 
 /// How a path names the document itself, the empty path.
@@ -198,7 +217,9 @@ impl DiagnosticPath {
                     }
                 }
                 Step::Index(index) => write!(out, "[{index}]").expect("writing to a String"),
-                Step::Selector { field, value } => out.push_str(&render_selector(field, value)),
+                Step::Selector { field, value } => {
+                    out.push_str(&render_selector(field, value, sep));
+                }
             }
         }
         out
@@ -345,7 +366,7 @@ impl<L: Leaf> Node<L> {
 
 #[cfg(test)]
 mod tests {
-    use super::{escape_debug, render_f64};
+    use super::{escape_debug, render_f64, render_fields};
     use crate::format::json::JsonLeaf;
     use crate::format::{Format, Json};
     use crate::value::Node;
@@ -372,7 +393,7 @@ mod tests {
     fn path_render_attaches_element_selector_to_the_preceding_key() {
         let mut p = keys(&["tags"]);
         p.prepend(Step::Selector {
-            field: "name".to_string(),
+            field: vec!["name".to_string()],
             value: "\"web\"".to_string(),
         });
         p.prepend(Step::Key("servers".to_string()));
@@ -402,6 +423,47 @@ mod tests {
         assert_eq!(keys(&[r#""[b]""#]).render("."), r#""\"[b]\"""#);
     }
 
+    /// A selector's `app.id` is a field nested in `app`, so a key of that name is quoted.
+    #[test]
+    fn a_selector_tells_a_nested_field_from_a_key_holding_the_separator() {
+        let selector = |field: &[&str], sep: &str| {
+            let field = field.iter().map(ToString::to_string).collect();
+            DiagnosticPath::from_iter([Step::Selector {
+                field,
+                value: "1".to_string(),
+            }])
+            .render(sep)
+        };
+        assert_eq!(selector(&["app", "id"], "."), "[app.id=1]");
+        assert_eq!(selector(&["app.id"], "."), r#"["app.id"=1]"#);
+        assert_eq!(selector(&["app.id"], ":"), "[app.id=1]");
+        assert_eq!(selector(&["m", "a:b"], ":"), r#"[m:"a:b"=1]"#);
+    }
+
+    #[test]
+    fn a_selector_quotes_an_empty_field() {
+        let mut path = keys(&["s"]);
+        path.push(Step::Selector {
+            field: vec![String::new()],
+            value: "1".to_string(),
+        });
+        assert_eq!(path.render("."), r#"s[""=1]"#);
+    }
+
+    #[test]
+    fn merge_key_candidates_quote_a_key_that_would_not_read_back() {
+        let fields = |keys: &[&str]| {
+            keys.iter()
+                .map(|key| vec![key.to_string()])
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(render_fields(&fields(&["n", "@id"]), "/"), "n,@id");
+        assert_eq!(
+            render_fields(&fields(&["a,b", "", "c d", "e=f"]), "."),
+            r#""a,b","","c d","e=f""#
+        );
+    }
+
     #[test]
     fn path_render_quotes_an_empty_key() {
         assert_eq!(keys(&["l", ""]).render("."), r#"l."""#);
@@ -411,7 +473,9 @@ mod tests {
 
     #[test]
     fn path_render_leaves_other_punctuation_unquoted() {
-        assert_eq!(keys(&["a]", "b=c", "d-e"]).render("."), "a].b=c.d-e");
+        assert_eq!(keys(&["a]", "b,c", "d-e"]).render("."), "a].b,c.d-e");
+        // A `=` ends a `--merge-key` PATH, so a key holding one is JSON-quoted too.
+        assert_eq!(keys(&["a", "b=c"]).render("."), r#"a."b=c""#);
         // A key holding a quote, an apostrophe or a backslash is JSON-quoted.
         assert_eq!(keys(&["d'e"]).render("."), r#""d'e""#);
         assert_eq!(keys(&[r#"d"e\f"#]).render("."), r#""d\"e\\f""#);
@@ -481,7 +545,7 @@ mod tests {
         );
         let mut selector = keys(&["t"]);
         selector.prepend(Step::Selector {
-            field: "n".to_string(),
+            field: vec!["n".to_string()],
             value: format!("\"{acute}\""),
         });
         selector.prepend(Step::Key("s".to_string()));
@@ -500,7 +564,7 @@ mod tests {
         );
         let mut two_strings = keys(&["t"]);
         two_strings.prepend(Step::Selector {
-            field: "n".to_string(),
+            field: vec!["n".to_string()],
             value: format!("{{\"a{acute}\":\"{acute}\"}}"),
         });
         two_strings.prepend(Step::Key("s".to_string()));
@@ -531,11 +595,11 @@ mod tests {
 
         let mut selector = keys(&["tags"]);
         selector.prepend(Step::Selector {
-            field: format!("n{override_}"),
+            field: vec![format!("n{override_}")],
             value: format!("\"w{next_line}{}\"", char::from(0x7f_u8)),
         });
         selector.prepend(Step::Key("s".to_string()));
-        assert_eq!(selector.render(":"), r#"s[n\u{202e}="w\u0085\u007f"]:tags"#);
+        assert_eq!(selector.render(":"), r#"s["n\u202e"="w\u0085\u007f"]:tags"#);
 
         let diff = json(&format!(r#"{{"k{override_}":1}}"#)).diff(&json("{}"), ".");
         assert_eq!(diff, format!("- \"k{}u202e\" = 1\n", '\\'));
@@ -559,7 +623,7 @@ mod tests {
             keys(&["k\u{1b}"]).render("."),
             format!(r#""k{backslash}u001b""#)
         );
-        assert_eq!(keys(&["plain_key-1", "a=b"]).render("."), "plain_key-1.a=b");
+        assert_eq!(keys(&["plain_key-1", "a,b"]).render("."), "plain_key-1.a,b");
         assert_eq!(keys(&["<root>"]).render("."), r#""<root>""#);
         assert_eq!(keys(&["x", "<root>"]).render("."), r#"x."<root>""#);
     }
@@ -597,9 +661,10 @@ mod tests {
             ),
             (r#"{"x":{"":1}}"#.to_string(), "+ x.\"\" = 1\n".to_string()),
             (
-                r#"{"plain_key-1":{"a=b":1}}"#.to_string(),
-                "+ plain_key-1.a=b = 1\n".to_string(),
+                r#"{"plain_key-1":{"a,b":1}}"#.to_string(),
+                "+ plain_key-1.a,b = 1\n".to_string(),
             ),
+            (r#"{"a=b":1}"#.to_string(), "+ \"a=b\" = 1\n".to_string()),
         ];
         for (new, expected) in cases {
             assert_eq!(json("{}").diff(&json(&new), "."), expected, "{new}");
@@ -617,7 +682,7 @@ mod tests {
         let selector = |field: &str| {
             let mut p = keys(&["tags"]);
             p.prepend(Step::Selector {
-                field: field.to_string(),
+                field: vec![field.to_string()],
                 value: "1".to_string(),
             });
             p.prepend(Step::Key("s".to_string()));
@@ -626,7 +691,18 @@ mod tests {
         assert_eq!(selector("a]b"), r#"s["a]b"=1].tags"#);
         assert_eq!(selector("[a"), r#"s["[a"=1].tags"#);
         assert_eq!(selector(r#""a"#), r#"s["\"a"=1].tags"#);
-        assert_eq!(selector("a=b"), "s[a=b=1].tags");
+        for field in ["a=b", "a,b", "d'e", " x"] {
+            assert_eq!(selector(field), format!("s[\"{field}\"=1].tags"));
+        }
+        let nested = DiagnosticPath::from_iter([
+            Step::Key("s".to_string()),
+            Step::Selector {
+                field: vec!["a".to_string(), "b]".to_string(), "c d".to_string()],
+                value: "1".to_string(),
+            },
+        ]);
+        assert_eq!(nested.render("."), r#"s[a."b]"."c d"=1]"#);
+        assert_eq!(nested.render(":"), r#"s[a:"b]":"c d"=1]"#);
         let next_line = char::from_u32(0x85).unwrap();
         assert_eq!(
             selector(&format!("a]{next_line}")),

@@ -120,7 +120,7 @@ let
   };
 
   # The same key handed over in the other formats, each with a key beside it that
-  # is dropped, and plist's under a key that holds another format's separator.
+  # is dropped, and under a key that holds YAML's and TOML's separator.
   # XML's are attributes, a list, an element's text and a document type.
   otherFormats = {
     Xml = [
@@ -165,18 +165,10 @@ let
         dropped = 1;
       };
     }
-    (
-      if format == "Plist" then
-        {
-          "com.app".kept = handedOver;
-          ui.kept = handedOver;
-        }
-      else
-        {
-          "com.app".kept = 1;
-          ui.kept = handedOver;
-        }
-    )
+    {
+      "com.app".kept = handedOver;
+      ui.kept = handedOver;
+    }
     { a = 1; }
   ]);
 
@@ -263,7 +255,8 @@ let
         # BASE is still what the last activation to succeed applied, unmarked.
         holds third missed '{"a":1}'
         [ ! -e absent.json ] || fail "an entry with nothing to write created its target"
-        [ "$(yq -p yaml -o json -I 0 . app.yaml)" = '{"ui":{"kept":1},"a":1}' ] || fail "yaml: $(cat app.yaml)"
+        [ "$(yq -p yaml -o json -I 0 . app.yaml)" = '{"com.app":{"kept":1},"ui":{"kept":1},"a":1}' ] \
+          || fail "yaml: $(cat app.yaml)"
         xml_holds third '<device>a</device><folder id="f"/><size>5</size><ui kept="1"/><a>1</a>'
         echo "_keep ok" > $out
       '';
@@ -560,38 +553,38 @@ in
         };
     }
     {
-      name = "a key handed over must be one `--keep` can name, in the format's own separator";
+      name = "a key handed over reaches `--keep` quoted where it would not be read as itself";
       expected = {
-        dotted = true;
-        empty = true;
-        # A key kept with its value needs no `--keep`.
-        dottedValue = [ ];
-        plistDotted = [ ];
-        plistColon = true;
+        home = [
+          "--keep=\"\""
+          "--keep=\"\\\"q\\\"\""
+          "--keep=a b.\"com.app\""
+          "--keep=c:d"
+        ];
+        plist = [
+          "--keep=\"c:d\""
+          "--keep=com.app"
+        ];
       };
       actual =
         let
-          plistRefusals =
-            settings:
-            failedAssertions (
-              nixosConfig (_: {
-                environment.managedPlist."/etc/app.plist".settings = settings;
-              })
-            );
-          unnameable = builtins.any (lib.hasInfix "cannot be told to keep a key");
+          managed =
+            (hmConfig {
+              managedJson."app.json".settings = {
+                "" = handedOver;
+                "\"q\"" = handedOver;
+                "a b"."com.app" = handedOver;
+                "c:d" = handedOver;
+              };
+              managedPlist."app.plist".settings = {
+                "c:d" = handedOver;
+                "com.app" = handedOver;
+              };
+            }).home.managed.reconcilers;
         in
         {
-          dotted = unnameable (refusals {
-            "com.app" = handedOver;
-          });
-          empty = unnameable (refusals {
-            a."" = handedOver;
-          });
-          dottedValue = refusals { "com.app" = kept 1; };
-          plistDotted = plistRefusals { "com.app" = handedOver; };
-          plistColon = unnameable (plistRefusals {
-            "a:b" = handedOver;
-          });
+          home = managed.managedJson."app.json".configGraftArgs;
+          plist = managed.managedPlist."app.plist".configGraftArgs;
         };
     }
     {
