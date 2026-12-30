@@ -141,16 +141,17 @@ fn quote_key(key: &str) -> String {
 }
 
 /// Whether a path shows `key` as written rather than [`quote_key`]d: only when it
-/// is not empty and holds no space, no `sep` and nothing [`escape_debug`] would
-/// escape. A bare key then ends at the first space or `sep`, so a key holding the
-/// separator cannot pass for a nested path, an empty one cannot pass for nothing
+/// is not empty and holds no space, no `=`, no `sep` and nothing [`escape_debug`]
+/// would escape. A bare key then ends at the first space or `sep`, so a key holding
+/// the separator cannot pass for a nested path, an empty one cannot pass for nothing
 /// at all, and a quote that opens a segment always opens a quoted key. That makes
 /// paths unambiguous as bytes, not to the eye: printable non-ASCII stays bare, so
 /// a key holding a look-alike of `sep` or of a space can still read like another
-/// path.
+/// path. `--merge-key` and `--keep` read a path shown this way back as the same
+/// keys, which is what the `=`, where a `--merge-key` PATH ends, is quoted for.
 fn shows_bare(key: &str, sep: &str) -> bool {
     !key.is_empty()
-        && !key.contains(' ')
+        && !key.contains([' ', '='])
         && !key.contains(sep)
         && key.escape_debug().eq(key.chars())
 }
@@ -159,12 +160,12 @@ fn shows_bare(key: &str, sep: &str) -> bool {
 /// a path, or as the identity a merge key matched. `field` is the key field's path
 /// from the record, its keys joined by `sep` as `--merge-key` takes them. A key
 /// holding a bracket would read as the selector's own end, so it is quoted, as a key
-/// in a path is, and so is one opening with `"`. `value` is a `--diff` token, whose
-/// strings are already quoted.
+/// in a path is, and so are an empty one and one opening with `"`. `value` is a
+/// `--diff` token, whose strings are already quoted.
 pub(crate) fn render_selector(field: &[String], value: impl fmt::Display, sep: &str) -> String {
     let field = fmt::from_fn(|f| {
         write_separated(f, field, sep, |key| {
-            if key.contains(['[', ']']) || key.starts_with('"') {
+            if key.is_empty() || key.contains(['[', ']']) || key.starts_with('"') {
                 quote_key(key)
             } else {
                 escape_debug(key)
@@ -173,6 +174,26 @@ pub(crate) fn render_selector(field: &[String], value: impl fmt::Display, sep: &
     });
     let value = escape_debug_json(&value.to_string());
     format!("[{field}={value}]")
+}
+
+/// Merge-key candidates as `--merge-key` takes them: each a path from the record, its
+/// keys joined by `sep` and shown as [`shows_bare`] says, and the fields by `,`, so a
+/// key holding one is quoted too.
+pub(crate) fn render_fields(fields: &[Vec<String>], sep: &str) -> String {
+    let fields = fmt::from_fn(|f| {
+        write_separated(f, fields, ",", |field| {
+            fmt::from_fn(move |f| {
+                write_separated(f, field, sep, |key| {
+                    if shows_bare(key, sep) && !key.contains(',') {
+                        key.clone()
+                    } else {
+                        quote_key(key)
+                    }
+                })
+            })
+        })
+    });
+    fields.to_string()
 }
 
 /// How a path names the document itself, the empty path.
@@ -353,7 +374,7 @@ impl<L: Leaf> Node<L> {
 
 #[cfg(test)]
 mod tests {
-    use super::{escape_debug, render_f64};
+    use super::{escape_debug, render_f64, render_fields};
     use crate::format::json::JsonLeaf;
     use crate::format::{Format, Json};
     use crate::value::Node;
@@ -411,6 +432,30 @@ mod tests {
     }
 
     #[test]
+    fn a_selector_quotes_an_empty_field() {
+        let mut path = keys(&["s"]);
+        path.push(Step::Selector {
+            field: vec![String::new()],
+            value: "1".to_string(),
+        });
+        assert_eq!(path.render("."), r#"s[""=1]"#);
+    }
+
+    #[test]
+    fn merge_key_candidates_quote_a_key_that_would_not_read_back() {
+        let fields = |keys: &[&str]| {
+            keys.iter()
+                .map(|key| vec![key.to_string()])
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(render_fields(&fields(&["n", "@id"]), "/"), "n,@id");
+        assert_eq!(
+            render_fields(&fields(&["a,b", "", "c d", "e=f"]), "."),
+            r#""a,b","","c d","e=f""#
+        );
+    }
+
+    #[test]
     fn path_render_quotes_an_empty_key() {
         assert_eq!(keys(&["l", ""]).render("."), r#"l."""#);
         assert_eq!(keys(&["", "x"]).render(":"), r#""":x"#);
@@ -419,7 +464,9 @@ mod tests {
 
     #[test]
     fn path_render_leaves_other_punctuation_unquoted() {
-        assert_eq!(keys(&["a]", "b=c", "d-e"]).render("."), "a].b=c.d-e");
+        assert_eq!(keys(&["a]", "b,c", "d-e"]).render("."), "a].b,c.d-e");
+        // A `=` ends a `--merge-key` PATH, so a key holding one is JSON-quoted too.
+        assert_eq!(keys(&["a", "b=c"]).render("."), r#"a."b=c""#);
         // A key holding a quote, an apostrophe or a backslash is JSON-quoted.
         assert_eq!(keys(&["d'e"]).render("."), r#""d'e""#);
         assert_eq!(keys(&[r#"d"e\f"#]).render("."), r#""d\"e\\f""#);
@@ -567,7 +614,7 @@ mod tests {
             keys(&["k\u{1b}"]).render("."),
             format!(r#""k{backslash}u001b""#)
         );
-        assert_eq!(keys(&["plain_key-1", "a=b"]).render("."), "plain_key-1.a=b");
+        assert_eq!(keys(&["plain_key-1", "a,b"]).render("."), "plain_key-1.a,b");
         assert_eq!(keys(&["<root>"]).render("."), r#""<root>""#);
         assert_eq!(keys(&["x", "<root>"]).render("."), r#"x."<root>""#);
     }
@@ -605,9 +652,10 @@ mod tests {
             ),
             (r#"{"x":{"":1}}"#.to_string(), "+ x.\"\" = 1\n".to_string()),
             (
-                r#"{"plain_key-1":{"a=b":1}}"#.to_string(),
-                "+ plain_key-1.a=b = 1\n".to_string(),
+                r#"{"plain_key-1":{"a,b":1}}"#.to_string(),
+                "+ plain_key-1.a,b = 1\n".to_string(),
             ),
+            (r#"{"a=b":1}"#.to_string(), "+ \"a=b\" = 1\n".to_string()),
         ];
         for (new, expected) in cases {
             assert_eq!(json("{}").diff(&json(&new), "."), expected, "{new}");

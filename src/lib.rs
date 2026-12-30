@@ -238,16 +238,26 @@ fn byte_help(format: FormatKind) -> impl FnMut(clap::Arg) -> clap::Arg {
 /// `--merge-key`'s help on the byte subcommand for `format`, with what only that
 /// format's does before the example.
 fn merge_key_help(format: FormatKind) -> String {
+    let sep = format.path_sep();
+    let quoting = if format.quotes_keys() {
+        format!(
+            " A key in double quotes is a JSON string, taken literally: write one that \
+             is empty, starts with a quote, or holds \"{sep}\", \"=\", \",\" or outer \
+             spaces that way, such as 'x{sep}\"a{sep}b\"=name' in a shell."
+        )
+    } else {
+        String::new()
+    };
     format!(
         "Identify object-array elements by a field, so the array merge matches keyed \
          records (and merges their fields) instead of whole values. FIELD (or f1,f2) \
          applies to any array of objects; PATH=FIELD applies only to the array at PATH, \
          its full path from the document root (or, inside a matched record, from that \
-         record) with segments joined by {joined_by}, each key written unquoted. A PATH \
-         that names no array in TARGET, DESIRED or BASE is reported on stderr, and a \
-         spec with no FIELD, or with an empty PATH or an empty key in it, is a usage \
-         error.{note} Repeatable, e.g. --merge-key name --merge-key spec{sep}containers=name",
-        sep = format.path_sep(),
+         record) with segments joined by {joined_by}, as a warning or --diff prints \
+         them.{quoting} A PATH that names no array in TARGET, DESIRED or BASE is reported \
+         on stderr, and a spec with no FIELD, or with an empty PATH, an empty key that is \
+         not quoted or a malformed quoted one, is a usage error.{note} Repeatable, e.g. \
+         --merge-key name --merge-key spec{sep}containers=name",
         joined_by = format.path_sep_words(),
         note = format.merge_key_note(),
     )
@@ -255,17 +265,26 @@ fn merge_key_help(format: FormatKind) -> String {
 
 /// `--keep`'s help on the byte subcommand for `format`.
 fn keep_help(format: FormatKind) -> String {
+    let sep = format.path_sep();
+    let quoting = if format.quotes_keys() {
+        format!(
+            ", or in double quotes as a JSON string, for one that is empty, starts with a \
+             quote or holds \"{sep}\", such as '\"a{sep}b\"' in a shell; a path a \
+             warning or --diff prints is written this way"
+        )
+    } else {
+        String::new()
+    };
     format!(
         "Never prune the key at PATH, or anything under it, even when BASE holds it and \
          DESIRED does not: this hands a key to the app, with the value it has. It \
          protects the key from being removed, not from being overwritten: a value \
          DESIRED holds for it is still written on every run. PATH is the key's full \
          path from the document root, its keys joined by {joined_by} and taken exactly \
-         as written. One that runs into an array keeps the whole array, with a warning \
-         when that stops a prune, and one that names no key is no error. An empty PATH, \
-         or one with an empty key in it, is a usage error. Repeatable, e.g. --keep \
-         theme --keep ui{sep}font",
-        sep = format.path_sep(),
+         as written{quoting}. One that runs into an array keeps the whole array, with a \
+         warning when that stops a prune, and one that names no key is no error. An empty \
+         PATH, or one with an empty key that is not quoted or a malformed quoted one, is a \
+         usage error. Repeatable, e.g. --keep theme --keep ui{sep}font",
         joined_by = format.path_sep_words(),
     )
 }
@@ -600,6 +619,9 @@ mod tests {
                 "{name}"
             );
             let keep = help("keep");
+            for help in [&merge_key, &keep] {
+                assert_eq!(help.contains("double quotes"), name != "xml", "{help}");
+            }
             for expected in [
                 format!("ui{sep}font"),
                 format!("keys joined by {joined_by} "),

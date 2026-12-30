@@ -2036,9 +2036,9 @@ fn an_unused_merge_key_scope_is_named_with_the_plist_separator() {
     assert_eq!(
         String::from_utf8(out.stderr).unwrap(),
         "config-graft: warning: --merge-key scope `x:y` names no array in TARGET, \
-         DESIRED or BASE, so it applies to nothing; a key a warning shows quoted \
-         (`x:\"[b]\"`) is written unquoted in a scope (`x:[b]`), and inside a keyed \
-         record a scope starts at the record\n"
+         DESIRED or BASE, so it applies to nothing; a key that holds `:` is written in \
+         double quotes (`x:\"a:b\"`), and inside a keyed record a scope starts at the \
+         record\n"
     );
 }
 

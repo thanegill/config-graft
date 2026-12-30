@@ -2,7 +2,7 @@ use super::*;
 use crate::format::json::JsonLeaf;
 use crate::format::Json;
 use crate::test_support::within_a_minute;
-use crate::warning::WarningKind;
+use crate::warning::{DiagnosticPath, WarningKind};
 use json_syntax::{Parse, Print};
 use serde_json::{json, Value};
 
@@ -1317,6 +1317,171 @@ mod merge_keys {
     }
 
     #[test]
+    fn a_quoted_key_is_taken_literally() {
+        for sep in [".", ":", "/"] {
+            let quoted = format!(r#" x {sep} "a{sep}b=c,d" {sep}" e "{sep}""= "f,g=h{sep}i" , j "#);
+            let path = [
+                "x".to_string(),
+                format!("a{sep}b=c,d"),
+                " e ".into(),
+                String::new(),
+            ];
+            let (global, scoped) = parsed(&[&quoted, r#"k,"l=m""#, r#""""#], sep);
+            assert_eq!(global, fields(&["k", "l=m", ""]));
+            assert_eq!(
+                scoped,
+                HashMap::from([(path.to_vec(), fields(&[&format!("f,g=h{sep}i"), "j"]))])
+            );
+        }
+        // JSON's escapes, an escaped quote and a backslash before the closing one.
+        let (global, _) = parsed(&[r#""a\"b\\","\u00e9\ud83d\ude00\n""#], ".");
+        assert_eq!(global, fields(&["a\"b\\", "\u{e9}\u{1f600}\n"]));
+        // Only a key that starts with a quote is quoted.
+        let (_, scoped) = parsed(&[r#"a"b.c"d=f"#], ".");
+        assert_eq!(
+            scoped,
+            HashMap::from([(strings(&["a\"b", "c\"d"]), fields(&["f"]))])
+        );
+    }
+
+    #[test]
+    fn a_malformed_quoted_key_is_refused() {
+        for (path, problem) in [
+            (r#""a"#, "and is never closed"),
+            (r#""a\""#, "and is never closed"),
+            (
+                r#""a\x""#,
+                "and is not valid JSON (unexpected character `x`)",
+            ),
+            (
+                "\"a\tb\"",
+                "and is not valid JSON (unexpected character `\\t`)",
+            ),
+            (
+                r#""\ud800""#,
+                "and is not valid JSON (missing low surrogate)",
+            ),
+            (
+                r#""\udc00""#,
+                "and is not valid JSON (invalid Unicode code point dc00)",
+            ),
+            (r#""a"b"#, "and goes on after the closing one"),
+            (r#""a" b.c"#, "and goes on after the closing one"),
+            (r#""a""b""#, "and goes on after the closing one"),
+        ] {
+            let reason = |given: &str| {
+                format!("{given:?} has a key that starts with a double quote {problem}; ")
+            };
+            for spec in [path.to_string(), format!("{path}=f"), format!("k={path}")] {
+                let error = MergeKeys::parse(&strings(&[&spec]), ".").err().unwrap();
+                assert!(error.starts_with(&reason(&spec)), "{spec}: {error}");
+            }
+            let error = KeptKeys::parse(&strings(&[path]), ".").unwrap_err();
+            assert!(error.starts_with(&reason(path)), "{path}: {error}");
+        }
+        // A `,` splits no PATH, so it cannot follow a quoted key there.
+        let error = MergeKeys::parse(&strings(&[r#""a",b=f"#]), ".")
+            .err()
+            .unwrap();
+        assert!(error.contains("goes on after the closing one"), "{error}");
+        // `--keep` trims nothing.
+        for path in [r#""a" "#, r#""a" .b"#] {
+            let error = KeptKeys::parse(&strings(&[path]), ".").unwrap_err();
+            assert!(error.contains("goes on after the closing one"), "{error}");
+        }
+        assert_eq!(
+            KeptKeys::parse(&strings(&[r#"x. "a""#]), "."),
+            Ok(KeptKeys(vec![keys(&["x", r#" "a""#])]))
+        );
+    }
+
+    /// A key path `--diff` or a warning prints, given to `--keep` or as a
+    /// `--merge-key` PATH, names the keys it was printed for.
+    #[test]
+    fn a_printed_path_reads_back_as_its_keys() {
+        let awkward = [
+            "a",
+            "",
+            " ",
+            " a ",
+            "a b",
+            "a.b",
+            "a:b",
+            "a/b",
+            ".",
+            "a=b",
+            "=",
+            "a,b",
+            ",",
+            "\"",
+            "\"a\"",
+            "a\"b",
+            "'",
+            "a\\",
+            "\\\"",
+            "\t",
+            "\n",
+            "\u{1b}",
+            "\u{7f}",
+            "\u{85}",
+            "\u{a0}",
+            "\u{3000}",
+            "\u{202e}",
+            "\u{301}",
+            "a\u{301}",
+            "\u{e9}",
+            "\u{1f600}",
+            "\u{e0001}",
+            "<root>",
+            "[b]",
+            "a[0]",
+            "[n=\"a\"]",
+            "@id",
+            "#text",
+            "-a",
+        ];
+        for sep in [".", ":", "/"] {
+            let mut checked = 0;
+            for (first, last) in awkward
+                .iter()
+                .flat_map(|first| awkward.iter().map(move |last| (first, last)))
+            {
+                for path in [keys(&[first]), keys(&[first, "x", last])] {
+                    let warned = path
+                        .iter()
+                        .cloned()
+                        .map(Step::Key)
+                        .collect::<DiagnosticPath>()
+                        .render(sep);
+                    let document = path
+                        .iter()
+                        .rfold(json!(1), |inner, key| json!({key: inner}));
+                    let diff = n(json!({})).diff(&n(document), sep);
+                    let listed = diff
+                        .strip_prefix("+ ")
+                        .and_then(|line| line.strip_suffix(" = 1\n"))
+                        .unwrap();
+                    for shown in [warned.as_str(), listed] {
+                        assert_eq!(
+                            KeptKeys::parse(&strings(&[shown]), sep),
+                            Ok(KeptKeys(vec![path.clone()])),
+                            "{shown}"
+                        );
+                        let (_, scoped) = parsed(&[&format!("{shown}=id")], sep);
+                        assert_eq!(
+                            scoped,
+                            HashMap::from([(path.to_vec(), fields(&["id"]))]),
+                            "{shown}"
+                        );
+                        checked += 1;
+                    }
+                }
+            }
+            assert_eq!(checked, awkward.len() * awkward.len() * 4);
+        }
+    }
+
+    #[test]
     fn repeated_specs_extend_the_same_rule() {
         let (global, scoped) = parsed(&["servers=name", "id", "servers=id", "key"], ".");
         assert_eq!(global, fields(&["id", "key"]));
@@ -1469,8 +1634,8 @@ mod kept_keys {
     /// whether DESIRED still holds the array, by value or by merge key, or dropped it.
     #[test]
     fn a_path_running_into_an_array_keeps_all_of_it_and_warns() {
-        let warning = "--keep `m.list.x` runs into the array `m.list`, whose elements a \
-                       PATH cannot name, so nothing in that array is pruned";
+        let path = r#""a.b".list.x"#;
+        let warning = r#"--keep `"a.b".list.x` runs into the array `"a.b".list`, whose elements a PATH cannot name, so nothing in that array is pruned"#;
         for (held, desired, merged) in [
             (
                 json!([{"x": 1, "y": 1}, 2]),
@@ -1483,20 +1648,20 @@ mod kept_keys {
                 json!([{"name": "a", "x": 1, "y": 1}, {"name": "b"}]),
             ),
         ] {
-            let held = json!({"m": {"list": held, "other": [1]}});
+            let held = json!({"a.b": {"list": held, "other": [1]}});
             assert_eq!(
                 keeping_warned(
-                    &["m.list.x"],
+                    &[path],
                     held.clone(),
-                    json!({"m": {"list": desired}}),
+                    json!({"a.b": {"list": desired}}),
                     held.clone()
                 ),
-                (json!({"m": {"list": merged}}), vec![warning.to_string()])
+                (json!({"a.b": {"list": merged}}), vec![warning.to_string()])
             );
             assert_eq!(
-                keeping_warned(&["m.list.x"], held.clone(), json!({}), held.clone()),
+                keeping_warned(&[path], held.clone(), json!({}), held.clone()),
                 (
-                    json!({"m": {"list": held["m"]["list"]}}),
+                    json!({"a.b": {"list": held["a.b"]["list"]}}),
                     vec![warning.to_string()]
                 )
             );
@@ -1633,6 +1798,10 @@ mod kept_keys {
             Ok(KeptKeys(vec![keys(&["a.b", "c"])]))
         );
         assert_eq!(parse(&[], "."), Ok(KeptKeys::default()));
+        assert_eq!(
+            parse(&[r#" x."a.b"."""#], "."),
+            Ok(KeptKeys(vec![keys(&[" x", "a.b", ""])]))
+        );
     }
 
     #[test]
@@ -1643,7 +1812,10 @@ mod kept_keys {
         for path in [".", ".a", "a.", "a..b"] {
             let error = parse(&["a", path], ".").unwrap_err();
             assert!(error.contains(&format!("{path:?}")), "{error}");
-            assert!(error.contains("empty key"), "{error}");
+            assert!(
+                error.contains(r#"empty key; a key that is empty or holds `.` is written in double quotes (`""`, `"a.b"`)"#),
+                "{error}"
+            );
         }
     }
 }

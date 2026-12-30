@@ -71,9 +71,8 @@ impl Format {
     }
 
     /// `doc`, a JSON object of strings, integers, floats, booleans, arrays and
-    /// objects, in this format's own syntax. Keys are written bare, as people write
-    /// them (every key here is an identifier), and strings in JSON's quoting, which
-    /// YAML and TOML read alike for ASCII text.
+    /// objects, in this format's own syntax. Keys are written as [`key_text`] says,
+    /// and strings in JSON's quoting, which YAML and TOML read alike for ASCII text.
     fn render(self, doc: &Value) -> Vec<u8> {
         match self {
             Format::Json => serde_json::to_vec_pretty(doc).unwrap(),
@@ -135,6 +134,15 @@ impl Format {
     }
 }
 
+/// `key` as YAML and TOML write it: bare, as people do, when it is an identifier, and
+/// otherwise in JSON's quoting, which both read alike for ASCII text.
+fn key_text(key: &str) -> String {
+    if !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return key.to_string();
+    }
+    Value::from(key).to_string()
+}
+
 fn yaml_document(doc: &Value) -> String {
     let mut out = String::new();
     match doc {
@@ -151,7 +159,7 @@ fn yaml_block(doc: &Value, indent: usize, out: &mut String) {
     match doc {
         Value::Object(map) => {
             for (key, value) in map {
-                write!(out, "{pad}{key}:").unwrap();
+                write!(out, "{pad}{}:", key_text(key)).unwrap();
                 yaml_entry(value, indent, out);
             }
         }
@@ -199,18 +207,18 @@ fn toml_document(doc: &Value) -> String {
     out
 }
 
-fn toml_table(map: &Map<String, Value>, path: &[&str], out: &mut String) {
+fn toml_table(map: &Map<String, Value>, path: &[String], out: &mut String) {
     fn section(value: &Value) -> Option<&Map<String, Value>> {
         value.as_object().filter(|table| !table.is_empty())
     }
     for (key, value) in map.iter().filter(|(_, value)| section(value).is_none()) {
-        writeln!(out, "{key} = {}", toml_inline(value)).unwrap();
+        writeln!(out, "{} = {}", key_text(key), toml_inline(value)).unwrap();
     }
     for (key, table) in map
         .iter()
         .filter_map(|(key, value)| Some((key, section(value)?)))
     {
-        let path = [path, &[key.as_str()]].concat();
+        let path = [path, &[key_text(key)]].concat();
         writeln!(out, "\n[{}]", path.join(".")).unwrap();
         toml_table(table, &path, out);
     }
@@ -221,7 +229,7 @@ fn toml_inline(value: &Value) -> String {
         Value::Object(map) => {
             let entries: Vec<String> = map
                 .iter()
-                .map(|(key, value)| format!("{key} = {}", toml_inline(value)))
+                .map(|(key, value)| format!("{} = {}", key_text(key), toml_inline(value)))
                 .collect();
             format!("{{{}}}", entries.join(", "))
         }
@@ -597,6 +605,43 @@ fn a_merge_key_matches_records_by_field() {
         &["--merge-key", "n"],
         &json!({"s": [{"n": "a", "v": 3, "up": true}, {"n": "c"}, {"n": "app", "v": 9}]}),
     );
+}
+
+/// A key holding what a path splits at, written in quotes: as a list's key and as the
+/// field its records are matched by, each alone and as `--diff` prints it for `--keep`.
+#[test]
+fn a_quoted_key_names_a_key_that_holds_what_splits_a_path() {
+    for format in FORMATS {
+        let odd = format!("a{}b=c, \"d", format.sep());
+        let quoted = Value::from(odd.as_str()).to_string();
+        let doc = |v: i64, app: bool| {
+            let mut record = json!({ &odd: 1, "v": v });
+            if app {
+                record["app"] = json!(true);
+            }
+            json!({"in": {&odd: [record]}})
+        };
+        let path = format!("in{}{quoted}", format.sep());
+        for spec in [quoted.clone(), format!("{path}={quoted}")] {
+            let case = Case::new(format, Some(&doc(1, true)), &doc(2, false), None);
+            case.applies(&["--merge-key", &spec]);
+            assert_eq!(case.written(), doc(2, true), "{format:?} {spec}");
+        }
+
+        let held = json!({"in": {&odd: 1, "drop": 1}, "a": 1});
+        let case = Case::new(format, Some(&held), &json!({"a": 1}), Some(&held));
+        let diff = String::from_utf8(case.run(&["--diff", "--check"]).stdout).unwrap();
+        assert!(
+            diff.contains(&format!("- {path} = 1\n")),
+            "{format:?}: {diff}"
+        );
+        case.applies(&["--keep", &path]);
+        assert_eq!(
+            case.written(),
+            json!({"in": {&odd: 1}, "a": 1}),
+            "{format:?}"
+        );
+    }
 }
 
 #[test]
@@ -1061,6 +1106,10 @@ fn usage_errors_exit_two_and_write_nothing() {
         refused.push(vec![name, "--merge-key", &empty_key, target, desired]);
         let empty_last_key = format!("a{}", format.sep());
         refused.push(vec![name, "--keep", &empty_last_key, target, desired]);
+        for malformed in [r#""a"#, r#""a\x""#, r#""a"b"#] {
+            refused.push(vec![name, "--merge-key", malformed, target, desired]);
+            refused.push(vec![name, "--keep", malformed, target, desired]);
+        }
         if !matches!(format, Format::Json) {
             refused.push([&[name][..], &indent, &[target, desired]].concat());
         }

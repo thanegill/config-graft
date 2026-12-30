@@ -10,8 +10,9 @@
 use std::fmt;
 use std::path::PathBuf;
 
+use crate::format::FormatKind;
 use crate::mode::{special_bit_names, ModeCause, ModeChange};
-use crate::render::{render_selector, write_separated};
+use crate::render::{render_fields, render_selector, write_separated};
 use crate::value::{Leaf, Node};
 
 /// One step of a [`DiagnosticPath`].
@@ -267,16 +268,23 @@ impl<L: Leaf> Warning<L> {
             ),
             WarningKind::UnusedMergeKeyScope { scope } => format!(
                 "--merge-key scope `{}` names no array in TARGET, DESIRED or BASE, so \
-                 it applies to nothing; a key a warning shows quoted \
-                 (`x{sep}\"[b]\"`) is written unquoted in a scope (`x{sep}[b]`), and \
-                 inside a keyed record a scope starts at the record",
-                as_typed(scope)
+                 it applies to nothing; {}inside a keyed record a scope starts at the \
+                 record",
+                as_typed(scope),
+                if sep == FormatKind::Xml.path_sep() {
+                    String::new()
+                } else {
+                    format!(
+                        "a key that holds `{sep}` is written in double quotes \
+                         (`x{sep}\"a{sep}b\"`), and "
+                    )
+                }
             ),
             WarningKind::UnkeyedScope { scope, fields } => format!(
                 "--merge-key scope `{}`: an element there carries none of `{}`, so it is \
                  not keyed and merges field by field; --list makes it a list",
                 as_typed(scope),
-                fields_as_typed(fields, sep)
+                render_fields(fields, sep)
             ),
             WarningKind::UnusedList {
                 path,
@@ -298,7 +306,11 @@ impl<L: Leaf> Warning<L> {
             WarningKind::KeptPathStopped { kept } => format!(
                 "--keep `{}` runs into the array `{at}`, whose elements a PATH cannot \
                  name, so nothing in that array is pruned",
-                as_typed(&kept.join(sep))
+                kept.iter()
+                    .cloned()
+                    .map(Step::Key)
+                    .collect::<DiagnosticPath>()
+                    .render(sep)
             ),
             WarningKind::XmlNilCleared => format!(
                 "`{at}` was xsi:nil in TARGET, and DESIRED gives it content, which a nil \
@@ -405,13 +417,6 @@ fn as_typed(text: &str) -> String {
             _ => c.escape_debug().to_string(),
         })
         .collect()
-}
-
-/// Merge-key candidates as `--merge-key` takes them: each a path whose keys are
-/// joined by `sep`, and the fields by `,`.
-fn fields_as_typed(fields: &[Vec<String>], sep: &str) -> String {
-    let joined: Vec<String> = fields.iter().map(|field| field.join(sep)).collect();
-    as_typed(&joined.join(","))
 }
 
 /// Drops from `warnings` each one another there says better: a scope reported

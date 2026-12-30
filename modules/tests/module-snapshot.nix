@@ -650,7 +650,6 @@ let
           "/etc/app/runtime.json".source = "/run/secrets/app.json";
           "/etc/app/keep.json".settings = {
             a = [ { _keep = true; } ];
-            "b.c"._keep = true;
           };
           "/etc/app/suffix.json" = {
             systemdService = "app.service";

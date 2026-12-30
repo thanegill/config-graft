@@ -190,7 +190,7 @@ environment.managedJson."/var/lib/music-assistant/settings.json" = {
 - If an array is found where a key handed to the app has an object, nothing in that array is removed, and a warning names the key and the array. In XML that happens when the app repeats the element that holds the key.
 - Taking the marker off and leaving the plain value makes the key an ordinary one again: deleting it after the next activation prunes it.
 - An entry whose `settings` only hand keys to the app writes nothing, so it leaves a target that doesn't exist alone.
-- The build fails, naming the entry and the key, for a marker with another field beside `_keep` and `value`, a `_keep` that isn't `true`, a marker inside a list or inside another marker, and a key handed to the app that is empty or holds the format's path separator (`.`, `:` for plist or `/` for XML), which config-graft's `--keep` can't name; one with a `value` may.
+- The build fails, naming the entry and the key, for a marker with another field beside `_keep` and `value`, a `_keep` that isn't `true`, and a marker inside a list or inside another marker.
 - In XML, an attribute (`gui."@theme"`), a list of elements and the `"!DOCTYPE"` are marked like any key. The build also fails for these, saying what to mark instead:
   - a `#text` handed to the app as its element's only key: mark the element, whose value the text is;
   - a prefix handed to the app inside `"@xmlns"`: mark `"@xmlns:x"`, beside it;

@@ -175,6 +175,7 @@ let
       `#text` beside child elements (mixed content, which config-graft
       refuses) unless it is only whitespace.
     '';
+    quotesKeys = false;
     mergeKeysNote = " The path starts at the root element, and a field is a child element's name or an `@attribute` (`configuration/folder=@id`).";
     builder = reconciler.mkFileReconciler;
     attributes = byteAttributes record;

@@ -1334,13 +1334,6 @@
           ""
         ],
         [
-          "environment.managedJson.\"/etc/app/keep.json\" hands `b.c` to the app",
-          "(`{ _keep = true; }`), but config-graft cannot be told to keep a key",
-          "that is empty or holds `.`, which joins the keys of a path. Give it a",
-          "`value`, or switch once with a `value` and then remove it.",
-          ""
-        ],
-        [
           "environment.managedPlist.\"/etc/app/domain.plist\".cfprefsdDomain is set,",
           "but cfprefsd and defaults exist only on Darwin (this configuration",
           "targets x86_64-linux). Unset it to edit the",

@@ -54,9 +54,18 @@ Forms of `--merge-key`, which can be repeated:
 
 - `--merge-key name` applies to every array of objects.
 - `--merge-key name,id` gives candidate fields; the first one present wins.
-- `--merge-key servers=name` applies only to the array at that path. The path runs from the document root (or, inside a matched record, from that record), with segments joined by `.` (`:` for plist, `/` for XML), so `--merge-key spec.containers=name` and `--merge-key spec.template.containers=name` can differ. Write each key in the path unquoted and unescaped, as the file spells it, even one a warning prints quoted (`x.[b]`, not `x."[b]"`); a scoped key whose path names no array in any input is reported on stderr.
+- `--merge-key servers=name` applies only to the array at that path. The path runs from the document root (or, inside a matched record, from that record), with segments joined by `.` (`:` for plist, `/` for XML), so `--merge-key spec.containers=name` and `--merge-key spec.template.containers=name` can differ. A scoped key whose path names no array in any input is reported on stderr.
 
-A `--merge-key` that names no field (`servers=`), or whose path is empty or has an empty key (`.=name`, or `:=name` for plist), is a usage error (exit 2). A spec splits at its first `=`, the path at the separator, and fields and path keys are trimmed, so a path can't name a key that is empty, has leading or trailing spaces, or holds the separator or `=`; key such an array with an unscoped `--merge-key FIELD` instead.
+A key that holds the separator is written in double quotes, as is one that is empty, starts with a quote, has leading or trailing spaces, or holds `=` or (in a field) `,`. What is in the quotes is a JSON string and names exactly that key. The shell takes quotes of its own away, so wrap the whole spec in single quotes:
+
+```sh
+config-graft json --merge-key '"my.servers"=name' config.json desired.json
+config-graft json --merge-key 'plugins="app.kubernetes.io/name"' config.json desired.json
+```
+
+Warnings and `--diff` print a key path the same way, so one without a `[...]` selector or index can be copied into the flag as it is.
+
+A `--merge-key` that names no field (`servers=`), or whose path is empty or has an empty key without quotes (`.=name`, or `:=name` for plist), is a usage error (exit 2), and so is a quote that is never closed, one around something that isn't valid JSON, or text after the closing one.
 
 Keying engages only when a key resolves and every element on both sides is an object carrying it; otherwise the merge falls back to matching by value. Two records with the same key in one input collapse to the first, with a warning.
 

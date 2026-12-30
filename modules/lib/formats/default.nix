@@ -10,7 +10,8 @@
 # generator (`generatorSettings`); and how it post-processes a DESIRED generated
 # from them (`postProcessDesired`). A format whose `settings` or `mergeKeys` mean
 # something of its own says so in `settingsNote` and `mergeKeysNote`, which end
-# those options' descriptions.
+# those options' descriptions, and one whose keys can't hold the separator, a space or
+# a quote (an XML name) sets `quotesKeys` to false.
 # plist's `cfprefsdDomain` record is `formats.plist.domain`, and a tree's is
 # `directoryFormat`. Then the helpers that build or check a format's DESIRED, which
 # the records share.
@@ -74,6 +75,14 @@ let
         refused = [ ];
       };
 
+  # `key` as `--keep` takes it: quoted when it would not be read as itself.
+  keepKey =
+    format: key:
+    if key == "" || lib.hasPrefix "\"" key || lib.hasInfix format.pathSeparator key then
+      builtins.toJSON key
+    else
+      key;
+
   # How a byte-format entry's options map to its reconciler's attributes, a
   # domain's included: its format and DESIRED, which holds every kept key's value;
   # `nextBase`, which holds no kept key, so no later run prunes one; and beside its
@@ -105,7 +114,10 @@ let
       desired = documentOf name kept.desired;
       nextBase = if kept.base == kept.desired then null else documentOf "${name}-base" kept.base;
       configGraftArgs =
-        entry.args ++ map (path: "--keep=${lib.concatStringsSep format.pathSeparator path}") kept.released;
+        entry.args
+        ++ map (
+          path: "--keep=${lib.concatMapStringsSep format.pathSeparator (keepKey format) path}"
+        ) kept.released;
       createIfMissing = (entry.createIfMissing or true) && !nothingToWrite;
       active = entry.settings != { } || entry.source != null;
     }
@@ -116,16 +128,13 @@ let
   followSymlinksArgs = config: lib.optional config.followSymlinks "--follow-symlinks";
 
   # A `_keep` marker in `settings` that cannot be used, each with where it is and
-  # why; and a key handed to the app that `--keep`, a path of keys, cannot name.
+  # why.
   keepAssertions =
     format:
     { id, entry, ... }:
     let
       kept = keptSettings entry;
       pathOf = path: "`${lib.concatStringsSep format.pathSeparator path}`";
-      unnameable = builtins.filter (lib.any (
-        key: key == "" || lib.hasInfix format.pathSeparator key
-      )) kept.released;
     in
     [
       {
@@ -137,15 +146,6 @@ let
           ) kept.refused}
           A marker is `{ _keep = true; value = ...; }` or `{ _keep = true; }`, in
           place of the value of one key.
-        '';
-      }
-      {
-        assertion = unnameable == [ ];
-        message = ''
-          ${id} hands ${lib.concatMapStringsSep ", " pathOf unnameable} to the app
-          (`{ _keep = true; }`), but config-graft cannot be told to keep a key
-          that is empty or holds `${format.pathSeparator}`, which joins the keys of a path. Give it a
-          `value`, or switch once with a `value` and then remove it.
         '';
       }
     ];
