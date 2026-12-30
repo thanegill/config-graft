@@ -7,18 +7,14 @@
         ]
       },
       "locked": {
-        "lastModified": 1798400032,
-        "narHash": "sha256-u4jBeyEQfxODIBqdkvnMC0CF88NP7n5Bx4BYrM7gAgw=",
-        "owner": "thanegill",
-        "repo": "config-graft",
-        "rev": "2fd8dcb6725d48922e4a944ef3720e9e6972cafd",
-        "type": "github"
+        "path": "../..",
+        "type": "path"
       },
       "original": {
-        "owner": "thanegill",
-        "repo": "config-graft",
-        "type": "github"
-      }
+        "path": "../..",
+        "type": "path"
+      },
+      "parent": []
     },
     "home-manager": {
       "inputs": {
