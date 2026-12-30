@@ -250,14 +250,16 @@ fn merge_key_help(format: FormatKind) -> String {
     };
     format!(
         "Identify object-array elements by a field, so the array merge matches keyed \
-         records (and merges their fields) instead of whole values. FIELD (or f1,f2) \
-         applies to any array of objects; PATH=FIELD applies only to the array at PATH, \
-         its full path from the document root (or, inside a matched record, from that \
-         record) with segments joined by {joined_by}, as a warning or --diff prints \
-         them.{quoting} A PATH that names no array in TARGET, DESIRED or BASE is reported \
-         on stderr, and a spec with no FIELD, or with an empty PATH, an empty key that is \
-         not quoted or a malformed quoted one, is a usage error.{note} Repeatable, e.g. \
-         --merge-key name --merge-key spec{sep}containers=name",
+         records (and merges their fields) instead of whole values. FIELD (or f1,f2, the \
+         first present) applies to any array of objects; PATH=FIELD applies only to the \
+         array at PATH, its full path from the document root (or, inside a matched \
+         record, from that record) with segments joined by {joined_by}, as a warning or \
+         --diff prints them. FIELD can name one nested in each record, its path from the \
+         record written the same way (metadata{sep}name).{quoting} A PATH that names no \
+         array in TARGET, DESIRED or BASE is reported on stderr, and a spec with no FIELD, \
+         with an empty PATH, or with an empty key that is not quoted or a malformed quoted \
+         one in either, is a usage error.{note} Repeatable, e.g. --merge-key name \
+         --merge-key spec{sep}containers=name",
         joined_by = format.path_sep_words(),
         note = format.merge_key_note(),
     )
@@ -613,6 +615,8 @@ mod tests {
             assert!(merge_key.contains(&example), "{name}");
             let joined = format!("segments joined by {joined_by},");
             assert!(merge_key.contains(&joined), "{name}: {merge_key}");
+            let nested = format!("(metadata{sep}name)");
+            assert!(merge_key.contains(&nested), "{name}: {merge_key}");
             assert_eq!(
                 merge_key.contains("is a list of records"),
                 name == "xml",

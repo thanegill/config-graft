@@ -465,6 +465,7 @@ in
             example = [
               "name"
               "spec${format.pathSeparator}containers=name"
+              "items=metadata${format.pathSeparator}name"
             ]
             ++ lib.optional (format.quotesKeys or true) "\"my${format.pathSeparator}servers\"=name";
             description = ''
@@ -474,9 +475,11 @@ in
               first present wins) applies to every such array; `PATH=FIELD` only
               to the array at `PATH`, its full path from the document root (or,
               inside a matched record, from that record) with segments joined by
-              `${format.pathSeparator}`.${
+              `${format.pathSeparator}`. A field nested inside each record is
+              written as its path from the record, joined the same way
+              (`metadata${format.pathSeparator}name`).${
                 lib.optionalString (format.quotesKeys or true)
-                  " A key that holds it is written in double quotes, as a JSON string (`\"my${format.pathSeparator}servers\"=name`)."
+                  " A key that holds the separator is written in double quotes, as a JSON string (`\"my${format.pathSeparator}servers\"=name`)."
               }${format.mergeKeysNote or ""}
             '';
           };

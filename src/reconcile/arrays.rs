@@ -841,7 +841,9 @@ fn strongly_connected_components(adj: &[Vec<usize>]) -> (Vec<usize>, usize) {
 /// disambiguates `name:"x"` from `id:"x"`).
 type Ident<'a, L> = (&'a [String], &'a Node<L>);
 
-/// The [`Ident`] of `e`, or `None` if `e` isn't an object with a candidate field.
+/// The [`Ident`] of `e`, or `None` if `e` isn't an object with a candidate field. A
+/// nested field is reached through objects only, so an element lacking a step of it,
+/// or holding anything else there, a list included, does not carry it.
 /// The engine's matching and the collapse check's both go through it, so the two
 /// agree on what a key is.
 pub(super) fn key_of<'a, L: Leaf>(e: &'a Node<L>, keys: &'a [ManagedPath]) -> Option<Ident<'a, L>> {

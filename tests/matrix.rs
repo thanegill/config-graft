@@ -50,6 +50,11 @@ impl Format {
         }
     }
 
+    /// A `--merge-key` spec written with `.`, in this format's separator.
+    fn merge_key(self, spec: &str) -> String {
+        format!("--merge-key={}", spec.replace('.', self.sep()))
+    }
+
     /// The format's mapping, as a refusal of a non-mapping TARGET names it.
     fn mapping(self) -> &'static str {
         match self {
@@ -615,14 +620,18 @@ fn a_quoted_key_names_a_key_that_holds_what_splits_a_path() {
         let odd = format!("a{}b=c, \"d", format.sep());
         let quoted = Value::from(odd.as_str()).to_string();
         let doc = |v: i64, app: bool| {
-            let mut record = json!({ &odd: 1, "v": v });
+            let mut record = json!({ &odd: 1, "m": { &odd: 1 }, "v": v });
             if app {
                 record["app"] = json!(true);
             }
             json!({"in": {&odd: [record]}})
         };
         let path = format!("in{}{quoted}", format.sep());
-        for spec in [quoted.clone(), format!("{path}={quoted}")] {
+        for spec in [
+            quoted.clone(),
+            format!("{path}={quoted}"),
+            format!("{path}=m{}{quoted}", format.sep()),
+        ] {
             let case = Case::new(format, Some(&doc(1, true)), &doc(2, false), None);
             case.applies(&["--merge-key", &spec]);
             assert_eq!(case.written(), doc(2, true), "{format:?} {spec}");
@@ -641,6 +650,112 @@ fn a_quoted_key_names_a_key_that_holds_what_splits_a_path() {
             json!({"in": {&odd: 1}, "a": 1}),
             "{format:?}"
         );
+    }
+}
+
+/// [`writes`] under one `--merge-key`, `spec` written with `.`.
+fn writes_keyed(target: &Value, desired: &Value, base: Option<&Value>, spec: &str, want: &Value) {
+    for format in FORMATS {
+        let case = Case::new(format, Some(target), desired, base);
+        case.applies(&[&format.merge_key(spec)]);
+        assert_eq!(&case.written(), want, "{format:?} {spec}");
+    }
+}
+
+#[test]
+fn a_merge_key_matches_records_by_a_nested_field() {
+    // As the top-level key does: `a` merges field by field, beside the key too,
+    // `b` is pruned and `app` is the app's own record.
+    let target = json!({"in": {"s": [
+        {"m": {"id": {"n": "a"}, "seen": 9}, "v": 1, "up": true},
+        {"m": {"id": {"n": "b"}}, "v": 2},
+        {"m": {"id": {"n": "app"}}, "v": 9}
+    ]}});
+    let desired = json!({"in": {"s": [{"m": {"id": {"n": "a"}, "mine": 1}, "v": 3}]}});
+    let base = json!({"in": {"s": [
+        {"m": {"id": {"n": "a"}}, "v": 1},
+        {"m": {"id": {"n": "b"}}, "v": 2}
+    ]}});
+    let merged = json!({"in": {"s": [
+        {"m": {"id": {"n": "a"}, "seen": 9, "mine": 1}, "v": 3, "up": true},
+        {"m": {"id": {"n": "app"}}, "v": 9}
+    ]}});
+    for spec in ["m.id.n", "in.s=m.id.n", "in.s= m . id . n ", "x,m.x,m.id.n"] {
+        writes_keyed(&target, &desired, Some(&base), spec, &merged);
+    }
+}
+
+#[test]
+fn a_merge_key_candidate_can_be_nested_or_not_and_the_first_present_wins() {
+    // `a` carries both fields and is matched by the nested one, though its `g`
+    // changed; `spacer` carries only `g`.
+    writes_keyed(
+        &json!({"s": [
+            {"g": 1, "t": {"id": "a"}, "label": "A"},
+            {"g": 2, "kind": "spacer", "w": 5}
+        ]}),
+        &json!({"s": [{"g": 7, "t": {"id": "a"}}, {"g": 2, "kind": "gap"}]}),
+        None,
+        "s=t.id,g",
+        &json!({"s": [
+            {"g": 7, "t": {"id": "a"}, "label": "A"},
+            {"g": 2, "kind": "gap", "w": 5}
+        ]}),
+    );
+}
+
+#[test]
+fn a_nested_merge_key_is_reached_through_mappings_only() {
+    // One element lacking the field, by a missing step, a scalar or a list on the
+    // way, leaves the whole array matched by value.
+    for other in [
+        json!({"x": 1}),
+        json!({"m": {"x": 1}}),
+        json!({"m": "n"}),
+        json!({"m": [{"n": "b"}]}),
+    ] {
+        let edited = json!({"m": {"n": "a"}, "v": 1});
+        let declared = json!({"m": {"n": "a"}, "v": 2});
+        writes_keyed(
+            &json!({"s": [edited, other]}),
+            &json!({"s": [declared]}),
+            None,
+            "s=m.n",
+            &json!({"s": [edited, other, declared]}),
+        );
+    }
+}
+
+#[test]
+fn a_scope_inside_a_record_takes_a_nested_merge_key() {
+    let doc = |v: i64| json!({"s": [{"m": {"n": "a"}, "p": {"l": [{"k": {"id": 1}, "v": v}]}}]});
+    for format in FORMATS {
+        let case = Case::new(format, Some(&doc(1)), &doc(2), None);
+        case.applies(&[&format.merge_key("s=m.n"), &format.merge_key("p.l=k.id")]);
+        assert_eq!(case.written(), doc(2), "{format:?}");
+    }
+}
+
+#[test]
+fn a_diagnostic_joins_a_nested_merge_key_with_the_separator() {
+    let record = |tags: Value| json!({"m": {"n": "a"}, "tags": tags});
+    for format in FORMATS {
+        let case = Case::new(
+            format,
+            Some(&json!({"s": [record(json!(["x", "y"])), record(json!([]))]})),
+            &json!({"s": [record(json!(["y", "x"]))]}),
+            None,
+        );
+        let out = case.run(&[&format.merge_key("m.n")]);
+        assert!(out.status.success(), "{format:?}: {out:?}");
+        let err = String::from_utf8(out.stderr).unwrap();
+        let sep = format.sep();
+        for named in [
+            format!("array `s[m{sep}n=\"a\"]{sep}tags` had a contradictory reorder"),
+            format!("array `s` in TARGET holds [m{sep}n=\"a\"] 2 times"),
+        ] {
+            assert!(err.contains(&named), "{format:?}: {err}");
+        }
     }
 }
 
@@ -1110,6 +1225,7 @@ fn usage_errors_exit_two_and_write_nothing() {
             refused.push(vec![name, "--merge-key", malformed, target, desired]);
             refused.push(vec![name, "--keep", malformed, target, desired]);
         }
+        refused.push(vec![name, "--merge-key", &empty_last_key, target, desired]);
         if !matches!(format, Format::Json) {
             refused.push([&[name][..], &indent, &[target, desired]].concat());
         }

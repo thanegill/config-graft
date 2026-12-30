@@ -15,7 +15,7 @@ pub(crate) mod collapse;
 pub(crate) mod merged;
 mod path_spec;
 
-use path_spec::{quoting_hint, scope_end, split_key, split_path};
+use path_spec::{quoting_hint, scope_end, split_path};
 
 /// What the engine can address, and so manage: a sequence of object keys. Arrays
 /// and scalars are atomic leaves, so nothing inside an array is separately managed
@@ -88,16 +88,16 @@ pub struct MergeKeys {
 impl MergeKeys {
     /// Parse `--merge-key` specs. Each spec is `FIELD` / `f1,f2` (global candidates)
     /// or `PATH=FIELD` / `PATH=f1,f2` (scoped to the array at `PATH`). `PATH` is the
-    /// array's full path from the document root, its segments joined by `sep`, the
-    /// format's [`FormatKind::path_sep`](crate::format::FormatKind::path_sep).
-    /// Fields and segments are trimmed, and an empty field in a list is skipped. Each
-    /// can be quoted (see [`path_spec`]), and nothing inside the quotes splits or is
-    /// trimmed.
+    /// array's full path from the document root and each field a path from the
+    /// record, both with their segments joined by `sep`, the format's
+    /// [`FormatKind::path_sep`](crate::format::FormatKind::path_sep). Segments are
+    /// trimmed, and an empty field in a list is skipped. A segment can be quoted (see
+    /// [`path_spec`]), and nothing inside the quotes splits or is trimmed.
     ///
-    /// A spec that names no field, or whose `PATH` is empty or has an empty
-    /// segment, or with a malformed quoted key, is refused with the reason, for the
-    /// caller to report as a usage error: ignoring it, or reading an empty `PATH` as
-    /// no scope, would apply a key the user did not ask for, or none, without a word.
+    /// A spec that names no field, or whose `PATH` is empty, or with an empty segment
+    /// or a malformed quoted one in either, is refused with the reason, for the caller
+    /// to report as a usage error: ignoring it, or reading an empty `PATH` as no scope,
+    /// would apply a key the user did not ask for, or none, without a word.
     pub(crate) fn parse(specs: &[String], sep: &str) -> Result<MergeKeys, String> {
         let mut mk = MergeKeys::default();
         for spec in specs {
@@ -108,8 +108,17 @@ impl MergeKeys {
             };
             let mut fields: Vec<ManagedPath> = Vec::new();
             loop {
-                let (field, after) = split_key(rest, &[","], true).map_err(refused)?;
-                fields.extend(field.map(|key| std::iter::once(key).collect()));
+                let (field, after) = split_path(rest, sep, &[","], true).map_err(refused)?;
+                match field {
+                    Some(field) => fields.push(field),
+                    None if rest[..rest.len() - after.len()].trim().is_empty() => {}
+                    None => {
+                        return Err(format!(
+                            "{spec:?} has an empty key in its FIELD; {}",
+                            quoting_hint(sep)
+                        ))
+                    }
+                }
                 let Some(next) = after.strip_prefix(',') else {
                     break;
                 };

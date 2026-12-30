@@ -176,7 +176,7 @@ let
       refuses) unless it is only whitespace.
     '';
     quotesKeys = false;
-    mergeKeysNote = " The path starts at the root element, and a field is a child element's name or an `@attribute` (`configuration/folder=@id`).";
+    mergeKeysNote = " The path starts at the root element, and a field ends in a child element's name, an `@attribute` (`configuration/folder=@id`) or `#text`.";
     builder = reconciler.mkFileReconciler;
     attributes = byteAttributes record;
     assertions =

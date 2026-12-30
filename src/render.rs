@@ -158,42 +158,34 @@ fn shows_bare(key: &str, sep: &str) -> bool {
 
 /// A keyed record's selector, `[field=value]`, wherever a diagnostic names one: in
 /// a path, or as the identity a merge key matched. `field` is the key field's path
-/// from the record, its keys joined by `sep` as `--merge-key` takes them. A key
-/// holding a bracket would read as the selector's own end, so it is quoted, as a key
-/// in a path is, and so are an empty one and one opening with `"`. `value` is a
-/// `--diff` token, whose strings are already quoted.
+/// from the record. `value` is a `--diff` token, whose strings are already quoted.
 pub(crate) fn render_selector(field: &[String], value: impl fmt::Display, sep: &str) -> String {
-    let field = fmt::from_fn(|f| {
-        write_separated(f, field, sep, |key| {
-            if key.is_empty() || key.contains(['[', ']']) || key.starts_with('"') {
-                quote_key(key)
-            } else {
-                escape_debug(key)
-            }
-        })
-    });
+    let field = render_field(field, sep);
     let value = escape_debug_json(&value.to_string());
     format!("[{field}={value}]")
 }
 
-/// Merge-key candidates as `--merge-key` takes them: each a path from the record, its
-/// keys joined by `sep` and shown as [`shows_bare`] says, and the fields by `,`, so a
-/// key holding one is quoted too.
+/// Merge-key candidates as `--merge-key` takes them, joined by `,`.
 pub(crate) fn render_fields(fields: &[Vec<String>], sep: &str) -> String {
-    let fields = fmt::from_fn(|f| {
-        write_separated(f, fields, ",", |field| {
-            fmt::from_fn(move |f| {
-                write_separated(f, field, sep, |key| {
-                    if shows_bare(key, sep) && !key.contains(',') {
-                        key.clone()
-                    } else {
-                        quote_key(key)
-                    }
-                })
-            })
+    let fields =
+        fmt::from_fn(|f| write_separated(f, fields, ",", |field| render_field(field, sep)));
+    fields.to_string()
+}
+
+/// A merge-key field as `--merge-key` takes it: its keys joined by `sep`, each shown
+/// as [`shows_bare`] says, and quoted too when it holds the `,` that ends a field
+/// there or a bracket, which would read as the end of the selector showing it.
+fn render_field(field: &[String], sep: &str) -> String {
+    let field = fmt::from_fn(|f| {
+        write_separated(f, field, sep, |key| {
+            if shows_bare(key, sep) && !key.contains([',', '[', ']']) {
+                key.clone()
+            } else {
+                quote_key(key)
+            }
         })
     });
-    fields.to_string()
+    field.to_string()
 }
 
 /// How a path names the document itself, the empty path.
@@ -431,6 +423,23 @@ mod tests {
         assert_eq!(keys(&[r#""[b]""#]).render("."), r#""\"[b]\"""#);
     }
 
+    /// A selector's `app.id` is a field nested in `app`, so a key of that name is quoted.
+    #[test]
+    fn a_selector_tells_a_nested_field_from_a_key_holding_the_separator() {
+        let selector = |field: &[&str], sep: &str| {
+            let field = field.iter().map(ToString::to_string).collect();
+            DiagnosticPath::from_iter([Step::Selector {
+                field,
+                value: "1".to_string(),
+            }])
+            .render(sep)
+        };
+        assert_eq!(selector(&["app", "id"], "."), "[app.id=1]");
+        assert_eq!(selector(&["app.id"], "."), r#"["app.id"=1]"#);
+        assert_eq!(selector(&["app.id"], ":"), "[app.id=1]");
+        assert_eq!(selector(&["m", "a:b"], ":"), r#"[m:"a:b"=1]"#);
+    }
+
     #[test]
     fn a_selector_quotes_an_empty_field() {
         let mut path = keys(&["s"]);
@@ -590,7 +599,7 @@ mod tests {
             value: format!("\"w{next_line}{}\"", char::from(0x7f_u8)),
         });
         selector.prepend(Step::Key("s".to_string()));
-        assert_eq!(selector.render(":"), r#"s[n\u{202e}="w\u0085\u007f"]:tags"#);
+        assert_eq!(selector.render(":"), r#"s["n\u202e"="w\u0085\u007f"]:tags"#);
 
         let diff = json(&format!(r#"{{"k{override_}":1}}"#)).diff(&json("{}"), ".");
         assert_eq!(diff, format!("- \"k{}u202e\" = 1\n", '\\'));
@@ -682,7 +691,18 @@ mod tests {
         assert_eq!(selector("a]b"), r#"s["a]b"=1].tags"#);
         assert_eq!(selector("[a"), r#"s["[a"=1].tags"#);
         assert_eq!(selector(r#""a"#), r#"s["\"a"=1].tags"#);
-        assert_eq!(selector("a=b"), "s[a=b=1].tags");
+        for field in ["a=b", "a,b", "d'e", " x"] {
+            assert_eq!(selector(field), format!("s[\"{field}\"=1].tags"));
+        }
+        let nested = DiagnosticPath::from_iter([
+            Step::Key("s".to_string()),
+            Step::Selector {
+                field: vec!["a".to_string(), "b]".to_string(), "c d".to_string()],
+                value: "1".to_string(),
+            },
+        ]);
+        assert_eq!(nested.render("."), r#"s[a."b]"."c d"=1]"#);
+        assert_eq!(nested.render(":"), r#"s[a:"b]":"c d"=1]"#);
         let next_line = char::from_u32(0x85).unwrap();
         assert_eq!(
             selector(&format!("a]{next_line}")),

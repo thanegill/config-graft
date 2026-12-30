@@ -54,21 +54,39 @@ Forms of `--merge-key`, which can be repeated:
 
 - `--merge-key name` applies to every array of objects.
 - `--merge-key name,id` gives candidate fields; the first one present wins.
+- `--merge-key metadata.name` names a field nested inside each record, its keys joined as a path's are: `.`, `:` for plist, `/` for XML. Every other form takes one too, as in `--merge-key items=metadata.name,id`.
 - `--merge-key servers=name` applies only to the array at that path. The path runs from the document root (or, inside a matched record, from that record), with segments joined by `.` (`:` for plist, `/` for XML), so `--merge-key spec.containers=name` and `--merge-key spec.template.containers=name` can differ. A scoped key whose path names no array in any input is reported on stderr.
+
+A nested field is for records whose identity sits below their top level. Here the app adds its own `id` and `label` to each entry, and only `app.bundle` says which one it is:
+
+```jsonc
+// TARGET
+{ "entries": [ { "id": 7, "app": { "bundle": "org.mail", "label": "Mail" } } ] }
+// DESIRED
+{ "entries": [ { "app": { "bundle": "org.mail" }, "pinned": true } ] }
+```
+
+With `--merge-key entries=app.bundle` the two are one record:
+
+```json
+{ "entries": [ { "id": 7, "app": { "bundle": "org.mail", "label": "Mail" }, "pinned": true } ] }
+```
+
+The field is followed through objects only. A record where a step is missing, or is a list or a plain value, doesn't carry it, and the next candidate is tried.
 
 A key that holds the separator is written in double quotes, as is one that is empty, starts with a quote, has leading or trailing spaces, or holds `=` or (in a field) `,`. What is in the quotes is a JSON string and names exactly that key. The shell takes quotes of its own away, so wrap the whole spec in single quotes:
 
 ```sh
 config-graft json --merge-key '"my.servers"=name' config.json desired.json
-config-graft json --merge-key 'plugins="app.kubernetes.io/name"' config.json desired.json
+config-graft json --merge-key 'items=metadata.labels."app.kubernetes.io/name"' config.json desired.json
 ```
 
 Warnings and `--diff` print a key path the same way, so one without a `[...]` selector or index can be copied into the flag as it is.
 
-A `--merge-key` that names no field (`servers=`), or whose path is empty or has an empty key without quotes (`.=name`, or `:=name` for plist), is a usage error (exit 2), and so is a quote that is never closed, one around something that isn't valid JSON, or text after the closing one.
+A `--merge-key` that names no field (`servers=`), whose path is empty, or with an empty key without quotes in its path or a field (`.=name` and `servers=name.`, or `:=name` for plist), is a usage error (exit 2), and so is a quote that is never closed, one around something that isn't valid JSON, or text after the closing one.
 
 Keying engages only when a key resolves and every element on both sides is an object carrying it; otherwise the merge falls back to matching by value. Two records with the same key in one input collapse to the first, with a warning.
 
 A record you drop from DESIRED is pruned as one value, and only if TARGET's copy still equals BASE's. If the app has changed or added a field in it since, the whole record is kept, your fields included.
 
-A warning about an array inside a matched record names it with a selector, such as `servers[name="web"].tags`.
+A warning about an array inside a matched record names it with a selector, such as `servers[name="web"].tags`, or `items[metadata.name="web"].tags` for a nested field.

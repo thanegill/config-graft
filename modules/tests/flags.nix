@@ -25,8 +25,8 @@ let
   # DESIRED and the app both changed is merged into one, which value matching
   # would keep twice. The scope's path holds a space, so it reaches the binary as
   # one word only if the module quotes it, and the field starts with `-`, so it
-  # reads as a value only when joined to its flag by `=`. `my.items` and its field
-  # are quoted keys.
+  # reads as a value only when joined to its flag by `=`. `my.items` is a quoted
+  # key, matched by a nested field with a quoted key in it.
   mergeKeyRun =
     let
       reconcile = fileReconcile {
@@ -40,11 +40,11 @@ let
           mergeKeys = [
             "-id"
             "my servers=-id"
-            "\"my.items\"=\"a.id\""
+            "\"my.items\"=meta.\"a.id\""
           ];
         };
         desired = pkgs.writeText "desired.json" ''
-          {"my servers":[{"-id":"a","port":2}],"my.items":[{"a.id":1,"v":2}]}
+          {"my servers":[{"-id":"a","port":2}],"my.items":[{"meta":{"a.id":1},"v":2}]}
         '';
         target = "target.json";
       };
@@ -53,12 +53,12 @@ let
       run() { "$@"; }
       printf '%s' '{"my servers":[{"-id":"a","port":1}]}' > last.json
       printf '%s' '{"my servers":[{"-id":"a","port":1,"app":true}],
-        "my.items":[{"a.id":1,"v":1,"app":true}]}' > target.json
+        "my.items":[{"meta":{"a.id":1,"uid":7},"v":1}]}' > target.json
       ${setBase}
       set_base last.json target.json
       ${reconcile}
       jq -e '. == {"my servers":[{"-id":"a","port":2,"app":true}],
-        "my.items":[{"a.id":1,"v":2,"app":true}]}' target.json > /dev/null \
+        "my.items":[{"meta":{"a.id":1,"uid":7},"v":2}]}' target.json > /dev/null \
         || { echo "a record was not merged by its key:"; cat target.json; exit 1; }
       echo "mergeKeys ok" > $out
     '';

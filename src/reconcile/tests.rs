@@ -1,6 +1,7 @@
 use super::*;
 use crate::format::json::JsonLeaf;
 use crate::format::Json;
+use crate::render::{render_fields, render_selector};
 use crate::test_support::within_a_minute;
 use crate::warning::{DiagnosticPath, WarningKind};
 use json_syntax::{Parse, Print};
@@ -163,6 +164,31 @@ mod keyed {
                 &["name", "id"],
             ),
             json!({"s": [{"id": "a", "v": 2}]})
+        );
+    }
+
+    #[test]
+    fn a_nested_field_and_a_literal_one_are_different_keys() {
+        // `a.b` names `b` inside `a`, never a key spelled `a.b`, so the records here
+        // carry no key and are matched by value.
+        let opts = Options {
+            merge_keys: MergeKeys::parse(&["a.b".to_string()], ".").unwrap(),
+            ..Options::default()
+        };
+        let merged = |t, d| reconciled_with(t, d, None, &opts).0;
+        assert_eq!(
+            merged(
+                json!({"s": [{"a.b": 1, "v": 1}]}),
+                json!({"s": [{"a.b": 1, "v": 2}]})
+            ),
+            json!({"s": [{"a.b": 1, "v": 1}, {"a.b": 1, "v": 2}]})
+        );
+        assert_eq!(
+            merged(
+                json!({"s": [{"a": {"b": 1}, "v": 1}]}),
+                json!({"s": [{"a": {"b": 1}, "v": 2}]})
+            ),
+            json!({"s": [{"a": {"b": 1}, "v": 2}]})
         );
     }
 
@@ -1301,7 +1327,11 @@ mod merge_keys {
             (" =name", ":", "has an empty PATH"),
             (".=name", ".", "has an empty key"),
             ("a..b=name", ".", "has an empty key"),
-            ("a: :b=name", ":", "has an empty key"),
+            ("a: :b=name", ":", "has an empty key in its PATH"),
+            (".", ".", "has an empty key in its FIELD"),
+            ("name,meta.", ".", "has an empty key in its FIELD"),
+            ("a.b=meta..name", ".", "has an empty key in its FIELD"),
+            ("a=meta: :name", ":", "has an empty key in its FIELD"),
         ] {
             let error = MergeKeys::parse(&strings(&["id", spec]), sep)
                 .err()
@@ -1348,6 +1378,7 @@ mod merge_keys {
     fn a_malformed_quoted_key_is_refused() {
         for (path, problem) in [
             (r#""a"#, "and is never closed"),
+            (r#"x.""#, "and is never closed"),
             (r#""a\""#, "and is never closed"),
             (
                 r#""a\x""#,
@@ -1396,7 +1427,7 @@ mod merge_keys {
     }
 
     /// A key path `--diff` or a warning prints, given to `--keep` or as a
-    /// `--merge-key` PATH, names the keys it was printed for.
+    /// `--merge-key` PATH or FIELD, names the keys it was printed for.
     #[test]
     fn a_printed_path_reads_back_as_its_keys() {
         let awkward = [
@@ -1461,6 +1492,17 @@ mod merge_keys {
                         .strip_prefix("+ ")
                         .and_then(|line| line.strip_suffix(" = 1\n"))
                         .unwrap();
+                    let field = path.to_vec();
+                    let (candidates, _) =
+                        parsed(&[&render_fields(&[field.clone(), field.clone()], sep)], sep);
+                    assert_eq!(candidates, [path.clone(), path.clone()], "{path:?}");
+                    let selector = render_selector(&field, 1, sep);
+                    let in_selector = selector
+                        .strip_prefix('[')
+                        .and_then(|rest| rest.strip_suffix("=1]"))
+                        .unwrap();
+                    let (candidates, _) = parsed(&[in_selector], sep);
+                    assert_eq!(candidates, std::slice::from_ref(&path), "{selector}");
                     for shown in [warned.as_str(), listed] {
                         assert_eq!(
                             KeptKeys::parse(&strings(&[shown]), sep),
@@ -1479,6 +1521,35 @@ mod merge_keys {
             }
             assert_eq!(checked, awkward.len() * awkward.len() * 4);
         }
+    }
+
+    #[test]
+    fn a_field_splits_on_the_format_separator() {
+        let (global, scoped) = parsed(&["meta.name, a . b .c,id", "l=x.y,z"], ".");
+        assert_eq!(
+            global,
+            [
+                keys(&["meta", "name"]),
+                keys(&["a", "b", "c"]),
+                keys(&["id"])
+            ]
+        );
+        assert_eq!(
+            scoped,
+            HashMap::from([(strings(&["l"]), vec![keys(&["x", "y"]), keys(&["z"])])])
+        );
+        // Neither the other format's separator nor one in quotes is a split.
+        let (dotted, _) = parsed(&["meta.name"], ":");
+        assert_eq!(dotted, [keys(&["meta.name"])]);
+        let (quoted, _) = parsed(&[r#"meta."a.b,c=d".id , "x.y",z"#], ".");
+        assert_eq!(
+            quoted,
+            [
+                keys(&["meta", "a.b,c=d", "id"]),
+                keys(&["x.y"]),
+                keys(&["z"])
+            ]
+        );
     }
 
     #[test]

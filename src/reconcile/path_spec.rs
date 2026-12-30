@@ -35,7 +35,7 @@ pub(super) fn split_path<'a>(
 
 /// The key at the start of `text`, or `None` for an empty one that is not quoted, and
 /// what follows it: nothing, or one of `stops` and the rest.
-pub(super) fn split_key<'a>(
+fn split_key<'a>(
     text: &'a str,
     stops: &[&str],
     trim: bool,

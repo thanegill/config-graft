@@ -266,8 +266,8 @@ impl EditsInPlace for Xml {
         })?;
         let mut expected = with_root_kept(&written, result);
         let mut document = Shape::default();
-        document.observe(&written, None, Input::Base);
-        document.observe(&expected, None, Input::Base);
+        document.observe(&written, None, Input::Target);
+        document.observe(&expected, None, Input::Desired);
         document.reshape(&mut written, Role::Declared, false, &Prefixes::default());
         document.reshape(&mut expected, Role::Declared, false, &Prefixes::default());
         match canonical(&written).first_difference(&canonical(&expected)) {
@@ -1522,11 +1522,22 @@ fn is_value_key(key: &str) -> bool {
 /// sharing their array's path, and about the paths below it.
 #[derive(Default)]
 struct Shape {
-    /// A list: repeated in some input, or made one by `--list` or a
-    /// `--merge-key`.
+    /// A list: repeated in TARGET or DESIRED, or made one by `--list` or, in
+    /// [`Shape::list_keyed`], by BASE or a `--merge-key`.
     listed: bool,
-    /// Some input holds an element with attributes or children here.
+    /// Repeated in BASE, which makes it a list, unless it is on the way to a nested
+    /// field the merge tries or uses to match the records of a list above.
+    repeated_in_base: bool,
+    /// On the way to the nested field a `--merge-key` matches the records of a list
+    /// above by, so neither BASE nor a `--merge-key` makes it a list.
+    single: bool,
+    /// Some input holds an element with attributes or children here, or the merge
+    /// matches the records of a list above by this element's `#text`, or tries it
+    /// before the field it matches them by.
     mapped: bool,
+    /// TARGET or DESIRED holds an element with attributes or children here. Without
+    /// one, the elements of a list here are plain values, not records.
+    mapped_without_base: bool,
     /// Which `--merge-key` fields TARGET's and DESIRED's elements here carry,
     /// one entry per distinct combination, each a flag per field in the order
     /// `Xml::unify` lists them.
@@ -1552,7 +1563,10 @@ impl Shape {
             let child = self.children.entry(key.clone()).or_default();
             match value {
                 Node::Array(elements) => {
-                    child.listed = true;
+                    match input {
+                        Input::Base => child.repeated_in_base = true,
+                        Input::Target | Input::Desired => child.listed = true,
+                    }
                     for element in elements {
                         child.observe_element(element, fields, input);
                     }
@@ -1578,12 +1592,13 @@ impl Shape {
         if let Some(fields) = fields {
             let carried = fields
                 .iter()
-                .map(|field| element.get_path(field).is_some())
+                .map(|field| may_carry(element, field))
                 .collect();
             self.carried.insert(carried);
         }
         if element.is_map() {
             self.mapped = true;
+            self.mapped_without_base |= input != Input::Base;
             self.observe(element, fields, input);
         }
     }
@@ -1592,30 +1607,78 @@ impl Shape {
     /// `candidates`, as the merge asks of a list it keys. `fields` is the order
     /// the flags in `carried` follow.
     fn carries(&self, candidates: &[ManagedPath], fields: &[&ManagedPath]) -> bool {
-        let wanted: Vec<usize> = fields
-            .iter()
-            .enumerate()
-            .filter(|(_, field)| candidates.contains(field))
-            .map(|(i, _)| i)
-            .collect();
-        !wanted.is_empty()
-            && !self.carried.is_empty()
+        !self.carried.is_empty()
             && self
                 .carried
                 .iter()
-                .all(|carried| wanted.iter().any(|&i| carried[i]))
+                .all(|carried| self.key_of(carried, candidates, fields).is_some())
+    }
+
+    /// The candidate the merge would match an element here by, given the flags in
+    /// `carried` of the fields it may carry: the first it does once the inputs are
+    /// unified. One reached through a list it does not, since the merge does not look
+    /// inside one. The `#text` of a nested element it does whether or not any input
+    /// gives that element attributes, since [`Shape::shape_for_keys`] makes it a map.
+    /// Elements that are only text themselves in TARGET and DESIRED it matches by
+    /// none, whatever BASE holds: they are plain values, not records.
+    fn key_of<'k>(
+        &self,
+        carried: &[bool],
+        candidates: &'k [ManagedPath],
+        fields: &[&ManagedPath],
+    ) -> Option<&'k ManagedPath> {
+        candidates.iter().find(|candidate| {
+            let held = |(field, &held): (&&ManagedPath, &bool)| held && field == candidate;
+            fields.iter().zip(carried).any(held)
+                && !(1..candidate.len())
+                    .any(|n| self.at(&candidate[..n]).is_some_and(|step| step.listed))
+                && self.mapped_without_base
+        })
+    }
+
+    /// Shapes what is below these elements, held in lists, so that the merge finds the
+    /// fields it matches any of those lists by. Each element on the way to one stays
+    /// one element: as a list, the merge could not reach the field. Nor does BASE
+    /// repeating one on the way to a candidate the merge tries before the field make it
+    /// a list, or one record of BASE's would change what the others are found by. And
+    /// one whose `#text` is the field, or such a candidate, is a map in every input:
+    /// were it one only while some input gives it attributes, a run that removed the
+    /// last of them would change what the next matches by, and BASE's record would be
+    /// found by another field than the one it carries.
+    fn shape_for_keys(&mut self, candidates: &[ManagedPath], fields: &[&ManagedPath]) {
+        let keys: Vec<&ManagedPath> = self
+            .carried
+            .iter()
+            .filter_map(|carried| self.key_of(carried, candidates, fields))
+            .collect();
+        let tried = candidates
+            .iter()
+            .rposition(|candidate| keys.contains(&candidate))
+            .map_or(0, |last| last + 1);
+        for candidate in &candidates[..tried] {
+            if let Some(holder) = text_holder(candidate).and_then(|above| self.at_mut(above)) {
+                holder.mapped = true;
+            }
+            for n in 1..candidate.len() {
+                if let Some(step) = self.at_mut(&candidate[..n]) {
+                    step.repeated_in_base = false;
+                    step.single |= keys.contains(&candidate);
+                }
+            }
+        }
     }
 
     /// Marks as a list each child path where the merge would key one: every
     /// element there carries one of the fields of the scoped `--merge-key` naming
     /// it, from the root or from the nearest list above it, or of the global one
-    /// where no scope does. The merge reconciles a matched record as a document of
-    /// its own, so a scope inside one starts at the record, as the engine reads
-    /// it, and `scope` is this element's path counted that way. Every other list
-    /// is marked already. A scope that leaves a lone element unkeyed is noted in
-    /// `rules` to be reported, where the merge reaches it at all: `merged_inside`
-    /// says whether the merge recurses into these elements, as it does from the
-    /// root and into a keyed list's records.
+    /// where no scope does. Marks each BASE repeats too: every other list is marked
+    /// already. An element on the way to a nested field that can key a list here is
+    /// made none, by either. The merge reconciles a matched record as a document of its
+    /// own, so a scope inside one starts at the record, as the engine reads it, and
+    /// `scope` is this element's path counted that way. A scope that leaves a lone
+    /// element unkeyed is noted in `rules` to be reported, where the merge reaches it
+    /// at all: `merged_inside` says whether the merge recurses into these elements, as
+    /// it does from the root and into a keyed list's records.
     fn list_keyed(
         &mut self,
         rules: &mut KeyedLists<'_>,
@@ -1626,12 +1689,19 @@ impl Shape {
             scope.push(key.clone());
             let keyed = rules
                 .merge_keys
-                .keyed_by(scope, |candidates| child.carries(candidates, rules.fields))
+                .keyed_by(scope, |candidates| {
+                    !child.single && child.carries(candidates, rules.fields)
+                })
                 .is_some();
-            child.listed |= keyed;
+            child.listed |= keyed || child.repeated_in_base;
+            // Even where not `keyed`: the merge keys each list by its own elements, and
+            // the one that lacks the field may be in another list.
+            if child.listed {
+                child.shape_for_keys(rules.merge_keys.candidates(scope), rules.fields);
+            }
             // Only a lone element the merge would reach is merged field by field;
             // a list, or one inside a list compared whole, is not.
-            if merged_inside && !child.listed && !child.carried.is_empty() {
+            if merged_inside && !child.listed && !child.single && !child.carried.is_empty() {
                 if let Some(given) = rules.merge_keys.scope_as_given(scope) {
                     let candidates = rules.merge_keys.candidates(scope);
                     let fields = candidates.iter().map(|field| field.to_vec()).collect();
@@ -1701,6 +1771,8 @@ impl Shape {
     /// as it is beside children, and is dropped, in every input alike: dropped
     /// from one and kept in another, two copies of one record would differ, and
     /// a list would keep both. Whitespace on one line (`<sep> </sep>`) is a value.
+    /// A list whose only maps are BASE's is left as text: as maps, its elements could
+    /// be matched by a `--merge-key` until BASE no longer holds one.
     fn reshape_element(
         &self,
         element: &mut Node<XmlLeaf>,
@@ -1708,7 +1780,7 @@ impl Shape {
         in_list: bool,
         scope: &Prefixes,
     ) {
-        if self.mapped {
+        if self.mapped && (self.mapped_without_base || !self.listed) {
             match element {
                 Node::Leaf(XmlLeaf(text)) => {
                     let text = std::mem::take(text);
@@ -1728,6 +1800,23 @@ impl Shape {
         let scope = scope.within(element);
         self.reshape(element, role, in_list, &scope);
     }
+}
+
+/// The path of the element whose text `field` names, when it ends in `#text`.
+fn text_holder(field: &[String]) -> Option<&[String]> {
+    field
+        .split_last()
+        .and_then(|(last, above)| (last == TEXT_KEY).then_some(above))
+}
+
+/// Whether `element` holds `field`, or text [`Shape::reshape_element`] would make
+/// the `#text` it names.
+fn may_carry(element: &Node<XmlLeaf>, field: &[String]) -> bool {
+    let Some(above) = text_holder(field) else {
+        return element.get_path(field).is_some();
+    };
+    let text = element.get_path(field).or_else(|| element.get_path(above));
+    matches!(text, Some(Node::Leaf(XmlLeaf(text))) if !text.is_empty() && !is_line_layout(text))
 }
 
 /// What decides which paths [`Shape::list_keyed`] makes lists, and the scopes
@@ -3435,6 +3524,56 @@ mod tests {
                     ("a:t", leaf("")),
                 ])
             )])
+        );
+    }
+
+    /// Whether `r/f`, and `t` inside its first element, came out as lists.
+    fn list_and_step(target: &str, merge_keys: &[&str], lists: &[&str]) -> [bool; 2] {
+        let [target, _, _] = unified(target, "<r/>", None, merge_keys, lists);
+        let f = child(&target, &["r", "f"]);
+        let t = match f {
+            Node::Array(records) => child(&records[0], &["t"]),
+            record => child(record, &["t"]),
+        };
+        [f, t].map(|node| matches!(node, Node::Array(_)))
+    }
+
+    #[test]
+    fn an_element_on_the_way_to_a_nested_key_stays_single() {
+        let record = "<r><f id='1'><t><id>a</id></t></f></r>";
+        assert_eq!(list_and_step(record, &["r/f=t/id"], &[]), [true, false]);
+        // `t` carries `id` itself, and would be a list if `f` were not keyed
+        // through it.
+        assert_eq!(list_and_step(record, &["id"], &[]), [false, true]);
+        assert_eq!(list_and_step(record, &["id,t/id"], &[]), [true, false]);
+        assert_eq!(
+            list_and_step(record, &["r/f=t/id", "t=id"], &[]),
+            [true, false]
+        );
+        // Keyed by its own attribute first, `f` leaves `t` to its own key.
+        assert_eq!(
+            list_and_step(record, &["r/f=@id,t/id", "t=id"], &[]),
+            [true, true]
+        );
+    }
+
+    #[test]
+    fn a_nested_key_reached_through_a_list_is_not_carried() {
+        let record = "<r><f><t><id>a</id></t></f></r>";
+        assert_eq!(
+            list_and_step(record, &["r/f=t/id"], &["r/f/t"]),
+            [false, true]
+        );
+        let repeated = "<r><o><t><id>a</id></t></o><f><t><id>a</id></t><t/></f></r>";
+        assert_eq!(list_and_step(repeated, &["r/f=t/id"], &[]), [false, true]);
+        // Another candidate can still key it.
+        assert_eq!(
+            list_and_step(
+                "<r><f id='1'><t><id>a</id></t></f></r>",
+                &["r/f=t/id,@id"],
+                &["r/f/t"]
+            ),
+            [true, true]
         );
     }
 

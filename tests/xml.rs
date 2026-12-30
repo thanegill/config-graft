@@ -443,6 +443,350 @@ fn a_list_path_with_an_empty_name_is_a_usage_error() {
 }
 
 #[test]
+fn a_nested_merge_key_names_a_child_an_attribute_or_text_below_the_record() {
+    for (key, app, mine) in [
+        ("r/f=t/id", "<t><id>a</id></t>", "<t><id>b</id></t>"),
+        ("r/f=t/@id", "<t id=\"a\"/>", "<t id=\"b\"/>"),
+        ("r/f=t/#text", "<t k=\"1\">a</t>", "<t k=\"1\">b</t>"),
+        ("r/f=x:t/@x:id", "<x:t x:id=\"a\"/>", "<x:t x:id=\"b\"/>"),
+        ("t/u/@id", "<t><u id=\"a\"/></t>", "<t><u id=\"b\"/></t>"),
+    ] {
+        let root = |records: &str| format!("<r xmlns:x=\"urn:x\">{records}</r>");
+        // A lone record on each side is still a list, and a matched one keeps what
+        // the app added to it.
+        assert_eq!(
+            reconciled(
+                &root(&format!("<f>{app}<up>1</up></f>")),
+                &root(&format!("<f>{mine}</f>")),
+                None,
+                &["--merge-key", key],
+            ),
+            root(&format!("<f>{app}<up>1</up></f><f>{mine}</f>")),
+            "{key}"
+        );
+        assert_eq!(
+            reconciled(
+                &root(&format!("<f>{app}<up>1</up><v>1</v></f>")),
+                &root(&format!("<f>{app}<v>2</v></f>")),
+                None,
+                &["--merge-key", key],
+            ),
+            root(&format!("<f>{app}<up>1</up><v>2</v></f>")),
+            "{key}"
+        );
+    }
+}
+
+#[test]
+fn an_element_on_the_way_to_a_nested_key_that_only_base_repeats_stays_single() {
+    let key = ["--merge-key", "r/f=t/id"];
+    let base = "<r><f><t><id>a</id></t><t><id>old</id></t><v>1</v><w>1</w></f></r>";
+    for (target, desired, merged) in [
+        (
+            "<r><f><t><id>z</id></t><app>1</app></f></r>",
+            "<r><f><t><id>a</id></t><v>2</v></f></r>",
+            "<r><f><t><id>z</id></t><app>1</app></f><f><t><id>a</id></t><v>2</v></f></r>",
+        ),
+        (
+            "<r><f><t><id>a</id></t></f><f><t><id>z</id></t></f></r>",
+            "<r><f><t><id>a</id></t><v>2</v></f></r>",
+            "<r><f><t><id>a</id></t><v>2</v></f><f><t><id>z</id></t></f></r>",
+        ),
+        // BASE's record has no key, so it is no ancestor and nothing is pruned by it.
+        (
+            "<r><f><t><id>a</id></t><v>1</v><w>1</w></f></r>",
+            "<r><f><t><id>a</id></t><v>2</v></f></r>",
+            "<r><f><t><id>a</id></t><v>2</v><w>1</w></f></r>",
+        ),
+    ] {
+        assert_eq!(reconciled_twice(target, desired, base, &key), merged);
+        assert_eq!(reconciled_twice(merged, desired, desired, &key), merged);
+    }
+    // Nor does one on the way to a field that is only tried make another BASE record
+    // lose it: matched by its `t/id`, it does not say the app removed DESIRED's.
+    let once = "<f><t><id>o</id></t></f>";
+    let twice = "<f><t><id>o</id></t><t><id>o</id></t></f>";
+    for other in [once, twice] {
+        assert_eq!(
+            reconciled_twice(
+                "<r><f id=\"3\"><t/><app/></f></r>",
+                "<r><f id=\"1\"><t/></f></r>",
+                &format!("<r><f id=\"1\"><t><id>a</id></t></f>{other}</r>"),
+                &["--merge-key", "r/f=t/id,@id"],
+            ),
+            "<r><f id=\"3\"><t/><app/></f><f id=\"1\"><t/></f></r>",
+            "{other}"
+        );
+    }
+    // A field only tried leaves its steps to the other keys.
+    assert_eq!(
+        reconciled(
+            "<r><f id=\"1\"><t k=\"a\"/><app/></f></r>",
+            "<r><f id=\"1\"><t k=\"b\"/></f></r>",
+            None,
+            &["--merge-key", "r/f=t/id,@id", "--merge-key", "t=@k"]
+        ),
+        "<r><f id=\"1\"><t k=\"a\"/><t k=\"b\"/><app/></f></r>"
+    );
+    // A record in another list that lacks the key changes nothing.
+    let doc = |records: &str, other: &str| format!("<r><g n=\"x\">{records}</g>{other}</r>");
+    let other = "<g n=\"y\"><f/></g>";
+    let desired = doc("<f><t><id>a</id></t><v>2</v></f>", "");
+    let merged = doc(
+        "<f><t><id>a</id></t><app/><v>2</v></f><f><t><id>z</id></t></f>",
+        other,
+    );
+    let flags = ["--merge-key", "r/g=@n", "--merge-key", "f=t/id"];
+    assert_eq!(
+        reconciled_twice(
+            &doc(
+                "<f><t><id>a</id></t><app/></f><f><t><id>z</id></t></f>",
+                other
+            ),
+            &desired,
+            &doc("<f><t><id>a</id></t><t><id>old</id></t></f>", ""),
+            &flags
+        ),
+        merged
+    );
+    assert_eq!(
+        reconciled_twice(&merged, &desired, &desired, &flags),
+        merged
+    );
+}
+
+#[test]
+fn a_nested_merge_key_of_three_keys_checks_and_holds_single_each_step() {
+    let target = "<r><f><t><u><id>a</id></u></t><app>1</app></f></r>";
+    let desired = "<r><f><t><u><id>a</id></u></t><v>2</v></f></r>";
+    for other in [["--merge-key", "id"], ["--list", "r/f/t/u"]] {
+        let flags = [&["--merge-key", "r/f=t/u/id"][..], &other].concat();
+        assert_eq!(
+            reconciled(target, desired, None, &flags),
+            "<r><f><t><u><id>a</id></u></t><app>1</app><v>2</v></f></r>",
+            "{other:?}"
+        );
+    }
+}
+
+#[test]
+fn text_beside_another_inputs_attributes_keys_a_list_by_text() {
+    for (key, app, mine) in [
+        (
+            "r/f=t/#text",
+            "<f><t k=\"1\">a</t><up>1</up></f>",
+            "<f><t>b</t></f>",
+        ),
+        ("r/f=#text", "<f k=\"1\">a</f>", "<f>b</f>"),
+    ] {
+        assert_eq!(
+            reconciled(
+                &format!("<r>{app}</r>"),
+                &format!("<r>{mine}</r>"),
+                None,
+                &["--merge-key", key]
+            ),
+            format!("<r>{app}{mine}</r>"),
+            "{key}"
+        );
+    }
+    // Whitespace across lines is layout there, not text to match by, and BASE's
+    // attributes alone would not key the list on the next run.
+    for (target, desired, base, merged) in [
+        (
+            "<r><f k=\"1\">\n</f></r>",
+            "<r><f>b</f></r>",
+            "<r/>",
+            "<r><f k=\"1\">b</f></r>",
+        ),
+        (
+            "<r><f>a</f></r>",
+            "<r><f>b</f></r>",
+            "<r><f k=\"1\">a</f></r>",
+            "<r><f>b</f></r>",
+        ),
+        (
+            "<r><f>b</f><f>c</f></r>",
+            "<r><f>a</f><f>b</f></r>",
+            "<r><f k=\"1\">a</f></r>",
+            "<r><f>a</f><f>b</f><f>c</f></r>",
+        ),
+        (
+            "<r><f>a</f><f>c</f></r>",
+            "<r><f>b</f></r>",
+            "<r><f k=\"1\">a</f><f>a</f><f>b</f></r>",
+            "<r><f>c</f></r>",
+        ),
+    ] {
+        assert_eq!(
+            reconciled_twice(target, desired, base, &["--merge-key", "r/f=#text"]),
+            merged
+        );
+    }
+}
+
+#[test]
+fn a_nested_text_key_does_not_depend_on_the_elements_attributes() {
+    let app = "<f id=\"1\"><t>b</t><app/></f>";
+    let mine = "<f id=\"1\"><t>c</t></f>";
+    let doc = |records: &str| format!("<r>{records}</r>");
+    for (key, target, base, merged) in [
+        // Only BASE gives `t` an attribute, and the next run's BASE does not.
+        (
+            "r/f=t/#text,@id",
+            doc(app),
+            doc("<f id=\"2\"><t k=\"1\">d</t></f>"),
+            doc(&format!("{app}{mine}")),
+        ),
+        // The run prunes the record with the last attribute `t` has.
+        (
+            "r/f=t/#text,@id",
+            doc(&format!("<f id=\"1\"><t k=\"1\">a</t></f>{app}")),
+            doc("<f id=\"1\"><t k=\"1\">a</t></f>"),
+            doc(&format!("{app}{mine}")),
+        ),
+        // No `t` has an attribute in any input.
+        ("r/f=t/#text", doc(app), doc(app), doc(mine)),
+        (
+            "r/f=t/#text",
+            doc(app),
+            doc("<f/>"),
+            doc(&format!("{app}{mine}")),
+        ),
+    ] {
+        let (desired, flags) = (doc(mine), ["--merge-key", key]);
+        assert_eq!(reconciled_twice(&target, &desired, &base, &flags), merged);
+        assert_eq!(
+            reconciled_twice(&merged, &desired, &desired, &flags),
+            merged
+        );
+    }
+    // One record is matched by its text and another by the field tried before it.
+    assert_eq!(
+        reconciled_twice(
+            "<r><f id=\"9\"><t>z</t></f><f><t>b</t><app/></f></r>",
+            "<r><f><t>b</t><v>2</v></f></r>",
+            "<r/>",
+            &["--merge-key", "r/f=@id,t/#text"],
+        ),
+        "<r><f id=\"9\"><t>z</t></f><f><t>b</t><app/><v>2</v></f></r>"
+    );
+    // BASE's record is matched by its text, not by the `@id` the others fall back to,
+    // so it does not say the app removed DESIRED's.
+    for attribute in ["", " k=\"1\""] {
+        assert_eq!(
+            reconciled_twice(
+                "<r><f id=\"3\"><t/><app/></f></r>",
+                "<r><f id=\"1\"><t/></f></r>",
+                &format!("<r><f id=\"1\"><t{attribute}>a</t></f></r>"),
+                &["--merge-key", "r/f=t/#text,@id"],
+            ),
+            "<r><f id=\"3\"><t/><app/></f><f id=\"1\"><t/></f></r>",
+            "{attribute}"
+        );
+    }
+}
+
+#[test]
+fn a_nested_text_key_holds_in_each_list_whatever_another_lacks() {
+    let app = "<f id=\"1\"><t>b</t><app/></f>";
+    let mine = "<f id=\"1\"><t>c</t></f>";
+    let removed = "<f id=\"1\"><t k=\"1\">a</t></f>";
+    let doc = |records: &str, other: &str| format!("<r><g n=\"x\">{records}</g>{other}</r>");
+    let other = "<g n=\"y\"><f/></g>";
+    let flags = ["--merge-key", "r/g=@n", "--merge-key", "f=t/#text,@id"];
+    let (desired, merged) = (doc(mine, ""), doc(&format!("{app}{mine}"), other));
+    assert_eq!(
+        reconciled_twice(
+            &doc(&format!("{removed}{app}"), other),
+            &desired,
+            &doc(removed, ""),
+            &flags
+        ),
+        merged
+    );
+    assert_eq!(
+        reconciled_twice(&merged, &desired, &desired, &flags),
+        merged
+    );
+
+    // One element of the list carries the text, so nothing is reported.
+    let fx = Fixture::new("xml");
+    let (target, desired) = (fx.target(), fx.desired());
+    fs::write(&target, "<r><f><t>a</t></f><f><v>1</v></f></r>").unwrap();
+    fs::write(&desired, "<r><f><t>a</t></f></r>").unwrap();
+    let paths = [target.to_str().unwrap(), desired.to_str().unwrap()];
+    let out = run(&["xml", "--merge-key", "r/f=t/#text", paths[0], paths[1]]);
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+}
+
+#[test]
+fn a_nested_text_key_tried_after_the_ones_that_match_leaves_text_managed() {
+    let key = ["--merge-key", "r/f=@id,t/#text"];
+    let desired = "<r><f id=\"1\"><t/></f></r>";
+    assert_eq!(
+        reconciled("<r><f id=\"1\"><t>x</t></f></r>", desired, None, &key),
+        desired
+    );
+    // Nor is it shaped below an element that is no list.
+    let doc = |text: &str, other: &str| {
+        format!("<r><g n=\"x\"><f><t>{text}</t></f></g>{other}</r>").replace("<t></t>", "<t/>")
+    };
+    let other = "<g n=\"y\"><f/></g>";
+    assert_eq!(
+        reconciled(
+            &doc("x", other),
+            &doc("", ""),
+            None,
+            &["--merge-key", "r/g=@n", "--merge-key", "f=t/#text"]
+        ),
+        doc("", other)
+    );
+    // Another element is matched by its text, so an empty `t` manages none.
+    let target = "<r><f id=\"1\"><t>x</t></f><f><t>q</t></f></r>";
+    assert_eq!(reconciled(target, desired, None, &key), target);
+}
+
+#[test]
+fn a_nested_text_key_matches_no_empty_element_and_leaves_the_rest_as_written() {
+    let key = ["--merge-key", "r/f=t/#text"];
+    // An empty `t` carries no text, so nothing is keyed and one record stays one.
+    let target = "<r><f><t k=\"2\">c</t><w>2</w><v>1</v><app>app0</app></f></r>";
+    assert_eq!(
+        reconciled(target, "<r><f><t/><v>2</v></f></r>", None, &key),
+        target.replace("<v>1</v>", "<v>2</v>")
+    );
+    // Reading `t` as a map rewrites nothing the merge leaves alone.
+    let target = "<r>\n  <f><t><!-- app --> a</t><n></n></f>\n  <f><t><![CDATA[b]]></t></f>\n</r>";
+    let desired = "<r><f><t>b</t></f><f><t> a</t></f></r>";
+    assert_eq!(reconciled(target, desired, None, &key), target);
+}
+
+#[test]
+fn a_nested_merge_key_is_named_with_a_slash() {
+    let fx = Fixture::new("xml");
+    let (target, desired) = (fx.target(), fx.desired());
+    let record = "<f><t id=\"a\"/></f>";
+    fs::write(&target, format!("<r>{record}{record}</r>")).unwrap();
+    fs::write(&desired, format!("<r>{record}</r>")).unwrap();
+    let paths = [target.to_str().unwrap(), desired.to_str().unwrap()];
+    let out = run(&["xml", "--merge-key", "r/f=t/@id", paths[0], paths[1]]);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "config-graft: warning: array `r/f` in TARGET holds [t/@id=\"a\"] 2 times; array \
+         membership is a set, so one is in the result\n"
+    );
+    fs::write(&target, "<r><f/></r>").unwrap();
+    let out = run(&["xml", "--merge-key", "r/f=t/@id,@n", paths[0], paths[1]]);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "config-graft: warning: --merge-key scope `r/f`: an element there carries none of \
+         `t/@id,@n`, so it is not keyed and merges field by field; --list makes it a list\n"
+    );
+}
+
+#[test]
 fn a_record_keyed_inside_a_record_merges_in_place() {
     let target = "<r><f id=\"a\"><d id=\"1\" v=\"old\"/></f><f id=\"b\"/></r>";
     let desired = "<r><f id=\"a\"><d id=\"1\" v=\"new\"/></f></r>";
@@ -732,6 +1076,18 @@ fn an_unkeyed_scope_is_reported_only_where_a_lone_element_merges_field_by_field(
             &[scope[0], scope[1], "--list", "r/gui"]
         ),
         ""
+    );
+    // `t` is on the way to the key `f` is matched by, so it is never a list, whatever
+    // field its own scope names.
+    let record = "<r><f><t><id>a</id></t></f></r>";
+    assert_eq!(
+        stderr_for(
+            record,
+            record,
+            &["--merge-key", "r/f=t/id", "--merge-key", "t=@zz"]
+        ),
+        "config-graft: warning: --merge-key scope `t` names no array in TARGET, DESIRED or \
+         BASE, so it applies to nothing; inside a keyed record a scope starts at the record\n"
     );
     let inside_unkeyed = stderr_for(
         "<r><f><d/></f><f><d/></f></r>",

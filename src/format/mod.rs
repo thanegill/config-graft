@@ -158,7 +158,8 @@ impl FormatKind {
                 quotes_keys: false,
                 merge_key_note: " Below the root, a name whose every element carries FIELD \
                      (only at PATH, for PATH=FIELD) is a list of records in all three \
-                     inputs, even where each holds one.",
+                     inputs, even where each holds one, but for one on the way to a \
+                     nested FIELD that keys a list.",
                 depth: (MAX_DEPTH / 2, "elements"),
             },
         }
