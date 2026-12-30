@@ -763,6 +763,50 @@ in
         };
     }
     {
+      name = "an entry that went inactive keeps its drop-in, without a trigger, so that its unit restarts";
+      expected = {
+        on = 1;
+        off = 0;
+      };
+      actual =
+        lib.mapAttrs
+          (_: entry: (systemdUnitDropInsOf (unitConfig { "/srv/a.json" = entry; }) "app").triggers)
+          {
+            on = unitEntry;
+            off = removeAttrs unitEntry [ "settings" ];
+          };
+    }
+    {
+      # What the module defines in each goes by the declared entries, never by the
+      # active ones, which these `settings` decide.
+      name = "a unit's entries may read systemd.packages and which environment.etc entries are enabled";
+      expected = {
+        packages = 1;
+        enabled = [ "config-graft/start" ];
+      };
+      actual =
+        let
+          settingsOf =
+            read:
+            (nixosConfig (
+              { config, ... }:
+              {
+                systemd.services.app.serviceConfig.ExecStart = "/bin/app";
+                environment.managedJson."/srv/a.json" = {
+                  systemdService = "app";
+                  settings.read = read config;
+                };
+              }
+            )).environment.managedJson."/srv/a.json".settings.read;
+        in
+        {
+          packages = settingsOf (config: builtins.length config.systemd.packages);
+          enabled = settingsOf (
+            config: builtins.attrNames (lib.filterAttrs (_: file: file.enable) config.environment.etc)
+          );
+        };
+    }
+    {
       # The module adds nothing to `systemd.services`, only a drop-in in
       # `systemd.packages`, so an entry may read anything of its own unit:
       # `serviceConfig` and `unitConfig` are `attrsOf`, which force every
