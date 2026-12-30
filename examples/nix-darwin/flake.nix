@@ -8,7 +8,8 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     config-graft = {
-      url = "github:thanegill/config-graft";
+      # In a copy outside this repository, use "github:thanegill/config-graft".
+      url = "path:../..";
       inputs.nixpkgs.follows = "nixpkgs";
     };
   };

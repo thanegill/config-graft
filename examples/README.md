@@ -21,11 +21,6 @@ nix eval ./examples/nixos#nixosConfigurations.example.config.system.build.toplev
 nix eval ./examples/nix-darwin#darwinConfigurations.example.config.system.build.toplevel.drvPath
 ```
 
-The examples pull config-graft from `github:thanegill/config-graft`, at the revision each example's `flake.lock` pins, along with its nixpkgs and, where used, home-manager or nix-darwin; run `nix flake update` in an example's directory to move them. CI evaluates the examples against the checkout under test, not the pinned revision, so when an example starts using a new option, also run `nix flake update config-graft` there once that option is published. To try them against a local checkout instead, override the input:
+Each example takes config-graft from the repository it sits in (`path:../..`), so it follows the checkout, and its `flake.lock` pins only its other inputs. This needs Nix 2.26 or later. An evaluation sees only files git knows, so run `git add -N` on a new one first.
 
-```sh
-nix eval ./examples/home-manager#homeConfigurations.alice.activationPackage.drvPath \
-  --override-input config-graft git+file:///path/to/config-graft
-```
-
-Use `git+file:`, not `path:`: `path:` copies the whole directory into the Nix store on every run, `target/` included. `git+file:` sees only files git knows, so run `git add -N` on a new one first.
+To use an example outside this repository, copy its directory and change the `config-graft` URL in its `flake.nix` to `github:thanegill/config-graft`.
