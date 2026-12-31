@@ -678,6 +678,55 @@ fn diff_tells_equal_lengths_apart_and_lists_a_new_directory_once() {
 }
 
 #[test]
+fn diff_calls_a_long_file_different() {
+    let fx = Fixture::tree();
+    let (target, desired) = (fx.target(), fx.desired());
+    let long = "1".repeat(128 * 1024 + 1);
+    write(&target.join("long"), &long);
+    write(&desired.join("long"), &long.replacen('1', "2", 1));
+
+    let out = graft(&[
+        "--check",
+        "--diff",
+        "--no-owner",
+        "--xattrs",
+        "none",
+        target.to_str().unwrap(),
+        desired.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "~ long: file(131073 bytes, contents differ, 0644, ?:?) => \
+         file(131073 bytes, contents differ, 0644, ?:?)\n"
+    );
+}
+
+#[test]
+fn diff_of_a_mode_change_ignores_contents() {
+    let fx = Fixture::tree();
+    let (target, desired) = (fx.target(), fx.desired());
+    write(&target.join("f"), "1");
+    write(&desired.join("f"), "2");
+    fs::set_permissions(desired.join("f"), fs::Permissions::from_mode(0o755)).unwrap();
+
+    let out = graft(&[
+        "--check",
+        "--diff",
+        "--no-owner",
+        "--xattrs",
+        "none",
+        target.to_str().unwrap(),
+        desired.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "~ f: file(1 bytes, 0644, ?:?) => file(1 bytes, 0755, ?:?)\n"
+    );
+}
+
+#[test]
 fn stdout_flag_is_a_usage_error_for_directory() {
     // The directory subcommand no longer exposes `--stdout`, so clap rejects it
     // structurally as a usage error (exit 2), not a runtime error.
@@ -1404,7 +1453,9 @@ fn an_unreadable_managed_file_refuses_the_run() {
     write(&desired.join("wanted.txt"), "new");
     let out = graft(&[target.to_str().unwrap(), desired.to_str().unwrap()]);
     assert_eq!(out.status.code(), Some(1), "{out:?}");
-    assert!(String::from_utf8_lossy(&out.stderr).contains("wanted.txt"));
+    let wanted = target.join("wanted.txt");
+    let refusal = format!("reading {}: Permission denied", wanted.display());
+    assert!(String::from_utf8_lossy(&out.stderr).contains(&refusal));
 
     // Managed through BASE alone: its contents decide whether it is pruned.
     fs::set_permissions(target.join("wanted.txt"), fs::Permissions::from_mode(0o644)).unwrap();
@@ -1641,6 +1692,78 @@ fn applying_directory_attributes_keeps_an_out_of_scope_xattr() {
             .as_deref(),
         Some(b"k".as_slice())
     );
+}
+
+/// A tree whose file `m` has extended attributes that cannot be listed, between `a` and
+/// `z`, and a BASE that also holds `dropped`. `None` where no ACL can be set: Nix's build
+/// sandbox forbids Apple's `chmod`.
+#[cfg(target_os = "macos")]
+fn tree_with_unlistable_xattrs(desired_m: &str) -> Option<Fixture> {
+    let fx = Fixture::tree();
+    for name in ["a", "m", "z", "dropped"] {
+        write(&fx.target().join(name), "old");
+        write(&fx.base().join(name), "old");
+    }
+    for (name, text) in [("a", "new"), ("m", desired_m), ("z", "new")] {
+        write(&fx.desired().join(name), text);
+    }
+    let denied = std::process::Command::new("/bin/chmod")
+        .args(["+a", "everyone deny readextattr"])
+        .arg(fx.target().join("m"))
+        .status();
+    match denied {
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            eprintln!("skipping a test of unlistable xattrs: may not run /bin/chmod");
+            None
+        }
+        ran => {
+            assert!(ran.unwrap().success());
+            Some(fx)
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn unlistable_xattrs_of_a_file_to_rewrite_refuse_before_any_write() {
+    let Some(fx) = tree_with_unlistable_xattrs("new") else {
+        return;
+    };
+    let (target, base, desired) = (fx.target(), fx.base(), fx.desired());
+    let paths = [&target, &desired].map(|p| p.to_str().unwrap());
+    let run = ["--xattrs", "none", "--base", base.to_str().unwrap()];
+
+    for mode in [&["--check"][..], &[]] {
+        let out = graft(&[mode, &run, &paths].concat());
+        assert_eq!(out.status.code(), Some(1), "{mode:?}: {out:?}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(target.join("m").to_str().unwrap()), "{err}");
+        for name in ["a", "m", "z", "dropped"] {
+            let held = fs::read_to_string(target.join(name)).unwrap();
+            assert_eq!(held, "old", "{mode:?} wrote {name}");
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn unlistable_xattrs_of_an_unchanged_file_refuse_nothing() {
+    let Some(fx) = tree_with_unlistable_xattrs("old") else {
+        return;
+    };
+    let (target, base, desired) = (fx.target(), fx.base(), fx.desired());
+    let out = graft(&[
+        "--xattrs",
+        "none",
+        "--base",
+        base.to_str().unwrap(),
+        target.to_str().unwrap(),
+        desired.to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(fs::read_to_string(target.join("a")).unwrap(), "new");
+    assert_eq!(fs::read_to_string(target.join("m")).unwrap(), "old");
+    assert!(!target.join("dropped").exists());
 }
 
 #[test]

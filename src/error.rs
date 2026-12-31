@@ -50,6 +50,12 @@ pub enum Error {
         path: PathBuf,
         source: std::io::Error,
     },
+    /// The extended attributes of a managed `directory` entry could not be read.
+    /// Refused: taken for none, they would be dropped or left behind unnoticed.
+    ReadXattrs {
+        path: PathBuf,
+        source: std::io::Error,
+    },
     /// Writing to stdout (`--stdout` or `--diff`) failed.
     StdoutWrite(std::io::Error),
     /// The input in `role` exists at `path` but does not parse as its format.
@@ -103,7 +109,8 @@ pub enum Error {
     /// A directory-mode entry's filename is not valid UTF-8 (so it can't be a
     /// `String` key and wouldn't round-trip).
     NonUtf8Name(PathBuf),
-    /// A `directory` target path exists but is not a directory.
+    /// A `directory` target path exists but is not a directory, or one inside it that was
+    /// read as a directory no longer is one when something in it is to be changed.
     NotDirectory(PathBuf),
     /// A directory-mode file attribute (mode/uid/gid) held a value that could not
     /// be parsed back to a number.
@@ -165,6 +172,14 @@ impl Error {
     /// A read failure at `path` ([`Error::Read`]).
     pub fn read(path: &Path, source: std::io::Error) -> Error {
         Error::Read {
+            path: path.to_path_buf(),
+            source,
+        }
+    }
+
+    /// A failure to read the extended attributes of `path` ([`Error::ReadXattrs`]).
+    pub fn read_xattrs(path: &Path, source: std::io::Error) -> Error {
+        Error::ReadXattrs {
             path: path.to_path_buf(),
             source,
         }
@@ -411,6 +426,11 @@ impl fmt::Display for Error {
                 show_path(path)
             ),
             Error::Read { path, source } => write!(f, "reading {}: {source}", show_path(path)),
+            Error::ReadXattrs { path, source } => write!(
+                f,
+                "reading the extended attributes of {}: {source}",
+                show_path(path)
+            ),
             Error::StdoutWrite(e) => write!(f, "writing to stdout: {e}"),
             Error::Unreadable {
                 role: Role::Desired,
@@ -593,6 +613,7 @@ impl std::error::Error for Error {
         match self {
             Error::Write { source, .. }
             | Error::Read { source, .. }
+            | Error::ReadXattrs { source, .. }
             | Error::WriteThroughSymlink { source, .. } => Some(source),
             Error::StdoutWrite(e)
             | Error::Hook {
