@@ -4,6 +4,8 @@ The flake ships modules for home-manager, NixOS and nix-darwin. Each format gets
 
 For a complete, working `flake.nix` per platform, start with [`examples/`](../examples).
 
+With `inputs.config-graft.inputs.nixpkgs.follows = "nixpkgs"`, as the examples have it, config-graft is built with your nixpkgs, which must then be 26.05 or later: older releases' Rust can't build it, and the switch fails. On an older release leave that line out, and config-graft is built with the nixpkgs it pins.
+
 ## What the flake exposes
 
 - `homeManagerModules.default`: `home.managed{Json,Plist,Yaml,Toml,Xml}` and `home.managedDirectory`. Targets are relative to `$HOME`: an absolute target under it is taken relative to it, as in `home.file`, and one outside it fails evaluation. The entries run after `linkGeneration`, so an entry moved from `home.file` finds its old store link already removed.
@@ -342,7 +344,7 @@ A float in plist `settings` goes through nixpkgs' `lib.generators.toPlist`, whic
 
 ## XML entries
 
-`managedXml` writes `settings` with `pkgs.formats.xml`, and needs nixpkgs 25.11 or later. 25.05 has the generator, but its xmltodict (0.14) cannot write a number as `#text` and writes `#comment` as an element. `settings` hold the whole document, `{ root = ...; }`, in the shape config-graft reads XML as ([formats.md](formats.md#xml)):
+`managedXml` writes `settings` with your nixpkgs' `pkgs.formats.xml`, and needs nixpkgs 25.11 or later (26.05 or later if config-graft [follows it](#nix-modules)). 25.05 has the generator, but its xmltodict (0.14) cannot write a number as `#text` and writes `#comment` as an element. `settings` hold the whole document, `{ root = ...; }`, in the shape config-graft reads XML as ([formats.md](formats.md#xml)):
 
 - A `@name` key is an attribute, and `#text` is the text of an element that also has attributes. Any other key is a child element, and a list repeats its element.
 - `null` is an empty element.
