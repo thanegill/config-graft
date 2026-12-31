@@ -33,6 +33,7 @@ pub(crate) mod xml;
 mod xml_edit;
 pub(crate) mod yaml;
 mod yaml_edit;
+mod yaml_spell;
 mod yaml_tree;
 
 pub use json::Json;

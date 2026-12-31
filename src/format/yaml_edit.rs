@@ -19,9 +19,9 @@ use indexmap::IndexMap;
 use saphyr::Yaml;
 
 use super::yaml::{
-    emit_without_marker, key_string, read_key, reads_as_plain_key, resolved, yaml_string, KeyKind,
-    YamlLeaf, MAX_IMPLICIT_KEY_CHARS,
+    emit_without_marker, read_key, yaml_string, KeyKind, YamlLeaf, MAX_IMPLICIT_KEY_CHARS,
 };
+use super::yaml_spell::{key_of, key_tag, KeySpellings, KeyTag};
 use super::yaml_tree::{Content, NodeId, Placed, Tree};
 use super::{mostly_crlf, Format, Yaml as YamlCodec};
 use crate::error::{Error, Refusal};
@@ -181,7 +181,7 @@ fn append_to_empty(text: &str, rmap: &IndexMap<String, Node<YamlLeaf>>) -> Optio
         String::from("\n")
     };
     for (key, value) in rmap {
-        insert.push_str(&emit_entry(key, value, &KeySpellings::default()));
+        insert.push_str(&emit_entry(key, None, value, None));
         insert.push('\n');
     }
     Some(Edit {
@@ -207,7 +207,7 @@ fn fill_empty_root(
     }
     let entries: Vec<String> = rmap
         .iter()
-        .map(|(key, value)| emit_entry(key, value, &KeySpellings::default()))
+        .map(|(key, value)| emit_entry(key, None, value, None))
         .collect();
     let line_start = tree.offsets.line_start(root.start);
     let marker = tree.src[line_start..root.start].trim_end_matches([' ', '\t']);
@@ -243,7 +243,7 @@ struct Child {
 
 /// The key of a [`Child`].
 struct Key {
-    /// The key as the reader names it (see [`key_string`]).
+    /// The key as the reader names it.
     name: String,
     /// What the key is: a string, or a number or bool named as one.
     kind: KeyKind,
@@ -515,22 +515,23 @@ impl<'t> Editor<'t> {
             .iter()
             .filter(|(name, _)| !tmap.contains_key(*name))
             .collect();
-        let siblings = if added.is_empty() {
-            KeySpellings::default()
-        } else {
-            KeySpellings::of_entries(&entries, tree)
-        };
+        let mut siblings = KeySpellings::default();
+        if !added.is_empty() {
+            for key in &entries.keys {
+                siblings.add_key(tree, key.name.clone(), key.kind, key.node);
+            }
+        }
         let changed = if in_flow {
             let style = FlowStyle::of(tree, &entries);
             let added: Vec<String> = added
                 .iter()
-                .map(|(name, value)| style.entry(name, value, &siblings, &mut Vec::new()))
+                .map(|(name, value)| style.entry(name, siblings.spell(name), value, None))
                 .collect();
             self.change_flow(id, &entries.children, &removed, &added, &style)
         } else {
             let added: Vec<String> = added
                 .iter()
-                .map(|(name, value)| emit_entry(name, value, &siblings))
+                .map(|(name, value)| emit_entry(name, siblings.spell(name), value, None))
                 .collect();
             self.change_block(&entries.children, &removed, &added)
         };
@@ -582,7 +583,7 @@ impl<'t> Editor<'t> {
             }
         }
         let keys = KeySpellings::of(tree, child.value);
-        if keys.cannot_spell(new, &mut Vec::new()) {
+        if keys.cannot_spell(new) {
             return Err(refuse_at(KEY_OF_UNKNOWN_TYPE, &self.path, name));
         }
         let stays_flow = value.is_flow_collection() && !fills_an_empty_collection(old, new);
@@ -592,7 +593,7 @@ impl<'t> Editor<'t> {
             stays_flow.then(|| FlowStyle::of_value(self, child.value))
         };
         if let Some(style) = style {
-            let text = style.value(new, &keys, &mut Vec::new());
+            let text = style.value(new, Some(&keys));
             self.edits
                 .push(ValueSlot::of(tree, child, in_flow).holding(&text));
             return Ok(());
@@ -604,7 +605,7 @@ impl<'t> Editor<'t> {
             return Ok(());
         }
         let key = &entries.keys[at];
-        let entry = with_the_key_as_written(tree, key, emit_entry(name, new, &keys.under(name)))
+        let entry = with_the_key_as_written(tree, key, emit_entry(name, None, new, Some(&keys)))
             .map_err(|why| refuse_at(why, &self.path, name))?;
         let line_start = tree.offsets.line_start(child.start);
         let (start, text) = if starts_its_line(tree, child.start) {
@@ -723,15 +724,6 @@ impl<'t> Editor<'t> {
 struct Stop {
     why: &'static str,
     at: Option<usize>,
-}
-
-/// The key `id` as the reader names it, and its kind.
-fn key_of(tree: &Tree, id: NodeId) -> Option<(String, KeyKind)> {
-    let key = tree.scalar(id)?;
-    let Yaml::Value(scalar) = &*resolved(&key) else {
-        return None;
-    };
-    Some((key_string(scalar).ok()?, KeyKind::of(scalar)))
 }
 
 /// Whether `tree` ends inside a literal or folded block scalar. One that ends
@@ -1042,19 +1034,16 @@ impl<'a> FlowStyle<'a> {
     /// key there too. That holds in JSON style as well, though JSON has no
     /// other way to write the key: the file is read as YAML.
     ///
-    /// The key, in a mapping at `path`, is written as `keys` spells it there,
-    /// and as a string otherwise.
+    /// The key is written as `spelled`, or as a string without one, and those in
+    /// the value as `keys` spells them.
     fn entry(
         &self,
         key: &str,
+        spelled: Option<String>,
         value: &Node<YamlLeaf>,
-        keys: &KeySpellings,
-        path: &mut Vec<Option<String>>,
+        keys: Option<&KeySpellings>,
     ) -> String {
-        let spelled = keys.spell(path, key);
-        path.push(Some(key.to_string()));
-        let value = self.value(value, keys, path);
-        path.pop();
+        let value = self.value(value, keys);
         if let Some(spelled) = spelled {
             let space = if self.colon.ends_with([' ', '\t']) {
                 ""
@@ -1071,29 +1060,24 @@ impl<'a> FlowStyle<'a> {
         format!("{key}{}{value}", self.colon)
     }
 
-    /// `value`, at `path`, written in flow form, nested collections included,
-    /// its keys spelled as `keys` spells them.
-    fn value(
-        &self,
-        value: &Node<YamlLeaf>,
-        keys: &KeySpellings,
-        path: &mut Vec<Option<String>>,
-    ) -> String {
+    /// `value` written in flow form, nested collections included, its keys
+    /// spelled as `keys` spells them.
+    fn value(&self, value: &Node<YamlLeaf>, keys: Option<&KeySpellings>) -> String {
         match value {
             Node::Map(map) => {
                 let entries: Vec<String> = map
                     .iter()
-                    .map(|(k, v)| self.entry(k, v, keys, path))
+                    .map(|(key, value)| {
+                        let spelled = keys.and_then(|keys| keys.spell(key));
+                        let under = keys.and_then(|keys| keys.under(key));
+                        self.entry(key, spelled, value, under)
+                    })
                     .collect();
                 format!("{{{}}}", entries.join(self.comma))
             }
             Node::Array(items) => {
-                path.push(None);
-                let items: Vec<String> = items
-                    .iter()
-                    .map(|item| self.value(item, keys, path))
-                    .collect();
-                path.pop();
+                let keys = keys.and_then(KeySpellings::items);
+                let items: Vec<String> = items.iter().map(|item| self.value(item, keys)).collect();
                 format!("[{}]", items.join(self.comma))
             }
             Node::Leaf(YamlLeaf::String(s)) => self.string(s),
@@ -1143,24 +1127,6 @@ fn with_the_key_as_written(tree: &Tree, key: &Key, text: String) -> Result<Strin
     Ok(format!("{written}{rest}"))
 }
 
-/// The tag of a key, or of the scalar it is an alias to.
-#[derive(Clone, Copy, PartialEq)]
-enum KeyTag {
-    None,
-    Str,
-    Other,
-}
-
-fn key_tag(tree: &Tree, key: NodeId) -> KeyTag {
-    match &tree.resolved(key).tag {
-        None => KeyTag::None,
-        Some(placed) if placed.tag.is_yaml_core_schema() && placed.tag.suffix == "str" => {
-            KeyTag::Str
-        }
-        Some(_) => KeyTag::Other,
-    }
-}
-
 /// Why a value is refused when it is written again from the result and holds a
 /// key whose type the target does not settle: one the target writes as two
 /// kinds at the same position (`200:` in one record, `"200":` in another),
@@ -1171,174 +1137,16 @@ const KEY_OF_UNKNOWN_TYPE: &str =
     "the value holds a key the target writes as two types, behind a tag or as an alias, which \
      rewriting the value cannot keep";
 
-/// How the target writes keys, so a value written again from the result keeps
-/// each key's type, and a key new to a mapping takes its siblings' kind.
-///
-/// Mappings are found by the key path to them from the value written, a
-/// sequence's element counting as `None`, so the records of one sequence
-/// share an entry: a new record's keys take the kind its fellow records'
-/// keys share. There each key the target has is kept as its text and kind;
-/// one the target writes as two kinds, or behind a tag other than `!!str`, is
-/// [`Spelled::Unknown`].
-#[derive(Default)]
-struct KeySpellings {
-    maps: HashMap<Vec<Option<String>>, HashMap<String, Spelled>>,
-}
-
-/// How the target writes one key (see [`KeySpellings`]).
-#[derive(Clone, PartialEq)]
-enum Spelled {
-    As { text: String, kind: KeyKind },
-    Unknown,
-}
-
-impl Spelled {
-    /// The key `id`, of `kind`. A number or bool written as an alias is
-    /// [`Spelled::Unknown`]: its text is `*name`, which is not the key's.
-    fn of(tree: &Tree, id: NodeId, kind: KeyKind) -> Self {
-        let node = tree.node(id);
-        let is_alias = matches!(node.content, Content::Alias(_));
-        if key_tag(tree, id) == KeyTag::Other || (kind != KeyKind::String && is_alias) {
-            return Spelled::Unknown;
-        }
-        Spelled::As {
-            text: tree.src[node.start..node.end].to_string(),
-            kind,
-        }
-    }
-
-    fn kind(&self) -> Option<KeyKind> {
-        match self {
-            Spelled::As { kind, .. } => Some(*kind),
-            Spelled::Unknown => None,
-        }
-    }
-}
-
-impl KeySpellings {
-    /// The keys of `id`, a value in the target, at and below the empty path.
-    fn of(tree: &Tree, id: NodeId) -> Self {
-        let mut keys = KeySpellings::default();
-        keys.add(tree, id, &mut Vec::new());
-        keys
-    }
-
-    /// The keys of the target mapping whose `entries` these are, at the empty
-    /// path, for the keys added to it.
-    fn of_entries(entries: &Entries, tree: &Tree) -> Self {
-        let known = entries
-            .keys
-            .iter()
-            .map(|key| (key.name.clone(), Spelled::of(tree, key.node, key.kind)))
-            .collect();
-        KeySpellings {
-            maps: HashMap::from([(Vec::new(), known)]),
-        }
-    }
-
-    /// `self` with every path under a key `key`, for a value written as the
-    /// value of an entry with that key.
-    fn under(&self, key: &str) -> Self {
-        let maps = self
-            .maps
-            .iter()
-            .map(|(path, keys)| {
-                let mut under = vec![Some(key.to_string())];
-                under.extend(path.iter().cloned());
-                (under, keys.clone())
-            })
-            .collect();
-        KeySpellings { maps }
-    }
-
-    fn add(&mut self, tree: &Tree, id: NodeId, path: &mut Vec<Option<String>>) {
-        match &tree.resolved(id).content {
-            Content::Mapping { entries, .. } => {
-                self.maps.entry(path.clone()).or_default();
-                for entry in entries {
-                    let Some((name, kind)) = key_of(tree, entry.key) else {
-                        continue;
-                    };
-                    let spelled = Spelled::of(tree, entry.key, kind);
-                    let known = self.maps.entry(path.clone()).or_default();
-                    let seen = known.entry(name.clone()).or_insert_with(|| spelled.clone());
-                    if seen.kind() != spelled.kind() {
-                        *seen = Spelled::Unknown;
-                    }
-                    path.push(Some(name));
-                    self.add(tree, entry.value, path);
-                    path.pop();
-                }
-            }
-            Content::Sequence { items, .. } => {
-                path.push(None);
-                for item in items {
-                    self.add(tree, item.node, path);
-                }
-                path.pop();
-            }
-            _ => {}
-        }
-    }
-
-    /// The text to write `key`, in a mapping at `path`, as: the target's own
-    /// text when it has the key as a number or bool there; for a key new
-    /// there, its own text when it is the canonical spelling of the kind
-    /// every key the target has there shares, and that kind is a number or a
-    /// bool (`500` among `200` and `404`), and no float key there has its value
-    /// (`-0.0` beside `0.0`, which would be one key twice); otherwise `None`,
-    /// a string.
-    fn spell(&self, path: &[Option<String>], key: &str) -> Option<String> {
-        let known = self.maps.get(path)?;
-        if let Some(spelled) = known.get(key) {
-            return match spelled {
-                Spelled::As { text, kind } if *kind != KeyKind::String => Some(text.clone()),
-                _ => None,
-            };
-        }
-        let mut kinds = known.values().map(Spelled::kind);
-        let kind = kinds.next()??;
-        let equals_a_sibling = kind == KeyKind::Float
-            && key
-                .parse::<f64>()
-                .is_ok_and(|value| known.keys().any(|other| other.parse() == Ok(value)));
-        (kinds.all(|other| other == Some(kind))
-            && !equals_a_sibling
-            && reads_as_plain_key(key, kind))
-        .then(|| key.to_string())
-    }
-
-    /// Whether `node`, at `path`, holds a key that is [`Spelled::Unknown`]
-    /// where it stands, which writing it would give a type the target does not.
-    fn cannot_spell(&self, node: &Node<YamlLeaf>, path: &mut Vec<Option<String>>) -> bool {
-        match node {
-            Node::Map(map) => map.iter().any(|(key, value)| {
-                let unknown = self
-                    .maps
-                    .get(path.as_slice())
-                    .is_some_and(|known| known.get(key) == Some(&Spelled::Unknown));
-                path.push(Some(key.clone()));
-                let below = self.cannot_spell(value, path);
-                path.pop();
-                unknown || below
-            }),
-            Node::Array(items) => {
-                path.push(None);
-                let found = items.iter().any(|item| self.cannot_spell(item, path));
-                path.pop();
-                found
-            }
-            Node::Leaf(_) => false,
-        }
-    }
-}
-
-/// `key: value` as a block mapping's entry, unindented, its keys spelled as
-/// `keys` spells them, the entry's own at the empty path.
-fn emit_entry(key: &str, value: &Node<YamlLeaf>, keys: &KeySpellings) -> String {
-    let entry = Node::Map(IndexMap::from([(key.to_string(), value.clone())]));
-    let spell = |path: &[Option<String>], key: &str| keys.spell(path, key);
-    let text = YamlCodec::emit_spelled(&entry, &spell);
+/// `key: value` as a block mapping's entry, unindented, with the key written as
+/// `spelled`, or as a string without one, and those in the value as `keys` spells
+/// them.
+fn emit_entry(
+    key: &str,
+    spelled: Option<String>,
+    value: &Node<YamlLeaf>,
+    keys: Option<&KeySpellings>,
+) -> String {
+    let text = YamlCodec::emit_entry(key, spelled, value, keys);
     text.trim_end_matches('\n').to_string()
 }
 
@@ -2011,6 +1819,21 @@ mod tests {
         let unchanged = result(&text);
         let expected = text.clone();
         let out = within_a_minute(move || apply(&text, &unchanged));
+        assert_eq!(out.unwrap(), expected);
+    }
+
+    // Asking every sibling's kind for each new key would read them all each time.
+    #[test]
+    fn adding_many_keys_to_a_long_mapping_scales() {
+        let keys = |from: usize| -> String {
+            (from..from + SCALE / 2)
+                .map(|i| format!("{i}: v\n"))
+                .collect()
+        };
+        let text = keys(0);
+        let expected = text.clone() + &keys(SCALE / 2);
+        let added = result(&expected);
+        let out = within_a_minute(move || apply(&text, &added));
         assert_eq!(out.unwrap(), expected);
     }
 

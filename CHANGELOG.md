@@ -188,6 +188,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **YAML: a mapping that writes a string key twice can be edited.** Such a mapping is read as the key's last entry, but pruning the key, or most changes to a flow mapping such as `{"b":1,"a":1,"b":2}`, were refused (exit 1). A change now edits the last entry, a prune removes them all, and a mapping that repeats 40,000 keys is read in under a second rather than ten.
 - **YAML: a block scalar that ends the file with no line break is read without one.** `k: |` and `  a` with nothing after it held `"a\n"`, where every other reader has `"a"`, and a `|` with no lines below it at the end of a file held a line break rather than nothing. So a list rewritten around such an element changed its value.
 - **YAML: a string ending in a dash on its own (`tar xf -`) can be written into a flow mapping.** It is quoted there; written plain, saphyr could not read it back, and the write was refused (exit 1).
+- **YAML: adding many keys to a long mapping, and rewriting a deeply nested value, no longer grow with the square of the file.** Adding 80,000 keys to a mapping of 80,000 took 11 seconds and now takes under half a second. Rewriting a 320 KB value nested 200 deep took 2 seconds and now takes 0.05.
 
 ## [0.1.1] - 2026-07-07
 

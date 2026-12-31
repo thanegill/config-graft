@@ -11,6 +11,7 @@ use indexmap::IndexMap;
 use saphyr::LoadableYamlNode;
 use saphyr_parser::{Event, Marker, Parser, ScalarStyle, ScanError, Span, SpannedEventReceiver};
 
+use super::yaml_spell::KeySpellings;
 use super::{
     is_blank, write_in_place, EditsInPlace, Format, FormatKind, ParseFailure, Written,
     EXPANDED_VALUE_COST, MAX_DEPTH, MAX_EXPANDED_BYTES,
@@ -27,11 +28,6 @@ pub struct Yaml;
 /// space before its `:` included; a longer key must be written explicitly, as
 /// `? key`. PyYAML and libyaml hold a flow mapping's keys to it too.
 pub(super) const MAX_IMPLICIT_KEY_CHARS: usize = 1024;
-
-/// What gives a key its written text in [`Yaml::emit_spelled`]: from the key
-/// path of its mapping and its name, the text to write it as, plain, or `None`
-/// to write it as a string.
-pub(super) type KeySpeller<'a> = dyn Fn(&[Option<String>], &str) -> Option<String> + 'a;
 
 /// What a mapping key is, as the reader resolves it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -203,85 +199,100 @@ impl Yaml {
     /// U+0001 is always written escaped, so a marker can match only itself, and
     /// the markers come out in the order they were made.
     pub(super) fn emit(node: &Node<YamlLeaf>) -> String {
-        Yaml::emit_spelled(node, &|_, _| None)
-    }
-
-    /// [`Yaml::emit`], with each key `spell` gives a text for (by the key
-    /// path of its mapping, `None` for a sequence's element, and its name)
-    /// written as that text, plain, instead of as a string.
-    pub(super) fn emit_spelled(node: &Node<YamlLeaf>, spell: &KeySpeller) -> String {
         let mut long_keys = Vec::new();
-        let encoded = Yaml::encode(node, &mut Vec::new(), spell, &mut long_keys);
-        let mut out = emit_without_marker(&encoded);
-        let mut search_from = 0;
-        for (index, key) in long_keys.iter().enumerate() {
-            let marker = format!("{LONG_KEY_MARK}{index}{LONG_KEY_MARK}:");
-            let at = search_from
-                + out[search_from..]
-                    .find(&marker)
-                    .expect("the emitter writes each marker");
-            let line_start = out[..at].rfind('\n').map_or(0, |i| i + 1);
-            let column = out[line_start..at].chars().count();
-            let explicit = format!("? {key}\n{}:", " ".repeat(column));
-            out.replace_range(at..at + marker.len(), &explicit);
-            search_from = at + explicit.len();
-        }
-        out
+        let encoded = Yaml::encode(node, None, &mut long_keys);
+        with_long_keys(emit_without_marker(&encoded), &long_keys)
     }
 
-    /// `node`, at `path`, as a saphyr tree: each key `spell` gives a text for
-    /// written as that text, each other key too long to be implicit replaced
-    /// by a marker and its text pushed onto `long_keys` (see [`Yaml::emit`]).
+    /// [`Yaml::emit`] of a mapping whose one entry is `key: value`, with the key
+    /// written plain as `spelled`, or as a string without one, and each key in the
+    /// value as `keys` spells it.
+    pub(super) fn emit_entry(
+        key: &str,
+        spelled: Option<String>,
+        value: &Node<YamlLeaf>,
+        keys: Option<&KeySpellings>,
+    ) -> String {
+        let mut long_keys = Vec::new();
+        let mut entry = saphyr::Mapping::new();
+        let key = encode_key(key, spelled, &mut long_keys);
+        entry.insert(key, Yaml::encode(value, keys, &mut long_keys));
+        with_long_keys(
+            emit_without_marker(&saphyr::Yaml::Mapping(entry)),
+            &long_keys,
+        )
+    }
+
+    /// `node` as a saphyr tree, its keys written as `keys` spells them and by
+    /// [`encode_key`].
     fn encode(
         node: &Node<YamlLeaf>,
-        path: &mut Vec<Option<String>>,
-        spell: &KeySpeller,
+        keys: Option<&KeySpellings>,
         long_keys: &mut Vec<String>,
     ) -> saphyr::Yaml<'static> {
         match node {
             Node::Map(m) => {
                 let mut map = saphyr::Mapping::new();
-                for (k, v) in m {
-                    if let Some(text) = spell(path, k) {
-                        let key = saphyr::Yaml::Representation(
-                            Cow::Owned(text),
-                            saphyr::ScalarStyle::Plain,
-                            None,
-                        );
-                        path.push(Some(k.clone()));
-                        map.insert(key, Yaml::encode(v, path, spell, long_keys));
-                        path.pop();
-                        continue;
-                    }
-                    let mut key = yaml_string(k.clone());
-                    let text = emit_without_marker(&key);
-                    if text.chars().count() > MAX_IMPLICIT_KEY_CHARS {
-                        let marker = format!("{LONG_KEY_MARK}{}{LONG_KEY_MARK}", long_keys.len());
-                        key = saphyr::Yaml::Representation(
-                            Cow::Owned(marker),
-                            saphyr::ScalarStyle::Plain,
-                            None,
-                        );
-                        long_keys.push(text);
-                    }
-                    path.push(Some(k.clone()));
-                    map.insert(key, Yaml::encode(v, path, spell, long_keys));
-                    path.pop();
+                for (name, value) in m {
+                    let spelled = keys.and_then(|keys| keys.spell(name));
+                    let key = encode_key(name, spelled, long_keys);
+                    let under = keys.and_then(|keys| keys.under(name));
+                    map.insert(key, Yaml::encode(value, under, long_keys));
                 }
                 saphyr::Yaml::Mapping(map)
             }
-            Node::Array(a) => {
-                path.push(None);
-                let items = a
+            Node::Array(items) => {
+                let keys = keys.and_then(KeySpellings::items);
+                let encoded = items
                     .iter()
-                    .map(|item| Yaml::encode(item, path, spell, long_keys))
+                    .map(|item| Yaml::encode(item, keys, long_keys))
                     .collect();
-                path.pop();
-                saphyr::Yaml::Sequence(items)
+                saphyr::Yaml::Sequence(encoded)
             }
-            Node::Leaf(l) => l.into(),
+            Node::Leaf(leaf) => leaf.into(),
         }
     }
+}
+
+/// `key` as a saphyr node: plain as `spelled` where that is given, or else as a
+/// string, or, when that is too long to be an implicit key, a marker for
+/// [`with_long_keys`] to replace with its text, which is pushed onto `long_keys`.
+fn encode_key(
+    key: &str,
+    spelled: Option<String>,
+    long_keys: &mut Vec<String>,
+) -> saphyr::Yaml<'static> {
+    let plain = |text| saphyr::Yaml::Representation(Cow::Owned(text), ScalarStyle::Plain, None);
+    if let Some(text) = spelled {
+        return plain(text);
+    }
+    let encoded = yaml_string(key.to_string());
+    let text = emit_without_marker(&encoded);
+    if text.chars().count() <= MAX_IMPLICIT_KEY_CHARS {
+        return encoded;
+    }
+    let marker = format!("{LONG_KEY_MARK}{}{LONG_KEY_MARK}", long_keys.len());
+    long_keys.push(text);
+    plain(marker)
+}
+
+/// `text`, as saphyr emitted it, with the marker of each of `long_keys` replaced by
+/// the key, written explicitly (see [`Yaml::emit`]).
+fn with_long_keys(mut text: String, long_keys: &[String]) -> String {
+    let mut search_from = 0;
+    for (index, key) in long_keys.iter().enumerate() {
+        let marker = format!("{LONG_KEY_MARK}{index}{LONG_KEY_MARK}:");
+        let at = search_from
+            + text[search_from..]
+                .find(&marker)
+                .expect("the emitter writes each marker");
+        let line_start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+        let column = text[line_start..at].chars().count();
+        let explicit = format!("? {key}\n{}:", " ".repeat(column));
+        text.replace_range(at..at + marker.len(), &explicit);
+        search_from = at + explicit.len();
+    }
+    text
 }
 
 impl Format for Yaml {
