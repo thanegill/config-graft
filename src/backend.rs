@@ -595,7 +595,9 @@ impl<F: Format> Backend for ByteBackend<F> {
         // the pass prints its warnings, for a `--check` that writes nothing as for
         // a write; `apply` looks again just before it writes.
         if changed && matches!(args.disposition, Disposition::Check | Disposition::Apply) {
-            symlink::write_path(&args.target, args.flags.symlinks)?;
+            let resolved = symlink::write_path(&args.target, args.flags.symlinks)?;
+            let written = resolved.as_deref().unwrap_or(&args.target);
+            symlink::refuse_dangling(&crate::write::dest_dir(written))?;
         }
         let writes = changed && matches!(args.disposition, Disposition::Apply);
         let hooks = &args.flags.hooks;
@@ -741,9 +743,13 @@ impl Backend for Directory {
         let base = base.filter(|_| !args.no_prune);
         directory::refuse_replacing_app_dirs(&args.target, target, result, base)?;
         // A tree has no byte form; change detection is a structural node compare.
+        let changed = target != result;
+        if changed {
+            symlink::refuse_dangling(&args.target)?;
+        }
         Ok(Prepared {
             output: (),
-            changed: target != result,
+            changed,
             warnings: Vec::new(),
         })
     }

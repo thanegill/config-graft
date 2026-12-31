@@ -481,6 +481,49 @@ fn refuses_special_file_in_target() {
 }
 
 #[test]
+fn a_dangling_link_as_target_is_refused_by_check_too() {
+    let fx = Fixture::tree();
+    let (target, desired) = (fx.target(), fx.desired());
+    fs::create_dir_all(&desired).unwrap();
+    symlink("nowhere", &target).unwrap();
+    let missing = target.with_file_name("nowhere");
+    let paths = [target.to_str().unwrap(), desired.to_str().unwrap()];
+
+    let out = graft(&paths);
+    assert!(out.status.success(), "nothing to write: {out:?}");
+
+    write(&desired.join("f"), "x");
+    for flags in [&["--check"][..], &[]] {
+        let out = graft(&[flags, &paths].concat());
+        assert_eq!(out.status.code(), Some(1), "{flags:?}: {out:?}");
+        assert_eq!(
+            String::from_utf8(out.stderr).unwrap(),
+            format!(
+                "config-graft: {} points into {}, which is not an existing directory; \
+                 refusing to create it\n",
+                target.display(),
+                missing.display()
+            )
+        );
+    }
+    assert!(fs::symlink_metadata(&target).unwrap().is_symlink());
+
+    // The same for a TARGET below such a link.
+    let below = target.join("sub/dir");
+    for flags in [&["--check"][..], &[]] {
+        let out = graft(&[flags, &[below.to_str().unwrap(), paths[1]]].concat());
+        assert_eq!(out.status.code(), Some(1), "{flags:?}: {out:?}");
+        let err = String::from_utf8(out.stderr).unwrap();
+        let named = format!("config-graft: {} points into", target.display());
+        assert!(err.starts_with(&named), "{flags:?}: {err}");
+    }
+
+    fs::create_dir(&missing).unwrap();
+    assert!(graft(&paths).status.success());
+    assert_eq!(read(&missing.join("f")), "x");
+}
+
+#[test]
 fn non_directory_target_errors() {
     let fx = Fixture::tree();
     let target = fx.target(); // a plain file, not a dir

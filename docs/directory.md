@@ -36,7 +36,7 @@ These stop the run with exit 1 and write nothing:
 
 - a FIFO, socket or device file;
 - a filename that isn't valid UTF-8;
-- a TARGET that exists but isn't a directory;
+- a TARGET that exists but isn't a directory, or is a symlink to something that doesn't exist;
 - replacing a directory with a file or symlink when the directory holds entries config-graft never managed, or, under `--no-prune`, any directory at all, even an empty one (remove it by hand to proceed); `--check` refuses too;
 - a directory that can't be read partway through the walk, since a partial view would look like deleted files;
 - a managed TARGET file that can't be read, one DESIRED has an entry for (or a usable BASE, unless `--no-prune`).

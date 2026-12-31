@@ -35,6 +35,26 @@ pub(crate) fn write_path(target: &Path, policy: SymlinkPolicy) -> Result<Option<
     }
 }
 
+/// Refuse to create the directory `dir` when it, or the nearest directory above it that
+/// is there at all, is a symlink to nothing. It reads as absent, but creating it fails
+/// on the link.
+pub(crate) fn refuse_dangling(dir: &Path) -> Result<(), Error> {
+    for ancestor in dir.ancestors().filter(|path| !path.as_os_str().is_empty()) {
+        match fs::metadata(ancestor) {
+            Ok(_) => return Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(Error::read(ancestor, e)),
+        }
+        if let Some(missing) = write_path(ancestor, SymlinkPolicy::Follow)? {
+            return Err(Error::SymlinkDangling {
+                link: ancestor.to_path_buf(),
+                missing,
+            });
+        }
+    }
+    Ok(())
+}
+
 fn is_symlink(path: &Path) -> Result<bool, Error> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => Ok(metadata.file_type().is_symlink()),

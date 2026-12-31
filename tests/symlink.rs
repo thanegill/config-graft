@@ -5,7 +5,7 @@ use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 mod common;
-use common::run;
+use common::{run, stderr_of, Fixture};
 
 const CANONICAL: &str = "{\n  \"a\": 1\n}\n";
 
@@ -229,4 +229,20 @@ fn a_special_bit_cleared_through_a_link_is_reported_on_the_resolved_file() {
             real.display()
         )
     );
+}
+
+#[test]
+fn a_target_below_a_dangling_link_is_refused_by_check_too() {
+    let fx = Fixture::new("json");
+    let desired = fx.desired();
+    fs::write(&desired, "{\"a\": 1}\n").unwrap();
+    let link = fx.dir().join("link");
+    symlink("nowhere", &link).unwrap();
+    let target = link.join("sub/t.json");
+    let paths = [target.to_str().unwrap(), desired.to_str().unwrap()];
+    for flags in [&["--check"][..], &[]] {
+        let err = stderr_of(&[&["json"], flags, &paths].concat());
+        let named = format!("config-graft: {} points into", link.display());
+        assert!(err.starts_with(&named), "{flags:?}: {err}");
+    }
 }
