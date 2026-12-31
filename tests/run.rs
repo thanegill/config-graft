@@ -452,3 +452,34 @@ fn the_inputs_are_judged_desired_then_base_then_target() {
     );
     assert_eq!(lines.len(), 2, "{err}");
 }
+
+/// The path of a value below 500 keys of 300 characters each is as long as the file's
+/// other half, 15,000 values, so a copy of it for each of them would take gigabytes.
+/// Linux alone, since macOS does not limit a process's memory.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_deep_document_takes_memory_by_its_size() {
+    let fx = Fixture::new("json");
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
+    let (levels, key) = (500, "k".repeat(300));
+    let values: Vec<String> = (0..15_000).map(|n| format!("\"{n}\":1")).collect();
+    let document = format!(
+        "{}{{{}}}{}",
+        format!("{{\"{key}\":").repeat(levels),
+        values.join(","),
+        "}".repeat(levels)
+    );
+    fs::write(&target, &document).unwrap();
+    fs::write(&base, &document).unwrap();
+    fs::write(&desired, document.replace("\"7\":1", "\"7\":2")).unwrap();
+    for flags in [&["--diff"][..], &["--merge-key", "x=id"]] {
+        let out = Command::new("sh")
+            .args(["-c", "ulimit -v 500000 && exec \"$0\" \"$@\"", BIN])
+            .args(["json", "--check"])
+            .args(flags)
+            .args([&target, &desired, &base])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(3), "{flags:?}: {:?}", out.stderr);
+    }
+}

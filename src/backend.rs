@@ -9,7 +9,7 @@
 //! tree has no single byte stream), so it lives here beside the formats rather
 //! than among them.
 
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 
@@ -30,9 +30,9 @@ use crate::{symlink, ByteFlags, DirFlags, RunArgs};
 /// Print `--diff`'s listing to stdout. A failed write is the run's error, as a
 /// failed `--stdout` is: a caller reading the listing would otherwise take a
 /// truncated one for the whole change.
-fn print_diff(listing: &str) -> Result<(), Error> {
-    let mut out = std::io::stdout().lock();
-    out.write_all(listing.as_bytes())
+fn print_diff(listing: impl std::fmt::Display) -> Result<(), Error> {
+    let mut out = BufWriter::new(std::io::stdout().lock());
+    write!(out, "{listing}")
         .and_then(|()| out.flush())
         .map_err(Error::StdoutWrite)
 }
@@ -247,7 +247,7 @@ pub(crate) trait Backend {
         // show what the run would do to a target the writer then turns out to be
         // unable to represent.
         if args.diff {
-            print_diff(&before.diff(&result, Self::PATH_SEP))?;
+            print_diff(before.diff(&result, Self::PATH_SEP))?;
         }
         let Prepared {
             output, changed, ..

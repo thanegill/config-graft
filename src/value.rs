@@ -142,6 +142,7 @@ impl<L: Leaf> Node<L> {
     }
 
     /// The underlying map mutably, if this node is one.
+    #[cfg(test)]
     pub fn as_map_mut(&mut self) -> Option<&mut IndexMap<String, Node<L>>> {
         match self {
             Node::Map(m) => Some(m),

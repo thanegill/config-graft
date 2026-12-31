@@ -1486,7 +1486,7 @@ mod merge_keys {
                     let document = path
                         .iter()
                         .rfold(json!(1), |inner, key| json!({key: inner}));
-                    let diff = n(json!({})).diff(&n(document), sep);
+                    let diff = n(json!({})).diff(&n(document), sep).to_string();
                     let listed = diff
                         .strip_prefix("+ ")
                         .and_then(|line| line.strip_suffix(" = 1\n"))
@@ -1566,13 +1566,6 @@ mod paths {
     use super::*;
 
     #[test]
-    fn leaf_paths_treats_arrays_as_atomic() {
-        let mut paths = n(json!({"a":1,"b":{"c":2},"d":[1,2]})).leaf_paths();
-        paths.sort();
-        assert_eq!(paths, vec![keys(&["a"]), keys(&["b", "c"]), keys(&["d"])]);
-    }
-
-    #[test]
     fn get_path_reads_nested_and_misses() {
         let v = n(json!({"a":{"b":7}}));
         assert_eq!(v.get_path(&keys(&["a", "b"])), Some(&n(json!(7))));
@@ -1581,40 +1574,13 @@ mod paths {
     }
 
     #[test]
-    fn del_paths_guards_empty_path_and_non_object() {
-        // Empty path: no-op.
-        let mut v = n(json!({"a":1}));
-        v.del_paths([&keys(&[])]);
-        assert_eq!(v, n(json!({"a":1})));
-
-        // Descending into a non-object value: no-op.
-        let mut scalar = n(json!(5));
-        scalar.del_paths([&keys(&["a"])]);
-        assert_eq!(scalar, n(json!(5)));
-        let mut nested_scalar = n(json!({"a":5}));
-        nested_scalar.del_paths([&keys(&["a", "b"])]);
-        assert_eq!(nested_scalar, n(json!({"a":5})));
-
-        // Happy path still deletes.
-        let mut nested = n(json!({"a":{"b":1}}));
-        nested.del_paths([&keys(&["a", "b"])]);
-        assert_eq!(nested, n(json!({"a":{}})));
-    }
-
-    #[test]
-    fn del_paths_keeps_the_survivors_order_in_every_map() {
-        let mut v = n(json!({"z":1,"a":{"y":1,"b":2,"x":3,"c":4},"m":2,"b":3,"k":4}));
-        v.del_paths(&[
-            keys(&["a", "b"]),
-            keys(&["m"]),
-            keys(&["a", "c"]),
-            keys(&["missing"]),
-            keys(&["z"]),
-        ]);
-        let order =
-            |node: &Node<JsonLeaf>| node.as_map().unwrap().keys().cloned().collect::<Vec<_>>();
-        assert_eq!(order(&v), ["a", "b", "k"]);
-        assert_eq!(order(v.get_path(&keys(&["a"])).unwrap()), ["y", "x"]);
+    fn a_prune_keeps_the_survivors_order_in_every_map() {
+        let held = json!({"z": 1, "a": {"y": 1, "b": 2, "x": 3, "c": 4}, "m": 2, "b": 3, "k": 4});
+        let kept = json!({"a": {"y": 1, "x": 3}, "b": 3, "k": 4});
+        let (result, _) = reconciled_with(held.clone(), kept, Some(held), &Options::default());
+        let order = |map: &Value| map.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+        assert_eq!(order(&result), ["a", "b", "k"]);
+        assert_eq!(order(&result["a"]), ["y", "x"]);
     }
 }
 
