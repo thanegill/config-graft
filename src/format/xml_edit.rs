@@ -7,7 +7,7 @@
 //! siblings) stays as the app wrote it. The caller re-reads what this writes and
 //! refuses a write that would not read back as the result.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
 use indexmap::IndexMap;
@@ -482,14 +482,17 @@ impl<'t> Editor<'t> {
                 .push(*child);
         }
         let kept: HashSet<&str> = parts.children.iter().map(|(name, _)| *name).collect();
+        let read: HashMap<&str, &[&Node<XmlLeaf>]> = originals
+            .children
+            .iter()
+            .map(|(name, read)| (*name, read.as_slice()))
+            .collect();
         for (name, results) in &parts.children {
             if let Some(elements) = groups.get(name) {
                 path.push(Step::Key((*name).to_owned()));
-                let read = originals
-                    .children
-                    .iter()
-                    .find(|(original, _)| original == name)
-                    .map(|(_, read)| read.as_slice())
+                let read = read
+                    .get(name)
+                    .copied()
                     .filter(|read| read.len() == elements.len())
                     .ok_or_else(|| {
                         refuse_at("TARGET's elements are not the ones it was read with", path)
@@ -560,53 +563,43 @@ impl<'t> Editor<'t> {
         } = *group;
         let original_forms = Forms::of(read);
         let result_forms = Forms::of(results);
-        let mut equal: HashMap<&Node<XmlLeaf>, VecDeque<usize>> = HashMap::new();
+        let mut equal: HashMap<&Node<XmlLeaf>, BTreeSet<usize>> = HashMap::new();
         for (i, form) in original_forms.0.iter().enumerate() {
-            equal.entry(form).or_default().push_back(i);
+            equal.entry(form).or_default().insert(i);
         }
         // Of equal originals, the first after the last one paired, so TARGET's
         // repeats keep their order.
-        let mut last = None;
+        let mut after = 0;
         let mut paired: Vec<Option<usize>> = result_forms
             .0
             .iter()
             .map(|form| {
                 let equals = equal.get_mut(form)?;
-                let next = equals
-                    .iter()
-                    .position(|&i| last.is_none_or(|last| i > last))
-                    .unwrap_or(0);
-                let found = equals.remove(next);
-                if found.is_some() {
-                    last = found;
-                }
-                found
+                let next = equals.range(after..).next().or_else(|| equals.first());
+                let found = next.copied()?;
+                equals.remove(&found);
+                after = found + 1;
+                Some(found)
             })
             .collect();
-        let mut taken = vec![false; originals.len()];
-        for &i in paired.iter().flatten() {
-            taken[i] = true;
+        let mut left: BTreeSet<usize> = (0..originals.len()).collect();
+        for original in paired.iter().flatten() {
+            left.remove(original);
         }
-        for i in 0..results.len() {
-            if paired[i].is_some() {
-                continue;
+        // For each result, the original of the next one paired.
+        let mut before = vec![originals.len(); paired.len()];
+        for i in (1..paired.len()).rev() {
+            before[i - 1] = paired[i].unwrap_or(before[i]);
+        }
+        let mut after = 0;
+        for (original, before) in paired.iter_mut().zip(before) {
+            if original.is_none() && after < before {
+                *original = left.range(after..before).next().copied();
+                if let Some(original) = original {
+                    left.remove(original);
+                }
             }
-            let after = paired[..i]
-                .iter()
-                .rev()
-                .flatten()
-                .next()
-                .map_or(0, |&j| j + 1);
-            let before = paired[i + 1..]
-                .iter()
-                .flatten()
-                .next()
-                .copied()
-                .unwrap_or(originals.len());
-            if let Some(j) = (after..before).find(|&j| !taken[j]) {
-                taken[j] = true;
-                paired[i] = Some(j);
-            }
+            after = original.map_or(after, |original| original + 1);
         }
         let changed: Vec<bool> = paired
             .iter()
@@ -643,9 +636,12 @@ impl<'t> Editor<'t> {
         }
         // A refusal names a lone element without an index.
         let repeated = results.len() > 1 || originals.len() > 1;
+        let first = paired.iter().flatten().next().copied().unwrap_or(0);
+        let mut last = None;
         for (i, result) in results.iter().enumerate() {
             match paired[i] {
                 Some(original) => {
+                    last = Some(original);
                     if changed[i] {
                         if repeated {
                             path.push(Step::Index(i));
@@ -658,26 +654,21 @@ impl<'t> Editor<'t> {
                 }
                 None => {
                     let written = self.render(name, result, child_indent, path)?;
-                    match paired[..i].iter().rev().flatten().next() {
-                        Some(&before) => {
+                    match last {
+                        Some(before) => {
                             let at = self.after(originals[before].range().end);
                             self.insert(at, format!("{separator}{written}"));
                         }
-                        None => {
-                            let after = paired[i..].iter().flatten().next().copied().unwrap_or(0);
-                            self.insert(
-                                originals[after].range().start,
-                                format!("{written}{separator}"),
-                            );
-                        }
+                        None => self.insert(
+                            originals[first].range().start,
+                            format!("{written}{separator}"),
+                        ),
                     }
                 }
             }
         }
-        for (i, original) in originals.iter().enumerate() {
-            if !taken[i] {
-                self.remove(*original);
-            }
+        for original in left {
+            self.remove(originals[original]);
         }
         Ok(())
     }
@@ -1005,6 +996,7 @@ impl Style {
 mod tests {
     use super::*;
     use crate::format::{Format, Xml};
+    use crate::test_support::within_a_minute;
 
     fn read(text: &str) -> Node<XmlLeaf> {
         Xml::parse(text.as_bytes()).unwrap()
@@ -1383,6 +1375,32 @@ mod tests {
             edited("<r>\n  <p a=\"1\">t</p>\n</r>\n", "<r><p a=\"1\"/></r>"),
             "<r>\n  <p a=\"1\"/>\n</r>\n"
         );
+    }
+
+    // ----- scaling -----
+
+    // Each size is large enough that a step quadratic in it outlasts
+    // [`within_a_minute`] in a debug build, and otherwise as small as it can be.
+
+    fn edit_scales(target: String, result: &str) -> String {
+        let (read_target, result) = (read(&target), read(result));
+        within_a_minute(move || apply(&target, &read_target, &result)).unwrap()
+    }
+
+    #[test]
+    fn an_element_with_many_differently_named_children_scales() {
+        let children: String = (0..150_000).map(|i| format!("<e{i}/>")).collect();
+        let result = format!("<r>{children}<new/></r>");
+        assert_eq!(edit_scales(format!("<r>{children}</r>"), &result), result);
+    }
+
+    #[test]
+    fn adding_many_elements_of_one_name_scales() {
+        let new: String = (0..120_000).map(|i| format!("<e>{i}</e>")).collect();
+        for kept in ["<e>a</e>", ""] {
+            let result = format!("<r>{kept}{new}</r>");
+            assert_eq!(edit_scales("<r><e>a</e></r>".to_owned(), &result), result);
+        }
     }
 
     #[test]
