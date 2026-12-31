@@ -1416,6 +1416,38 @@ fn a_byte_xml_cannot_carry_that_is_passed_through_is_reported() {
 }
 
 #[test]
+fn bytes_passed_through_past_the_first_five_are_counted() {
+    let esc = char::from(27u8);
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
+    let strings: String = (0..6)
+        .map(|i| format!("<string>{esc}{i}</string>"))
+        .collect();
+    fs::write(
+        &target,
+        format!(
+            "<plist version=\"1.0\"><dict><key>{esc}k</key><true/>\
+             <key>list</key><array>{strings}</array></dict></plist>"
+        ),
+    )
+    .unwrap();
+    pdict(vec![("new", pint(1))]).to_file_xml(&desired).unwrap();
+
+    let out = run(&["plist", target.to_str().unwrap(), desired.to_str().unwrap()]);
+    assert!(out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let lines: Vec<&str> = stderr.lines().collect();
+    assert_eq!(lines.len(), 6, "{stderr}");
+    assert!(lines[4].contains("`list[3]` holds U+001B"), "{stderr}");
+    assert_eq!(
+        lines[5],
+        "config-graft: warning: 2 further keys and strings hold a character XML 1.0 cannot \
+         represent, and are kept as they are because the file already holds them; pass \
+         --plist-format binary (or set `binary = true`) to store them properly"
+    );
+}
+
+#[test]
 fn a_value_already_on_disk_is_not_refused_when_the_run_introduces_nothing() {
     // macOS writes raw C0 controls into XML plists, and config-graft only passes
     // them through, so a run that introduces nothing must not fail on them.

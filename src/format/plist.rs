@@ -1,7 +1,7 @@
 //! Apple plist codec, leaf type, and I/O. Reads accept XML or binary; writes keep
 //! the target's own encoding by default, or whichever `--plist-format` names.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::hash::Hash;
 use std::io::Cursor;
@@ -14,10 +14,10 @@ use super::{
     BYTE_ORDER_MARK, EXPANDED_VALUE_COST, MAX_EXPANDED_BYTES,
 };
 use crate::error::Error;
-use crate::reconcile::{ManagedPath, Pairing};
+use crate::reconcile::Pairing;
 use crate::render::{quote, render_f64};
 use crate::value::{CanonicalF64, Leaf, Node};
-use crate::warning::{DiagnosticPath, Step, Warning, WarningKind};
+use crate::warning::{DiagnosticPath, Step, Warning, WarningKind, NAMED};
 
 /// Apple plist codec.
 pub struct Plist;
@@ -509,13 +509,9 @@ impl Format for Plist {
         let current = session.current;
         let mut carried = Carried::default();
         if current == CurrentBytes::Xml || !emits {
-            let mut in_target = Represented::default();
-            let mut in_result = Represented::default();
-            collect_represented(target, &mut ManagedPath::new(), &mut in_target);
-            collect_represented(result, &mut ManagedPath::new(), &mut in_result);
-            carried = carried_over(&in_target, &in_result);
+            carry_over(vec![target], vec![result], &mut carried);
         }
-        let mut kept = Vec::new();
+        let mut kept = Kept::default();
         check_xml_representable(
             result,
             &carried,
@@ -523,7 +519,7 @@ impl Format for Plist {
             &mut DiagnosticPath::new(),
             &mut kept,
         )?;
-        Ok(kept)
+        Ok(kept.into_warnings())
     }
 
     fn normalize_for_run(
@@ -580,6 +576,11 @@ impl Format for Plist {
 /// Completes the pass-through report for a byte XML cannot carry.
 const XML_UNREPRESENTABLE_REMEDY: &str =
     "pass --plist-format binary (or set `binary = true`) to store it properly";
+
+/// What a run says of the characters it keeps past the first [`NAMED`].
+const MORE_KEPT: &str = "keys and strings hold a character XML 1.0 cannot represent, and \
+     are kept as they are because the file already holds them; pass --plist-format binary \
+     (or set `binary = true`) to store them properly";
 
 /// Why an XML run cannot keep a date as it stands -- the tail of the normalization
 /// warning and of the collapse warning.
@@ -708,44 +709,40 @@ impl CurrentBytes {
     }
 }
 
-/// Where each unrepresentable string and dictionary key of a document sits, keys
-/// and values kept apart: a byte the file holds as a key says nothing about writing
-/// it as a value. Paired with the path so pre-existence can be judged by *position*
-/// -- a value still at the place the file had it is one this run is not responsible
-/// for, while the same text somewhere new is. The path stops at an array, as a
-/// managed one does, so an element that only moved within its array is still where
-/// the file had it.
+/// What the nodes at one managed path hold: the unrepresentable strings among them,
+/// and the nodes a key further down. The path stops at an array, as a managed one
+/// does, so an array stands for its elements, and one that only moved within its
+/// array is still where the file had it.
 #[derive(Default)]
-struct Represented {
-    keys: HashSet<(ManagedPath, String)>,
-    values: HashSet<(ManagedPath, String)>,
+struct Level<'n> {
+    values: HashSet<&'n str>,
+    below: HashMap<&'n str, Vec<&'n Node<PlistLeaf>>>,
 }
 
-fn collect_represented(node: &Node<PlistLeaf>, path: &mut ManagedPath, into: &mut Represented) {
-    match node {
-        Node::Map(m) => {
-            for (key, value) in m {
-                path.push(key.clone());
-                if xml_unrepresentable(key).is_some() {
-                    into.keys.insert((path.clone(), key.clone()));
+impl<'n> Level<'n> {
+    fn of(mut nodes: Vec<&'n Node<PlistLeaf>>) -> Level<'n> {
+        let mut level = Level::default();
+        while let Some(node) = nodes.pop() {
+            match node {
+                Node::Map(m) => {
+                    for (key, value) in m {
+                        level.below.entry(key).or_default().push(value);
+                    }
                 }
-                collect_represented(value, path, into);
-                path.pop();
+                Node::Array(a) => nodes.extend(a),
+                Node::Leaf(PlistLeaf::String(text)) if xml_unrepresentable(text).is_some() => {
+                    level.values.insert(text);
+                }
+                Node::Leaf(_) => {}
             }
         }
-        Node::Array(a) => {
-            for element in a {
-                collect_represented(element, path, into);
-            }
-        }
-        Node::Leaf(PlistLeaf::String(text)) if xml_unrepresentable(text).is_some() => {
-            into.values.insert((path.clone(), text.clone()));
-        }
-        Node::Leaf(_) => {}
+        level
     }
 }
 
-/// The texts that are in the output for a reason other than this run.
+/// The texts that are in the output for a reason other than this run, keys and
+/// values kept apart: a byte the file holds as a key says nothing about writing it
+/// as a value.
 ///
 /// Position decides *pre-existence* -- a text still at the place the file had it is
 /// one the run did not put there -- but licensing is by text: once such an
@@ -753,18 +750,54 @@ fn collect_represented(node: &Node<PlistLeaf>, path: &mut ManagedPath, into: &mu
 /// another key introduces nothing. When the target's own copy is pruned instead,
 /// nothing carries over and the byte becomes this run's alone.
 #[derive(Default)]
-struct Carried {
-    keys: HashSet<String>,
-    values: HashSet<String>,
+struct Carried<'n> {
+    keys: HashSet<&'n str>,
+    values: HashSet<&'n str>,
 }
 
-fn carried_over(target: &Represented, result: &Represented) -> Carried {
-    let texts = |a: &HashSet<(ManagedPath, String)>, b: &HashSet<(ManagedPath, String)>| {
-        a.intersection(b).map(|(_, text)| text.clone()).collect()
-    };
-    Carried {
-        keys: texts(&target.keys, &result.keys),
-        values: texts(&target.values, &result.values),
+/// Collects into `carried` what `target` and `result`, the nodes each document
+/// holds at one managed path, both hold there or below.
+fn carry_over<'n>(
+    target: Vec<&'n Node<PlistLeaf>>,
+    result: Vec<&'n Node<PlistLeaf>>,
+    carried: &mut Carried<'n>,
+) {
+    let (target, mut result) = (Level::of(target), Level::of(result));
+    carried
+        .values
+        .extend(target.values.intersection(&result.values));
+    for (key, target_below) in target.below {
+        let Some(result_below) = result.below.remove(key) else {
+            continue;
+        };
+        if xml_unrepresentable(key).is_some() {
+            carried.keys.insert(key);
+        }
+        carry_over(target_below, result_below, carried);
+    }
+}
+
+/// The characters XML cannot carry that a run keeps: a warning for each of the
+/// first [`NAMED`], and how many more there are.
+#[derive(Default)]
+struct Kept {
+    named: Vec<Warning<PlistLeaf>>,
+    more: usize,
+}
+
+impl Kept {
+    fn into_warnings(self) -> Vec<Warning<PlistLeaf>> {
+        let mut warnings = self.named;
+        if self.more > 0 {
+            warnings.push(Warning {
+                path: DiagnosticPath::new(),
+                kind: WarningKind::MoreAlike {
+                    more: self.more,
+                    what: MORE_KEPT,
+                },
+            });
+        }
+        warnings
     }
 }
 
@@ -778,40 +811,41 @@ fn carried_over(target: &Represented, result: &Represented) -> Carried {
 /// it counts as already written, and dropping that gate reopens issue #33.
 fn check_xml_representable(
     node: &Node<PlistLeaf>,
-    carried: &Carried,
+    carried: &Carried<'_>,
     current: CurrentBytes,
     path: &mut DiagnosticPath,
-    kept: &mut Vec<Warning<PlistLeaf>>,
+    kept: &mut Kept,
 ) -> Result<(), Error> {
-    let judge = |text: &str,
-                 as_key: bool,
-                 path: &DiagnosticPath,
-                 kept: &mut Vec<Warning<PlistLeaf>>|
-     -> Result<(), Error> {
-        let Some(character) = xml_unrepresentable(text) else {
-            return Ok(());
+    let judge =
+        |text: &str, as_key: bool, path: &DiagnosticPath, kept: &mut Kept| -> Result<(), Error> {
+            let Some(character) = xml_unrepresentable(text) else {
+                return Ok(());
+            };
+            let side = if as_key {
+                &carried.keys
+            } else {
+                &carried.values
+            };
+            if side.contains(text) {
+                if kept.named.len() == NAMED {
+                    kept.more += 1;
+                    return Ok(());
+                }
+                kept.named.push(Warning {
+                    path: path.clone(),
+                    kind: WarningKind::NonConformingByteKept {
+                        character,
+                        because: XML_UNREPRESENTABLE_REMEDY,
+                    },
+                });
+                return Ok(());
+            }
+            Err(Error::PlistXmlUnrepresentable {
+                path: path.render(Plist::KIND.path_sep()),
+                character,
+                current,
+            })
         };
-        let side = if as_key {
-            &carried.keys
-        } else {
-            &carried.values
-        };
-        if side.contains(text) {
-            kept.push(Warning {
-                path: path.clone(),
-                kind: WarningKind::NonConformingByteKept {
-                    character,
-                    because: XML_UNREPRESENTABLE_REMEDY,
-                },
-            });
-            return Ok(());
-        }
-        Err(Error::PlistXmlUnrepresentable {
-            path: path.render(Plist::KIND.path_sep()),
-            character,
-            current,
-        })
-    };
     match node {
         Node::Map(m) => {
             for (key, value) in m {
