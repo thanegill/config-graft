@@ -1087,14 +1087,20 @@ fn a_null_key_is_refused_however_it_is_written() {
 }
 
 #[test]
-fn a_string_that_ends_in_a_dash_is_quoted_in_a_flow_mapping() {
+fn a_string_ending_in_a_dash_stays_plain() {
     yaml_golden_settles(
         "{a: 1}\n",
         "cmd: tar xf -\nl: [\"x -\", y-]\n",
         None,
-        "{a: 1, cmd: \"tar xf -\", l: [\"x -\", y-]}\n",
+        "{a: 1, cmd: tar xf -, l: [x -, y-]}\n",
     );
     yaml_golden_settles("a: 1\n", "cmd: tar xf -\n", None, "a: 1\ncmd: tar xf -\n");
+    yaml_golden_settles(
+        "l: [ tar xf -, 1 ]\n",
+        "l: [2]\n",
+        Some("l: [1]\n"),
+        "l: [ tar xf -, 2 ]\n",
+    );
 }
 
 // ----- lists edited in place -----
