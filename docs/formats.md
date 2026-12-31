@@ -72,6 +72,7 @@ config-graft json --decode ./gunzip.sh --encode ./gzip.sh config.json.gz desired
 - Output is pretty-printed with `--indent` (a number of spaces up to 255, or `tab`; default 2 spaces). A file whose value doesn't change is left in its own layout, so changing `--indent` alone reformats nothing.
 - A file that opens with a UTF-8 byte-order mark, as .NET programs write one, is read and keeps the mark.
 - JSONC and JSON5 are not supported.
+- A string holding half of a surrogate pair (`"\ud83d"`), as JavaScript writes when it cuts an emoji in two, is refused (exit 1, file untouched): it is no Unicode text, and config-graft would have to write another character in its place.
 - A document nested deeper than 512 containers is refused.
 
 ## plist
@@ -97,7 +98,7 @@ XML 1.0 cannot carry a C0 control character other than tab, newline and carriage
 - a value this run would *introduce* with such a character is refused (exit 1, target untouched);
 - a value the XML target already holds is passed through with a warning, so a run that changes nothing never fails on a file macOS wrote;
 - rewriting a binary target as XML (only possible with `--plist-format xml`) writes every value afresh, so nothing carries over and such a value is refused. The error says whether the target was binary or not recognized as XML. A target in neither encoding is refused the same way, unless the run changes nothing and is not a `--stdout` run, in which case it emits nothing and the value passes through with a warning;
-- a carriage return is written as `&#13;` and survives.
+- a carriage return is written as `&#13;` and survives. A line break written as CRLF inside a string is read as both characters, as macOS reads it, though a strict XML parser reads only the line feed until config-graft rewrites the file.
 
 A target counts as XML however its prologue opens: comments and processing instructions ahead of `<?xml` are read the way every plist parser reads them.
 
