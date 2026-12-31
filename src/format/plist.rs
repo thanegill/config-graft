@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 use indexmap::IndexMap;
 
 use super::{
-    is_blank, Format, FormatKind, Normalization, Normalized, ParseFailure, PlistFormat,
+    is_blank, Format, FormatKind, Normalization, Normalized, ParseFailure, PlistFormat, Rewrites,
     EXPANDED_VALUE_COST, MAX_DEPTH, MAX_EXPANDED_BYTES,
 };
 use crate::error::Error;
@@ -553,7 +553,7 @@ impl Format for Plist {
             return Ok(None);
         }
         let mut normalized = node.clone();
-        let mut rewritten = Vec::new();
+        let mut rewritten = Rewrites::new();
         floor_dates_to_whole_seconds(&mut normalized, &mut DiagnosticPath::new(), &mut rewritten)?;
         Ok(Some(Normalization {
             node: normalized,
@@ -605,7 +605,7 @@ const XML_DATE_RESOLUTION: &str =
 fn floor_dates_to_whole_seconds(
     node: &mut Node<PlistLeaf>,
     path: &mut DiagnosticPath,
-    rewritten: &mut Vec<Normalized<PlistLeaf>>,
+    rewritten: &mut Rewrites<PlistLeaf>,
 ) -> Result<(), Error> {
     match node {
         Node::Map(m) => {
@@ -634,7 +634,7 @@ fn floor_dates_to_whole_seconds(
             }
             let original = node.clone();
             *node = Node::Leaf(PlistLeaf::Date(floored));
-            rewritten.push(Normalized {
+            rewritten.push(|| Normalized {
                 path: path.clone(),
                 original,
                 value: node.clone(),

@@ -18,7 +18,7 @@ use std::path::Path;
 use std::str::FromStr;
 
 use crate::error::{Error, Refusal, Role};
-pub(crate) use crate::reconcile::collapse::Normalized;
+pub(crate) use crate::reconcile::collapse::{Normalized, Rewrites};
 use crate::reconcile::{MergeKeys, Options, Pairing};
 use crate::render::escape_debug;
 use crate::value::{Leaf, Node};
@@ -333,7 +333,7 @@ pub trait Format {
 /// nothing costs no allocation and the default folds away.
 pub struct Normalization<L: Leaf> {
     pub node: Node<L>,
-    pub rewritten: Vec<Normalized<L>>,
+    pub rewritten: Rewrites<L>,
 }
 
 /// Which encoding a plist run writes.

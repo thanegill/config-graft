@@ -5,22 +5,19 @@ use crate::format::{Format, Plist, PlistFormat};
 use crate::reconcile::MergeKeys;
 
 fn rendered_normalization_warnings(count: i64) -> Vec<String> {
-    let rewritten: Vec<Normalized<JsonLeaf>> = (0..count)
-        .map(|i| {
-            let mut path = DiagnosticPath::new();
-            path.prepend(Step::Key(format!("k{i}")));
-            Normalized {
-                path,
-                original: Node::Leaf(JsonLeaf::Int(i)),
-                value: Node::Leaf(JsonLeaf::Int(0)),
-                because: if i == 5 {
-                    "the sixth"
-                } else {
-                    "an earlier one"
-                },
-            }
-        })
-        .collect();
+    let mut rewritten = Rewrites::<JsonLeaf>::new();
+    for i in 0..count {
+        rewritten.push(|| Normalized {
+            path: [Step::Key(format!("k{i}"))].into_iter().collect(),
+            original: Node::Leaf(JsonLeaf::Int(i)),
+            value: Node::Leaf(JsonLeaf::Int(0)),
+            because: if i == 5 {
+                "the sixth"
+            } else {
+                "an earlier one"
+            },
+        });
+    }
     normalization_warnings(&rewritten, Source::Target)
         .iter()
         .map(|warning| warning.render("."))
@@ -50,32 +47,6 @@ fn normalization_warnings_show_five_then_summarise_the_rest() {
 }
 
 #[test]
-fn rewrite_reasons_give_the_first_record_under_each_array() {
-    let key = |name: &str| Step::Key(name.to_string());
-    let record = |path: Vec<Step>, because| Normalized {
-        path: path.into_iter().collect(),
-        original: Node::Leaf(JsonLeaf::Int(1)),
-        value: Node::Leaf(JsonLeaf::Int(0)),
-        because,
-    };
-    let rewritten = [
-        record(vec![key("a"), Step::Index(0), key("d")], "first under a"),
-        record(vec![key("a"), Step::Index(1), key("d")], "second under a"),
-        record(
-            vec![key("a"), Step::Index(1), key("sub"), Step::Index(0)],
-            "first under a[1].sub",
-        ),
-    ];
-    let reasons = RewriteReasons::new(&rewritten);
-    assert_eq!(reasons.under(&[key("a")]), Some("first under a"));
-    assert_eq!(
-        reasons.under(&[key("a"), Step::Index(1), key("sub")]),
-        Some("first under a[1].sub")
-    );
-    assert_eq!(reasons.under(&[key("b")]), None);
-}
-
-#[test]
 fn a_duplicate_is_reported_only_while_more_were_held_than_kept() {
     let duplicate = |held, kept| Warning {
         path: DiagnosticPath::new(),
@@ -89,7 +60,7 @@ fn a_duplicate_is_reported_only_while_more_were_held_than_kept() {
         },
     };
     let mut warnings = vec![duplicate(1, 0), duplicate(2, 2), duplicate(2, 1)];
-    discount_manufactured_repeats(&mut warnings, &[]);
+    drop_manufactured_repeats(&mut warnings);
     let left: Vec<(usize, usize)> = warnings
         .iter()
         .map(|warning| match warning.kind {
@@ -125,7 +96,7 @@ fn instant(secs: u64, nanos: u32) -> plist::Value {
 type Read = (
     Node<PlistLeaf>,
     Option<Node<PlistLeaf>>,
-    Vec<Normalized<PlistLeaf>>,
+    Rewrites<PlistLeaf>,
 );
 
 /// What an XML run over `target` and `desired` (and `base`, if any) prints on
@@ -148,7 +119,7 @@ fn xml_pass_warnings(
         let node = Plist::parse(&binary).unwrap();
         match Plist::normalize_for_run(&node, &session).unwrap() {
             Some(normalized) => (normalized.node, Some(node), normalized.rewritten),
-            None => (node, None, Vec::new()),
+            None => (node, None, Rewrites::new()),
         }
     };
     let (desired, desired_original, desired_rewritten) = read(&desired);

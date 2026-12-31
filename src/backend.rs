@@ -19,7 +19,7 @@ use crate::format::{
     is_blank, parse_file, read_bytes, read_file, Format, InputPaths, Normalization,
 };
 use crate::hook::{self, EncodeMismatch, Hook, HookEnv, HookFailure};
-use crate::reconcile::collapse::{self, Normalized, NormalizedInput};
+use crate::reconcile::collapse::{self, NormalizedInput, Rewrites};
 use crate::reconcile::{KeptKeys, MergeKeys, Options, Pairing};
 use crate::run::{deliver, run_passes, Disposition, Pass};
 use crate::value::{Leaf, Node};
@@ -267,7 +267,7 @@ pub(crate) trait Backend {
 struct ReadInput<L: Leaf> {
     node: Node<L>,
     original: Option<Node<L>>,
-    rewritten: Vec<Normalized<L>>,
+    rewritten: Rewrites<L>,
 }
 
 impl<L: Leaf> ReadInput<L> {
@@ -282,7 +282,7 @@ impl<L: Leaf> ReadInput<L> {
             None => ReadInput {
                 node,
                 original: None,
-                rewritten: Vec::new(),
+                rewritten: Rewrites::new(),
             },
         }
     }
