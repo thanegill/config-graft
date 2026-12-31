@@ -414,12 +414,8 @@ pub enum ParseFailure {
     /// Well-formed, but holding something config-graft cannot reconcile, named
     /// as a noun phrase ("a tagged value").
     Unsupported(&'static str),
-    /// A YAML integer, spelled `literal`, at `path`, outside the `i64` range
-    /// `YamlLeaf` holds integers in.
-    IntegerOutOfRange {
-        literal: String,
-        path: DiagnosticPath,
-    },
+    /// A YAML integer, at `path`, outside the `i64` range `YamlLeaf` holds integers in.
+    IntegerOutOfRange { path: DiagnosticPath },
 }
 
 impl ParseFailure {
@@ -427,9 +423,9 @@ impl ParseFailure {
     /// that names where it was found gains that step in front of its path.
     fn within(self, step: impl FnOnce() -> Step) -> Self {
         match self {
-            ParseFailure::IntegerOutOfRange { literal, mut path } => {
+            ParseFailure::IntegerOutOfRange { mut path } => {
                 path.prepend(step());
-                ParseFailure::IntegerOutOfRange { literal, path }
+                ParseFailure::IntegerOutOfRange { path }
             }
             other => other,
         }

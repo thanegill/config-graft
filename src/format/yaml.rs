@@ -89,9 +89,8 @@ impl Yaml {
     /// nearest float, or a hex or octal one to a string, and the value it stood
     /// for would be lost.
     fn decode(value: &saphyr::Yaml<'_>) -> Result<Node<YamlLeaf>, ParseFailure> {
-        if let Some(literal) = integer_outside_i64(value) {
+        if integer_outside_i64(value).is_some() {
             return Err(ParseFailure::IntegerOutOfRange {
-                literal: literal.to_string(),
                 path: DiagnosticPath::new(),
             });
         }
@@ -111,7 +110,6 @@ impl Yaml {
                 for (at, (k, value)) in m.iter().enumerate() {
                     if let Some(literal) = integer_outside_i64(k) {
                         let failure = ParseFailure::IntegerOutOfRange {
-                            literal: literal.to_string(),
                             path: DiagnosticPath::new(),
                         };
                         return Err(failure.within(|| Step::Key(literal.to_string())));
@@ -1445,10 +1443,9 @@ mod tests {
     #[test]
     fn an_integer_outside_i64_is_refused_naming_where_it_is() {
         let refusal = Yaml::parse(b"a:\n  b: [1, 99999999999999999999]\n").unwrap_err();
-        let ParseFailure::IntegerOutOfRange { literal, path } = refusal else {
+        let ParseFailure::IntegerOutOfRange { path } = refusal else {
             panic!("got {refusal:?}");
         };
-        assert_eq!(literal, "99999999999999999999");
         assert_eq!(path.render(Yaml::KIND.path_sep()), "a.b[1]");
         for text in [
             "k: 0xffffffffffffffffff\n",
@@ -1575,10 +1572,9 @@ mod tests {
     #[test]
     fn an_integer_key_outside_i64_is_refused_naming_it() {
         let refusal = Yaml::parse(b"m:\n  99999999999999999999: a\n").unwrap_err();
-        let ParseFailure::IntegerOutOfRange { literal, path } = refusal else {
+        let ParseFailure::IntegerOutOfRange { path } = refusal else {
             panic!("got {refusal:?}");
         };
-        assert_eq!(literal, "99999999999999999999");
         assert_eq!(path.render(Yaml::KIND.path_sep()), "m.99999999999999999999");
     }
 
