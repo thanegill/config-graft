@@ -16,6 +16,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
+use std::mem;
 
 use indexmap::IndexMap;
 
@@ -27,7 +28,7 @@ use crate::reconcile::merged::for_each_merged;
 use crate::reconcile::{ManagedPath, MergeKeys, Options, Pairing};
 use crate::render::quote;
 use crate::value::{Leaf, Node};
-use crate::warning::{DiagnosticPath, Step, Warning, WarningKind};
+use crate::warning::{DiagnosticPath, Step, Warning, WarningKind, NAMED};
 
 /// XML codec.
 pub struct Xml;
@@ -336,7 +337,21 @@ fn settle_content(
     fn says_nil(value: &Node<XmlLeaf>) -> bool {
         matches!(value, Node::Leaf(XmlLeaf(text)) if matches!(text.trim_matches(is_xml_space), "true" | "1"))
     }
+    /// What to say of the elements past the first [`NAMED`] a warning of `kind`
+    /// would name.
+    fn further(kind: &WarningKind<XmlLeaf>) -> &'static str {
+        match kind {
+            WarningKind::XmlNilCleared => {
+                "elements were xsi:nil in TARGET and lost it to the content DESIRED gives them"
+            }
+            WarningKind::XmlNilDropsContent { .. } => {
+                "elements lost the content TARGET gave them because DESIRED makes them xsi:nil"
+            }
+            _ => "elements hold both xsi:nil and content, because --no-prune keeps TARGET's",
+        }
+    }
     let mut warnings = Vec::new();
+    let mut more: IndexMap<&'static str, usize> = IndexMap::new();
     for_each_merged(
         target,
         desired,
@@ -353,6 +368,13 @@ fn settle_content(
             let desired_scope = desired_scope.within(merged.desired);
             let result_scope = result_scope.within(element);
             let mut warn = |kind| {
+                let mut alike = warnings.iter().filter(|warning: &&Warning<_>| {
+                    mem::discriminant(&warning.kind) == mem::discriminant(&kind)
+                });
+                if alike.nth(NAMED - 1).is_some() {
+                    *more.entry(further(&kind)).or_default() += 1;
+                    return;
+                }
                 warnings.push(Warning {
                     path: merged.path.clone(),
                     kind,
@@ -423,6 +445,10 @@ fn settle_content(
             (target_scope, desired_scope, result_scope)
         },
     );
+    warnings.extend(more.into_iter().map(|(what, more)| Warning {
+        path: DiagnosticPath::new(),
+        kind: WarningKind::MoreAlike { more, what },
+    }));
     warnings
 }
 

@@ -1472,6 +1472,49 @@ fn nil_run(
     )
 }
 
+/// Each kind of nil warning names its first five elements and counts the rest.
+#[test]
+fn nil_warnings_past_the_first_five_of_a_kind_are_counted() {
+    let elements = |of: &dyn Fn(usize) -> String| -> String { (0..14).map(of).collect() };
+    let target = format!(
+        "<r xmlns:xsi=\"{XSI}\">{}</r>\n",
+        elements(&|i| match i % 2 {
+            0 => format!("<e{i} xsi:nil=\"true\"/>"),
+            _ => format!("<e{i}>text</e{i}>"),
+        })
+    );
+    let desired = format!(
+        "<r xmlns:xsi=\"{XSI}\">{}</r>",
+        elements(&|i| match i % 2 {
+            0 => format!("<e{i}>text</e{i}>"),
+            _ => format!("<e{i} xsi:nil=\"true\"/>"),
+        })
+    );
+    let (_, _, stderr, _) = nil_run(&target, &desired, None, &["--check"]);
+    assert_eq!(stderr.lines().count(), 12, "{stderr}");
+    for named in ["`r/e8` was xsi:nil", "DESIRED makes `r/e9` xsi:nil"] {
+        assert!(stderr.contains(named), "{stderr}");
+    }
+    assert!(!stderr.contains("r/e10"), "{stderr}");
+    assert!(
+        stderr.ends_with(
+            "config-graft: warning: 2 further elements were xsi:nil in TARGET and lost it to \
+             the content DESIRED gives them\n\
+             config-graft: warning: 2 further elements lost the content TARGET gave them \
+             because DESIRED makes them xsi:nil\n"
+        ),
+        "{stderr}"
+    );
+    let (_, _, stderr, _) = nil_run(&target, &desired, None, &["--check", "--no-prune"]);
+    assert!(
+        stderr.ends_with(
+            "config-graft: warning: 9 further elements hold both xsi:nil and content, because \
+             --no-prune keeps TARGET's\n"
+        ),
+        "{stderr}"
+    );
+}
+
 #[test]
 fn desired_content_removes_targets_xsi_nil_with_a_warning() {
     let target = format!("<r xmlns:xsi=\"{XSI}\">\n  <p xsi:nil=\"true\"/>\n  <k>1</k>\n</r>\n");
