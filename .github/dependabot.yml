@@ -1,9 +1,33 @@
 version: 2
 updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    # Time for a bad release to be noticed and pulled.
+    cooldown:
+      default-days: 7
+    groups:
+      # Neither compiles without the other.
+      saphyr:
+        patterns: ["saphyr", "saphyr-parser"]
+      compatible:
+        update-types: [minor, patch]
+    ignore:
+      # 0.13 needs Rust 1.96, and nixpkgs 26.05 has 1.95.
+      - dependency-name: json-syntax
+        update-types: ["version-update:semver-major"]
+      # The TOML editor has to be checked against a new version by hand.
+      - dependency-name: toml_edit
+        update-types: ["version-update:semver-major"]
+    commit-message:
+      prefix: build
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     groups:
       actions:
         patterns: ["*"]
