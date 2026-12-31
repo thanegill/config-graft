@@ -43,9 +43,9 @@ Both options are for apps, and on Darwin a launchd service isn't one. For a serv
 On Darwin:
 
 - `osascript -e 'id of app "Obsidian"'` prints an app's bundle id. What no id holds, such as a quote or a slash, fails the build. The app's name in place of its id builds, and gets the warning below at activation.
-- Each app is asked about through AppleScript, which never opens it. Only the activating user's own apps are seen, and for a nix-darwin entry those of `system.primaryUser`, which must be set.
+- The check only reads macOS's list of running apps, so it opens none. Ids match in any case. Only the activating user's own apps are seen, and for a nix-darwin entry those of `system.primaryUser`, which must be set.
 - An id macOS doesn't know gets a warning, and the entry goes on as if the app weren't running: the id is misspelt or is the app's name, the app isn't installed, or it is a launchd service's label, which looks like a bundle id and isn't one. `restartIfChanged` does the same.
-- When there is no telling, the entry is skipped. That includes an activation over ssh or with nobody logged in at the screen, if it can't see any app.
+- When there is no telling, the entry is skipped. That includes an activation over ssh or with nobody logged in at the screen, if it can't see any app, which the warning then says.
 - A command-line program has no bundle id. Check for it in a hook set in the entry's [`reconciler`](#what-activation-runs-the-reconciler), such as `preCheckTarget`.
 
 On Linux:

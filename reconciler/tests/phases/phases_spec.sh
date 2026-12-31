@@ -30,20 +30,20 @@ Describe 'reconciler phases'
   # answers `read` with $STUB_READ, and `export` as $STUB_EXPORT says (fail, empty
   # or good), and fails `import` when $STUB_IMPORT is `fail`.
   # Each app's running state is a file the stubs share, `app.<id>`, none for one that
-  # is not: osascript answers `is running` from it (or fails, `queryfails`, or fails
-  # as an app that is not installed does, `notinstalled`, -1728) and, told to quit,
-  # clears it (`ok`), leaves it set (`stuck`), clears it but reports the reply timing
-  # out (`slow`, -1712) or the connection dropping (`dies`, -609), keeps answering
-  # `true` from the first check after the quit and while the poll sleeps between
+  # is not: osascript prints a line for each id from it, in place of the JavaScript it
+  # is given (or fails, `queryfails`, or prints `unknown`, `notinstalled`) and, told
+  # to quit, clears it (`ok`), leaves it set (`stuck`), clears it but reports the
+  # reply timing out (`slow`, -1712) or the connection dropping (`dies`, -609), keeps
+  # running from the first check after the quit and while the poll sleeps between
   # checks, then exits at the first check not preceded by a sleep (`late`: after the
   # poll gives up, by either bound), refuses with the Automation error (`denied`,
   # -1743, or `consent`, -1744), replies only after two seconds and stays up
-  # (`slowstuck`), exits and then fails every check after the poll's (`vanishes`), or
-  # clears it as the run is interrupted (`interrupts`), by $STUB_QUIT_FIRST for
-  # com.example.First and $STUB_QUIT_SECOND for any other. It says loginwindow runs
-  # unless $STUB_NO_SESSION, as a session that sees no app would, and
-  # $STUB_ODD_ANSWER in place of any app's answer. `open` sets the state again, or
-  # fails with $STUB_OPEN_FAILS, and `sleep` only marks that a sleep happened.
+  # (`slowstuck`), exits and then fails every check after the poll's (`vanishes`),
+  # exits and is `unknown` from then on (`gone`), or clears it as the run is
+  # interrupted (`interrupts`), by $STUB_QUIT_FIRST for com.example.First and
+  # $STUB_QUIT_SECOND for any other. $STUB_ODD_ANSWER takes the place of all it
+  # prints. `open` sets the state again, or fails with $STUB_OPEN_FAILS, and `sleep`
+  # only marks that a sleep happened.
   # A stub systemctl prints $STUB_SERVICE, by default a user with the ids of
   # whoever runs the spec, so `install` may give it files; getent names that user
   # $STUB_USER, in the groups $STUB_GROUPS; and setpriv runs what follows its
@@ -62,7 +62,7 @@ Describe 'reconciler phases'
     export STUB_CHECK=3 STUB_DIR=$work STUB_QUIT_FIRST=ok STUB_QUIT_SECOND=ok
     unset STUB_FAILS STUB_WARNING RECONCILER_PRE_GUARD RECONCILER_POST_GRAFT
     unset RECONCILER_PRE_RECORD RECONCILER_RELOAD RECONCILER_RELEASE RECONCILER_POST_RELEASE
-    unset STUB_OPEN_FAILS STUB_NO_SESSION STUB_ODD_ANSWER
+    unset STUB_OPEN_FAILS STUB_ODD_ANSWER
     ids="$(id -u) $(id -g)"
     export STUB_USER=app STUB_GROUPS=
     STUB_SERVICE=$(service app "${ids% *}" "${ids#* }")
@@ -97,48 +97,46 @@ STUB
     tool nix-store <<<'mkdir -p "$(dirname "$4")"; ln -sfn "$2" "$4"; echo "$4"'
     export NIX_STATE_DIR=$work/state
     tool osascript <<'STUB'
+app() {
+  id=$1
+  app=$STUB_DIR/app.$id
+  case "$id" in
+    com.example.First) mode=$STUB_QUIT_FIRST ;;
+    *) mode=$STUB_QUIT_SECOND ;;
+  esac
+}
+state() {
+  if [ "$mode" = queryfails ]; then
+    echo "execution error: Connection is invalid. (-609)" >&2
+    exit 1
+  fi
+  if [ "$mode" = notinstalled ] || [ -f "$STUB_DIR/gone.$id" ]; then
+    echo unknown
+    return
+  fi
+  if [ "$mode" = vanishes ] && [ -f "$STUB_DIR/quit.$id" ]; then
+    if [ -f "$STUB_DIR/polled.$id" ]; then exit 1; fi
+    touch "$STUB_DIR/polled.$id"
+  fi
+  if [ -f "$STUB_DIR/late.$id" ]; then
+    if [ "$(cat "$STUB_DIR/late.$id")" = quit ]; then
+      echo polling >"$STUB_DIR/late.$id"
+    elif ! rm "$STUB_DIR/slept" 2>/dev/null; then
+      echo false >"$app"
+    fi
+  fi
+  if grep -qs true "$app"; then echo running; else echo stopped; fi
+}
 script="$*"
-id=${script#*application id \"}
-id=${id%%\"*}
-app=$STUB_DIR/app.$id
-case "$id" in
-  com.example.First) mode=$STUB_QUIT_FIRST ;;
-  com.apple.loginwindow)
-    [ -n "${STUB_NO_SESSION:-}" ] && echo false || echo true
-    exit
-    ;;
-  *) mode=$STUB_QUIT_SECOND ;;
-esac
 case "$script" in
-  *"is running"*)
-    if [ -n "${STUB_ODD_ANSWER:-}" ]; then
-      echo "$STUB_ODD_ANSWER"
-      exit
-    fi
-    if [ "$mode" = queryfails ]; then
-      echo "execution error: Connection is invalid. (-609)" >&2
-      exit 1
-    fi
-    if [ "$mode" = notinstalled ]; then
-      # As Darwin prints it, curly apostrophe (U+2019) and all.
-      printf 'syntax error: Can\342\200\231t get application id "%s". (-1728)\n' "$id" >&2
-      exit 1
-    fi
-    echo "warning: noise on stderr" >&2
-    if [ "$mode" = vanishes ] && [ -f "$STUB_DIR/quit.$id" ]; then
-      if [ -f "$STUB_DIR/polled.$id" ]; then exit 1; fi
-      touch "$STUB_DIR/polled.$id"
-    fi
-    if [ -f "$STUB_DIR/late.$id" ]; then
-      if [ "$(cat "$STUB_DIR/late.$id")" = quit ]; then
-        echo polling >"$STUB_DIR/late.$id"
-      elif ! rm "$STUB_DIR/slept" 2>/dev/null; then
-        echo false >"$app"
-      fi
-    fi
-    cat "$app" 2>/dev/null || echo false
+  "-l JavaScript - "*)
+    shift 3
+    answer=$(for id in "$@"; do app "$id"; state; done) || exit
+    echo "${STUB_ODD_ANSWER:-$answer}"
     ;;
   *"to quit"*)
+    id=${script#*application id \"}
+    app "${id%%\"*}"
     case "$mode" in
       ok) echo false >"$app" ;;
       stuck) ;;
@@ -153,6 +151,7 @@ case "$script" in
         exit 1
         ;;
       late) echo quit >"$STUB_DIR/late.$id" ;;
+      gone) touch "$STUB_DIR/gone.$id" ;;
       denied)
         echo "execution error: Not authorized to send Apple events to $id. (-1743)" >&2
         exit 1
@@ -331,14 +330,11 @@ STUB
     End
 
     It 'removes its temporary files once it exits'
-      skipIfRunning=(com.example.App)
-      restartIfChanged=(com.example.App)
       export TMPDIR=$work/tmp
       mkdir tmp
       When run reconcile domain
       The status should be success
       The output should include 'Reconciling'
-      Assert called 'osascript '
       Assert test -z "$(ls tmp)"
     End
 
@@ -468,7 +464,7 @@ STUB
 
     Describe 'on Darwin'
       darwin_attributes() {
-        attributes app running blocked errors error request reply deadline tries seconds
+        attributes index app state states blocked request reply deadline tries seconds
         skipIfRunning=(MeetingBar)
         restartIfChanged=(com.example.First)
         echo true >app.com.example.First
@@ -496,7 +492,7 @@ STUB
 
       It 'keeps its value for releasePhase, which leaves no temporary file, when the merge cannot succeed'
         export STUB_CHECK=1
-        When run reconcile darwinFile
+        When run reconcile domain
         The status should equal 1
         The line 2 of output should equal "$own"
         The stderr should include 'config-graft cannot merge it'
@@ -506,7 +502,7 @@ STUB
       It 'keeps its value for releasePhase, which leaves no temporary file, when a quit is interrupted'
         export STUB_QUIT_FIRST=interrupts
         export RECONCILER_PRE_GUARD='export RUN_PID=$$'
-        When run reconcile darwinFile
+        When run reconcile domain
         The status should equal 143
         The line 2 of output should equal "$own"
         The stderr should include 'Terminated'
@@ -647,18 +643,17 @@ STUB
       The status should be success
       The output should include 'Reconciling'
       The stderr should equal ''
-      Assert called 'osascript -e application id "com.example.Second" is running'
       Assert not_called launchctl
-      Assert test "$(grep -c com.apple.loginwindow "$CALLS")" = 1
       Assert grafted
     End
 
-    It 'skips the entry when the first app runs, without asking about the second'
+    It 'asks about every app in one call, and skips the entry when the first runs'
       states true false
       When run reconcile darwinFile
       The status should be success
       The stderr should equal 'config-graft: warning: Skipping app.json: com.example.First is running (skipIfRunning)'
-      Assert not_called 'osascript -e application id "com.example.Second" is running'
+      Assert called_exactly 'osascript -l JavaScript - com.example.First com.example.Second'
+      Assert test "$(grep -c '^osascript ' "$CALLS")" = 1
       Assert not_grafted
     End
 
@@ -688,7 +683,7 @@ STUB
       Assert not_grafted
     End
 
-    It 'skips the entry, showing the error, when the question fails'
+    It 'skips the entry, showing the error, when the check fails'
       states fails false
       When run reconcile darwinFile
       The status should be success
@@ -697,28 +692,31 @@ STUB
       Assert not_grafted
     End
 
-    It 'skips the entry on an answer that is neither true nor false'
-      states false false
-      export STUB_ODD_ANSWER=maybe
+    It 'takes only what osascript prints on stdout for its answer'
+      skipIfRunning=(com.example.First)
+      restartIfChanged=(com.example.First)
+      tool osascript <<<'echo noise >&2; echo stopped'
       When run reconcile darwinFile
       The status should be success
-      The stderr should include 'could not tell whether com.example.First is running (skipIfRunning)'
-      Assert not_grafted
+      The output should include 'Reconciling'
+      The stderr should equal "$(printf 'noise\nnoise')"
+      Assert grafted
     End
 
-    Describe 'from a session that sees no app'
+    Describe 'on an answer that does not tell'
+      seesNoApp=': no app can be seen from here, as over ssh or with nobody logged in; run the activation from a session at the screen'
       Parameters
-        false
-        unknown
+        maybe First ''
+        stopped Second ''
+        unseen First "$seesNoApp"
       End
 
-      It "skips the entry rather than take $1 for an answer"
-        states "$1" false
-        export STUB_NO_SESSION=1
+      It "skips the entry: $1 alone"
+        states false false
+        export STUB_ODD_ANSWER=$1
         When run reconcile darwinFile
         The status should be success
-        The line 1 of stderr should equal 'config-graft: warning: No app can be seen from here; run the activation from a session at the screen, not over ssh'
-        The line 2 of stderr should equal 'config-graft: warning: Skipping app.json: could not tell whether com.example.First is running (skipIfRunning)'
+        The stderr should equal "config-graft: warning: Skipping app.json: could not tell whether com.example.$2 is running$3 (skipIfRunning)"
         Assert not_grafted
       End
     End
@@ -743,7 +741,7 @@ STUB
           The stderr should include 'com.example.First'
         fi
         Assert "$2"
-        Assert called 'launchctl asuser 501 sudo --user=alice -- osascript -e application id "com.example.First" is running'
+        Assert called_exactly 'launchctl asuser 501 sudo --user=alice -- osascript -l JavaScript - com.example.First com.example.Second'
       End
     End
 
@@ -816,18 +814,6 @@ STUB
       Assert test "$(steps)" = ''
     End
 
-    It "asks once whether the $1 entry can see any app, for both options"
-      restarting "$2" "$3"
-      skipIfRunning=(com.example.First)
-      echo false >app.com.example.First
-      echo false >app.com.example.App
-      When run reconcile "$1" link
-      The status should be success
-      The output should include 'Reconciling'
-      Assert called 'application id "com.example.App" is running'
-      Assert test "$(grep -c com.apple.loginwindow "$CALLS")" = 1
-    End
-
     It "relaunches the $1 entry's app after a failed graft, and fails with the graft"
       restarting "$2" "$3"
       export STUB_FAILS=/desired.json
@@ -874,6 +860,7 @@ STUB
           %data "$probe" notInstalled true true notinstalled ok grafted Second -
           %data "$probe" consent true true ok consent not_grafted First 'not allowed to ask com.example.Second to quit; allow it under Privacy & Security > Automation'
           %data "$probe" vanishes true false vanishes ok grafted First -
+          %data "$probe" gone true false gone ok grafted First -
         done
       End
 
@@ -913,11 +900,11 @@ STUB
       End
 
       It "skips the $1 entry from a session that sees no app"
-        export STUB_NO_SESSION=1
+        export STUB_ODD_ANSWER=unseen
         When run reconcile "$1"
         The status should be success
         The output should include 'Reconciling'
-        The stderr should include 'could not tell whether com.example.First is running (restartIfChanged)'
+        The stderr should include 'could not tell whether com.example.First is running: no app can be seen from here'
         Assert not_grafted
       End
 
@@ -1087,12 +1074,7 @@ case $1 in
   import) cp "$3" stored ;;
 esac
 STUB
-    tool osascript <<'STUB'
-case "$*" in
-  *loginwindow*) echo true ;;
-  *) echo saved >stored; echo false ;;
-esac
-STUB
+    tool osascript <<<'echo saved >stored; echo stopped'
     When run reconcile domain
     The status should be success
     The output should include 'Reconciling'

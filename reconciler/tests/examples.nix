@@ -219,11 +219,7 @@ let
             // {
               runtimeInputs = [
                 (pkgs.writeShellScriptBin "osascript" ''
-                  case "$*" in
-                    *com.apple.loginwindow*) echo true ;;
-                    *md.obsidian*) echo "$OBSIDIAN_RUNS" ;;
-                    *) exit 1 ;;
-                  esac
+                  [ "$*" = "-l JavaScript - md.obsidian" ] && echo "$OBSIDIAN_STATE"
                 '')
               ]
               ++ old.runtimeInputs;
@@ -237,7 +233,7 @@ let
       ''
         set -euo pipefail
         fail() { echo "$1"; cat out; exit 1; }
-        export OBSIDIAN_RUNS=false
+        export OBSIDIAN_STATE=stopped
         obsidian() { ${reconcile}/bin/reconcile "$PWD/link" "$@" >out 2>&1 || fail "the run failed"; }
 
         for dryRun in "" --dry-run; do
@@ -249,7 +245,7 @@ let
 
         mkdir -p Vault/.obsidian
         echo '{"alwaysUpdateLinks": false, "spellcheck": true}' >Vault/.obsidian/app.json
-        OBSIDIAN_RUNS=true obsidian
+        OBSIDIAN_STATE=running obsidian
         grep -q 'md.obsidian is running (skipIfRunning)' out || fail "no warning about the open app"
         obsidian --dry-run
         [ "$(jq -c . Vault/.obsidian/app.json)" = '{"alwaysUpdateLinks":false,"spellcheck":true}' ] \

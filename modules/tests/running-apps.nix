@@ -173,11 +173,10 @@ let
       '';
 
   # Stubs of the tools of Apple's a reconciler runs, for its `runtimeInputs`. Each
-  # app's running state is a file they share: `osascript` answers `is running` from
-  # it and, told to quit, clears it (`ok`) or leaves it set (`stuck`), per app,
-  # after running `on-quit`, if there is one, which saves as the app would; `open`
-  # sets it again and logs the relaunch. loginwindow, which says that apps can be
-  # seen, always runs.
+  # app's running state is a file they share: `osascript` prints a line for each id
+  # from it, in place of the JavaScript it is given, and, told to quit, clears it
+  # (`ok`) or leaves it set (`stuck`), per app, after running `on-quit`, if there is
+  # one, which saves as the app would; `open` sets it again and logs the relaunch.
   stubAppleTools = [
     stubDefaults
     stubOsascript
@@ -188,17 +187,21 @@ let
 
   stubOsascript = pkgs.writeShellScriptBin "osascript" ''
     script="$*"
-    id=''${script#*application id \"}
-    id=''${id%%\"*}
     echo "$script" >> "$STUB_DIR/osascript.log"
-    case "$id" in
-      com.apple.loginwindow) echo true; exit ;;
-      com.example.First) mode=$STUB_QUIT_FIRST ;;
-      *) mode=$STUB_QUIT_SECOND ;;
-    esac
     case "$script" in
-      *"is running"*) cat "$STUB_DIR/app.$id" ;;
+      "-l JavaScript - "*)
+        shift 3
+        for id in "$@"; do
+          if grep -q true "$STUB_DIR/app.$id"; then echo running; else echo stopped; fi
+        done
+        ;;
       *"to quit"*)
+        id=''${script#*application id \"}
+        id=''${id%%\"*}
+        case "$id" in
+          com.example.First) mode=$STUB_QUIT_FIRST ;;
+          *) mode=$STUB_QUIT_SECOND ;;
+        esac
         if [ -e "$STUB_DIR/on-quit" ]; then . "$STUB_DIR/on-quit"; fi
         if [ "$mode" = ok ]; then echo false > "$STUB_DIR/app.$id"; fi
         ;;
