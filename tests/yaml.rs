@@ -249,7 +249,7 @@ fn a_flow_sequence_changed_in_a_block_mapping_keeps_its_anchor_and_comment() {
 }
 
 #[test]
-fn a_flow_sequence_changed_in_a_block_mapping_is_rewritten_through_its_bracket() {
+fn an_element_dropped_from_a_multi_line_flow_sequence_leaves_the_rest() {
     yaml_golden_settles(
         "a: &x\n  [1,\n   2]  # keep\nb: 1\n",
         "a: [1]\n",
@@ -260,7 +260,7 @@ fn a_flow_sequence_changed_in_a_block_mapping_is_rewritten_through_its_bracket()
         "a: [\n  1,  # one\n  2,\n]  # keep\nb: 1\n",
         "a: [1]\n",
         Some("a: [1, 2]\n"),
-        "a: [1]  # keep\nb: 1\n",
+        "a: [\n  1,  # one\n]  # keep\nb: 1\n",
     );
 }
 
@@ -294,7 +294,13 @@ fn a_flow_value_changed_in_a_block_mapping_follows_its_own_style() {
         "a: [p,\n    q]  # keep\n",
         "a: [p, q, r]\n",
         None,
-        "a: [p, q, r]  # keep\n",
+        "a: [p,\n    q, r]  # keep\n",
+    );
+    yaml_golden_settles(
+        "a: [{\"p\":1}]\n",
+        "a: [{p: x, q: [y]}]\n",
+        None,
+        "a: [{\"p\":1},{\"p\":\"x\",\"q\":[\"y\"]}]\n",
     );
 }
 
@@ -519,13 +525,13 @@ fn a_sequence_in_a_flow_mapping_keeps_its_mappings_trailing_commas() {
         "p: {a: [1, ], b: 2, }\n",
         "p: {a: [1, 2]}\n",
         None,
-        "p: {a: [1, 2], b: 2, }\n",
+        "p: {a: [1, 2, ], b: 2, }\n",
     );
     yaml_golden(
         "p: {b: 2, a: [1 ,\t], }\n",
         "p: {a: [1, 2]}\n",
         None,
-        "p: {b: 2, a: [1, 2], }\n",
+        "p: {b: 2, a: [1, 2 ,\t], }\n",
     );
 }
 
@@ -591,7 +597,10 @@ fn a_flow_value_closed_on_a_later_line_is_replaced_through_its_bracket() {
         ("p: {a: {x: 1,\n  }, b: 2}\n", "p: {a: [1], b: 2}\n"),
         ("p: {a: {x: 1\n  }, b: 2}\n", "p: {a: [1], b: 2}\n"),
         ("p: {a: {x: 1, # c\n  }, b: 2}\n", "p: {a: [1], b: 2}\n"),
-        ("p: {a: [x\n  ], b: 2}\n", "p: {a: [x, 1], b: 2}\n"),
+        (
+            "p: {a: [x\n  ], b: 2}\n",
+            "p: {a: [x,\n        1\n  ], b: 2}\n",
+        ),
     ] {
         yaml_golden(target, "p: {a: [1]}\n", None, expected);
     }
@@ -604,18 +613,18 @@ fn a_flow_value_closed_on_a_later_line_is_replaced_through_its_bracket() {
 }
 
 #[test]
-fn a_sequence_in_a_multi_line_flow_mapping_is_rewritten_on_one_line() {
+fn an_element_added_to_a_multi_line_flow_sequence_gets_a_line_of_its_own() {
     yaml_golden(
         "p: {\n  a: [\n    1, # one\n    2\n  ],\n  b: 2\n}\n",
         "p: {a: [1, 2, 3]}\n",
         None,
-        "p: {\n  a: [1, 2, 3],\n  b: 2\n}\n",
+        "p: {\n  a: [\n    1, # one\n    2,\n    3\n  ],\n  b: 2\n}\n",
     );
     yaml_golden(
         "{\n  \"a\": [\n    1\n  ],\n  \"b\": 2\n}\n",
         "a: [1, 2]\n",
         None,
-        "{\n  \"a\": [1, 2],\n  \"b\": 2\n}\n",
+        "{\n  \"a\": [\n    1,\n    2\n  ],\n  \"b\": 2\n}\n",
     );
     yaml_golden(
         "p: {\r\n  a: [1],\r\n  b: 2\r\n}\r\n",
@@ -626,7 +635,7 @@ fn a_sequence_in_a_multi_line_flow_mapping_is_rewritten_on_one_line() {
 }
 
 #[test]
-fn a_sequence_in_a_flow_mapping_keeps_its_anchor_and_drops_its_tag() {
+fn a_sequence_in_a_flow_mapping_keeps_its_anchor_and_tag() {
     yaml_golden(
         "p: {a: &x [1], b: 2}\n",
         "p: {a: [1, 2]}\n",
@@ -637,7 +646,7 @@ fn a_sequence_in_a_flow_mapping_keeps_its_anchor_and_drops_its_tag() {
         "p: {a: !!seq [1], b: 2}\n",
         "p: {a: [1, 2]}\n",
         None,
-        "p: {a: [1, 2], b: 2}\n",
+        "p: {a: !!seq [1, 2], b: 2}\n",
     );
 }
 
@@ -664,8 +673,12 @@ fn a_sequence_change_in_a_flow_mapping_that_an_alias_sees_is_refused() {
         err.contains(" at `p.b`: the edited text does not read back as the result"),
         "{err}"
     );
-    let err = yaml_refuses("p: {a: [&e 1], b: *e}\n", "p: {a: [1, 2]}\n");
-    assert!(err.contains(DANGLING_ALIAS), "{err}");
+    yaml_golden_settles(
+        "p: {a: [&e 1], b: *e}\n",
+        "p: {a: [1, 2]}\n",
+        None,
+        "p: {a: [&e 1, 2], b: *e}\n",
+    );
 }
 
 #[test]
@@ -927,7 +940,7 @@ fn a_bool_or_null_in_any_case_the_schema_names_is_not_a_string() {
         "l:\n  - True\n  - Null\nn: FALSE\nz: &a\n",
         "l: [true, null, x]\nn: false\nz: null\n",
         Some("l: [true, null]\n"),
-        "l:\n  - true\n  - ~\n  - x\nn: FALSE\nz: &a\n",
+        "l:\n  - True\n  - Null\n  - x\nn: FALSE\nz: &a\n",
     );
     yaml_golden("k: True\nz: 1\n", "z: 1\n", Some("k: true\n"), "z: 1\n");
     yaml_golden_settles(
@@ -960,7 +973,7 @@ fn a_record_is_matched_by_a_bool_or_null_in_any_case() {
     );
     assert_eq!(
         String::from_utf8(written).unwrap(),
-        "l:\n  - \"on\": true\n    v: 2\n"
+        "l:\n  - on: True\n    v: 2\n"
     );
 }
 
@@ -986,6 +999,748 @@ fn a_string_that_ends_in_a_dash_is_quoted_in_a_flow_mapping() {
         "{a: 1, cmd: \"tar xf -\", l: [\"x -\", y-]}\n",
     );
     yaml_golden_settles("a: 1\n", "cmd: tar xf -\n", None, "a: 1\ncmd: tar xf -\n");
+}
+
+// ----- lists edited in place -----
+
+/// [`yaml_golden_settles`] with `--merge-key name`.
+fn yaml_keyed_golden(target: &str, desired: &str, base: Option<&str>, expected: &str) {
+    yaml_golden_keyed_by("name", target, desired, base, expected);
+}
+
+/// [`yaml_golden_settles`] with `--merge-key key`.
+fn yaml_golden_keyed_by(
+    key: &str,
+    target: &str,
+    desired: &str,
+    base: Option<&str>,
+    expected: &str,
+) {
+    let fx = Fixture::new("yaml");
+    fs::write(fx.target(), target).unwrap();
+    fs::write(fx.desired(), desired).unwrap();
+    let paths = [fx.target(), fx.desired(), fx.base()].map(|path| path.display().to_string());
+    let mut args = vec!["yaml", "--merge-key", key, &paths[0], &paths[1]];
+    if let Some(base) = base {
+        fs::write(fx.base(), base).unwrap();
+        args.push(&paths[2]);
+    }
+    for _ in 0..2 {
+        let out = run(&args);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(fs::read_to_string(fx.target()).unwrap(), expected);
+    }
+    args.push("--check");
+    assert_eq!(run(&args).status.code(), Some(0));
+}
+
+/// Elements that YAML 1.1 readers take for something the text config-graft would
+/// write is not, with comments, an anchor and an alias.
+const APPS_JOBS: &str = "\
+base: &base  # shared
+  restart: always
+jobs:  # all of them
+  # the app's own
+  - name: app  # one
+    <<: *base
+    mode: 0440
+    enabled: yes
+    on: 2020-05-15
+
+    script: |
+      {run} # not a comment
+  -
+    # under a dash
+    name: 'other'
+    ports: [ 80, 0443, ]  # two
+  - &last [a, [1:30]]
+";
+
+#[test]
+fn a_list_that_grows_keeps_its_elements_as_written() {
+    let expected = format!("{APPS_JOBS}  - name: new\n    mode: 7\n");
+    let desired = "jobs: [{name: new, mode: 7}]\n";
+    yaml_golden_settles(APPS_JOBS, desired, None, &expected);
+    let records = APPS_JOBS.replace("  - &last [a, [1:30]]\n", "");
+    let expected = format!("{records}  - name: new\n    mode: 7\n");
+    yaml_keyed_golden(&records, desired, None, &expected);
+    yaml_golden_settles(
+        "a: &a 1\nl: [ 0440 ,yes, *a ]\n",
+        "l: [x]\n",
+        None,
+        "a: &a 1\nl: [ 0440 ,yes, *a ,x ]\n",
+    );
+}
+
+#[test]
+fn a_list_beside_multibyte_text_is_edited_in_place() {
+    yaml_golden_settles(
+        "\u{feff}# \u{65e5}\u{672c}\r\nl\u{e9}:  # \u{1f600}\r\n  - '\u{e9}' # \u{e9}\r\n  - &\u{fc} {k\u{e9}: \u{1f600}}\r\n  - \u{672c}\r\n  - [\u{e9}, x, *\u{fc} ]\r\n",
+        "l\u{e9}: [\u{672c}, \u{e9}, {k\u{e9}: \u{1f600}}, [\u{e9}, {k\u{e9}: \u{1f600}}, \u{fc}], \u{e8}]\n",
+        Some("l\u{e9}: [\u{e9}, {k\u{e9}: \u{1f600}}, \u{672c}]\n"),
+        "\u{feff}# \u{65e5}\u{672c}\r\nl\u{e9}:  # \u{1f600}\r\n  - \u{672c}\r\n  - '\u{e9}' # \u{e9}\r\n  - &\u{fc} {k\u{e9}: \u{1f600}}\r\n  - [\u{e9}, x, *\u{fc} ]\r\n  - - \u{e9}\r\n    - k\u{e9}: \u{1f600}\r\n    - \u{fc}\r\n  - \u{e8}\r\n",
+    );
+}
+
+#[test]
+fn what_follows_a_scalar_that_keeps_blank_lines_is_edited_with_the_blank_lines_below_it() {
+    yaml_keyed_golden(
+        "l:\n  - name: a\n    s: |+\n      x\n    v: 1\n\n  - name: b\n  - name: c\n",
+        "l: [{name: b}, {name: c}, {name: a, s: \"x\\n\"}]\n",
+        Some("l: [{name: a, s: \"x\\n\", v: 1}, {name: b}, {name: c}]\n"),
+        "l:\n  - name: b\n  - name: c\n  - name: a\n    s: |+\n      x\n",
+    );
+    for (target, desired, base, expected) in [
+        (
+            "a: |+\n  x\nb: 1\n\n",
+            "a: \"x\\n\"\nc: 2\n",
+            "a: \"x\\n\"\nb: 1\n",
+            "a: |+\n  x\nc: 2\n",
+        ),
+        (
+            "k: >+\n  a\nz: 1\n\ny: 2\n",
+            "y: 2\n",
+            "z: 1\ny: 2\n",
+            "k: >+\n  a\ny: 2\n",
+        ),
+        ("k: |+\n  a\nz: 1", "m: 1\n", "z: 1\n", "k: |+\n  a\nm: 1\n"),
+        ("k: a\nz: 1", "m: 1\n", "z: 1\n", "k: a\nm: 1\n"),
+        (
+            "p:\n  a: |+\n    x\n  b: 1\n\n",
+            "p: {a: \"x\\n\"}\nq: 2\n",
+            "p: {a: \"x\\n\", b: 1}\n",
+            "p:\n  a: |+\n    x\nq: 2\n",
+        ),
+        (
+            "l:\n  - a\n\n  - b\n  - |+\n    t\n",
+            "l: [a, \"t\\n\", b]\n",
+            "l: [a, b, \"t\\n\"]\n",
+            "l:\n  - a\n\n  - |+\n    t\n  - b\n",
+        ),
+        (
+            "l:\n  - |+\n    t\n  - b\n\n  - c\n\n\nz: 1\n",
+            "l: [\"t\\n\"]\n",
+            "l: [\"t\\n\", b, c]\n",
+            "l:\n  - |+\n    t\nz: 1\n",
+        ),
+    ] {
+        yaml_golden_settles(target, desired, Some(base), expected);
+    }
+    for (tail, base) in [
+        ("", "l: [{name: r, a: \"x\\n\", b: 1}]\n"),
+        (
+            "  - name: c\n",
+            "l: [{name: r, a: \"x\\n\", b: 1}, {name: c}]\n",
+        ),
+    ] {
+        let desired = base.replace(", b: 1}", "}, {name: d}");
+        yaml_keyed_golden(
+            &format!("l:\n  - name: r\n    a: |+\n      x\n    b: 1\n\n{tail}"),
+            &desired,
+            Some(base),
+            &format!("l:\n  - name: r\n    a: |+\n      x\n  - name: d\n{tail}"),
+        );
+    }
+}
+
+#[test]
+fn an_element_is_added_beside_one_dropped_from_the_middle_of_a_line() {
+    yaml_golden_settles(
+        "k: [a, {\n  b: 1},\n  c]\n",
+        "k: [a, x, c]\n",
+        Some("k: [a, {b: 1}, c]\n"),
+        "k: [a,\n  x,\n  c]\n",
+    );
+}
+
+#[test]
+fn a_record_the_merge_changes_keeps_its_other_entries_as_written() {
+    let records = APPS_JOBS.replace("  - &last [a, [1:30]]\n", "");
+    yaml_keyed_golden(
+        &records,
+        "jobs:\n  - {name: app, enabled: false, user: root}\n  - {name: other, ports: [8080]}\n",
+        Some("jobs:\n  - {name: app, enabled: x, script: \"{run} # not a comment\\n\"}\n  - {name: other}\n"),
+        &records
+            .replace("    enabled: yes\n", "    enabled: false\n")
+            .replace(
+                "    script: |\n      {run} # not a comment\n",
+                "    user: root\n",
+            )
+            .replace("[ 80, 0443, ]", "[ 80, 0443, 8080, ]"),
+    );
+}
+
+#[test]
+fn a_key_below_a_scalar_that_keeps_blank_lines_goes_with_the_blank_lines_after_it() {
+    let target = "a: |+\n  text\n\nb: 1\n\n\n\nc: 1\n\n# about d\nd: 1\n";
+    yaml_prune_golden(
+        target,
+        "a: \"text\\n\\n\"\nd: 1\n",
+        "a: |+\n  text\n\n# about d\nd: 1\n",
+    );
+}
+
+#[test]
+fn a_changed_record_is_the_one_with_its_key_whatever_else_it_shares() {
+    yaml_keyed_golden(
+        "l:\n  - image: x  # a's\n    name: a\n  - image: y  # b's, do not touch\n    name: b\n    m: 0440\n",
+        "l: [{name: a, image: y}, {name: b, image: z}]\n",
+        Some("l: [{name: a, image: x}, {name: b, image: y}]\n"),
+        "l:\n  - image: \"y\"  # a's\n    name: a\n  - image: z  # b's, do not touch\n    name: b\n    m: 0440\n",
+    );
+    for (one, other) in [("1.5", "2.5"), ("True", "FALSE"), ("7", "0x8"), ("~", "x")] {
+        yaml_golden_keyed_by(
+            "at.on",
+            &format!("l:\n  - v: 1  # one's\n    at: {{on: {one}}}\n  - v: 2  # other's\n    at: {{on: {other}}}\n    m: 0440\n"),
+            &format!("l: [{{at: {{on: {one}}}, v: 2}}, {{at: {{on: {other}}}, v: 3}}]\n"),
+            Some(&format!("l: [{{at: {{on: {one}}}, v: 1}}, {{at: {{on: {other}}}, v: 2}}]\n")),
+            &format!("l:\n  - v: 2  # one's\n    at: {{on: {one}}}\n  - v: 3  # other's\n    at: {{on: {other}}}\n    m: 0440\n"),
+        );
+    }
+    // Inside a record, a list is looked up by its path from there.
+    yaml_golden_keyed_by(
+        "l=name",
+        "l:\n  - name: a\n    l:\n      - v: 1  # c\n        name: b\n        m: 0440\n",
+        "l: [{name: a, l: [{name: b, v: 2}]}]\n",
+        None,
+        "l:\n  - name: a\n    l:\n      - v: 2  # c\n        name: b\n        m: 0440\n",
+    );
+}
+
+#[test]
+fn a_record_that_goes_takes_its_comments_though_a_new_one_is_like_it() {
+    let target = "l:\n  - name: web  # the web server\n    image: nginx\n  - name: db\n";
+    let desired = "l: [{name: proxy, image: nginx}, {name: db}]\n";
+    let base = "l: [{name: web, image: nginx}, {name: db}]\n";
+    let expected = "l:\n  - name: proxy\n    image: nginx\n  - name: db\n";
+    yaml_golden_settles(target, desired, Some(base), expected);
+    yaml_keyed_golden(target, desired, Some(base), expected);
+}
+
+#[test]
+fn a_changed_record_is_edited_only_where_the_merge_made_it_from_one() {
+    let merged = |target: &str, desired: &str, base: &str| {
+        let fx = Fixture::new("yaml");
+        fs::write(fx.target(), target).unwrap();
+        fs::write(fx.desired(), desired).unwrap();
+        fs::write(fx.base(), base).unwrap();
+        let paths = [fx.target(), fx.desired(), fx.base()].map(|path| path.display().to_string());
+        let args = ["yaml", "--merge-key", "name"].into_iter();
+        let out = run(&args
+            .chain(paths.iter().map(String::as_str))
+            .collect::<Vec<_>>());
+        assert!(out.status.success(), "{out:?}");
+        fs::read_to_string(fx.target()).unwrap()
+    };
+    // DESIRED holds one record under the key, so the merge keeps TARGET's first.
+    assert_eq!(
+        merged(
+            "l:\n  - name: a  # one\n    v: 1\n    m: 0440\n  - name: a  # two\n    v: 3\n  - name: b  # b\n    v: 0440\n",
+            "l: [{name: a, v: 3}, {name: b, w: 1}]\n",
+            "l: []\n",
+        ),
+        "l:\n  - name: a  # one\n    v: 3\n    m: 0440\n  - name: b  # b\n    v: 0440\n    w: 1\n"
+    );
+    // It holds two, so neither is TARGET's changed.
+    assert_eq!(
+        merged(
+            "l:\n  - name: a  # three\n    v: 3\n",
+            "l: [{name: a, v: 1}, {name: a, v: 2}]\n",
+            "l: [{name: a, v: 2}, {name: a, v: 3}]\n",
+        ),
+        "l:\n  - name: a\n    v: 1\n  - name: a\n    v: 2\n"
+    );
+    // Those that stay as they were keep their text, in order.
+    assert_eq!(
+        merged(
+            "l:\n  - name: a  # one\n    v: 0440\n  - name: a  # two\n    v: 2\n  - name: a  # three\n    v: 0440\n",
+            "l: [{name: a, v: 440}, {name: a, v: 2}, {name: a, v: 440}, {name: a, v: 5}]\n",
+            "l: [{name: a, v: 440}, {name: a, v: 2}, {name: a, v: 440}]\n",
+        ),
+        "l:\n  - name: a  # one\n    v: 0440\n  - name: a  # two\n    v: 2\n  - name: a  # three\n    v: 0440\n  - name: a\n    v: 5\n"
+    );
+}
+
+#[test]
+fn a_keyed_list_inside_a_record_is_edited_wherever_the_record_ends_up() {
+    let inner = "    in:\n      - name: q  # q\n        m: 0440\n        v: ";
+    for (target, desired, base, expected) in [
+        // An element before the record goes, so the record stands elsewhere than before.
+        (
+            format!("l:\n  - name: gone\n  - name: a\n{inner}1\n"),
+            "l: [{name: a, in: [{name: q, v: 2}]}]\n",
+            "l: [{name: gone}, {name: a}]\n",
+            format!("l:\n  - name: a\n{inner}2\n"),
+        ),
+        // The record moves.
+        (
+            format!("l:\n  - name: a\n{inner}1\n  - name: b\n  - name: c\n"),
+            "l: [{name: b}, {name: c}, {name: a, in: [{name: q, v: 2}]}]\n",
+            "l: [{name: a}, {name: b}, {name: c}]\n",
+            format!("l:\n  - name: b\n  - name: c\n  - name: a\n{inner}2\n"),
+        ),
+        // Another list changed before this one.
+        (
+            format!("k:\n  - name: a\n{inner}1\nl:\n  - name: a\n{inner}1\n"),
+            "k: [{name: a, in: [{name: q, v: 2}]}]\nl: [{name: a, in: [{name: q, v: 2}]}]\n",
+            "{}\n",
+            format!("k:\n  - name: a\n{inner}2\nl:\n  - name: a\n{inner}2\n"),
+        ),
+        // The list is written again, for what follows its unended block scalar.
+        (
+            format!("l:\n  - name: gone\n  - name: a\n{inner}1\n  - name: z\n    s: |\n      t"),
+            "l: [{name: a, in: [{name: q, v: 2}]}, {name: new}]\n",
+            "l: [{name: gone}, {name: a}]\n",
+            format!(
+                "l:\n  - name: a\n{}2\n  - name: z\n    s: t\n  - name: new\n",
+                inner.replace("  # q", "")
+            ),
+        ),
+        // The record itself is written again: it moves, and its scalar would not end.
+        (
+            format!("l:\n  - name: b  # b\n  - name: a\n{inner}1\n    s: |\n      t"),
+            "l: [{name: a, in: [{name: q, v: 2}]}, {name: b}]\n",
+            "l: [{name: b}, {name: a}]\n",
+            format!(
+                "l:\n  - name: a\n{}2\n    s: t\n  - name: b  # b\n",
+                inner.replace("  # q", "")
+            ),
+        ),
+    ] {
+        yaml_keyed_golden(&target, desired, Some(base), &expected);
+    }
+}
+
+#[test]
+fn the_repeats_of_a_list_keep_their_text_in_order() {
+    for (target, desired, base, expected) in [
+        (
+            "l: [0, 0, 0440, 0]  # c\n",
+            "l: [0, 0, 440, 0, 5]\n",
+            "l: [0, 0, 440, 0]\n",
+            "l: [0, 0, 0440, 0, 5]  # c\n",
+        ),
+        (
+            "l:\n  - 0  # one\n  - 0  # two\n  - x\n  - 0  # three\n",
+            "l: [0, 0, 0]\n",
+            "l: [0, 0, x, 0]\n",
+            "l:\n  - 0  # one\n  - 0  # two\n  - 0  # three\n",
+        ),
+        (
+            "l:\n  - 0  # one\n  - x\n  - 0  # two\n",
+            "l: [0, 0, 0, x]\n",
+            "l: [0, x, 0]\n",
+            "l:\n  - 0  # one\n  - 0  # two\n  - 0\n  - x\n",
+        ),
+        (
+            "l:\n  - 0440  # one\n  - 1\n  - 440  # two\n",
+            "l: [1, 440]\n",
+            "l: [440, 1, 440]\n",
+            "l:\n  - 1\n  - 0440  # one\n",
+        ),
+        (
+            "l:\n  - &a x  # one\n  - y\n  - x  # two\nk: *a\n",
+            "l: [y, x]\nk: x\n",
+            "l: [x, y, x]\nk: x\n",
+            "l:\n  - y\n  - &a x  # one\nk: *a\n",
+        ),
+    ] {
+        yaml_golden_settles(target, desired, Some(base), expected);
+    }
+}
+
+#[test]
+fn an_alias_written_as_its_value_keeps_the_comment_on_its_line() {
+    yaml_keyed_golden(
+        "d: &d {x: 1}\nl:\n  - name: a\n    env: *d # shared env\n    m: 1 # mm\n",
+        "l: [{name: a, env: {x: 2}}]\n",
+        None,
+        "d: &d {x: 1}\nl:\n  - name: a\n    env: # shared env\n      x: 2\n    m: 1 # mm\n",
+    );
+    yaml_golden_settles(
+        "a: &a [1]\nb: *a # same as a\n",
+        "b: [1, 2]\n",
+        None,
+        "a: &a [1]\nb: # same as a\n  - 1\n  - 2\n",
+    );
+}
+
+#[test]
+fn a_list_in_a_file_broken_by_bare_carriage_returns_is_edited_line_by_line() {
+    yaml_golden_settles(
+        "x: 1 # x\rl:\n  - a # a\r  # own\r  - b\n  - c\n",
+        "l: [a, c, d]\n",
+        Some("l: [a, b, c]\n"),
+        "x: 1 # x\rl:\n  - a # a\r  # own\r  - c\n  - d\n",
+    );
+}
+
+#[test]
+fn an_element_goes_with_its_lines_and_leaves_the_comments_above_it() {
+    for (target, desired, base, expected) in [
+        (
+            "l:\n  # about a\n  - a  # one\n  # about b\n  - b\n",
+            "l: [b]\n",
+            "l: [a, b]\n",
+            "l:\n  # about a\n  # about b\n  - b\n",
+        ),
+        (
+            "l:\n- k:\n    p: 1\n    # under p\n- b\n",
+            "l: [b]\n",
+            "l: [{k: {p: 1}}, b]\n",
+            "l:\n- b\n",
+        ),
+        (
+            "l:\n  - a\n  - |+\n    text\n\n  - b\n\n  - c\n",
+            "l: [a, \"text\\n\\n\", c]\n",
+            "l: [a, \"text\\n\\n\", b, c]\n",
+            "l:\n  - a\n  - |+\n    text\n\n  - c\n",
+        ),
+        ("l:\n  - a\n  - b", "l: [a]\n", "l: [a, b]\n", "l:\n  - a\n"),
+        (
+            "l: [\n  a,  # one\n  b,  # two\n  c\n]\n",
+            "l: [a, b]\n",
+            "l: [a, b, c]\n",
+            "l: [\n  a,  # one\n  b  # two\n]\n",
+        ),
+        (
+            "l: [a, [b, c], d]  # keep\n",
+            "l: [a, d]\n",
+            "l: [a, [b, c], d]\n",
+            "l: [a, d]  # keep\n",
+        ),
+    ] {
+        yaml_golden_settles(target, desired, Some(base), expected);
+    }
+}
+
+#[test]
+fn a_new_element_goes_after_the_one_before_it() {
+    for (target, desired, expected) in [
+        (
+            "l:  # list\n  # about b\n  - b\n  - d\n",
+            "l: [a, b, c, d, {e: 1}]\n",
+            "l:  # list\n  - a\n  # about b\n  - b\n  - c\n  - d\n  - e: 1\n",
+        ),
+        (
+            "l: &x\n    - b\nz: *x\n",
+            "l: [[a, c], b]\nz: 1\n",
+            "l: &x\n    - - a\n      - c\n    - b\nz: 1\n",
+        ),
+        (
+            "l:\n  &x\n  - b\n",
+            "l: [a, b]\n",
+            "l:\n  &x\n  - a\n  - b\n",
+        ),
+        ("l:\n  - a", "l: [a, b]\n", "l:\n  - a\n  - b\n"),
+        (
+            "l: [b, d]\n",
+            "l: [a, b, c, d, e]\n",
+            "l: [a, b, c, d, e]\n",
+        ),
+        (
+            "l: [\n  b,  # two\n  d\n]\n",
+            "l: [a, b, c, d]\n",
+            "l: [\n  a,\n  b,  # two\n  c,\n  d\n]\n",
+        ),
+        (
+            "l: [b,\n    d]\n",
+            "l: [a, b, c, d]\n",
+            "l: [a, b,\n    c,\n    d]\n",
+        ),
+        (
+            "l: [\n  b\n  , d\n]\n",
+            "l: [b, c, d]\n",
+            "l: [\n  b,\n  c,\n  d\n]\n",
+        ),
+        (
+            "{\"l\": [{\"n\": 1}]}\n",
+            "l: [{n: 1}, {n: x, m: null}]\n",
+            "{\"l\": [{\"n\": 1}, {\"n\": \"x\", \"m\": null}]}\n",
+        ),
+        (
+            "l:\r\n  - a\r\n  - b\r\n",
+            "l: [a, {c: 1, d: 2}, b]\n",
+            "l:\r\n  - a\r\n  - c: 1\r\n    d: 2\r\n  - b\r\n",
+        ),
+    ] {
+        yaml_golden_settles(target, desired, None, expected);
+    }
+}
+
+#[test]
+fn the_first_element_of_a_list_that_starts_on_a_dash_or_colon_is_edited() {
+    let nested = "l:\n  - - a  # one\n    # about b\n    - b\n    - c\n";
+    let keyed = "l:\n  - name: x\n    k:\n      - - a  # one\n        # about b\n        - b\n        - c\n";
+    yaml_golden_settles(
+        "? k\n: - a  # one\n  # about b\n  - b\n  - c\n",
+        "k: [b, c]\n",
+        Some("k: [a, b, c]\n"),
+        "? k\n: # about b\n  - b\n  - c\n",
+    );
+    yaml_golden_settles(
+        "? k\n: - a\n  - b\n  - c\n",
+        "k: [z, c]\n",
+        Some("k: [a, b, c]\n"),
+        "? k\n: - z\n  - c\n",
+    );
+    yaml_golden_settles(
+        "? k\n: - a\n  - b\n",
+        "k: [{p: 1, q: 2}, z]\n",
+        Some("k: [a, b]\n"),
+        "? k\n: - p: 1\n    q: 2\n  - z\n",
+    );
+    yaml_golden_settles(
+        "? k\n: - a\n  - b\n",
+        "k: [z, a, b]\n",
+        None,
+        "? k\n: - z\n  - a\n  - b\n",
+    );
+    yaml_golden_settles(nested, "l: [z]\n", None, &format!("{nested}  - z\n"));
+    yaml_keyed_golden(
+        keyed,
+        "l: [{name: x, k: [z]}]\n",
+        None,
+        &format!("{keyed}      - z\n"),
+    );
+    yaml_keyed_golden(
+        "l:\n  - gone: 1  # one\n    # about name\n    name: x\n    k: 0440\n",
+        "l: [{name: x}]\n",
+        Some("l: [{gone: 1, name: x}]\n"),
+        "l:\n  - # about name\n    name: x\n    k: 0440\n",
+    );
+}
+
+#[test]
+fn an_element_the_result_orders_otherwise_moves_as_it_is_written() {
+    for (target, desired, base, expected) in [
+        (
+            "l:\n  - {a: 0440}  # one\n  # about b\n  - b: yes  # two\n    c: |\n      text\n  - d\n",
+            "l: [{b: \"yes\", c: \"text\\n\"}, d, {a: 440}]\n",
+            "l: [{a: 440}, {b: \"yes\", c: \"text\\n\"}, d]\n",
+            "l:\n  # about b\n  - b: yes  # two\n    c: |\n      text\n  - d\n  - {a: 0440}  # one\n",
+        ),
+        (
+            "l: [\n  0440,  # one\n  b,  # two\n  c\n]\n",
+            "l: [b, c, 440]\n",
+            "l: [440, b, c]\n",
+            "l: [\n  b,  # two\n  c,\n  0440  # one\n]\n",
+        ),
+        (
+            "l:\n  - a\n  - b\n  - c: 0440  # c",
+            "l: [{c: 440}, a, b]\nz: 1\n",
+            "l: [a, b, {c: 440}]\n",
+            "l:\n  - c: 0440  # c\n  - a\n  - b\nz: 1\n",
+        ),
+        (
+            "l:\n  - 0440  # c\n  - |\n    text",
+            "l: [text, 440]\n",
+            "l: [440, text]\n",
+            "l:\n  - text\n  - 0440  # c\n",
+        ),
+        (
+            "l: [{a: &a 1, b: *a }, x, y]\n",
+            "l: [x, y, {a: 1, b: 1}]\n",
+            "l: [{a: 1, b: 1}, x, y]\n",
+            "l: [x, y, {a: &a 1, b: *a }]\n",
+        ),
+        (
+            "l:\n  - a\n  - |\n    text",
+            "l: [a]\nz: 1\n",
+            "l: [a, text]\n",
+            "l:\n  - a\nz: 1\n",
+        ),
+        (
+            "l: [\n  a, b, # c\n  d, e\n]\n",
+            "l: [a, d, e, b]\n",
+            "l: [a, b, d, e]\n",
+            "l: [\n  a,\n  d, e,\n  b # c\n]\n",
+        ),
+        (
+            "l: [0440, b, c]\n",
+            "l: [b, 440, c]\n",
+            "l: [440, b, c]\n",
+            "l: [b, 0440, c]\n",
+        ),
+    ] {
+        yaml_golden_settles(target, desired, Some(base), expected);
+    }
+    yaml_keyed_golden(
+        "l:\n  - name: a\n    m: 0440  # c\n    v: 1\n  - name: b\n  - name: c\n",
+        "l: [{name: b}, {name: c}, {name: a, v: 2}]\n",
+        Some("l: [{name: a, v: 1}, {name: b}, {name: c}]\n"),
+        "l:\n  - name: b\n  - name: c\n  - name: a\n    m: 0440  # c\n    v: 2\n",
+    );
+}
+
+#[test]
+fn an_alias_left_without_its_anchor_is_written_as_its_value() {
+    for (target, desired, base, expected) in [
+        (
+            "l:\n  - &a {m: 0440, on: yes}\n  - <<: *a  # c\n    k: 0644\n  - z\n",
+            "l: [{\"<<\": {m: 440, on: \"yes\"}, k: 644}, z]\n",
+            "l: [{m: 440, on: \"yes\"}, {\"<<\": {m: 440, on: \"yes\"}, k: 644}, z]\n",
+            "l:\n  - <<:  # c\n      m: 0440\n      on: yes\n    k: 0644\n  - z\n",
+        ),
+        (
+            "b: &b {m: 0440}\nl:\n  - <<: *b\n  - z  # c\n",
+            "l: [z, x]\n",
+            "b: {m: 440}\nl: [z]\n",
+            "l:\n  - <<:\n      m: 0440\n  - z  # c\n  - x\n",
+        ),
+        (
+            "l:\n  - &a 0440\n  - [*a , x]  # c\n",
+            "l: [[440, x], 440]\n",
+            "l: [440, [440, x]]\n",
+            "l:\n  - [0440 , x]  # c\n  - &a 0440\n",
+        ),
+        (
+            "l: [&a 1, x, {k: *a }]  # c\n",
+            "l: [{k: 1}, x, 1]\n",
+            "l: [1, x, {k: 1}]\n",
+            "l: [{k: 1 }, x, &a 1]  # c\n",
+        ),
+        (
+            "l: [&a 1, {k: *a }, x]\n",
+            "l: [{k: 1}, x, 1]\n",
+            "l: [1, {k: 1}, x]\n",
+            "l: [{k: 1 }, x, &a 1]\n",
+        ),
+        (
+            "l: [&a 1, x, y, {k: *a , l: &b 2, m: *b }, z]\n",
+            "l: [x, y, 1, z, {k: 1, l: 2, m: 2}]\n",
+            "l: [1, x, y, {k: 1, l: 2, m: 2}, z]\n",
+            "l: [x, y, &a 1, z, {k: *a , l: &b 2, m: *b }]\n",
+        ),
+        (
+            "l: [[&a 1], x, *a ]  # c\n",
+            "l: [1, [1], x]\n",
+            "l: [[1], x, 1]\n",
+            "l: [1, [&a 1], x ]  # c\n",
+        ),
+        (
+            "l:\n  - x\n  - &a 0440\n  - k: *a  # c\n",
+            "l: [{k: 440}, x, 440]\n",
+            "l: [x, 440, {k: 440}]\n",
+            "l:\n  - k: 0440  # c\n  - x\n  - &a 0440\n",
+        ),
+        (
+            "l:\n  - &a 1\n  - x\n  - *a\n  - &c [*a , y]\n  - *c  # c\n  - z\n",
+            "l: [x, z]\n",
+            "l: [1, x, z]\n",
+            "l:\n  - x\n  - &c [1 , y]\n  - *c  # c\n  - z\n",
+        ),
+    ] {
+        yaml_golden_run(target, desired, Some(base), expected);
+    }
+    yaml_keyed_golden(
+        "l:\n  - &a\n    name: a\n    m: 0440\n  - name: b\n    of: *a\n    v: 0644\n",
+        "l: [{name: a, m: 5}]\n",
+        None,
+        "l:\n  - &a\n    name: a\n    m: 5\n  - name: b\n    of:\n      name: a\n      m: 0440\n    v: 0644\n",
+    );
+    yaml_keyed_golden(
+        "b: &b\n  m: 0440\n  v: 1\nl:\n  - name: a\n    of: *b  # c\n    v: 0644\n",
+        "l: [{name: a, of: {v: 2}}]\n",
+        None,
+        "b: &b\n  m: 0440\n  v: 1\nl:\n  - name: a\n    of:  # c\n      m: 0440\n      v: 2\n    v: 0644\n",
+    );
+}
+
+#[test]
+fn a_list_with_a_key_that_is_an_alias_left_without_its_anchor_is_written_again() {
+    yaml_golden(
+        "a: {&k x: 1}\nl:\n  - a  # c\n  - *k : 0440\n    b: yes\nm:\n  - a  # c\n",
+        "l: [w]\nm: [w]\n",
+        Some("a: {x: 1}\n"),
+        "l:\n  - a\n  - x: 0440\n    b: yes\n  - w\nm:\n  - a  # c\n  - w\n",
+    );
+}
+
+#[test]
+fn anchors_lost_one_after_another_are_all_followed() {
+    let mut target = String::from("k: {&k0 k: 1}\n");
+    let mut expected = String::new();
+    for i in 0..12 {
+        target.push_str(&format!(
+            "l{i}:\n  - a  # c\n  - {{*k{i} : 0440, &k{} k{i}: 1}}\n",
+            i + 1
+        ));
+        let key = match i {
+            0 => "k".to_string(),
+            _ => format!("k{}", i - 1),
+        };
+        expected.push_str(&format!(
+            "l{i}:\n  - a\n  - {key}: 0440\n    k{i}: 1\n  - w\n"
+        ));
+    }
+    let desired: String = (0..12).map(|i| format!("l{i}: [w]\n")).collect();
+    yaml_golden(&target, &desired, Some("k: {k: 1}\n"), &expected);
+}
+
+#[test]
+fn a_list_the_file_ends_in_a_block_scalar_of_is_written_again() {
+    yaml_golden_settles(
+        "a:\n  - x  # c\nl:\n  - 0440  # c\n  - |\n    text",
+        "a: [w]\nl: [z]\n",
+        None,
+        "a:\n  - x  # c\n  - w\nl:\n  - 0440\n  - text\n  - z\n",
+    );
+}
+
+#[test]
+fn a_record_keeps_the_spelling_of_its_other_fields_in_a_list_written_again() {
+    yaml_keyed_golden(
+        "l:\n  - name: x  # c\n    mode: 0440\n    on: yes\n    in:\n      - {name: y, at: 0644, v: 1}\n  - name: z\n    s: |\n      t",
+        "l: [{name: x, in: [{name: y, v: 2}]}, {name: w}]\n",
+        None,
+        "l:\n  - name: x\n    mode: 0440\n    on: yes\n    in:\n      - name: y\n        at: 0644\n        v: 2\n  - name: z\n    s: t\n  - name: w\n",
+    );
+    for (flags, target, desired, expected) in [
+        (
+            vec!["--merge-key", "o.l=id"],
+            "o:\n  l:\n    - id: x\n      mode: 0440\n      v: 1\n    - id: z\n      s: |\n        t",
+            "o: {l: [{id: x, v: 2}, {id: w}]}\n",
+            "o:\n  l:\n    - id: x\n      mode: 0440\n      v: 2\n    - id: z\n      s: t\n    - id: w\n",
+        ),
+        (
+            vec!["--merge-key", "l=id", "--merge-key", "in.m=id"],
+            "l:\n  - id: x\n    in:\n      m:\n        - {id: y, mode: 0440, v: 1}\n  - id: z\n    s: |\n      t",
+            "l: [{id: x, in: {m: [{id: y, v: 2}]}}, {id: w}]\n",
+            "l:\n  - id: x\n    in:\n      m:\n        - id: y\n          mode: 0440\n          v: 2\n  - id: z\n    s: t\n  - id: w\n",
+        ),
+    ] {
+        let fx = Fixture::new("yaml");
+        fs::write(fx.target(), target).unwrap();
+        fs::write(fx.desired(), desired).unwrap();
+        let paths = [fx.target(), fx.desired()].map(|path| path.display().to_string());
+        let mut args = vec!["yaml"];
+        args.extend(flags);
+        args.extend(paths.iter().map(String::as_str));
+        let out = run(&args);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(fs::read_to_string(fx.target()).unwrap(), expected);
+    }
+}
+
+#[test]
+fn a_list_that_cannot_be_written_again_does_not_keep_another_from_it() {
+    yaml_golden_settles(
+        "a:\n  - 200: x\n  - \"200\": y  # c\n  - w\nl:\n  - &a 1\n  - &a 2\n  - [q, *a]\n",
+        "a: [{\"200\": x}, {\"200\": y}, v]\nl: [2, 1, [q, 2]]\n",
+        Some("a: [{\"200\": x}, {\"200\": y}, w]\nl: [1, 2, [q, 2]]\n"),
+        "a:\n  - 200: x\n  - \"200\": y  # c\n  - v\nl:\n  - 2\n  - 1\n  - - q\n    - 2\n",
+    );
+}
+
+#[test]
+fn an_element_that_moves_past_a_reused_anchor_name_leaves_the_aliases_right() {
+    yaml_golden(
+        "m:\n  - x  # c\nl:\n  - &a 1\n  - x\n  - &a 2\n  - k: *a\n",
+        "m: [z]\nl: [x, 2, 1, {k: 2}]\n",
+        Some("l: [1, x, 2, {k: 2}]\n"),
+        "m:\n  - x  # c\n  - z\nl:\n  - x\n  - 2\n  - 1\n  - k: 2\n",
+    );
 }
 
 #[test]
@@ -1706,29 +2461,83 @@ fn prune_of_every_key_of_a_flow_mapping_leaves_its_brackets() {
 }
 
 #[test]
-fn a_prune_beside_a_comment_that_is_not_its_own_is_refused() {
-    let err = yaml_refuses_with_base(
-        "x: {a: 1,  # one\n  b: 2}\n",
-        "x: {a: 1}\n",
-        Some("x: {a: 1, b: 2}\n"),
-    );
-    assert!(
-        err.contains(
-            " at `x.b`: a comment sits between the entry and the rest of the flow mapping"
+fn a_comment_in_a_flow_collection_goes_or_stays_with_what_it_follows() {
+    for (target, desired, base, expected) in [
+        (
+            "x: {a: 1,  # one\n  b: 2}\n",
+            "x: {a: 1}\n",
+            "x: {a: 1, b: 2}\n",
+            "x: {a: 1  # one\n  }\n",
         ),
-        "{err}"
-    );
-    let err = yaml_refuses_with_base(
-        "x: {a: 1  # one\n  , b: 2}\n",
-        "x: {b: 2}\n",
-        Some("x: {a: 1, b: 2}\n"),
-    );
-    assert!(
-        err.contains(
-            " at `x.a`: a comment sits between the entry and the rest of the flow mapping"
+        (
+            "x: {a: 1  # one\n  , b: 2}\n",
+            "x: {b: 2}\n",
+            "x: {a: 1, b: 2}\n",
+            "x: {\n  b: 2}\n",
         ),
-        "{err}"
-    );
+        (
+            "l: [a, # about a\n     b, # about b\n     c]\n",
+            "l: [a, b]\n",
+            "l: [a, b, c]\n",
+            "l: [a, # about a\n     b # about b\n     ]\n",
+        ),
+        (
+            "l: [ a,\n      b, c # why c\n    ]\n",
+            "l: [a, b]\n",
+            "l: [a, b, c]\n",
+            "l: [ a,\n      b\n    ]\n",
+        ),
+        (
+            "l: [a, b, # about b\n     c, d]\n",
+            "l: [a, c, d]\n",
+            "l: [a, b, c, d]\n",
+            "l: [a,\n     c, d]\n",
+        ),
+        (
+            "l: [\n  a,\n  # about b\n  b,\n  # about c\n  c, # c\n  d\n]\n",
+            "l: [a, d]\n",
+            "l: [a, b, c, d]\n",
+            "l: [\n  a,\n  # about b\n  # about c\n  d\n]\n",
+        ),
+        (
+            "l: [\n  a # a\n  , b # b\n  # own\n  , c # c\n]\n",
+            "l: [b, c, n, a]\n",
+            "l: [a, b, c]\n",
+            "l: [\n  b # b\n  # own\n  , c, # c\n  x,\n  a # a\n]\n",
+        ),
+        (
+            "l: [\n  a\n  , b # b\n]\nm:\n  - x # x\n",
+            "l: [b]\nm: [z]\n",
+            "l: [a, b]\n",
+            "l: [\n  b # b\n]\nm:\n  - x # x\n  - z\n",
+        ),
+        (
+            "l: [a, # about a\n     b, # about b\n     c, # about c\n    ]\n",
+            "l: [c, a, b]\n",
+            "l: [a, b, c]\n",
+            "l: [c, # about c\n     a, # about a\n     b, # about b\n    ]\n",
+        ),
+        (
+            "l: [\n  a, # about a\n  b ]\n",
+            "l: [b, a]\n",
+            "l: [a, b]\n",
+            "l: [\n  b,\n  a # about a\n  ]\n",
+        ),
+        (
+            "l: [ # all\n  a,\n  b\n]\n",
+            "l: [n, b]\n",
+            "l: [a, b]\n",
+            "l: [ # all\n  x,\n  b\n]\n",
+        ),
+        (
+            "l: [a, b, c, # c\n  d]\n",
+            "l: [c, a, b, d]\n",
+            "l: [a, b, c, d]\n",
+            "l: [c, # c\n  a, b,\n  d]\n",
+        ),
+    ] {
+        yaml_golden_settles(target, &desired.replace("n,", "x,"), Some(base), expected);
+    }
 }
 
 #[test]
@@ -1953,7 +2762,7 @@ fn a_rewritten_value_keeps_the_types_of_the_keys_in_it() {
         "x:\n  - !!str 200: a\n",
         "x: [d]\n",
         None,
-        "x:\n  - \"200\": a\n  - d\n",
+        "x:\n  - !!str 200: a\n  - d\n",
     );
     yaml_golden_settles(
         "{\"x\":[{200: \"a\"}],\"y\":1}\n",
@@ -1979,15 +2788,31 @@ fn a_merged_record_keeps_its_keys_types_and_a_new_one_takes_its_fellows_kind() {
 }
 
 #[test]
-fn a_rewrite_that_cannot_keep_a_keys_type_is_refused() {
-    for target in [
-        "x:\n  - 200: a\n  - \"200\": b\n",
-        "x:\n  - !!int \"200\": a\n",
-        "x:\n  - ? !!float\n      200\n    : a\n",
-        "b: {&a !!int \"200\": p}\nx:\n  - *a : q\n",
-        "b: {&a 200: p}\nx: [{*a : q}]\n",
+fn an_element_with_a_key_the_target_writes_as_two_types_is_refused() {
+    for (target, added) in [
+        (
+            "x:\n  - 200: a\n  - \"200\": b\n",
+            "x:\n  - 200: a\n  - \"200\": b\n  - d\n",
+        ),
+        (
+            "x:\n  - !!int \"200\": a\n",
+            "x:\n  - !!int \"200\": a\n  - d\n",
+        ),
+        (
+            "x:\n  - ? !!float\n      200\n    : a\n",
+            "x:\n  - ? !!float\n      200\n    : a\n  - d\n",
+        ),
+        (
+            "b: {&a !!int \"200\": p}\nx:\n  - *a : q\n",
+            "b: {&a !!int \"200\": p}\nx:\n  - *a : q\n  - d\n",
+        ),
+        (
+            "b: {&a 200: p}\nx: [{*a : q}]\n",
+            "b: {&a 200: p}\nx: [{*a : q}, d]\n",
+        ),
     ] {
-        let err = yaml_refuses(target, "x: [d]\n");
+        yaml_golden_settles(target, "x: [d]\n", None, added);
+        let err = yaml_refuses(target, "x: [{\"200\": z, \"200.0\": z}]\n");
         assert!(
             err.contains(
                 " at `x`: the value holds a key the target writes as two types, behind a tag or \
@@ -1999,12 +2824,12 @@ fn a_rewrite_that_cannot_keep_a_keys_type_is_refused() {
 }
 
 #[test]
-fn a_string_key_written_as_an_alias_is_rewritten_as_its_value() {
+fn a_key_written_as_an_alias_in_a_list_stays_one() {
     yaml_golden_settles(
         "b: {&a k: p}\nx: [{*a : q}]\n",
         "x: [z]\n",
         None,
-        "b: {&a k: p}\nx: [{k: q}, z]\n",
+        "b: {&a k: p}\nx: [{*a : q}, z]\n",
     );
 }
 
@@ -2206,12 +3031,12 @@ fn an_anchored_node_is_edited_once_its_last_alias_is_pruned() {
 }
 
 #[test]
-fn a_re_rendered_entry_is_written_expanded() {
+fn a_changed_list_keeps_its_anchors_and_aliases() {
     yaml_golden(
         "s:\n  - &x 1\n  - 2\nc: 1\n",
         "s: [1, 2, 3]\n",
         None,
-        "s:\n  - 1\n  - 2\n  - 3\nc: 1\n",
+        "s:\n  - &x 1\n  - 2\n  - 3\nc: 1\n",
     );
     yaml_golden(
         "a: &x 1\nc: 1\n",
@@ -2223,7 +3048,7 @@ fn a_re_rendered_entry_is_written_expanded() {
         "a: &x 1\ns:\n  - *x\n  - 2\n",
         "a: 1\ns: [1, 2, 3]\n",
         None,
-        "a: &x 1\ns:\n  - 1\n  - 2\n  - 3\n",
+        "a: &x 1\ns:\n  - *x\n  - 2\n  - 3\n",
     );
 }
 
@@ -2458,14 +3283,14 @@ fn an_empty_mapping_left_by_a_prune_is_filled_again() {
 }
 
 #[test]
-fn a_prune_that_empties_a_file_broken_by_bare_crs_is_refused() {
-    let err = yaml_refuses_with_base("# keep me\r# and me\ra: 1\r", "{}\n", Some("a: 1\n"));
-    assert!(
-        err.contains(
-            "cannot safely edit this YAML: pruning every key of a file with bare carriage returns"
-        ),
-        "got: {err}"
-    );
+fn a_prune_that_empties_a_file_broken_by_bare_crs_keeps_its_comments() {
+    for (target, expected) in [
+        ("# keep me\r# and me\ra: 1\r", "# keep me\r# and me\r{}\n"),
+        ("a: 1\r# keep", "# keep\n{}\n"),
+        ("# keep\ra: 1\r...\r# end\r", "# keep\r{}\n...\r# end\r"),
+    ] {
+        yaml_golden_settles(target, "{}\n", Some("a: 1\n"), expected);
+    }
 }
 
 #[test]

@@ -19,7 +19,7 @@ mod pairing;
 mod path_spec;
 mod uncarried;
 
-pub(crate) use pairing::Pairing;
+pub(crate) use pairing::{origins, Pairing};
 use path_spec::{quoting_hint, scope_end, split_path};
 
 /// What the engine can address, and so manage: a sequence of object keys. Arrays

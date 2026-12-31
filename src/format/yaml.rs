@@ -11,7 +11,7 @@ use indexmap::IndexMap;
 use saphyr::LoadableYamlNode;
 use saphyr_parser::{Event, Marker, Parser, ScalarStyle, ScanError, Span, SpannedEventReceiver};
 
-use super::yaml_spell::KeySpellings;
+use super::yaml_spell::{Form, Origin};
 use super::{
     is_blank, write_in_place, EditsInPlace, Format, FormatKind, ParseFailure, Written,
     EXPANDED_VALUE_COST, MAX_DEPTH, MAX_EXPANDED_BYTES,
@@ -200,59 +200,87 @@ impl Yaml {
     /// U+0001 is always written escaped, so a marker can match only itself, and
     /// the markers come out in the order they were made.
     pub(super) fn emit(node: &Node<YamlLeaf>) -> String {
+        Yaml::emit_from(node, None)
+    }
+
+    /// [`Yaml::emit`], with what `origin` says the target has written as the
+    /// target writes it.
+    pub(super) fn emit_from(node: &Node<YamlLeaf>, origin: Option<&Origin>) -> String {
         let mut long_keys = Vec::new();
-        let encoded = Yaml::encode(node, None, &mut long_keys);
+        let encoded = Yaml::encode(node, origin, &mut long_keys);
         with_long_keys(emit_without_marker(&encoded), &long_keys)
     }
 
-    /// [`Yaml::emit`] of a mapping whose one entry is `key: value`, with the key
-    /// written plain as `spelled`, or as a string without one, and each key in the
-    /// value as `keys` spells it.
+    /// [`Yaml::emit_from`] for a mapping whose one entry is `key: value`, with the
+    /// key written plain as `spelled`, or as a string without one.
     pub(super) fn emit_entry(
         key: &str,
         spelled: Option<String>,
         value: &Node<YamlLeaf>,
-        keys: Option<&KeySpellings>,
+        origin: Option<&Origin>,
     ) -> String {
         let mut long_keys = Vec::new();
         let mut entry = saphyr::Mapping::new();
         let key = encode_key(key, spelled, &mut long_keys);
-        entry.insert(key, Yaml::encode(value, keys, &mut long_keys));
+        entry.insert(key, Yaml::encode(value, origin, &mut long_keys));
         with_long_keys(
             emit_without_marker(&saphyr::Yaml::Mapping(entry)),
             &long_keys,
         )
     }
 
-    /// `node` as a saphyr tree, its keys written as `keys` spells them and by
-    /// [`encode_key`].
+    /// [`Yaml::emit_from`] for a sequence whose one element is `value`.
+    pub(super) fn emit_item(value: &Node<YamlLeaf>, origin: &Origin) -> String {
+        let mut long_keys = Vec::new();
+        let item = Yaml::encode(value, Some(origin), &mut long_keys);
+        with_long_keys(
+            emit_without_marker(&saphyr::Yaml::Sequence(vec![item])),
+            &long_keys,
+        )
+    }
+
+    /// `node` as a saphyr tree, its keys written by [`encode_key`].
     fn encode(
         node: &Node<YamlLeaf>,
-        keys: Option<&KeySpellings>,
+        origin: Option<&Origin>,
         long_keys: &mut Vec<String>,
     ) -> saphyr::Yaml<'static> {
         match node {
-            Node::Map(m) => {
-                let mut map = saphyr::Mapping::new();
-                for (name, value) in m {
-                    let spelled = keys.and_then(|keys| keys.spell(name));
+            Node::Map(map) => {
+                let mut origins = origin.map(|origin| origin.entries(map, Form::Block).into_iter());
+                let mut encoded = saphyr::Mapping::new();
+                for (name, value) in map {
+                    let (spelled, origin) = match origins.as_mut().and_then(Iterator::next) {
+                        Some((spelled, origin)) => (spelled, Some(origin)),
+                        None => (None, None),
+                    };
                     let key = encode_key(name, spelled, long_keys);
-                    let under = keys.and_then(|keys| keys.under(name));
-                    map.insert(key, Yaml::encode(value, under, long_keys));
+                    encoded.insert(key, Yaml::encode(value, origin.as_ref(), long_keys));
                 }
-                saphyr::Yaml::Mapping(map)
+                saphyr::Yaml::Mapping(encoded)
             }
             Node::Array(items) => {
-                let keys = keys.and_then(KeySpellings::items);
+                let mut origins = origin.map(|origin| origin.items(items).into_iter());
                 let encoded = items
                     .iter()
-                    .map(|item| Yaml::encode(item, keys, long_keys))
+                    .map(|item| {
+                        let origin = origins.as_mut().and_then(Iterator::next);
+                        Yaml::encode(item, origin.as_ref(), long_keys)
+                    })
                     .collect();
                 saphyr::Yaml::Sequence(encoded)
             }
-            Node::Leaf(leaf) => leaf.into(),
+            Node::Leaf(leaf) => match origin.and_then(|origin| origin.scalar(leaf, Form::Block)) {
+                Some(text) => plain(text.to_string()),
+                None => leaf.into(),
+            },
         }
     }
+}
+
+/// A scalar written as `text`, plain.
+fn plain(text: String) -> saphyr::Yaml<'static> {
+    saphyr::Yaml::Representation(Cow::Owned(text), ScalarStyle::Plain, None)
 }
 
 /// `key` as a saphyr node: plain as `spelled` where that is given, or else as a
@@ -263,7 +291,6 @@ fn encode_key(
     spelled: Option<String>,
     long_keys: &mut Vec<String>,
 ) -> saphyr::Yaml<'static> {
-    let plain = |text| saphyr::Yaml::Representation(Cow::Owned(text), ScalarStyle::Plain, None);
     if let Some(text) = spelled {
         return plain(text);
     }
@@ -355,7 +382,7 @@ impl EditsInPlace for Yaml {
         body: &str,
         target: &Node<YamlLeaf>,
         result: &Node<YamlLeaf>,
-        _pairing: &Pairing,
+        pairing: &Pairing,
     ) -> Result<String, Error> {
         if body.starts_with(super::BYTE_ORDER_MARK) {
             return Err(Error::UnsafeEdit {
@@ -363,7 +390,7 @@ impl EditsInPlace for Yaml {
                 refusal: Refusal::because("it opens with two byte-order marks"),
             });
         }
-        super::yaml_edit::edit(body, target, result)
+        super::yaml_edit::edit(body, target, result, pairing)
     }
 
     /// A canonical first apply is read back too: a value that came back as another

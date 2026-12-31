@@ -25,6 +25,8 @@ pub(super) struct Tree<'t> {
     pub(super) offsets: ByteOffsets,
     nodes: Vec<Placed>,
     root: Option<NodeId>,
+    /// Whether some block scalar keeps the blank lines after it (`|+`, `>+`).
+    has_keeping_scalar: bool,
 }
 
 /// A node of a [`Tree`]. Ids follow the order the nodes start in.
@@ -36,6 +38,9 @@ pub(super) struct NodeId(usize);
 pub(super) struct Placed {
     /// Where the first anchor or tag starts, or else the node itself.
     pub(super) outer: usize,
+    /// Just past what comes before the node itself: its last anchor or tag, or
+    /// else its `:` or `-`, or else its key.
+    pub(super) after: usize,
     /// Where the node itself starts: its first character, a block scalar's
     /// header or an alias's `*`. A node with no text of its own starts and ends
     /// just past what comes before it: its anchor or tag, or else its `:` or
@@ -126,6 +131,7 @@ impl<'t> Tree<'t> {
                 offsets: ByteOffsets::new(src),
                 nodes: Vec::new(),
                 root: None,
+                has_keeping_scalar: false,
             },
             open: Vec::new(),
             anchors: HashMap::new(),
@@ -185,16 +191,57 @@ impl<'t> Tree<'t> {
         self.nodes.iter().rev().find(is_block).map(|node| node.end)
     }
 
+    /// `at`, the start of a line, or, in a text with a scalar that keeps the blank
+    /// lines after it (`|+`), the start of the next line that is not blank. There
+    /// blank lines go with what is above them: left behind by something dropped, or
+    /// below something moved, they could become part of such a scalar.
+    pub(super) fn past_kept_lines(&self, at: usize) -> usize {
+        if !self.has_keeping_scalar {
+            return at;
+        }
+        let rest = self.src[at..].trim_start_matches([' ', '\t', '\r', '\n']);
+        if rest.is_empty() {
+            return self.src.len();
+        }
+        let next = self.offsets.line_start(self.src.len() - rest.len());
+        next.max(at)
+    }
+
+    /// Byte offset just past the line that `content_end` ends. A block scalar ends
+    /// after the indentation of the line that follows it, so a `content_end` with
+    /// only spaces before it on its line ends where that line starts.
+    pub(super) fn line_after(&self, content_end: usize) -> usize {
+        let start = self.offsets.line_start(content_end);
+        if self.src[start..content_end].bytes().all(|b| b == b' ') {
+            start
+        } else {
+            self.offsets.line_end(content_end)
+        }
+    }
+
     pub(super) fn node(&self, id: NodeId) -> &Placed {
         &self.nodes[id.0]
     }
 
     /// `id`, or the node it is an alias to.
-    pub(super) fn resolved(&self, id: NodeId) -> &Placed {
+    pub(super) fn resolved_id(&self, id: NodeId) -> NodeId {
         match self.node(id).content {
-            Content::Alias(target) => self.node(target),
-            _ => self.node(id),
+            Content::Alias(target) => target,
+            _ => id,
         }
+    }
+
+    /// The node [`Tree::resolved_id`] names.
+    pub(super) fn resolved(&self, id: NodeId) -> &Placed {
+        self.node(self.resolved_id(id))
+    }
+
+    /// Each alias, in order: where it is, and the node it stands for.
+    pub(super) fn aliases(&self) -> impl Iterator<Item = (usize, NodeId)> + '_ {
+        self.nodes.iter().filter_map(|node| match node.content {
+            Content::Alias(target) => Some((node.start, target)),
+            _ => None,
+        })
     }
 
     /// The scalar `id` is or is an alias to, as the reader holds one before it
@@ -240,15 +287,17 @@ impl Placed {
     }
 }
 
-/// The byte offsets of a text's chars (plus its length) and of its line feeds.
+/// The byte offsets of a text's chars (plus its length) and of its line breaks.
 ///
 /// saphyr's `Marker::index` counts chars, though its doc says bytes, so every
 /// marker is translated here before it is used to slice the text. The line
-/// feeds find a line's bounds without scanning the line: every entry of a flow
-/// mapping written on one line asks for the bounds of that same line.
+/// breaks (a line feed, a carriage return or both) find a line's bounds without
+/// scanning the line: every entry of a flow mapping written on one line asks for
+/// the bounds of that same line.
 pub(super) struct ByteOffsets {
     chars: Vec<usize>,
-    line_feeds: Vec<usize>,
+    /// The last byte of each line break.
+    line_breaks: Vec<usize>,
 }
 
 impl ByteOffsets {
@@ -259,7 +308,11 @@ impl ByteOffsets {
                 .map(|(byte, _)| byte)
                 .chain([text.len()])
                 .collect(),
-            line_feeds: text.match_indices('\n').map(|(byte, _)| byte).collect(),
+            line_breaks: text
+                .match_indices(['\r', '\n'])
+                .map(|(byte, _)| byte)
+                .filter(|&byte| !text[byte..].starts_with("\r\n"))
+                .collect(),
         }
     }
 
@@ -269,17 +322,17 @@ impl ByteOffsets {
 
     /// Byte index of the start of the line containing `idx`.
     pub(super) fn line_start(&self, idx: usize) -> usize {
-        let feeds_before = self.line_feeds.partition_point(|&feed| feed < idx);
-        feeds_before
+        let breaks_before = self.line_breaks.partition_point(|&at| at < idx);
+        breaks_before
             .checked_sub(1)
-            .map_or(0, |last| self.line_feeds[last] + 1)
+            .map_or(0, |last| self.line_breaks[last] + 1)
     }
 
-    /// Byte index past the newline ending the line containing `idx` (or EOF).
+    /// Byte index past the line break ending the line containing `idx` (or EOF).
     pub(super) fn line_end(&self, idx: usize) -> usize {
-        let feeds_before = self.line_feeds.partition_point(|&feed| feed < idx);
-        match self.line_feeds.get(feeds_before) {
-            Some(feed) => feed + 1,
+        let breaks_before = self.line_breaks.partition_point(|&at| at < idx);
+        match self.line_breaks.get(breaks_before) {
+            Some(at) => at + 1,
             None => self.chars[self.chars.len() - 1],
         }
     }
@@ -461,11 +514,13 @@ impl<'t> Builder<'t> {
             }
             self.at += length;
         }
+        let after = self.at;
         if has_text {
             self.skip_blanks();
         }
         Some(Placed {
             outer: outer.unwrap_or(self.at),
+            after,
             start: self.at,
             end: self.at,
             tag: placed_tag,
@@ -544,6 +599,7 @@ impl<'t> Builder<'t> {
             {
                 let header = self.rest();
                 let length = header.find([' ', '\t', '\r', '\n']).unwrap_or(header.len());
+                self.tree.has_keeping_scalar |= header[..length].contains('+');
                 // One the text ends in before any line of content is spanned from
                 // its header.
                 let header_end = node.start + length;
@@ -1129,17 +1185,26 @@ mod tests {
     }
 
     #[test]
-    fn line_bounds_match_a_scan_of_the_text_at_every_offset() {
-        for text in ["", "\n", "a", "a\n", "ab\n\ncd", "\nx\r\ny\n\n"] {
-            let offsets = ByteOffsets::new(text);
-            for idx in 0..=text.len() {
-                let start = text[..idx].rfind('\n').map_or(0, |p| p + 1);
-                let end = text[idx..].find('\n').map_or(text.len(), |p| idx + p + 1);
-                assert_eq!(
-                    (offsets.line_start(idx), offsets.line_end(idx)),
-                    (start, end),
-                    "{text:?} at {idx}"
-                );
+    fn line_bounds_match_the_lines_of_the_text_at_every_offset() {
+        for lines in [
+            &[""][..],
+            &["\n", ""],
+            &["a"],
+            &["ab\n", "\n", "cd"],
+            &["\n", "x\r\n", "y\n", "\n", ""],
+            &["a\r", "\r", "b\r\n", "c\r", ""],
+        ] {
+            let text = lines.concat();
+            let offsets = ByteOffsets::new(&text);
+            let mut start = 0;
+            for line in lines {
+                let end = start + line.len();
+                let last_line = end == text.len() && !line.ends_with(['\r', '\n']);
+                for idx in start..end + usize::from(last_line) {
+                    let bounds = (offsets.line_start(idx), offsets.line_end(idx));
+                    assert_eq!(bounds, (start, end), "{text:?} at {idx}");
+                }
+                start = end;
             }
         }
     }
