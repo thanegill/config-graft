@@ -339,7 +339,8 @@ fn append_to_empty(text: &str, rmap: &IndexMap<String, Node<YamlLeaf>>) -> Optio
 /// `rmap` is empty. [`Editor::mapping`] cannot add to it, having no entry to add
 /// after. The entries start at column 0; after a `---`, anchor or tag on the
 /// same line they start on the next one, so the marker stays on the mapping
-/// rather than its first key.
+/// rather than its first key. The mapping's comments go above them, those indented
+/// below it too, which would otherwise be the last entry's.
 fn fill_empty_root(
     tree: &Tree,
     root: &Placed,
@@ -354,15 +355,26 @@ fn fill_empty_root(
         .collect();
     let line_start = tree.offsets.line_start(root.start);
     let marker = tree.src[line_start..root.start].trim_end_matches([' ', '\t']);
-    let (start, lead) = if marker.is_empty() {
-        (line_start, "")
+    let line_end = tree.offsets.line_end(root.end);
+    let mut kept = KeptComments::default();
+    kept.add(tree, root.start, root.end);
+    kept.add(tree, root.end, line_end);
+    let end = past_indented_comments(tree, line_start, line_end);
+    kept.add_lines(tree, line_end, end);
+    let beside = if marker.is_empty() {
+        kept.beside.trim_start()
     } else {
-        (line_start + marker.len(), "\n")
+        kept.beside.as_str()
+    };
+    let lead = if marker.is_empty() && beside.is_empty() {
+        String::new()
+    } else {
+        format!("{beside}\n")
     };
     Some(Edit {
-        start,
-        end: root.end,
-        text: format!("{lead}{}", entries.join("\n")),
+        start: line_start + marker.len(),
+        end,
+        text: format!("{lead}{}{}\n", kept.below, entries.join("\n")),
     })
 }
 
@@ -379,8 +391,9 @@ struct Child {
     /// Where its lines end: past the line of its last content, including a
     /// block scalar's trailing blank lines.
     end: usize,
-    /// `end`, plus the comment lines after a block collection that are indented
-    /// under it, and the blank lines [`Tree::past_kept_lines`] adds.
+    /// `end`, plus, in a block collection, the comments below that are its own (see
+    /// [`past_indented_comments`]) and the blank lines [`Tree::past_kept_lines`]
+    /// adds.
     end_with_comments: usize,
 }
 
@@ -413,19 +426,88 @@ impl Entries {
     }
 }
 
-/// `end`, moved past the comment lines that directly follow it and are indented
-/// deeper than the entry that starts at `start`.
+/// `end`, moved past the comments that follow it, after blank lines or not, and are
+/// indented deeper than the entry that starts at `start`: those belong to it.
 fn past_indented_comments(tree: &Tree, start: usize, end: usize) -> usize {
     let indent = column(tree, start);
     let mut end = end;
     loop {
-        let next = tree.offsets.line_end(end);
-        let line = &tree.src[end..next];
-        let body = line.trim_start_matches(' ');
-        if !body.starts_with('#') || line.len() - body.len() <= indent {
+        let rest = tree.src[end..].trim_start_matches([' ', '\t', '\r', '\n']);
+        let at = tree.src.len() - rest.len();
+        if !rest.starts_with('#') || column(tree, at) <= indent {
             return end;
         }
-        end = next;
+        end = tree.offsets.line_end(at);
+    }
+}
+
+/// `line` up to its comment and the white space before that, and the two of them,
+/// without its line break.
+fn split_comment(line: &str) -> (&str, &str) {
+    let is_blank = [' ', '\t'];
+    let starts_a_comment = |&(at, _): &(usize, &str)| at == 0 || line[..at].ends_with(is_blank);
+    let Some((at, _)) = line.match_indices('#').find(starts_a_comment) else {
+        return (line, "");
+    };
+    let text = line[..at].trim_end_matches(is_blank);
+    (text, line[text.len()..].trim_end())
+}
+
+/// The comments that stay with an entry or element whose value is written again.
+#[derive(Default)]
+struct KeptComments {
+    /// Those on its own lines, each with the white space before it.
+    beside: String,
+    /// Those on lines of their own below it, as whole lines.
+    below: String,
+}
+
+impl KeptComments {
+    /// Adds the comments between `from`, which is on a line of the entry, and `to`.
+    fn add(&mut self, tree: &Tree, from: usize, to: usize) {
+        let mut at = from;
+        while at < to {
+            let end = tree.offsets.line_end(at).min(to);
+            let (text, comment) = split_comment(&tree.src[at..end]);
+            if at == from || !text.is_empty() {
+                self.beside.push_str(comment);
+            } else {
+                self.add_lines(tree, at, end);
+            }
+            at = end;
+        }
+    }
+
+    /// Adds the comments on lines of their own from `from`, the start of a line, to
+    /// `to`.
+    fn add_lines(&mut self, tree: &Tree, from: usize, to: usize) {
+        let mut at = from;
+        while at < to {
+            let end = tree.offsets.line_end(at).min(to);
+            let line = &tree.src[at..end];
+            if line.trim_start().starts_with('#') {
+                self.below.push_str(line.trim_end());
+                self.below.push('\n');
+            }
+            at = end;
+        }
+    }
+
+    /// `text`, an entry or element written at the column `indent`, with the comments.
+    /// Those of an element that is a collection go on its `-`'s line, with the
+    /// collection below, since beside its first child they would be that child's.
+    fn written_into(&self, text: &str, indent: usize, is_collection_element: bool) -> String {
+        let Self { beside, below } = self;
+        if beside.is_empty() && below.is_empty() {
+            return text.to_string();
+        }
+        if is_collection_element {
+            let children = &text["-".len()..];
+            return format!("-{beside}\n{below}{} {children}", " ".repeat(indent));
+        }
+        let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
+        let written = format!("{first}{beside}\n{below}{rest}");
+        written.trim_end_matches('\n').to_string()
     }
 }
 
@@ -606,11 +688,12 @@ impl<'t> Editor<'t> {
         self.lost.range(range).next().is_some()
     }
 
-    fn child(&self, start: usize, lead: Option<usize>, id: NodeId) -> Child {
+    /// A child of the collection `parent`.
+    fn child(&self, parent: &Placed, start: usize, lead: Option<usize>, id: NodeId) -> Child {
         let tree = self.tree;
         let value = tree.node(id);
         let end = tree.line_after(value.end);
-        let end_with_comments = if value.is_block_collection() {
+        let end_with_comments = if parent.is_block_collection() {
             past_indented_comments(tree, start, end)
         } else {
             end
@@ -629,7 +712,8 @@ impl<'t> Editor<'t> {
     /// is not a scalar the reader names.
     fn entries(&self, id: NodeId) -> Option<Entries> {
         let tree = self.tree;
-        let Content::Mapping { entries, .. } = &tree.node(id).content else {
+        let node = tree.node(id);
+        let Content::Mapping { entries, .. } = &node.content else {
             return None;
         };
         let mut out = Entries {
@@ -646,7 +730,7 @@ impl<'t> Editor<'t> {
                 node: entry.key,
             });
             out.children
-                .push(self.child(entry.start, entry.colon_end, entry.value));
+                .push(self.child(node, entry.start, entry.colon_end, entry.value));
         }
         Some(out)
     }
@@ -758,7 +842,7 @@ impl<'t> Editor<'t> {
         };
         let children: Vec<Child> = items
             .iter()
-            .map(|item| self.child(item.start, None, item.node))
+            .map(|item| self.child(node, item.start, None, item.node))
             .collect();
         if children.len() != old.len() {
             return Err(self.refuse("the sequence is not the one the target was read with"));
@@ -912,7 +996,8 @@ impl<'t> Editor<'t> {
     /// value that was a flow collection in a block one, which keeps an anchor
     /// before it and a comment after it, unless it was an empty `{}` or `[]` the
     /// result fills: that is re-rendered as a block, since `{}` is how an emptied
-    /// block mapping is written.
+    /// block mapping is written. What is re-rendered keeps its own comments (see
+    /// [`Editor::kept_comments`]).
     ///
     /// A value in a list may be equal: it is then left alone, but for an alias in
     /// it whose anchor is lost.
@@ -983,12 +1068,21 @@ impl<'t> Editor<'t> {
             pairing: self.pairing,
         };
         let origin = Origin::new(tree, Some(keys), Some(from));
-        let stays_flow = value.is_flow_collection() && !fills_an_empty_collection(old, new);
+        let is_filled = fills_an_empty_collection(old, new);
+        let stays_flow = value.is_flow_collection() && !is_filled;
         let style = place
             .style
             .or_else(|| stays_flow.then(|| FlowStyle::of_value(self, child.value, None)));
         let slot = ValueSlot::of(tree, child, place.style.is_some());
         if let Some(style) = style {
+            let is_same_kind = matches!(
+                (old, new),
+                (Node::Map(_), Node::Map(_)) | (Node::Array(_), Node::Array(_))
+            );
+            let is_emptied = is_same_kind && fills_an_empty_collection(new, old);
+            if is_emptied && !is_alias && self.empty_flow_with_comments(child.value, &style) {
+                return Ok(());
+            }
             self.drop_anchors(value.start..value.end);
             self.edits.push(slot.holding(&style.value(new, &origin)));
             return Ok(());
@@ -1015,14 +1109,98 @@ impl<'t> Editor<'t> {
         } else {
             (child.start, column(tree, child.start))
         };
-        let mut text = indent_lines(&text, indent).trim_start().to_string();
-        if is_alias {
-            let line = &tree.src[value.end..tree.offsets.line_end(value.end)];
-            let first_line_end = text.find('\n').unwrap_or(text.len());
-            text.insert_str(first_line_end, line.trim_end());
+        let is_collection = match new {
+            Node::Map(map) => !map.is_empty(),
+            Node::Array(items) => !items.is_empty(),
+            Node::Leaf(_) => false,
+        };
+        let children = if value.is_block_collection() {
+            self.children_of(child.value)
+        } else {
+            Vec::new()
+        };
+        let mut kept = self.kept_comments(place, &children, is_filled);
+        // Comments indented under a last child go with it.
+        let mut end = children
+            .last()
+            .map_or(child.end, |last| last.end_with_comments);
+        if is_collection {
+            // Below a new last child they could be indented under that.
+            kept.add_lines(tree, end, child.end_with_comments);
+            end = child.end_with_comments;
         }
-        self.replace(start..child.end, format!("{text}\n"));
+        let text = kept.written_into(
+            indent_lines(&text, indent).trim_start(),
+            indent,
+            is_collection && place.key.is_none(),
+        );
+        self.replace(start..end, format!("{text}\n"));
         Ok(())
+    }
+
+    /// The children of the collection `id`, or none when it is not one.
+    fn children_of(&self, id: NodeId) -> Vec<Child> {
+        let node = self.tree.node(id);
+        match &node.content {
+            Content::Mapping { entries, .. } => entries
+                .iter()
+                .map(|entry| self.child(node, entry.start, entry.colon_end, entry.value))
+                .collect(),
+            Content::Sequence { items, .. } => items
+                .iter()
+                .map(|item| self.child(node, item.start, None, item.node))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The comments of the entry or element at `place` that stay when it is written
+    /// again: those before the last of `children`, a block collection's, that are not a
+    /// child's, or, for any other value, those before it, after it and in an empty `{}`
+    /// or `[]` the result fills.
+    fn kept_comments(&self, place: &Place, children: &[Child], is_filled: bool) -> KeptComments {
+        let tree = self.tree;
+        let child = place.child;
+        let value = tree.node(child.value);
+        let from = match place.key {
+            Some(key) => tree.node(key.node).end,
+            None => child.start,
+        };
+        let mut kept = KeptComments::default();
+        kept.add(tree, from, value.start);
+        if is_filled {
+            kept.add(tree, value.start, value.end);
+        }
+        if value.is_block_collection() {
+            for pair in children.windows(2) {
+                kept.add_lines(tree, pair[0].end_with_comments, pair[1].start);
+            }
+        } else {
+            let end = match &value.content {
+                Content::Scalar {
+                    block: Some(block), ..
+                } => block.header_end,
+                _ => value.end,
+            };
+            kept.add(tree, end, tree.offsets.line_end(end));
+        }
+        kept
+    }
+
+    /// Takes everything but its comments out of the flow collection `id`, or does
+    /// nothing and returns false when none of them would stay.
+    fn empty_flow_with_comments(&mut self, id: NodeId, style: &FlowStyle) -> bool {
+        let node = self.tree.node(id);
+        let children = self.children_of(id);
+        let holds_a_comment = (0..=children.len()).any(|at| {
+            let gap = flow_gap(self.tree, node, &children, at);
+            gap.lines.contains('#') || (at == 0 && !gap.comment.is_empty())
+        });
+        if holds_a_comment {
+            self.drop_anchors(node.start..node.end);
+            self.change_flow(id, &children, &vec![true; children.len()], &[], style);
+        }
+        holds_a_comment
     }
 
     /// [`Editor::sequence`], or false, with nothing done, when it cannot edit the
@@ -1073,7 +1251,7 @@ impl<'t> Editor<'t> {
     /// lines, and writes each of `inserts` on lines of its own after the child it
     /// follows, or after the line the collection's own key or `-` is on. When the
     /// first child shares its line with what holds the collection (`: a: 1`,
-    /// `- - a`), what comes first instead is written there.
+    /// `- - a`), what comes first instead is written there, but for a comment.
     fn change_block(
         &mut self,
         id: NodeId,
@@ -1082,7 +1260,7 @@ impl<'t> Editor<'t> {
         inserts: &[Insert],
     ) -> Result<(), &'static str> {
         let tree = self.tree;
-        let (first, last) = (&children[0], &children[children.len() - 1]);
+        let first = &children[0];
         let indent = column(tree, first.start);
         let lines = |inserts: &[Insert]| -> String {
             inserts
@@ -1093,42 +1271,39 @@ impl<'t> Editor<'t> {
                 })
                 .collect()
         };
-        let mut groups = inserts.chunk_by(|one, other| one.after == other.after);
-        let mut group = groups.next();
+        let mut inserts = inserts;
         let mut next = 0;
         if !starts_its_line(tree, first.start) {
-            let leading = match group.filter(|group| group[0].after == 0) {
-                Some(leading) => {
-                    group = groups.next();
-                    lines(leading)
+            let all_go = removed.iter().all(|&removed| removed);
+            let on_top = inserts.partition_point(|insert| all_go || insert.after == 0);
+            let (on_top, rest) = inserts.split_at(on_top);
+            inserts = rest;
+            let mut text = lines(on_top).trim_start().to_string();
+            let mut range = first.start..first.start;
+            if all_go {
+                next = 1;
+                range.end = first.end_with_comments;
+            } else {
+                while removed[next] {
+                    range.end = children[next].end_with_comments;
+                    next += 1;
+                    let start = tree.offsets.line_start(children[next].start);
+                    if tree.src[range.end..start].contains('#') {
+                        break;
+                    }
+                    range.end = children[next].start;
                 }
-                None => String::new(),
-            };
-            if removed.iter().all(|&removed| removed) {
-                let text = leading + &group.map(lines).unwrap_or_default();
-                self.replace(
-                    first.start..last.end_with_comments,
-                    text.trim_start().to_string(),
-                );
-                return Ok(());
-            }
-            let mut moved_up = first.start;
-            while removed[next] {
-                let after = children[next].end_with_comments;
-                next += 1;
-                let rest = tree.src[after..].trim_start_matches([' ', '\t', '\r', '\n']);
-                moved_up = tree.src.len() - rest.len();
-                if moved_up != children[next].start {
-                    break;
+                let follows = range.end == children[next].start;
+                if text.is_empty() && !follows {
+                    // A comment brought up beside the `-` or `:` would be its.
+                    range.start = tree.node(id).after;
+                    text.push('\n');
+                } else if !text.is_empty() && follows {
+                    text.push_str(&" ".repeat(indent));
                 }
             }
-            if !leading.is_empty() || moved_up > first.start {
-                let leading = if leading.is_empty() {
-                    leading
-                } else {
-                    leading.trim_start().to_string() + &" ".repeat(indent)
-                };
-                self.replace(first.start..moved_up, leading);
+            if !range.is_empty() || !text.is_empty() {
+                self.replace(range, text);
             }
         }
         for (child, _) in children[next..]
@@ -1142,7 +1317,7 @@ impl<'t> Editor<'t> {
             // What is left ends with the line break before the child.
             self.final_line_break |= end == tree.src.len();
         }
-        for group in group.into_iter().chain(groups) {
+        for group in inserts.chunk_by(|one, other| one.after == other.after) {
             let after = group[0].after;
             let at = match after.checked_sub(1) {
                 Some(child) => children[child].end_with_comments,
@@ -1197,6 +1372,7 @@ impl<'t> Editor<'t> {
                         .collect(),
                     has_child_before: before.is_some(),
                     has_child_after: after.is_some(),
+                    is_root: tree.root() == Some(id),
                     indent: flow_indent(tree, node, children, before),
                 };
                 let start = before.map_or(node.start + 1, |before| children[before].content_end);
@@ -1371,6 +1547,7 @@ struct Between<'t> {
     gaps: Vec<Gap<'t>>,
     has_child_before: bool,
     has_child_after: bool,
+    is_root: bool,
     /// What a line that has to be added starts with.
     indent: String,
 }
@@ -1430,10 +1607,14 @@ impl Between<'_> {
             text.push_str(comment);
             text.push('\n');
             text.push_str(&lines);
+            let is_left_empty = !follows_a_child && !self.has_child_after;
+            // Below a comment, saphyr refuses the bracket of an empty collection at
+            // the indentation of the key it belongs to.
+            let is_moved = is_left_empty && !self.is_root;
             let indent = self
                 .gaps
                 .iter()
-                .rfind(|gap| gap.breaks)
+                .rfind(|gap| gap.breaks && !is_moved)
                 .map(|gap| gap.indent);
             text.push_str(indent.unwrap_or(&self.indent));
         } else if !follows_a_child {
@@ -2151,13 +2332,13 @@ mod tests {
     }
 
     #[test]
-    fn a_key_added_after_an_alias_lands_above_a_comment_indented_under_it() {
+    fn a_key_added_after_an_alias_goes_below_a_comment_indented_deeper_than_it() {
         let out = apply(
             "a: &x\n  p: 1\nb: *x\n  # c\n",
             &result("a:\n  p: 1\nb:\n  p: 1\no: 1\n"),
         )
         .unwrap();
-        assert_eq!(out, "a: &x\n  p: 1\nb: *x\no: 1\n  # c\n");
+        assert_eq!(out, "a: &x\n  p: 1\nb: *x\n  # c\no: 1\n");
         let out = apply(
             "base: &b\n  p: 1\nsvc:\n  <<: *b\n  # trailing\nother: 1\n",
             &result("base:\n  p: 1\nsvc:\n  \"<<\":\n    p: 1\n  q: 2\nother: 1\n"),

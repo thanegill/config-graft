@@ -191,23 +191,114 @@ fn filling_an_empty_flow_mapping_rewrites_it_as_a_block() {
 }
 
 #[test]
-fn filling_an_empty_flow_mapping_drops_its_key_line_comment() {
-    yaml_golden(
-        "sec: {}  # note\n",
-        "sec:\n  x: 1\n",
+fn filling_an_empty_flow_mapping_keeps_its_comments() {
+    for (target, expected) in [
+        ("sec: {}  # note\n", "sec:  # note\n  x: 1\n"),
+        (
+            "sec: { # in\n  # own\n  } # end\n",
+            "sec: # in # end\n  # own\n  x: 1\n",
+        ),
+    ] {
+        yaml_golden_settles(target, "sec:\n  x: 1\n", None, expected);
+    }
+    for (target, expected) in [
+        ("{} # note\n", "# note\nx: 1\n"),
+        ("--- {} # note\n", "--- # note\nx: 1\n"),
+        (
+            "{}\n\n  # under\n    # it\n# after\n",
+            "  # under\n    # it\nx: 1\n# after\n",
+        ),
+        (
+            "# a\n{ # in\n  # own\n} # end\n# b\n",
+            "# a\n# in # end\n  # own\nx: 1\n# b\n",
+        ),
+    ] {
+        yaml_golden_settles(target, "x: 1\n", None, expected);
+    }
+}
+
+#[test]
+fn a_value_that_changes_kind_keeps_the_comments_on_its_entrys_lines() {
+    for (target, desired, expected) in [
+        (
+            "k:  # key\n  # in\n  - a  # a\n  # mid\n  - b\n  # after\nz: 1\n",
+            "k: 1\n",
+            "k: 1  # key\n  # in\n  # mid\n  # after\nz: 1\n",
+        ),
+        (
+            "k:  # key\n  # in\n  - a  # a\n      # a\n  # after\n",
+            "k: {x: 1}\n",
+            "k:  # key\n  # in\n  # after\n  x: 1\n",
+        ),
+        (
+            "k:  # key\n  # own\n  a  # a\n",
+            "k: [1]\n",
+            "k:  # key  # a\n  # own\n  - 1\n",
+        ),
+        ("k: |  # key\n  # text\n", "k: [1]\n", "k:  # key\n  - 1\n"),
+        (
+            "k: a\n\n    # own\nz: 1\n",
+            "k: [1]\n",
+            "k:\n    # own\n  - 1\nz: 1\n",
+        ),
+        (
+            "k: [ # in\n  a, # a\n  ] # key\n",
+            "k: {}\n",
+            "k: {} # key\n",
+        ),
+        ("k: a#b\n", "k: [1]\n", "k:\n  - 1\n"),
+    ] {
+        yaml_golden_settles(target, desired, None, expected);
+    }
+    yaml_keyed_golden(
+        "d: &d {x: 1}\nl:\n  - name: a\n    env: # key\n      *d\n",
+        "l: [{name: a, env: {x: 2}}]\n",
         None,
-        "sec:\n  x: 1\n",
+        "d: &d {x: 1}\nl:\n  - name: a\n    env: # key\n      x: 2\n",
+    );
+    yaml_golden_settles(
+        "b: &b {x: 1}\nl:\n  - *b # c\n  - z\n",
+        "b: {x: 2}\nl: [w]\n",
+        None,
+        "b: &b {x: 2}\nl:\n  - # c\n    x: 1\n  - z\n  - w\n",
     );
 }
 
 #[test]
-fn emptying_a_mapping_drops_the_comments_up_to_its_last_entry() {
+fn emptying_a_collection_keeps_the_comments_that_are_not_an_entrys() {
     yaml_golden(
         "# above\nsec:  # key\n  x: 1\n  # mid\n  y: 2  # last\n  # after\napp: true\n",
         "sec: {}\n",
         Some("sec:\n  x: 1\n  y: 2\n"),
-        "# above\nsec: {}\n  # after\napp: true\n",
+        "# above\nsec: {}  # key\n  # mid\n  # after\napp: true\n",
     );
+    for (target, expected) in [
+        (
+            "l:  # key\n  # above\n  - 1  # one\n      # under\n  # mid\n  - 2\nz: 1\n",
+            "l: []  # key\n  # above\n  # mid\nz: 1\n",
+        ),
+        (
+            "l:\n    - 1\n    # mid\n    - 2\n\n      # under\n    # after\n",
+            "l: []\n    # mid\n    # after\n",
+        ),
+        (
+            "? l # key\n: # colon\n  - 1\n  - 2\n",
+            "l: [] # key # colon\n",
+        ),
+        ("l: [1, 2]  # end\n", "l: []  # end\n"),
+        ("l: [ # open\n  1, 2]\n", "l: [ # open\n  ]\n"),
+        ("l: [1, # one\n  2]\n", "l: []\n"),
+        (
+            "l: &a#b  # key\n# left\n  - 1\n  - 2\n",
+            "l: []  # key\n# left\n",
+        ),
+        (
+            "l: [ # open\n  # above\n  1, # one\n  # mid\n  2\n] # end\n",
+            "l: [ # open\n  # above\n  # mid\n  ] # end\n",
+        ),
+    ] {
+        yaml_golden_settles(target, "l: []\n", Some("l: [1, 2]\n"), expected);
+    }
 }
 
 #[test]
@@ -377,7 +468,12 @@ fn an_empty_flow_value_turned_scalar_keeps_its_anchor_and_comment() {
 
 #[test]
 fn an_empty_flow_sequence_that_gains_entries_is_rewritten_as_a_block() {
-    yaml_golden_settles("a: []  # c\nb: 1\n", "a: [1]\n", None, "a:\n  - 1\nb: 1\n");
+    yaml_golden_settles(
+        "a: []  # c\nb: 1\n",
+        "a: [1]\n",
+        None,
+        "a:  # c\n  - 1\nb: 1\n",
+    );
 }
 
 #[test]
@@ -1073,6 +1169,27 @@ fn a_list_that_grows_keeps_its_elements_as_written() {
 }
 
 #[test]
+fn a_comment_indented_deeper_than_an_element_goes_where_the_element_does() {
+    let target = "l:\n  - a\n      # why a\n  - b  # b\n  - n: 1\n\n    # o: 2\n";
+    for (desired, expected) in [
+        (
+            "l: [b, {n: 1}]\n",
+            "l:\n  - b  # b\n  - n: 1\n\n    # o: 2\n",
+        ),
+        (
+            "l: [b, {n: 1}, a]\n",
+            "l:\n  - b  # b\n  - n: 1\n\n    # o: 2\n  - a\n      # why a\n",
+        ),
+        (
+            "l: [a, w, b, {n: 1}, z]\n",
+            "l:\n  - a\n      # why a\n  - w\n  - b  # b\n  - n: 1\n\n    # o: 2\n  - z\n",
+        ),
+    ] {
+        yaml_golden_settles(target, desired, Some("l: [a, b, {n: 1}]\n"), expected);
+    }
+}
+
+#[test]
 fn a_list_beside_multibyte_text_is_edited_in_place() {
     yaml_golden_settles(
         "\u{feff}# \u{65e5}\u{672c}\r\nl\u{e9}:  # \u{1f600}\r\n  - '\u{e9}' # \u{e9}\r\n  - &\u{fc} {k\u{e9}: \u{1f600}}\r\n  - \u{672c}\r\n  - [\u{e9}, x, *\u{fc} ]\r\n",
@@ -1476,7 +1593,7 @@ fn the_first_element_of_a_list_that_starts_on_a_dash_or_colon_is_edited() {
         "? k\n: - a  # one\n  # about b\n  - b\n  - c\n",
         "k: [b, c]\n",
         Some("k: [a, b, c]\n"),
-        "? k\n: # about b\n  - b\n  - c\n",
+        "? k\n:\n  # about b\n  - b\n  - c\n",
     );
     yaml_golden_settles(
         "? k\n: - a\n  - b\n  - c\n",
@@ -1489,6 +1606,12 @@ fn the_first_element_of_a_list_that_starts_on_a_dash_or_colon_is_edited() {
         "k: [{p: 1, q: 2}, z]\n",
         Some("k: [a, b]\n"),
         "? k\n: - p: 1\n    q: 2\n  - z\n",
+    );
+    yaml_golden_settles(
+        "? k\n: - a  # one\n  # about b\n  - b\n",
+        "k: [z]\n",
+        Some("k: [a, b]\n"),
+        "? k\n: - z\n  # about b\n",
     );
     yaml_golden_settles(
         "? k\n: - a\n  - b\n",
@@ -1507,7 +1630,7 @@ fn the_first_element_of_a_list_that_starts_on_a_dash_or_colon_is_edited() {
         "l:\n  - gone: 1  # one\n    # about name\n    name: x\n    k: 0440\n",
         "l: [{name: x}]\n",
         Some("l: [{gone: 1, name: x}]\n"),
-        "l:\n  - # about name\n    name: x\n    k: 0440\n",
+        "l:\n  -\n    # about name\n    name: x\n    k: 0440\n",
     );
 }
 
@@ -1769,7 +1892,7 @@ fn the_first_key_of_a_mapping_that_starts_on_an_explicit_keys_value_line_is_prun
         target,
         "a: {y: 2, z: 3}\n",
         Some("a: {x: 1, y: 2, z: 3}\n"),
-        "? a\n: # about y\n  y: 2\n  z: 3\n",
+        "? a\n:\n  # about y\n  y: 2\n  z: 3\n",
     );
     yaml_golden_settles(
         "? a\n: x: 1\n  y: 2\n  z: 3\n",
@@ -2156,19 +2279,25 @@ fn prune_of_an_empty_value_keeps_a_comment_at_eof() {
 }
 
 #[test]
-fn a_comment_indented_under_a_scalar_entry_stays() {
-    yaml_prune_golden("a: 1\n  # deeper\nb: 2\n", "b: 2\n", "  # deeper\nb: 2\n");
+fn a_comment_indented_deeper_than_an_entry_goes_where_the_entry_does() {
+    yaml_prune_golden("a: 1\n  # deeper\nb: 2\n", "b: 2\n", "b: 2\n");
+    yaml_prune_golden("a: 1\n\t# tab\nb: 2\n", "b: 2\n", "b: 2\n");
+    yaml_prune_golden(
+        "a: 1\n\n  # deeper\n\n# b\nb: 2\n",
+        "b: 2\n",
+        "\n# b\nb: 2\n",
+    );
     yaml_golden(
         "a: 1\n  # deeper\nb: 2\n",
         "a: {o: 1}\n",
         None,
-        "a:\n  o: 1\n  # deeper\nb: 2\n",
+        "a:\n  # deeper\n  o: 1\nb: 2\n",
     );
     yaml_golden(
         "a: 1\nb: 2\n  # deeper\n# top\n",
         "z: 1\n",
         None,
-        "a: 1\nb: 2\nz: 1\n  # deeper\n# top\n",
+        "a: 1\nb: 2\n  # deeper\nz: 1\n# top\n",
     );
 }
 
@@ -2724,7 +2853,7 @@ fn a_key_that_is_not_a_string_keeps_its_spelling() {
         "a: 1\n0x10: x  # c\ntrue: w\n1.50: z\n",
         "\"16\": [1, 2]\n\"true\": v\n\"1.5\": {p: 1}\n",
         None,
-        "a: 1\n0x10:\n  - 1\n  - 2\ntrue: v\n1.50:\n  p: 1\n",
+        "a: 1\n0x10:  # c\n  - 1\n  - 2\ntrue: v\n1.50:\n  p: 1\n",
     );
     yaml_golden_settles(
         "m:\n  n:\n    x: a !b\n    200: c\n",
