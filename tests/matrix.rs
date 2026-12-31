@@ -1053,6 +1053,34 @@ fn target_keys_keep_their_order_and_new_keys_follow_in_desired_order() {
 }
 
 #[test]
+fn a_key_whose_value_becomes_an_object_keeps_its_place() {
+    let after = json!({"first": 0, "a": {"x": 1}, "last": 2});
+    for before in [json!(5), json!([5, 6]), json!("s")] {
+        let target = json!({"first": 0, "a": before, "last": 2});
+        for base in [None, Some(json!({"a": before}))] {
+            for format in FORMATS {
+                let case = Case::new(
+                    format,
+                    Some(&target),
+                    &json!({"a": {"x": 1}}),
+                    base.as_ref(),
+                );
+                case.applies(&[]);
+                assert_eq!(case.written(), after, "{format:?} {before}");
+                let keys: Vec<String> = case
+                    .written()
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .cloned()
+                    .collect();
+                assert_eq!(keys, ["first", "a", "last"], "{format:?} {before} {base:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn an_absent_target_is_created_with_its_parent_directories() {
     for format in FORMATS {
         let case = Case::new(format, None, &json!({"a": 1, "s": {"b": true}}), None);

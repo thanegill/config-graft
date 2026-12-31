@@ -379,17 +379,18 @@ fn reconcile_paired<L: Leaf>(
     };
 
     // 1-3: prune leaves we managed before (present in BASE) but no longer do
-    // (gone from DESIRED) -- but only where TARGET still holds the BASE value, or
-    // an array as an earlier version left it, so a value the user/app changed by hand is left alone, as is a key `--keep`
-    // names, or an array one runs into.
+    // (gone from DESIRED) -- but only where TARGET still holds the BASE value, or an
+    // array as an earlier version left it, so a value the user/app changed by hand is
+    // left alone, as is a key `--keep` names, or an array one runs into. A leaf where
+    // DESIRED now holds an object is not gone: the merge replaces it, which keeps the
+    // key's place.
     let pruned: Vec<ManagedPath> = match base {
         Some(base) if opts.prune => {
-            let desired_leaves: HashSet<ManagedPath> = desired.leaf_paths().into_iter().collect();
             // Decided before any deletion: no leaf path is a prefix of another, so
             // deleting one cannot change what `get_path` finds for the next.
             base.leaf_paths()
                 .into_iter()
-                .filter(|p| !desired_leaves.contains(p) && !opts.kept_keys.covers(p))
+                .filter(|p| desired.get_path(p).is_none() && !opts.kept_keys.covers(p))
                 .filter(|p| match base.get_path(p) {
                     Some(Node::Array(_)) => !opts.kept_keys.run_into(p),
                     _ => true,

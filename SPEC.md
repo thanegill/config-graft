@@ -74,7 +74,7 @@ config-graft <FORMAT> [OPTIONS] --base <BASE> <TARGET> <DESIRED>
 Given parsed objects `target`, `desired`, `base` (each defaulting to `{}`):
 
 1. **Compute managed leaf paths** of `base` and `desired`. A *leaf path* descends **only through objects**; arrays and scalars are atomic leaves (see §5).
-2. **Determine removals**: leaf paths in `base` not in `desired`.
+2. **Determine removals**: leaf paths in `base` where `desired` holds nothing. One where it holds an object now is a type change (§5), which replaces the value where its key stands.
 3. **Prune** each removal from `target` **iff** `target`'s value at that path still equals `base`'s value at that path (don't clobber a value the user/app changed), and no `--keep` covers the path or, where that value is an array, runs into it (§6).
 4. **Deep-merge** `desired` into the pruned target; on a leaf conflict, `desired` wins. Objects merge recursively; non-objects replace.
 5. **Collapse empties**: delete any object left empty solely by step 3 (cascading to parents). An object DESIRED itself declares is kept, so a declared `{}` survives the prune that emptied it. An object TARGET already held empty is kept as well, since step 3 removed nothing from it.
@@ -111,7 +111,7 @@ Keys in `target` that were never in `base` or `desired` are always preserved.
   The merge applies only when **both** sides are arrays; an array-vs-non-array always replaces. **Pruning is always atomic**: a managed array dropped wholesale from DESIRED is removed or kept as one leaf (the merge reconciles only *within* an array still present on both sides).
 - **Scalars** — DESIRED replaces, *unless the two compare equal*: a value already equal to DESIRED's is left exactly as TARGET has it, so a difference in spelling alone (a JSON `2.5` against a `2.50`) is not a change and `--diff`, `--check` and the write all agree. The sign of a floating-point zero (and of any JSON zero, since JSON has one number type) is part of the value, not of its spelling: `-0.0` and `0.0` are different values, so a declared `-0.0` replaces a `0.0`, the two are separate members of an array, and a managed `-0.0` the app rewrote as `0.0` is no longer the value BASE recorded, so it is not pruned.
 - **`null`** — a normal value, not a delete sentinel. Removal is driven by BASE↔DESIRED diffing, not by RFC 7386 null. (JSON/YAML have null; plist/TOML/XML don't.)
-- **Type changes** (e.g. object→array at a key) — DESIRED's value replaces wholesale.
+- **Type changes** (e.g. object→array at a key) — DESIRED's value replaces wholesale, and the key keeps its place.
 
 ### Diagnostics
 
