@@ -190,11 +190,16 @@ impl<'t> Editor<'t> {
     /// `text` with every edit made. Edits at one offset are made in the order
     /// they were asked for, an insertion before a replacement starting there.
     fn finish(mut self) -> Result<String, Refusal> {
+        self.edited(0..self.text.len())
+    }
+
+    /// `span` of `text` with the edits made so far, all of them in it.
+    fn edited(&mut self, span: Range<usize>) -> Result<String, Refusal> {
         self.take_out_removals();
         self.edits
             .sort_by_key(|(range, _)| (range.start, range.end));
-        let mut out = String::with_capacity(self.text.len());
-        let mut cursor = 0;
+        let mut out = String::with_capacity(span.len());
+        let mut cursor = span.start;
         for (range, with) in &self.edits {
             if range.start < cursor {
                 return Err(refuse("two edits would overlap"));
@@ -203,8 +208,25 @@ impl<'t> Editor<'t> {
             out.push_str(with);
             cursor = range.end;
         }
-        out.push_str(&self.text[cursor..]);
+        out.push_str(&self.text[cursor..span.end]);
         Ok(out)
+    }
+
+    /// `element`'s own text, edited to hold `result`, for writing it elsewhere.
+    fn moved(
+        &mut self,
+        element: roxmltree::Node<'_, 't>,
+        original: &Node<XmlLeaf>,
+        result: &Node<XmlLeaf>,
+        path: &mut DiagnosticPath,
+    ) -> Result<String, Refusal> {
+        let edits = std::mem::take(&mut self.edits);
+        let removals = std::mem::take(&mut self.removals);
+        self.element(element, original, result, path)?;
+        let moved = self.edited(element.range());
+        self.edits = edits;
+        self.removals = removals;
+        moved
     }
 
     /// Edits `element`, which TARGET read as `original`, to hold `result`,
@@ -586,21 +608,6 @@ impl<'t> Editor<'t> {
                 paired[i] = Some(j);
             }
         }
-        let order: Vec<usize> = paired.iter().flatten().copied().collect();
-        if !order.is_sorted() {
-            let mut written = String::new();
-            for (i, result) in results.iter().enumerate() {
-                if i > 0 {
-                    written.push_str(separator);
-                }
-                written.push_str(&self.render(name, result, child_indent, path)?);
-            }
-            self.replace(originals[0].range(), written);
-            for original in &originals[1..] {
-                self.remove(*original);
-            }
-            return Ok(());
-        }
         let changed: Vec<bool> = paired
             .iter()
             .zip(&result_forms.0)
@@ -610,6 +617,30 @@ impl<'t> Editor<'t> {
         // the whole subtree under it: a file 256 elements deep took gigabytes.
         drop(equal);
         drop((original_forms, result_forms));
+        if !paired.iter().flatten().is_sorted() {
+            let mut written = String::new();
+            for (i, result) in results.iter().enumerate() {
+                if i > 0 {
+                    written.push_str(separator);
+                }
+                let element = match paired[i] {
+                    Some(original) => {
+                        path.push(Step::Index(i));
+                        let moved =
+                            self.moved(originals[original], read[original], result, path)?;
+                        path.pop();
+                        moved
+                    }
+                    None => self.render(name, result, child_indent, path)?,
+                };
+                written.push_str(&element);
+            }
+            self.replace(originals[0].range(), written);
+            for original in &originals[1..] {
+                self.remove(*original);
+            }
+            return Ok(());
+        }
         // A refusal names a lone element without an index.
         let repeated = results.len() > 1 || originals.len() > 1;
         for (i, result) in results.iter().enumerate() {
@@ -1416,6 +1447,32 @@ mod tests {
             assert_eq!(written, expected, "{target} to {result}");
             assert_eq!(read(&written), read(result), "{written}");
         }
+    }
+
+    #[test]
+    fn elements_in_another_order_keep_their_own_text() {
+        assert_eq!(
+            edited(
+                "<r>\n  <a id='1'><!--1--></a>\n  <!--between-->\n  \
+                 <a  id='2'>\n    <v>2</v> <!--2-->\n  </a>\n  <a id='3'/>\n</r>\n",
+                "<r><a id='2'><v>2</v></a><a id='4'/><a id='1'/><a id='3'/></r>"
+            ),
+            "<r>\n  <a  id='2'>\n    <v>2</v> <!--2-->\n  </a>\n  <a id='4'/>\n  \
+             <a id='1'><!--1--></a>\n  <a id='3'/>\n  <!--between-->\n</r>\n"
+        );
+        // A new one ahead of the one that stays is not the one removed after it.
+        assert_eq!(
+            edited("<r><a>1</a><a>2<!--2--></a></r>", "<r><a>9</a><a>1</a></r>"),
+            "<r><a>9</a><a>1</a></r>"
+        );
+        // The changed one is between the two that change places.
+        assert_eq!(
+            edited(
+                "<r><a>1<!--1--></a><a>2<!--2--></a><a>3<!--3--></a><a>4</a></r>",
+                "<r><a>1</a><a>9</a><a>4</a><a>3</a></r>"
+            ),
+            "<r><a>1<!--1--></a><a>9<!--2--></a><a>4</a><a>3<!--3--></a></r>"
+        );
     }
 
     #[test]
