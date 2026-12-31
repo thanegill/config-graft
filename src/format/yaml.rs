@@ -635,7 +635,13 @@ fn check_expansion(text: &str) -> Result<(), ParseFailure> {
                 (anchor, Extent { depth: 0, expanded })
             }
             Event::Alias(anchor) => {
-                let named = anchors.get(&anchor).copied().unwrap_or_default();
+                // Only a node read to its end has an entry. saphyr reads an alias
+                // to one still open as no value, and as a key loses the entry.
+                let Some(&named) = anchors.get(&anchor) else {
+                    return Err(ParseFailure::Unsupported(
+                        "an alias inside the value it names",
+                    ));
+                };
                 copied = copied.saturating_add(named.copy_cost());
                 (0, named)
             }
@@ -1264,6 +1270,25 @@ mod tests {
     #[test]
     fn from_yaml_refuses_custom_tag() {
         assert!(yaml_to_node("a: !mytag 1\n").is_none());
+    }
+
+    #[test]
+    fn an_alias_inside_the_value_it_names_is_refused() {
+        for text in [
+            "b: &y\n  a: *y\n",
+            "b: &y\n  - [*y]\n",
+            "b: &y {*y : 1, c: 2}\n",
+            "b: &y {a: *y, 'a': 1}\n",
+        ] {
+            let failure = Yaml::parse(text.as_bytes()).unwrap_err();
+            assert!(
+                matches!(
+                    failure,
+                    ParseFailure::Unsupported("an alias inside the value it names")
+                ),
+                "{text:?}: {failure:?}"
+            );
+        }
     }
 
     #[test]
