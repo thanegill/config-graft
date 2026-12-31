@@ -31,11 +31,10 @@ sha2 = "0.10"
 xattr = "1"
 ryu = "1"
 roxmltree = "0.21.3"
+libc = "0.2"
 
 [dev-dependencies]
 # Only the reconcile tests, for their `json!(...)` fixtures.
 serde_json = { version = "1", features = ["preserve_order"] }
 # Only `number`'s differential test, as an arbitrary-precision oracle.
 bigdecimal = "0.4"
-# Only the non-UTF-8 BASE test, for `EILSEQ`.
-libc = "0.2"

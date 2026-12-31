@@ -24,7 +24,8 @@ The exact rules are in [SPEC §5b](../SPEC.md#5b-directory-mode-the-directory-su
 A file's and a directory's mode, owner (uid/gid) and extended attributes are part of its identity. A metadata-only change counts as a change, shows up in `--diff`, and is applied on write.
 
 - `--no-owner` leaves uid/gid alone.
-- `--xattrs safe` skips privileged and system namespaces; `--xattrs none` ignores extended attributes. Attributes out of scope are neither read nor removed.
+- `--xattrs safe` skips privileged and system namespaces; `--xattrs none` ignores extended attributes. Attributes out of scope are never removed: a file that is rewritten keeps them.
+- Extended attributes that can't be read, because an ACL denies it say, refuse the run before it writes anything, and `--check` too, unless the filesystem has none at all. That goes for a managed file or directory and, for attributes out of scope, only for a file that would be rewritten.
 - An attribute that can't be set (no privilege to `chown`, say, or an xattr the filesystem rejects) refuses the run rather than leaving a half-applied file. A file it was for is left as it was; a directory's own attributes are set in place, so the directory can keep those set before the failure. Entries the run wrote before it stay written (see [Trade-offs](#trade-offs)); re-run once the cause is fixed.
 - A setuid, setgid or sticky bit the system drops without an error refuses the run too, naming the entry. `chmod` drops setgid when the entry's group is one you aren't in, and the entry would then never match DESIRED. That includes a read-only directory whose mode is put back after config-graft changed its entries. Only a run that writes notices; `--check` shows the entry as changed on every run.
 - A DESIRED tree owned by another user, such as a root-owned Nix store path, needs privilege to apply. Run as that owner, or pass `--no-owner`.
@@ -40,7 +41,8 @@ These stop the run with exit 1 and write nothing:
 - a TARGET that exists but isn't a directory, or is a symlink to something that doesn't exist;
 - replacing a directory with a file or symlink when the directory holds entries config-graft never managed, or, under `--no-prune`, any directory at all, even an empty one (remove it by hand to proceed); `--check` refuses too;
 - a directory that can't be read partway through the walk, since a partial view would look like deleted files;
-- a managed TARGET file that can't be read, one DESIRED has an entry for (or a usable BASE, unless `--no-prune`).
+- a managed TARGET file that can't be read, one DESIRED has an entry for (or a usable BASE, unless `--no-prune`);
+- a managed file or directory whose extended attributes in scope can't be read, or a file to rewrite whose attributes out of scope can't be.
 
 Only managed files are read. Any other TARGET file is the app's and is never opened, so an app file you can't read (a `0000` lock file, a root-owned file left by `sudo`) doesn't stop a run. A BASE the run can't use, which it reports as a warning, makes no file managed.
 

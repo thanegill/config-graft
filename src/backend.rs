@@ -746,6 +746,8 @@ impl Backend for Directory {
         let changed = target != result;
         if changed {
             symlink::refuse_dangling(&args.target)?;
+            let policy = args.flags.policy;
+            directory::check_kept_xattrs_readable(&args.target, target, result, policy)?;
         }
         Ok(Prepared {
             output: (),

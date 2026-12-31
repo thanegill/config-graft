@@ -18,11 +18,12 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::io;
-use std::os::unix::fs::{chown, symlink, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{chown, symlink, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use indexmap::IndexMap;
@@ -370,14 +371,35 @@ enum Digests<'a> {
 }
 
 impl Digests<'_> {
-    fn of(self, file: &Path) -> Result<Option<Digest>, Error> {
-        let wanted = match self {
+    /// Whether the entry at `path` is a managed one, not only the app's.
+    fn manages(self, path: &Path) -> bool {
+        match self {
             Digests::All => true,
-            Digests::Only { root, managed } => file
+            Digests::Only { root, managed } => path
                 .strip_prefix(root)
-                .is_ok_and(|relative| managed.contains(relative)),
-        };
-        wanted.then(|| file.hash_file()).transpose()
+                .is_ok_and(|relative| relative == Path::new("") || managed.contains(relative)),
+        }
+    }
+
+    fn of(self, file: &Path) -> Result<Option<Digest>, Error> {
+        self.manages(file).then(|| file.hash_file()).transpose()
+    }
+
+    /// The attributes of the entry at `path`. The app's own passes through untouched, so
+    /// extended attributes it doesn't let this user read don't matter.
+    fn attrs(self, path: &Path, meta: &fs::Metadata, policy: AttrPolicy) -> Result<FsAttrs, Error> {
+        match FsAttrs::read(path, meta, policy) {
+            Err(Error::ReadXattrs { .. }) if !self.manages(path) => {
+                let xattrs = XattrScope::None;
+                FsAttrs::read(path, meta, AttrPolicy { xattrs, ..policy })
+            }
+            Err(unreadable_attrs) => match path.open_itself() {
+                // An entry this user may not open either is refused for that.
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Err(Error::read(path, e)),
+                _ => Err(unreadable_attrs),
+            },
+            attrs => attrs,
+        }
     }
 }
 
@@ -394,7 +416,7 @@ fn read_root(
             // nested directories are always reconciled). Not managing the root
             // means config-graft never chmod/chown's the directory you point it at.
             let meta = if manage_root {
-                FsAttrs::read(path, &m, policy)
+                digests.attrs(path, &m, policy)?
             } else {
                 FsAttrs::default()
             };
@@ -628,14 +650,14 @@ fn read_node(
         Ok(Node::Leaf(FsLeaf::Symlink { target }))
     } else if ft.is_dir() {
         // A nested directory carries its own attributes (unlike the root).
-        let attrs = FsAttrs::read(path, &meta, policy);
+        let attrs = digests.attrs(path, &meta, policy)?;
         read_dir(path, attrs, policy, digests, depth + 1)
     } else if ft.is_file() {
         Ok(Node::Leaf(FsLeaf::File {
             source: path.to_path_buf(),
             len: meta.len(),
             digest: digests.of(path)?,
-            attrs: FsAttrs::read(path, &meta, policy),
+            attrs: digests.attrs(path, &meta, policy)?,
         }))
     } else {
         Err(Error::UnsupportedFileType(path.to_path_buf()))
@@ -654,11 +676,9 @@ impl FsAttrs {
     /// (inode and mtime preserved); a file is identified by its contents (len +
     /// digest) plus these managed attributes, not by when it was last written.
     ///
-    /// Reading extended attributes is best-effort and **filesystem-agnostic**: a
-    /// filesystem that doesn't support them (so `listxattr` fails) simply contributes
-    /// no `xattr:*` entries. (Applying them, by contrast, is strict -- see
-    /// [`FsAttrs::apply`].)
-    fn read(path: &Path, meta: &fs::Metadata, policy: AttrPolicy) -> FsAttrs {
+    /// Reading extended attributes is **filesystem-agnostic**: a filesystem that doesn't
+    /// support them simply contributes no `xattr:*` entries.
+    fn read(path: &Path, meta: &fs::Metadata, policy: AttrPolicy) -> Result<FsAttrs, Error> {
         let mut attrs = FsAttrs::default();
         attrs.insert(
             "mode".to_string(),
@@ -669,22 +689,19 @@ impl FsAttrs {
             attrs.insert("gid".to_string(), meta.gid().to_string().into_bytes());
         }
         if policy.xattrs == XattrScope::None {
-            return attrs;
+            return Ok(attrs);
         }
-        let Ok(names) = xattr::list(path) else {
-            return attrs;
-        };
-        for name in names {
-            // Skip non-UTF-8 xattr names rather than risk a lossy key collision.
-            let Some(name) = name.to_str() else { continue };
-            if !policy.xattrs.in_scope(name) {
-                continue;
-            }
-            if let Ok(Some(value)) = xattr::get(path, name) {
-                attrs.insert(format!("xattr:{name}"), value);
-            }
+        let xattrs = path
+            .xattrs(|name| {
+                name.into_string()
+                    .ok()
+                    .filter(|n| policy.xattrs.in_scope(n))
+            })
+            .map_err(|e| Error::read_xattrs(path, e))?;
+        for (name, value) in xattrs {
+            attrs.insert(format!("xattr:{name}"), value);
         }
-        attrs
+        Ok(attrs)
     }
 }
 
@@ -1076,40 +1093,61 @@ fn write_file(
     tmp.as_file()
         .sync_all()
         .map_err(|e| Error::write(dest, e))?;
-    // Carry the existing target's *out-of-scope* xattrs onto the temp (SPEC 5b:
-    // attributes outside the active scope are left exactly as they are). `attrs`
-    // holds only in-scope xattrs and the fresh temp starts with none, so without
-    // this a content rewrite under `--xattrs safe`/`none` would silently drop them.
-    // Under the default `all` scope nothing is out of scope, so this is a no-op.
-    //
-    // Gate the whole block on `dest` already existing: a first write has nothing to
-    // preserve, so this avoids a wasted `xattr::list` ENOENT syscall per new file.
-    // Use `symlink_metadata` (never `metadata`, which follows symlinks) so that when
-    // `dest` is a symlink being replaced by this file we read the *link's* own
-    // xattrs, not the link target's -- the `xattr` crate's `list`/`get` are the
-    // no-follow variants (`llistxattr`/`lgetxattr`), matching that intent.
-    let mut carried = Vec::new();
-    let dest_exists = match fs::symlink_metadata(dest) {
-        Ok(_) => true,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
-        Err(e) => return Err(Error::read(dest, e)),
-    };
-    if dest_exists {
-        for name in xattr::list(dest).unwrap_or_default() {
-            let Some(name) = name.to_str() else { continue };
-            if policy.xattrs.in_scope(name) {
-                continue;
-            }
-            if let Ok(Some(value)) = xattr::get(dest, name) {
-                carried.push((name.to_owned(), value));
-            }
-        }
-    }
+    let carried = xattrs_a_rewrite_keeps(dest, policy)?;
     // Attributes go on the temp file, before the rename, so a failure to set any
     // of them leaves nothing on disk.
     attrs.apply(tmp.path(), dest, policy, &carried)?;
     tmp.persist(dest).map_err(|e| Error::write(dest, e.error))?;
     Ok(())
+}
+
+/// Check that the extended attributes each rewrite of a file has to keep can be read,
+/// before anything is written. A file that stays as it is on disk is not looked at.
+pub fn check_kept_xattrs_readable(
+    path: &Path,
+    on_disk: &Node<FsLeaf>,
+    result: &Node<FsLeaf>,
+    policy: AttrPolicy,
+) -> Result<(), Error> {
+    match (on_disk, result) {
+        (Node::Map(existing), Node::Map(wanted)) => {
+            existing.iter().try_for_each(|(name, on_disk)| {
+                let Some(result) = wanted.get(name) else {
+                    return Ok(());
+                };
+                check_kept_xattrs_readable(&path.join(name), on_disk, result, policy)
+            })
+        }
+        (Node::Leaf(existing @ FsLeaf::File { .. }), Node::Leaf(wanted @ FsLeaf::File { .. }))
+            if existing != wanted =>
+        {
+            xattrs_a_rewrite_keeps(path, policy).map(drop)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The extended attributes of `dest` that the file replacing it has to take over: those
+/// outside the active scope, which are left exactly as they are (SPEC 5b). Of a symlink
+/// they are the link's own, never those of what it points to. A link whose attributes
+/// can't be read is replaced without them.
+fn xattrs_a_rewrite_keeps(
+    dest: &Path,
+    policy: AttrPolicy,
+) -> Result<Vec<(OsString, Vec<u8>)>, Error> {
+    let replaced = match fs::symlink_metadata(dest) {
+        Ok(replaced) => replaced,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(Error::read(dest, e)),
+    };
+    let unmanaged = dest.xattrs(|name| {
+        let is_managed = name.to_str().is_some_and(|n| policy.xattrs.in_scope(n));
+        (!is_managed).then_some(name)
+    });
+    match unmanaged {
+        Err(_) if replaced.is_symlink() => Ok(Vec::new()),
+        unmanaged => unmanaged.map_err(|e| Error::read_xattrs(dest, e)),
+    }
 }
 
 impl FsAttrs {
@@ -1129,7 +1167,7 @@ impl FsAttrs {
         path: &Path,
         entry: &Path,
         policy: AttrPolicy,
-        carried: &[(String, Vec<u8>)],
+        carried: &[(OsString, Vec<u8>)],
     ) -> Result<(), Error> {
         // Ownership only with `--owner`, and only for a uid/gid that actually differs
         // from what `path` already has -- a fresh temp file is owned by the caller, so
@@ -1153,8 +1191,10 @@ impl FsAttrs {
                 .collect();
             // Remove in-scope xattrs on disk that DESIRED doesn't declare (out-of-scope
             // ones are left untouched). No-op for a fresh temp file (no xattrs yet).
-            for name in xattr::list(path).unwrap_or_default() {
-                let Some(name) = name.to_str() else { continue };
+            let names = path
+                .xattr_names()
+                .map_err(|e| Error::read_xattrs(entry, e))?;
+            for name in names.iter().filter_map(|name| name.to_str()) {
                 if policy.xattrs.in_scope(name) && !desired.contains(name) {
                     xattr::remove(path, name).map_err(|e| Error::write(entry, e))?;
                 }
@@ -1243,6 +1283,22 @@ trait PathExt {
     /// file/symlink, but not a non-empty directory -- callers handle that type
     /// change separately).
     fn atomic_symlink(&self, target: &Path) -> io::Result<()>;
+    /// The names of the extended attributes of `self`, a symlink's own included. None on
+    /// a filesystem that has no such attributes.
+    fn xattr_names(&self) -> io::Result<Vec<OsString>>;
+    /// The extended attributes of `self` whose name `wanted` returns, as it returns it.
+    fn xattrs<N: AsRef<OsStr>>(
+        &self,
+        wanted: impl Fn(OsString) -> Option<N>,
+    ) -> io::Result<Vec<(N, Vec<u8>)>>;
+    /// Open `self` to read it, without following a link or waiting on a FIFO.
+    fn open_itself(&self) -> io::Result<fs::File>;
+}
+
+/// Whether listing extended attributes failed with `error` because the filesystem has
+/// none. macOS's `ENOTSUP` has no `ErrorKind` of its own.
+fn means_no_xattrs(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::Unsupported || error.raw_os_error() == Some(libc::ENOTSUP)
 }
 
 impl PathExt for Path {
@@ -1284,6 +1340,35 @@ impl PathExt for Path {
             .make_in(&dir, |tmp| symlink(target, tmp))?
             .persist(self)
             .map_err(|e| e.error)
+    }
+
+    fn xattr_names(&self) -> io::Result<Vec<OsString>> {
+        match xattr::list(self) {
+            Ok(names) => Ok(names.collect()),
+            Err(e) if means_no_xattrs(&e) => Ok(Vec::new()),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn xattrs<N: AsRef<OsStr>>(
+        &self,
+        wanted: impl Fn(OsString) -> Option<N>,
+    ) -> io::Result<Vec<(N, Vec<u8>)>> {
+        let mut xattrs = Vec::new();
+        for name in self.xattr_names()?.into_iter().filter_map(wanted) {
+            // `None` is one removed since it was listed.
+            if let Some(value) = xattr::get(self, &name)? {
+                xattrs.push((name, value));
+            }
+        }
+        Ok(xattrs)
+    }
+
+    fn open_itself(&self) -> io::Result<fs::File> {
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(self)
     }
 }
 
@@ -1886,12 +1971,170 @@ mod tests {
                 owner: false,
                 xattrs: XattrScope::All,
             },
-        );
+        )
+        .unwrap();
         assert!(without.contains_key("mode"));
         assert!(!without.contains_key("uid") && !without.contains_key("gid"));
 
-        let with = FsAttrs::read(&f, &meta, POLICY);
+        let with = FsAttrs::read(&f, &meta, POLICY).unwrap();
         assert!(with.contains_key("uid") && with.contains_key("gid"));
+    }
+
+    /// Entries whose extended attributes an ACL keeps this user from listing.
+    #[cfg(target_os = "macos")]
+    mod unlistable_xattrs {
+        use super::*;
+
+        const UNMANAGED: AttrPolicy = AttrPolicy {
+            owner: true,
+            xattrs: XattrScope::None,
+        };
+
+        /// Whether this process may run Apple's `chmod`, which alone sets an ACL. Nix's
+        /// build sandbox forbids it.
+        fn can_set_acls(test: &str) -> bool {
+            match std::process::Command::new("/bin/chmod").output() {
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                    eprintln!("skipping {test}: may not run /bin/chmod");
+                    false
+                }
+                ran => ran.is_ok(),
+            }
+        }
+
+        fn deny_listing(path: &Path) {
+            let status = std::process::Command::new("/bin/chmod")
+                .args(["+a", "everyone deny readextattr"])
+                .arg(path)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            assert!(xattr::list(path).is_err(), "the listing is not denied");
+        }
+
+        #[test]
+        fn refuse_a_rewrite_that_keeps_them() {
+            if !can_set_acls("refuse_a_rewrite_that_keeps_them") {
+                return;
+            }
+            let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            fs::write(src.path().join("f"), "newer").unwrap();
+            let file = dst.path().join("f");
+            fs::write(&file, "old").unwrap();
+            xattr::set(&file, "user.keep", b"v").unwrap();
+            deny_listing(&file);
+            let want = read_tree(src.path(), false, UNMANAGED).unwrap().unwrap();
+            let cur = read_tree(dst.path(), false, UNMANAGED).unwrap();
+
+            let refused = apply_tree(dst.path(), cur.as_ref(), &want, UNMANAGED);
+            assert!(matches!(refused, Err(Error::ReadXattrs { path, .. }) if path == file));
+            assert_eq!(fs::read_to_string(&file).unwrap(), "old");
+            assert_eq!(fs::read_dir(dst.path()).unwrap().count(), 1);
+        }
+
+        #[test]
+        fn are_ignored_on_a_replaced_link() {
+            if !can_set_acls("are_ignored_on_a_replaced_link") {
+                return;
+            }
+            let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let link = dst.path().join("f");
+            symlink("nowhere", &link).unwrap();
+            let status = std::process::Command::new("/bin/chmod")
+                .args(["-h", "+a", "everyone deny readextattr"])
+                .arg(&link)
+                .status();
+            assert!(status.unwrap().success());
+            assert!(xattr::list(&link).is_err(), "the listing is not denied");
+            let want = tree(src.path(), &[("f", "file", 0o644)]);
+            let cur = read_tree(dst.path(), false, POLICY).unwrap();
+
+            apply_tree(dst.path(), cur.as_ref(), &want, POLICY).unwrap();
+            assert_eq!(fs::read_to_string(&link).unwrap(), "file");
+        }
+
+        #[test]
+        fn are_ignored_where_unmanaged() {
+            if !can_set_acls("are_ignored_where_unmanaged") {
+                return;
+            }
+            let dst = tempfile::tempdir().unwrap();
+            fs::create_dir(dst.path().join("d")).unwrap();
+            fs::write(dst.path().join("d/f"), "x").unwrap();
+            for entry in ["d/f", "d"] {
+                deny_listing(&dst.path().join(entry));
+            }
+
+            let held = read_tree(dst.path(), false, UNMANAGED).unwrap().unwrap();
+            assert!(!apply_tree(dst.path(), Some(&held), &held, UNMANAGED).unwrap());
+        }
+
+        /// The path of `denied` in a tree where `managed` and `managed/f` are managed, and
+        /// what reading that tree gives.
+        fn read_denied(denied: &str) -> (PathBuf, Result<Option<Node<FsLeaf>>, Error>) {
+            let dst = tempfile::tempdir().unwrap();
+            for dir in ["managed", "app"] {
+                fs::create_dir(dst.path().join(dir)).unwrap();
+                fs::write(dst.path().join(dir).join("f"), "x").unwrap();
+            }
+            let path = dst.path().join(denied);
+            deny_listing(&path);
+            let managed = ["managed", "managed/f"].map(PathBuf::from).into();
+            (path, read_target_tree(dst.path(), false, POLICY, &managed))
+        }
+
+        #[test]
+        fn refuse_a_managed_entry() {
+            if !can_set_acls("refuse_a_managed_entry") {
+                return;
+            }
+            for denied in ["managed", "managed/f"] {
+                let (denied, read) = read_denied(denied);
+                assert!(matches!(read, Err(Error::ReadXattrs { path, .. }) if path == denied));
+            }
+        }
+
+        #[test]
+        fn are_ignored_on_an_app_entry() {
+            if !can_set_acls("are_ignored_on_an_app_entry") {
+                return;
+            }
+            for denied in ["app", "app/f"] {
+                assert!(read_denied(denied).1.unwrap().is_some(), "{denied}");
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_non_utf8_xattr_survives_a_rewrite() {
+        use std::os::unix::ffi::OsStrExt;
+        let name = OsStr::from_bytes(b"user.\xff");
+        let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        fs::write(src.path().join("f"), "new").unwrap();
+        let file = dst.path().join("f");
+        fs::write(&file, "old").unwrap();
+        if let Err(e) = xattr::set(&file, name, b"v") {
+            // Only Linux allows such a name, so CI's Linux run is where this must run.
+            assert!(std::env::var_os("CI").is_none(), "not tested on CI: {e}");
+            eprintln!("skipping a_non_utf8_xattr_survives_a_rewrite: {e}");
+            return;
+        }
+        let want = read_tree(src.path(), false, POLICY).unwrap().unwrap();
+
+        apply_tree(dst.path(), None, &want, POLICY).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "new");
+        assert_eq!(xattr::get(&file, name).unwrap().unwrap(), b"v");
+    }
+
+    #[test]
+    fn only_enotsup_means_no_xattrs() {
+        for code in [libc::ENOTSUP, libc::EOPNOTSUPP] {
+            assert!(means_no_xattrs(&io::Error::from_raw_os_error(code)));
+        }
+        for code in [libc::EACCES, libc::EPERM, libc::E2BIG, libc::EIO] {
+            assert!(!means_no_xattrs(&io::Error::from_raw_os_error(code)));
+        }
     }
 
     #[test]
