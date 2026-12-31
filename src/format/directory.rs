@@ -34,6 +34,7 @@ use crate::error::Error;
 use crate::mode::{mode_of, SPECIAL_BITS};
 use crate::render::write_separated;
 use crate::value::{Leaf, Node};
+use crate::write::TEMP_PREFIX;
 
 /// A file's content digest (SHA-256).
 type Digest = [u8; 32];
@@ -118,11 +119,6 @@ impl fmt::Display for FsAttrs {
 /// stack. It exists to turn a malicious/looping-symlink-free-but-absurd tree into
 /// a clean refusal rather than a crash.
 const MAX_TREE_DEPTH: usize = 100;
-
-/// Filename prefix for the temp files/symlinks staged during an atomic write.
-/// Skipped on read so a leftover from a crashed run is never ingested as a managed
-/// entry (a real file with this prefix is not managed, which is the intent).
-const TEMP_PREFIX: &str = ".config-graft-tmp.";
 
 /// Reserved map key under which a directory's own attributes ride, as an ordinary
 /// [`FsLeaf::DirectoryAttributes`] leaf. The empty string can never be a real directory

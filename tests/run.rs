@@ -483,3 +483,30 @@ fn a_deep_document_takes_memory_by_its_size() {
         assert_eq!(out.status.code(), Some(3), "{flags:?}: {:?}", out.stderr);
     }
 }
+
+/// The file size limit ends the run with a signal in the middle of the write, as a
+/// `kill` or a power cut would.
+#[test]
+fn an_interrupted_write_leaves_a_temp_file_named_for_config_graft() {
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
+    fs::write(&target, "{\"app\": 1}\n").unwrap();
+    fs::write(&desired, format!("{{\"a\": \"{}\"}}", "x".repeat(5000))).unwrap();
+    let out = Command::new("sh")
+        .args(["-c", "ulimit -f 1 && exec \"$0\" \"$@\"", BIN, "json"])
+        .args([&target, &desired])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), None, "ended by a signal: {out:?}");
+    assert_eq!(fs::read_to_string(&target).unwrap(), "{\"app\": 1}\n");
+    let leftovers: Vec<String> = fs::read_dir(fx.dir())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with('.'))
+        .collect();
+    assert_eq!(leftovers.len(), 1, "{leftovers:?}");
+    assert!(
+        leftovers[0].starts_with(".config-graft-tmp."),
+        "{leftovers:?}"
+    );
+}

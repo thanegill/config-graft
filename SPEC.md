@@ -305,6 +305,7 @@ A `--merge-key` record dropped from an array is held to the same condition, but 
 ## 8. Atomicity & formatting
 
 - Write to a temp file in TARGET's directory, `fsync`, then `rename(2)` over TARGET (atomic; no torn writes), then `fsync` TARGET's directory so the new entry is durable across a crash.
+  - **What an interruption leaves.** A run ended by a signal or a crash leaves TARGET whole, old or new, but can leave its temp file beside it, named `.config-graft-tmp.` and six random characters and holding up to all of the new content, with mode `0600` until it is given TARGET's mode (a new file's: the umask's). With `--decode` or `--encode` it can also leave the private copy of TARGET those programs are given (§7), mode `0600`, in the temporary directory under the same prefix. Nothing removes either later, in the byte formats; both can be deleted by hand once no run is under way.
 - **Owner and group:**
   - A privileged run (its temp file is created as root) preserves TARGET's owner and group: the temp file is chowned to them before its mode is set, and a chown that fails refuses the write (exit 1, TARGET untouched).
   - An unprivileged run writes the file as itself. **Known limitation:** the rewritten file therefore takes the writer's group as a new file would -- on Linux its primary group (or a setgid directory's), on macOS the directory's -- even when TARGET had another group the writer belongs to, and as a new owner loses setuid and setgid (below).

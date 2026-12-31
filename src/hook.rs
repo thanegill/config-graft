@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Output, Stdio};
 
 use crate::format::{is_blank, FormatKind, ParseFailure};
+use crate::write::TEMP_PREFIX;
 
 /// Which of the two programs a refusal is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,7 +138,10 @@ fn succeeded(output: Output, required: bool) -> Result<Vec<u8>, HookFailure> {
 /// One that exits without reading all of it is judged by its status, as a shell
 /// pipeline would judge it.
 fn run(program: &Path, hook: Hook, env: &HookEnv<'_>, input: &[u8]) -> Result<Output, HookFailure> {
-    let mut original = tempfile::NamedTempFile::new().map_err(HookFailure::Io)?;
+    let mut original = tempfile::Builder::new()
+        .prefix(TEMP_PREFIX)
+        .tempfile()
+        .map_err(HookFailure::Io)?;
     original
         .write_all(env.original.unwrap_or_default())
         .and_then(|()| original.flush())
