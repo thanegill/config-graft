@@ -13,9 +13,9 @@ use std::ops::Range;
 use indexmap::IndexMap;
 
 use super::xml::{
-    canonical, escape_attribute, escape_text, is_space, is_xml_space, line_end, start_tag,
-    write_element, written_name, Doctype, Empty, Parts, Source, StartTag, Style, Version, XmlLeaf,
-    DOCTYPE_KEY, TEXT_KEY,
+    canonical, escape_attribute, escape_text, is_space, is_xml_space, line_end, push_reference,
+    start_tag, write_element, written_name, Doctype, Empty, Parts, Source, StartTag, Style,
+    Version, XmlLeaf, DOCTYPE_KEY, TEXT_KEY,
 };
 use super::{Format, Xml};
 use crate::error::{Error, Refusal};
@@ -239,31 +239,55 @@ impl<'t> Editor<'t> {
             .rfind("</")
             .filter(|&at| at >= tag.end)
             .ok_or_else(|| refuse_at("an element of TARGET has no end tag", path))?;
-        if !parts.has_content() {
-            // What it holds already reads as empty: comments, kept as written.
-            if text_of(original).is_empty() && !element.children().any(|c| c.is_element()) {
-                return Ok(());
-            }
-            let empty = self.style.empty_tail(tag.name);
-            self.replace(tag.attributes_end..element.range().end, empty);
-            return Ok(());
-        }
         let children: Vec<roxmltree::Node<'_, 't>> = element
             .children()
             .filter(roxmltree::Node::is_element)
             .collect();
+        let asides: Vec<Range<usize>> = element
+            .children()
+            .filter(|child| child.is_comment() || child.is_pi())
+            .map(|child| child.range())
+            .collect();
+        let was = text_of(original);
         if parts.children.is_empty() {
-            if children.is_empty() && text_of(original) == parts.text {
+            if children.is_empty() && was == parts.text {
                 return Ok(());
             }
-            let mut escaped = String::new();
-            escape_text(&mut escaped, parts.text);
-            self.replace(tag.end..end_tag, escaped);
+            if !parts.text.is_empty() {
+                let target = children.is_empty().then_some(was);
+                self.text(tag.end..end_tag, &asides, target, parts.text);
+            } else if asides.is_empty() {
+                let empty = self.style.empty_tail(tag.name);
+                self.replace(tag.attributes_end..element.range().end, empty);
+            } else if was.is_empty() && self.lines.starts_line(end_tag) {
+                for child in children {
+                    self.remove(child);
+                }
+            } else {
+                self.replace(tag.end..end_tag, self.joined(&asides));
+            }
             return Ok(());
         }
         if children.is_empty() {
-            let content = self.content(&parts, &indent, path)?;
-            self.replace(tag.end..end_tag, content);
+            let child_indent = match asides.first() {
+                Some(aside) if self.lines.starts_line(aside.start) => {
+                    self.lines.indent(aside.start)
+                }
+                _ => format!("{indent}{}", self.style.unit),
+            };
+            let added = self.child_lines(&parts, &child_indent, path)?;
+            let newline = self.style.newline;
+            if asides.is_empty() || !was.is_empty() {
+                let mut content = newline.to_owned();
+                for aside in asides {
+                    content += &format!("{child_indent}{}{newline}", &text[aside]);
+                }
+                self.replace(tag.end..end_tag, content + &added + &indent);
+            } else if self.lines.starts_line(end_tag) {
+                self.insert(self.lines.start_of(end_tag), added);
+            } else {
+                self.insert(end_tag, format!("{newline}{added}{indent}"));
+            }
             return Ok(());
         }
         let originals = Parts::of(original, path)?;
@@ -307,6 +331,83 @@ impl<'t> Editor<'t> {
         }
     }
 
+    /// Writes `new` as the text of an element whose content is at `content`, keeping
+    /// the comments and processing instructions in it, `asides`. `was` is the text it
+    /// held, or `None` where it held elements. The new text takes the old one's place
+    /// where that is one run between them, and otherwise stands beside them all.
+    ///
+    /// Whitespace after the text is layout beside a comment, so text that ends in
+    /// some ends in a character reference there.
+    fn text(
+        &mut self,
+        content: Range<usize>,
+        asides: &[Range<usize>],
+        was: Option<&str>,
+        new: &str,
+    ) {
+        let is_space = |c| is_space(c, self.version);
+        let mut written = String::new();
+        escape_text(&mut written, new);
+        if asides.is_empty() {
+            self.replace(content, written);
+            return;
+        }
+        if let Some(last) = written.chars().next_back().filter(|c| is_space(*c)) {
+            written.pop();
+            push_reference(&mut written, last);
+        }
+        let starts = std::iter::once(content.start).chain(asides.iter().map(|aside| aside.end));
+        let ends = asides.iter().map(|aside| aside.start).chain([content.end]);
+        let runs: Vec<Range<usize>> = starts
+            .zip(ends)
+            .map(|(start, end)| {
+                let run = &self.text[start..end];
+                let end = start + run.trim_end_matches(is_space).len();
+                (end - self.text[start..end].trim_start_matches(is_space).len())..end
+            })
+            .filter(|run| !run.is_empty())
+            .collect();
+        let leads = |text: &str| text.starts_with(is_space);
+        match (runs.as_slice(), was) {
+            ([run], Some(was)) if !leads(was) && !leads(new) => self.replace(run.clone(), written),
+            (runs, _) => {
+                let asides_first =
+                    was.is_none() || runs.first().is_none_or(|run| asides[0].start < run.start);
+                let asides = self.joined(asides);
+                let content_now = if asides_first && !leads(new) {
+                    asides + &written
+                } else {
+                    written + &asides
+                };
+                self.replace(content, content_now);
+            }
+        }
+    }
+
+    /// The text of `ranges`, one after the other.
+    fn joined(&self, ranges: &[Range<usize>]) -> String {
+        ranges
+            .iter()
+            .map(|range| &self.text[range.clone()])
+            .collect()
+    }
+
+    /// `parts`' child elements at `indent`, one per line, with their line ends.
+    fn child_lines(
+        &self,
+        parts: &Parts<'_>,
+        indent: &str,
+        path: &mut DiagnosticPath,
+    ) -> Result<String, Refusal> {
+        let mut lines = String::new();
+        for (name, elements) in &parts.children {
+            for element in elements {
+                write_element(&mut lines, name, element, indent, &self.style, path)?;
+            }
+        }
+        Ok(lines)
+    }
+
     /// `parts`' content as it goes between a start and an end tag indented by
     /// `indent`: its text, or its child elements a level deeper, one per line.
     fn content(
@@ -315,27 +416,14 @@ impl<'t> Editor<'t> {
         indent: &str,
         path: &mut DiagnosticPath,
     ) -> Result<String, Refusal> {
-        let mut content = String::new();
         if parts.children.is_empty() {
+            let mut content = String::new();
             escape_text(&mut content, parts.text);
             return Ok(content);
         }
         let child_indent = format!("{indent}{}", self.style.unit);
-        content.push_str(self.style.newline);
-        for (name, elements) in &parts.children {
-            for element in elements {
-                write_element(
-                    &mut content,
-                    name,
-                    element,
-                    &child_indent,
-                    &self.style,
-                    path,
-                )?;
-            }
-        }
-        content.push_str(indent);
-        Ok(content)
+        let lines = self.child_lines(parts, &child_indent, path)?;
+        Ok(format!("{}{lines}{indent}", self.style.newline))
     }
 
     /// Edits the child elements of an element that keeps some, name by name.
@@ -1264,6 +1352,70 @@ mod tests {
             edited("<r>\n  <p a=\"1\">t</p>\n</r>\n", "<r><p a=\"1\"/></r>"),
             "<r>\n  <p a=\"1\"/>\n</r>\n"
         );
+    }
+
+    #[test]
+    fn a_comment_in_an_element_outlives_a_change_to_what_it_holds() {
+        let users =
+            "<u>\n    <!-- how to -->\n    <!--\n    <user/>\n    -->\n    <?pi x?>\n</u>\n";
+        let with_role = users.replace("</u>", "    <role n=\"a\"/>\n    <role n=\"b\"/>\n</u>");
+        assert_eq!(
+            edited(users, "<u><role n=\"a\"/><role n=\"b\"/></u>"),
+            with_role
+        );
+        assert_eq!(edited(&with_role, "<u/>"), users);
+        for (target, result, expected) in [
+            (
+                "<r><!--c--></r>\n",
+                "<r><a/></r>",
+                "<r><!--c-->\n  <a/>\n</r>\n",
+            ),
+            ("<r><!--c--><a/> </r>", "<r/>", "<r><!--c--></r>"),
+            (
+                "<r>\n  <p>1<!--c--><?d?></p>\n</r>",
+                "<r><p><a/></p></r>",
+                "<r>\n  <p>\n    <!--c-->\n    <?d?>\n    <a/>\n  </p>\n</r>",
+            ),
+            (
+                "<r>\n  <!--c-->\n  <a/>\n</r>",
+                "<r>1</r>",
+                "<r><!--c-->1</r>",
+            ),
+            ("<r>1<!--c--></r>", "<r/>", "<r><!--c--></r>"),
+            ("<r>\n  1\n  <!--c-->\n</r>", "<r/>", "<r><!--c--></r>"),
+            ("<r>1<!--c--></r>", "<r>2</r>", "<r>2<!--c--></r>"),
+            ("<r><!--c-->1</r>", "<r>2</r>", "<r><!--c-->2</r>"),
+            (
+                "<r>\n  <!--c-->\n  1\n  <?d?>\n</r>",
+                "<r>&lt;2</r>",
+                "<r>\n  <!--c-->\n  &lt;2\n  <?d?>\n</r>",
+            ),
+            (
+                "<r>1<!--c-->1<!--d--></r>",
+                "<r>2</r>",
+                "<r>2<!--c--><!--d--></r>",
+            ),
+            (
+                "<r><!--c-->1<!--d-->1</r>",
+                "<r>2</r>",
+                "<r><!--c--><!--d-->2</r>",
+            ),
+            ("<r><!--c--></r>", "<r>2</r>", "<r><!--c-->2</r>"),
+            (
+                "<r>\r\n\t<!--é-->\r\n\tü<![CDATA[😀]]> \r\n</r>",
+                "<r>ß</r>",
+                "<r>\r\n\t<!--é-->\r\n\tß \r\n</r>",
+            ),
+            // One-line whitespace is text before a comment's own text, never after it.
+            ("<r><!--c-->1</r>", "<r> 2</r>", "<r> 2<!--c--></r>"),
+            ("<r><!--c--> 1</r>", "<r>2</r>", "<r><!--c-->2</r>"),
+            ("<r>1<!--c--></r>", "<r>2  </r>", "<r>2 &#x20;<!--c--></r>"),
+            ("<r>1<!--c--></r>", "<r> </r>", "<r>&#x20;<!--c--></r>"),
+        ] {
+            let written = edited(target, result);
+            assert_eq!(written, expected, "{target} to {result}");
+            assert_eq!(read(&written), read(result), "{written}");
+        }
     }
 
     #[test]

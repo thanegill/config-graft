@@ -2305,7 +2305,7 @@ fn needs_reference(c: char) -> bool {
     )
 }
 
-fn push_reference(out: &mut String, c: char) {
+pub(super) fn push_reference(out: &mut String, c: char) {
     use std::fmt::Write as _;
     let _ = write!(out, "&#x{:X};", u32::from(c));
 }
