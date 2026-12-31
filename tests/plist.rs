@@ -1528,7 +1528,7 @@ fn a_target_in_neither_encoding_passes_a_byte_through_only_while_nothing_is_writ
     let esc = char::from(27u8);
     let bare_dict = format!(
         "<dict>\n\t<key>a</key>\n\t<string>{esc}x</string>\n\
-         \t<key>managed</key>\n\t<integer>1</integer>\n</dict>\n"
+         \t<key>managed</key>\n\t<string>1</string>\n</dict>\n"
     );
     let openstep = format!("{{ a = \"{esc}x\"; managed = 1; }}");
     let unrecognized = "not recognized as an XML plist";
@@ -1547,7 +1547,7 @@ fn a_target_in_neither_encoding_passes_a_byte_through_only_while_nothing_is_writ
             assert_eq!(fs::read_to_string(&target).unwrap(), body);
         };
 
-        pdict(vec![("managed", pint(1))])
+        pdict(vec![("managed", plist::Value::String("1".to_owned()))])
             .to_file_xml(&desired)
             .unwrap();
         for flags in [
@@ -1568,7 +1568,7 @@ fn a_target_in_neither_encoding_passes_a_byte_through_only_while_nothing_is_writ
         refused(&["--stdout"]);
         refused(&["--stdout", "--check"]);
 
-        pdict(vec![("managed", pint(2))])
+        pdict(vec![("managed", plist::Value::String("2".to_owned()))])
             .to_file_xml(&desired)
             .unwrap();
         refused(&["--check"]);
@@ -2313,13 +2313,46 @@ fn an_xml_plist_is_written_with_one_final_newline() {
 }
 
 #[test]
+fn an_integer_declared_over_an_openstep_number_settles_in_one_run() {
+    let fx = Fixture::new("plist");
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
+    let paths = [&target, &desired, &base].map(|path| path.to_str().unwrap().to_owned());
+    let string = |text: &str| plist::Value::String(text.to_owned());
+    let port = pdict(vec![("port", pint(80))]);
+
+    fs::write(&target, "{ port = 80; mode = 0755; }").unwrap();
+    port.to_file_xml(&desired).unwrap();
+    port.to_file_xml(&base).unwrap();
+    let out = run(&["plist", "--diff", &paths[0], &paths[1], &paths[2]]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "~ port: \"80\" => 80\n"
+    );
+    assert_eq!(
+        read_plist(&target),
+        pdict(vec![("port", pint(80)), ("mode", string("0755"))])
+    );
+    let out = run(&["plist", "--check", &paths[0], &paths[1], &paths[2]]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+
+    // The app's string is not the integer last applied, so dropping it prunes nothing.
+    fs::write(&target, "{ port = 80; }").unwrap();
+    pdict(vec![]).to_file_xml(&desired).unwrap();
+    let out = run(&["plist", "--check", &paths[0], &paths[1], &paths[2]]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+}
+
+#[test]
 fn a_target_in_neither_encoding_is_rewritten_only_when_its_value_changes() {
     // The `plist` reader parses OpenStep text, which is neither XML nor binary.
     let openstep = "{ a = 1; }";
     let fx = Fixture::new("plist");
     let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, openstep).unwrap();
-    pdict(vec![("a", pint(1))]).to_file_xml(&desired).unwrap();
+    pdict(vec![("a", plist::Value::String("1".to_owned()))])
+        .to_file_xml(&desired)
+        .unwrap();
     let paths = [target.to_str().unwrap(), desired.to_str().unwrap()];
     let run_with = |flags: &[&str]| run(&[&["plist"][..], flags, &paths].concat());
 

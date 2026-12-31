@@ -109,6 +109,8 @@ A document nested deeper than 128 containers is refused, in either encoding. So 
 
 Text in a CDATA section in a string or a key (`<string><![CDATA[a && b]]></string>`) is read like any other text and written escaped (`a &amp;&amp; b`). A CDATA section anywhere else, such as in a number or a date, is refused, and so is a reference to an entity other than XML's own five, such as `&nbsp;`.
 
+An old-style (OpenStep) plist, `{ a = x; }`, is read too, and written as XML once a value changes. Every value but a dictionary or an array is a string there, as macOS reads it: `Port = 80;` holds `"80"`. A file that breaks the format, such as JSON or a list missing a comma, is refused.
+
 An XML plist that ends before its closing `</plist>`, as a file cut off mid-save does, is refused, as macOS refuses it, even when every value is there.
 
 ## YAML

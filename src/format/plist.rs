@@ -1,6 +1,7 @@
 //! Apple plist codec, leaf type, and I/O. Reads accept XML or binary; writes keep
 //! the target's own encoding by default, or whichever `--plist-format` names.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::hash::Hash;
@@ -132,6 +133,150 @@ fn markup(text: &str) -> impl Iterator<Item = &str> {
         };
         rest = &aside[aside.find(close)? + close.len()..];
     })
+}
+
+/// What an OpenStep plist may hold next.
+#[derive(Clone, Copy, PartialEq)]
+enum Expected {
+    Key,
+    KeyEnd,
+    Value,
+    /// A value, or the end of the array.
+    Element,
+    ValueEnd,
+    Nothing,
+}
+
+impl Expected {
+    /// What comes after `token`, a separator, a bracket or the quote of a word, in the
+    /// innermost of the `open` brackets, which it updates. `None` where the format has no
+    /// such token. The last value of a dictionary may lack its `;`.
+    fn after(self, token: u8, open: &mut Vec<u8>) -> Option<Expected> {
+        use Expected::{Element, Key, KeyEnd, Nothing, Value, ValueEnd};
+        let innermost = open.last().copied();
+        Some(match (self, token) {
+            (Value | Element, b'{' | b'(') => {
+                open.push(token);
+                if token == b'{' {
+                    Key
+                } else {
+                    Element
+                }
+            }
+            (Key | ValueEnd, b'}') | (Element | ValueEnd, b')') => {
+                let opening = if token == b'}' { b'{' } else { b'(' };
+                open.pop().filter(|open| *open == opening)?;
+                if open.is_empty() {
+                    Nothing
+                } else {
+                    ValueEnd
+                }
+            }
+            (Key, b'"') => KeyEnd,
+            (KeyEnd, b'=') => Value,
+            (Value | Element, b'"') => ValueEnd,
+            (KeyEnd, b';') => Key,
+            (ValueEnd, b';') if innermost == Some(b'{') => Key,
+            (ValueEnd, b',') if innermost == Some(b'(') => Element,
+            _ => return None,
+        })
+    }
+}
+
+/// `bytes`, an OpenStep plist, written so that the `plist` reader takes it as macOS
+/// does. That reader can miss the end of a comment, at a second `*` beside either end
+/// (`/** a **/`) or a carriage return alone, and then drops what follows without an
+/// error, so each comment becomes a space. It makes an integer of a bare word that
+/// looks like one (755 of `0755`), where the format has only strings, so each bare word
+/// is quoted. A key without a value (`{ a; }`) is its own value, where the reader takes
+/// the next key for it, so it is written out. It also fails on text of fewer than 8
+/// bytes (`{}`), so what is shorter ends in spaces. What does not open with a dictionary
+/// is left to be refused.
+///
+/// The reader passes over separators without a look at them, and so reads other values
+/// than are there from a file that lacks one, or from JSON (`{"a":1}` holds `:1`), so
+/// text the format does not allow is refused.
+fn openstep_as_macos_reads_it(bytes: &[u8]) -> Result<Cow<'_, [u8]>, ParseFailure> {
+    let mut text = Vec::with_capacity(bytes.len());
+    let mut open = Vec::new();
+    let mut expected = Expected::Value;
+    let mut key: Cow<'_, [u8]> = Cow::Borrowed(b"");
+    let mut at = 0;
+    while let Some(&byte) = bytes.get(at) {
+        let rest = &bytes[at..];
+        let as_it_is = |len: usize| (len, Cow::Borrowed(&rest[..len]));
+        let (len, written) = match byte {
+            b' ' | b'\t' | b'\r' | b'\n' => as_it_is(1),
+            b'/' if rest.starts_with(b"//") => (line_len(rest), Cow::Borrowed(&b" "[..])),
+            b'/' if rest.starts_with(b"/*") => {
+                let end = rest[2..].windows(2).position(|end| end == b"*/");
+                let end = end.ok_or_else(|| ParseFailure::syntax("a comment does not end"))?;
+                (end + 4, Cow::Borrowed(&b" "[..]))
+            }
+            b'{' => as_it_is(1),
+            _ if open.is_empty() && expected == Expected::Value => {
+                return Ok(Cow::Borrowed(bytes));
+            }
+            b'}' | b'(' | b')' | b',' | b'=' | b';' => as_it_is(1),
+            b'"' | b'\'' => as_it_is(quoted_len(rest)),
+            _ => {
+                let ends = |byte: &u8| b" \t\r\n{}(),;=".contains(byte);
+                let word = &rest[..rest.iter().position(ends).unwrap_or(rest.len())];
+                let mut quoted = vec![b'"'];
+                for &byte in word {
+                    if matches!(byte, b'"' | b'\\') {
+                        quoted.push(b'\\');
+                    }
+                    quoted.push(byte);
+                }
+                quoted.push(b'"');
+                (word.len(), Cow::Owned(quoted))
+            }
+        };
+        let token = match written[0] {
+            b'\'' => b'"',
+            token => token,
+        };
+        if !token.is_ascii_whitespace() {
+            if (expected, token) == (Expected::KeyEnd, b';') {
+                text.push(b'=');
+                text.extend_from_slice(&key);
+            }
+            let next = expected.after(token, &mut open).ok_or_else(|| {
+                let before = String::from_utf8_lossy(&bytes[..at]);
+                let message = "not expected here in an old-style (OpenStep) plist";
+                ParseFailure::syntax_at(&before, before.len(), message)
+            })?;
+            if expected == Expected::Key {
+                key = written.clone();
+            }
+            expected = next;
+        }
+        text.extend_from_slice(&written);
+        at += len;
+    }
+    text.resize(text.len().max(8), b' ');
+    Ok(Cow::Owned(text))
+}
+
+/// How long the line is that `text` opens with, without its end.
+fn line_len(text: &[u8]) -> usize {
+    text.iter()
+        .position(|byte| b"\r\n".contains(byte))
+        .unwrap_or(text.len())
+}
+
+/// How long the OpenStep string is that `text` opens with, its quotes included, or
+/// all of `text` where it does not end.
+fn quoted_len(text: &[u8]) -> usize {
+    let mut at = 1;
+    while let Some(&byte) = text.get(at) {
+        at += if byte == b'\\' { 2 } else { 1 };
+        if byte == text[0] {
+            return at;
+        }
+    }
+    text.len()
 }
 
 /// Where in an XML document an element first holds a reference to an entity other than
@@ -446,10 +591,14 @@ impl Format for Plist {
         {
             return Err(ParseFailure::TooLarge);
         }
+        let is_xml = reads_as_xml(bytes);
+        let bytes = &*if is_xml || bytes.starts_with(b"bplist00") {
+            Cow::Borrowed(bytes)
+        } else {
+            openstep_as_macos_reads_it(bytes)?
+        };
         // The reader refuses XML that is not UTF-8, in its own words.
-        let xml = std::str::from_utf8(bytes)
-            .ok()
-            .filter(|_| reads_as_xml(bytes));
+        let xml = std::str::from_utf8(bytes).ok().filter(|_| is_xml);
         if let Some((text, at)) = xml.and_then(|text| Some((text, undefined_entity(text)?))) {
             let message = "a reference to an entity other than XML's own five";
             return Err(ParseFailure::syntax_at(text, at, message));
@@ -1420,6 +1569,131 @@ mod tests {
             1,
         );
         assert!(Plist::parse(url.as_bytes()).is_ok());
+    }
+
+    // The reader does not see these comments end, and dropped `a` with them.
+    #[test]
+    fn a_comment_in_an_openstep_plist_ends_where_it_ends() {
+        let whole = Plist::parse(b"{ a = \"1\"; b = \"2\"; }").unwrap();
+        for text in [
+            "{ /** x **/ a = 1; /* y */ b = \"2\"; }",
+            "/**/ { a = 1; /***/ b = \"2\"; /* z */ }",
+            "/* a = 3; */{/*/ c = 1; */ a = 1;/*x*/b = \"2\"; }",
+            "// one\r{ a = 1; // two **/\r\n b = \"2\"; } // three",
+        ] {
+            assert_eq!(Plist::parse(text.as_bytes()).unwrap(), whole, "{text:?}");
+        }
+        let latin1 = [b"/* \xe9 */ ".as_slice(), b"{ a = 1; b = \"2\"; }"].concat();
+        assert_eq!(Plist::parse(&latin1).unwrap(), whole);
+        for text in ["{ a = 1; /* b = 2; }", "{ a = 1; /*/ b = 2; }", "/* {}"] {
+            assert!(
+                matches!(Plist::parse(text.as_bytes()), Err(ParseFailure::Syntax(_))),
+                "{text:?}"
+            );
+        }
+    }
+
+    // The reader makes 755 of `0755`, and refuses a number for a key.
+    #[test]
+    fn a_bare_word_in_an_openstep_plist_is_a_string() {
+        let text = r#"{ 80 = 0755; a=/*c*/-1.5; b = (0x1F,+1,YES); c = x"\y'z; ü = /usr/é; }"#;
+        let quoted = r#"{ "80" = "0755"; "a" = "-1.5"; "b" = ("0x1F", "+1", "YES");
+            "c" = "x\"\\y'z"; "ü" = "/usr/é"; }"#;
+        let parse = |text: &str| Plist::parse(text.as_bytes()).unwrap();
+        assert_eq!(parse(text), parse(quoted));
+        let mode = &parse(text).as_map().unwrap()["80"].clone();
+        assert_eq!(*mode, Node::Leaf(PlistLeaf::String("0755".to_owned())));
+    }
+
+    #[test]
+    fn an_openstep_key_without_a_value_is_its_own_value() {
+        let parse = |text: &str| Plist::parse(text.as_bytes()).unwrap();
+        for (short, whole) in [
+            ("{ a; b; }", "{ a = a; b = b; }"),
+            (
+                "{ a; b = c; 'd e' /* f */; }",
+                "{ a = a; b = c; 'd e' = 'd e'; }",
+            ),
+            (
+                "{ a = { b; }; c; d = (x, y); }",
+                "{ a = { b = b; }; c = c; d = (x, y); }",
+            ),
+        ] {
+            assert_eq!(parse(short), parse(whole), "{short}");
+        }
+    }
+
+    #[test]
+    fn text_no_openstep_plist_holds_is_refused() {
+        for text in [
+            r#"{"theme":"dark","size":12}"#,
+            r#"{"a": "b", "c": "d"}"#,
+            r#"{"a":{"b":[1,2]}}"#,
+            r#"{ "a" : 1 }"#,
+            "{ a = ; b = \"c\"; d = ; }",
+            "{ a = 1/* c */; }",
+            "{ a = b c = d }",
+            "{ a = b = c; }",
+            "{ a, b; }",
+            "{ = b; }",
+            "{ ; }",
+            "{ a }",
+            "{ a = (x;y); }",
+            "{ a = (x; y = z); }",
+            "{ a = b, c; }",
+            "{ a = (,x); }",
+            "{ a = {b = c;} d = e; }",
+            "{ a = b; } c",
+            "{ a b; c d; }",
+            "{ a \"b\"; }",
+            "{ a = b /* c */ d; }",
+            "{ a = (x y); }",
+            "{ a = (x, y}; }",
+            "{ a = { b = c; ); }",
+            "{ a = b; } }",
+        ] {
+            assert!(
+                matches!(
+                    Plist::parse(text.as_bytes()),
+                    Err(ParseFailure::Syntax(detail)) if detail.contains("not expected here")
+                ),
+                "{text}"
+            );
+        }
+        for text in ["{ a = (x, y,); b = z }", "{ a = (x, y); b = z; }"] {
+            let node = Plist::parse(text.as_bytes()).unwrap();
+            assert_eq!(node.as_map().unwrap().len(), 2, "{text}");
+        }
+    }
+
+    #[test]
+    fn an_empty_openstep_plist_is_read_however_short() {
+        for text in ["{}", "{ }\n", "/* c */ {}", "{} // c"] {
+            let node = Plist::parse(text.as_bytes()).unwrap();
+            assert!(node.as_map().unwrap().is_empty(), "{text}");
+        }
+    }
+
+    #[test]
+    fn an_openstep_string_that_looks_like_a_comment_is_kept() {
+        let text = r#"{ a = "/* \" */"; 'b' = '// "'; c = http://x/*y; "d\\" = z; }"#;
+        let node = Plist::parse(text.as_bytes()).unwrap();
+        let strings: Vec<(&str, &Node<PlistLeaf>)> = node
+            .as_map()
+            .unwrap()
+            .iter()
+            .map(|(key, value)| (key.as_str(), value))
+            .collect();
+        let string = |text: &str| Node::Leaf(PlistLeaf::String(text.to_owned()));
+        assert_eq!(
+            strings,
+            [
+                ("a", &string("/* \" */")),
+                ("b", &string("// \"")),
+                ("c", &string("http://x/*y")),
+                ("d\\", &string("z")),
+            ]
+        );
     }
 
     // A string of an OpenStep plist is no XML text.
