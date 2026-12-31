@@ -687,10 +687,10 @@ fn instant(secs: u64, nanos: u32) -> plist::Value {
 
 #[test]
 fn flooring_that_collapses_two_instants_warns_and_writes() {
-    // Flooring happens before array membership, and membership is a set, so two
-    // instants that differed only below the second become one element. Say so --
-    // the same normalization is what keeps TARGET comparable to BASE, so refusing
-    // would strand the run instead.
+    // Flooring happens before the array merge, so two instants that differed only
+    // below the second are one element twice, and where both sides changed the array
+    // the merge keeps one. Say so -- the same normalization is what keeps TARGET
+    // comparable to BASE, so refusing would strand the run instead.
     let fx = Fixture::new("plist");
     let (target, desired) = (fx.target(), fx.desired());
 
@@ -1102,10 +1102,12 @@ fn a_duplicate_is_reported_only_when_the_file_really_held_one() {
             ]);
             String::from_utf8_lossy(&out.stderr)
                 .lines()
-                .filter(|l| l.contains("times; array membership"))
+                .filter(|l| l.contains("times; TARGET and DESIRED"))
                 .count()
         };
-    let reports = |name: &str, elements: Vec<plist::Value>| reports_for(name, elements, whole());
+    // DESIRED's element is one TARGET lacks, or no repeat of TARGET's would go.
+    let reports =
+        |name: &str, elements: Vec<plist::Value>| reports_for(name, elements, vec![instant(5, 0)]);
 
     // Two different instants floored together: the file held no duplicate.
     assert_eq!(
@@ -1171,7 +1173,7 @@ fn a_duplicate_is_reported_only_when_the_file_really_held_one() {
     assert_eq!(
         reports_for(
             "desired-repeated",
-            whole(),
+            vec![instant(1_000_000, 0), instant(2_000_000, 0)],
             vec![
                 instant(1_000_000, 700_000_000),
                 instant(1_000_000, 700_000_000)
@@ -1888,7 +1890,7 @@ fn collapses(stderr: &str) -> Vec<&str> {
 fn repeats(stderr: &str) -> Vec<&str> {
     stderr
         .lines()
-        .filter(|line| line.contains("times; array membership"))
+        .filter(|line| line.contains("times; TARGET and DESIRED"))
         .collect()
 }
 
@@ -1903,8 +1905,8 @@ const FLOORED: &str = "<date 1970-01-12T13:46:40Z>";
 #[test]
 fn a_collapse_inside_an_array_of_dicts_warns() {
     // What `defaults export` produces most often (issue #37): the dates sit one
-    // level inside the array, so the elements membership is a set over are the
-    // dicts. Both floor to the same dict, and DESIRED's is the other survivor.
+    // level inside the array, so the elements the merge matches are the dicts.
+    // Both floor to the same dict, and DESIRED's is the other survivor.
     let fx = Fixture::new("plist");
     let (target, desired) = (fx.target(), fx.desired());
     pdict(vec![(
@@ -1936,7 +1938,7 @@ fn a_collapse_inside_an_array_of_dicts_warns() {
         collapses(&err),
         [format!(
             "config-graft: warning: array `k` held 2 values that normalizing made \
-             identical, and membership is a set, so only 1 survived; {FLOOR}"
+             identical, and the merge kept only 1 of them; {FLOOR}"
         )],
         "stderr was: {err}"
     );
@@ -2032,7 +2034,8 @@ fn a_collapse_under_a_merge_key_is_judged_by_the_key() {
         repeats(&err),
         [format!(
             "config-graft: warning: array `l` in TARGET holds [id={FLOORED}] 2 times; \
-             array membership is a set, so one is in the result"
+             TARGET and DESIRED both differ from BASE here, so the merge keeps one of \
+             them"
         )],
         "stderr was: {err}"
     );
@@ -2062,8 +2065,8 @@ fn a_collapse_under_a_merge_key_is_judged_by_the_key() {
     assert_eq!(
         repeats(&err),
         [
-            "config-graft: warning: array `l` in TARGET holds [id=\"a\"] 2 times; array \
-             membership is a set, so one is in the result"
+            "config-graft: warning: array `l` in TARGET holds [id=\"a\"] 2 times; TARGET \
+             and DESIRED both differ from BASE here, so the merge keeps one of them"
         ],
         "stderr was: {err}"
     );

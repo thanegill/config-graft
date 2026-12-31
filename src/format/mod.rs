@@ -19,7 +19,7 @@ use std::str::FromStr;
 
 use crate::error::{Error, Refusal, Role};
 pub(crate) use crate::reconcile::collapse::Normalized;
-use crate::reconcile::{MergeKeys, Options};
+use crate::reconcile::{MergeKeys, Options, Pairing};
 use crate::render::escape_debug;
 use crate::value::{Leaf, Node};
 use crate::warning::{DiagnosticPath, Step, Warning};
@@ -305,12 +305,13 @@ pub trait Format {
     /// detection compare it with TARGET as it would land, returning a warning for
     /// what it removed that the user should hear of. Pairs a node with the inputs'
     /// only through [`for_each_merged`](crate::reconcile::merged::for_each_merged),
-    /// which pairs records as the engine did. Runs once a pass, after the
-    /// reconcile. Default: the result as the reconcile gave it.
+    /// which takes the records as `pairing` says the engine paired them. Runs once a
+    /// pass, after the reconcile. Default: the result as the reconcile gave it.
     fn settle_result(
         _options: &Options,
         _target: &Node<Self::Leaf>,
         _desired: &Node<Self::Leaf>,
+        _pairing: &Pairing,
         _result: &mut Node<Self::Leaf>,
     ) -> Vec<Warning<Self::Leaf>> {
         Vec::new()

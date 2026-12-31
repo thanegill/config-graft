@@ -1,6 +1,6 @@
 use super::*;
 use crate::format::json::JsonLeaf;
-use crate::format::Json;
+use crate::format::{Format, Json};
 use crate::render::{render_fields, render_selector};
 use crate::test_support::within_a_minute;
 use crate::warning::{DiagnosticPath, WarningKind};
@@ -127,11 +127,9 @@ mod keyed {
     }
 
     #[test]
-    fn a_repeated_merge_key_is_pruned_by_its_first_record() {
-        // An input holding one key twice is read by its first record, as the merge
-        // is: TARGET's first copy decides whether the app edited the record (a later
-        // copy collapses either way), and BASE's first copy is what the previous run
-        // applied.
+    fn each_record_of_a_repeated_merge_key_is_pruned_while_base_holds_it() {
+        // A record DESIRED dropped goes while it still equals one BASE holds, and one
+        // the app edited, or added under the same key, stays.
         let prune = |target: Value, base: Value| {
             reconciled_keyed(
                 json!({"s": target}),
@@ -141,16 +139,16 @@ mod keyed {
             )
         };
         let v = |v: u32| json!({"id": 1, "v": v});
-        assert_eq!(prune(json!([v(1), v(9)]), json!([v(1)])), json!({"s": []}));
+        assert_eq!(
+            prune(json!([v(1), v(9)]), json!([v(1)])),
+            json!({"s": [v(9)]})
+        );
         assert_eq!(
             prune(json!([v(9), v(1)]), json!([v(1)])),
             json!({"s": [v(9)]})
         );
         assert_eq!(prune(json!([v(1)]), json!([v(1), v(2)])), json!({"s": []}));
-        assert_eq!(
-            prune(json!([v(2)]), json!([v(1), v(2)])),
-            json!({"s": [v(2)]})
-        );
+        assert_eq!(prune(json!([v(2)]), json!([v(1), v(2)])), json!({"s": []}));
     }
 
     #[test]
@@ -901,7 +899,7 @@ mod warnings {
 
     #[test]
     fn merge_warns_when_target_repeats_an_element() {
-        let warnings = warnings_of(json!({"l": ["a", "a", "b"]}), json!({"l": ["b"]}), &[]);
+        let warnings = warnings_of(json!({"l": ["a", "a", "b"]}), json!({"l": ["c"]}), &[]);
         assert_eq!(warnings.len(), 1, "got: {warnings:?}");
         assert!(
             warnings[0].contains("array `l` in TARGET holds \"a\" 2 times"),
@@ -930,12 +928,12 @@ mod warnings {
     #[test]
     fn a_repeat_is_named_as_the_input_that_repeats_it_spells_it() {
         // TARGET spells the value `1.0`; DESIRED's repeat is its own `1`.
-        let warnings = warnings_of(json!({"l": [1.0]}), json!({"l": [1, 1]}), &[]);
+        let warnings = warnings_of(json!({"l": [1.0, 2]}), json!({"l": [1, 1]}), &[]);
         assert_eq!(
             warnings,
             [
-                "array `l` in DESIRED holds 1 2 times; array membership is a set, so one is in \
-              the result"
+                "array `l` in DESIRED holds 1 2 times; TARGET and DESIRED both differ from BASE \
+                 here, so the merge keeps one of them"
             ],
         );
     }
@@ -946,7 +944,7 @@ mod warnings {
         // record's fields are dropped entirely.
         let warnings = warnings_of(
             json!({"l": [{"id": "a", "v": 1}, {"id": "a", "v": 2}]}),
-            json!({"l": [{"id": "a", "v": 3}]}),
+            json!({"l": [{"id": "b", "v": 3}]}),
             &["id"],
         );
         assert_eq!(warnings.len(), 1, "got: {warnings:?}");
@@ -1185,7 +1183,8 @@ mod scaling {
             None,
             &["id"],
         );
-        assert_eq!(warnings, 2 * half as usize);
+        // One for each key only TARGET holds; the declared ones all stay.
+        assert_eq!(warnings, quarter as usize);
     }
 
     // Every odd key leaves DESIRED: two in three are leaves the prune deletes, the
@@ -1888,5 +1887,690 @@ mod kept_keys {
                 "{error}"
             );
         }
+    }
+}
+
+mod repeats {
+    use super::*;
+    use std::fmt;
+
+    type List = [Node<JsonLeaf>];
+
+    fn list(elements: Value) -> Vec<Node<JsonLeaf>> {
+        match n(elements) {
+            Node::Array(elements) => elements,
+            other => panic!("not a list: {other}"),
+        }
+    }
+
+    /// Every list of up to `longest` of `elements`, repeats included.
+    fn lists(elements: Value, longest: usize) -> Vec<Vec<Node<JsonLeaf>>> {
+        let elements = list(elements);
+        let mut all = vec![Vec::new()];
+        let mut shorter = 0;
+        while all[shorter].len() < longest {
+            for element in &elements {
+                all.push([&all[shorter][..], std::slice::from_ref(element)].concat());
+            }
+            shorter += 1;
+        }
+        all
+    }
+
+    fn count(list: &List, element: &Node<JsonLeaf>) -> usize {
+        list.iter().filter(|held| *held == element).count()
+    }
+
+    /// The list a run leaves, and its warnings about repeats.
+    fn run(
+        target: &List,
+        desired: &List,
+        base: Option<&List>,
+        opts: &Options,
+    ) -> (Vec<Node<JsonLeaf>>, Vec<String>) {
+        let document = |list: &List| {
+            let entry = ("l".to_string(), Node::Array(list.to_vec()));
+            Node::Map([entry].into_iter().collect())
+        };
+        let (result, warnings) = reconcile(
+            &document(target),
+            &document(desired),
+            base.map(document).as_ref(),
+            opts,
+        );
+        let Some(Node::Array(list)) = result.get_path(&keys(&["l"])) else {
+            panic!("no longer a list: {result}");
+        };
+        let repeats = warnings
+            .iter()
+            .filter(|warning| matches!(warning.kind, WarningKind::DuplicateCollapsed { .. }))
+            .map(|warning| warning.render("."))
+            .collect();
+        (list.clone(), repeats)
+    }
+
+    /// The three inputs, for a failure's message, written only then.
+    fn shown<'a>(
+        target: &'a List,
+        desired: &'a List,
+        base: Option<&'a List>,
+    ) -> impl fmt::Display + 'a {
+        let json = |list: &List| Node::Array(list.to_vec()).to_string();
+        fmt::from_fn(move |f| {
+            let base = base.map(json);
+            write!(
+                f,
+                "target {}, desired {}, base {base:?}",
+                json(target),
+                json(desired)
+            )
+        })
+    }
+
+    /// Fails unless a second run changes nothing, whether BASE is the same or has
+    /// moved on to DESIRED.
+    fn assert_settled(
+        result: &List,
+        desired: &List,
+        base: Option<&List>,
+        opts: &Options,
+        case: &dyn fmt::Display,
+    ) {
+        for next_base in [base, Some(desired)] {
+            let (again, _) = run(result, desired, next_base, opts);
+            assert_eq!(
+                again, result,
+                "{case}: changed again with BASE {next_base:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_list_only_one_side_changed_is_taken_from_it_as_it_stands() {
+        let elements = list(json!([0, 1, 2]));
+        let lists = lists(json!([0, 1, 2]), 3);
+        let no_prune = Options {
+            prune: false,
+            ..Options::default()
+        };
+        let mut compared = 0;
+        for target in &lists {
+            for desired in &lists {
+                for base in lists.iter().map(|base| Some(&base[..])).chain([None]) {
+                    let case = shown(target, desired, base);
+                    let applied = base.unwrap_or_default();
+                    // Which value is which makes no difference, so take the inputs that
+                    // first hold them in order.
+                    let mut first_held: Vec<&Node<JsonLeaf>> = Vec::new();
+                    for element in target.iter().chain(desired).chain(applied) {
+                        if !first_held.contains(&element) {
+                            first_held.push(element);
+                        }
+                    }
+                    if first_held != elements[..first_held.len()].iter().collect::<Vec<_>>() {
+                        continue;
+                    }
+
+                    let (result, repeats) = run(target, desired, base, &Options::default());
+                    // An app's list that is BASE's without its repeats is what an earlier
+                    // version left of it.
+                    let mut once: Vec<Node<JsonLeaf>> = Vec::new();
+                    for element in applied {
+                        if !once.contains(element) {
+                            once.push(element.clone());
+                        }
+                    }
+                    let expected = if target == applied || *target == once {
+                        Some(desired)
+                    } else if desired == applied {
+                        Some(target)
+                    } else {
+                        None
+                    };
+                    if let Some(expected) = expected {
+                        assert_eq!(&result, expected, "{case}");
+                        assert_eq!(repeats, Vec::<String>::new(), "{case}");
+                    }
+                    let lost = target.iter().any(|element| {
+                        let removed =
+                            count(applied, element).saturating_sub(count(desired, element));
+                        count(target, element) > count(&result, element) + removed
+                    });
+                    let warned = repeats.iter().any(|warning| warning.contains("in TARGET"));
+                    assert!(warned || !lost, "{case}: {result:?}");
+                    assert_settled(&result, desired, base, &Options::default(), &case);
+
+                    let (kept, repeats) = run(target, desired, base, &no_prune);
+                    let lost = target
+                        .iter()
+                        .any(|element| count(&kept, element) < count(target, element));
+                    assert_eq!(
+                        lost,
+                        repeats.iter().any(|r| r.contains("in TARGET")),
+                        "{case}"
+                    );
+                    assert_settled(
+                        &kept,
+                        desired,
+                        base,
+                        &no_prune,
+                        &format_args!("{case}, no prune"),
+                    );
+                    compared += 1;
+                }
+            }
+        }
+        assert_eq!(compared, 10_974);
+    }
+
+    // `x` stands for a field the app added to a record.
+    #[test]
+    fn records_sharing_a_key_settle_in_one_run() {
+        let records = json!([
+            {"id": "a", "v": 1},
+            {"id": "a", "v": 2},
+            {"id": "a", "v": 1, "x": 1},
+            {"id": "a"},
+            {"id": "b", "v": 1},
+        ]);
+        let lists = lists(records, 3);
+        let mut opts = options(&["id"]);
+        let mut compared = 0;
+        // Coprime strides walk the three inputs through a sample of the combinations.
+        for i in 0..15_000 {
+            let [target, desired] = [
+                &lists[i * 7 % lists.len()],
+                &lists[i * 31 / 7 % lists.len()],
+            ];
+            let base = &lists[i * 13 / 11 % lists.len()];
+            opts.prune = i % 4 != 0;
+            let case = shown(target, desired, Some(base));
+            let (result, _) = run(target, desired, Some(base), &opts);
+            assert_settled(&result, desired, Some(base), &opts, &case);
+            compared += 1;
+        }
+        assert_eq!(compared, 15_000);
+    }
+
+    #[test]
+    fn a_list_an_earlier_version_cut_is_not_the_apps_change() {
+        let settled = |target: Value, desired: Value, base: Value, merge_keys: &[&str]| {
+            let opts = options(merge_keys);
+            let (result, warnings) = reconciled_with(target, desired.clone(), Some(base), &opts);
+            let warnings: Vec<String> = warnings.iter().map(|w| w.render(".")).collect();
+            assert_eq!(warnings, Vec::<String>::new());
+            let (again, _) = reconciled_with(result.clone(), desired.clone(), Some(desired), &opts);
+            assert_eq!(again, result);
+            result
+        };
+        let zeros = json!({"l": [0, 0, 0]});
+        assert_eq!(
+            settled(
+                json!({"l": [0]}),
+                json!({"l": [0, 0, 0]}),
+                zeros.clone(),
+                &[]
+            ),
+            zeros
+        );
+        assert_eq!(
+            settled(
+                json!({"l": [0]}),
+                json!({"l": [0, 0, 1]}),
+                zeros.clone(),
+                &[]
+            ),
+            json!({"l": [0, 0, 1]})
+        );
+        assert_eq!(
+            settled(json!({"l": [0]}), json!({}), zeros.clone(), &[]),
+            json!({})
+        );
+        assert_eq!(
+            settled(json!({"l": [0]}), json!({"l": []}), zeros, &[]),
+            json!({"l": []})
+        );
+
+        let two = json!({"l": [{"id": 1, "v": 1, "rgb": [0, 0]}, {"id": 1, "v": 2}]});
+        let plain = json!({"l": [{"id": 1, "v": 1}, {"id": 1, "v": 2}]});
+        for (applied, cut) in [
+            (&two, json!({"l": [{"id": 1, "v": 1, "rgb": [0]}]})),
+            (&plain, json!({"l": [{"id": 1, "v": 1}]})),
+        ] {
+            let after =
+                |desired: &Value| settled(cut.clone(), desired.clone(), applied.clone(), &["id"]);
+            assert_eq!(after(applied), *applied);
+            assert_eq!(after(&json!({})), json!({}));
+            assert_eq!(after(&json!({"l": []})), json!({"l": []}));
+            assert_eq!(
+                after(&json!({"l": [{"id": 1, "v": 2}]}))["l"][0]["v"],
+                json!(2)
+            );
+        }
+        assert_eq!(
+            settled(
+                json!({"l": [{"id": 1, "v": 1, "rgb": [0, 0], "token": "t"}]}),
+                two.clone(),
+                two.clone(),
+                &["id"]
+            ),
+            json!({"l": [{"id": 1, "v": 1, "rgb": [0, 0], "token": "t"}, {"id": 1, "v": 2}]})
+        );
+        let other = json!({"l": [{"id": 2, "rgb": [1, 1]}]});
+        assert_eq!(
+            settled(
+                json!({"l": [{"id": 2, "rgb": [1]}]}),
+                json!({"l": []}),
+                other,
+                &["id"]
+            ),
+            json!({"l": []})
+        );
+    }
+
+    #[test]
+    fn a_record_an_earlier_version_cut_is_written_whole_without_a_prune_too() {
+        let applied = list(json!([{"id": 1, "rgb": [0, 0]}, {"id": 1, "v": 2}]));
+        let cut = list(json!([{"id": 1, "rgb": [0]}]));
+        let no_prune = Options {
+            prune: false,
+            ..options(&["id"])
+        };
+        let (result, _) = run(&cut, &applied, Some(&applied), &no_prune);
+        assert_eq!(result, applied);
+
+        let changed = list(json!([{"id": 1, "v": 3}, {"id": 1, "v": 2}]));
+        let (result, _) = run(&cut, &changed, Some(&applied), &no_prune);
+        assert!(result.contains(&cut[0]), "{result:?}");
+    }
+
+    #[test]
+    fn a_list_an_earlier_version_cut_gets_its_repeats_back_without_a_prune_too() {
+        let no_prune = Options {
+            prune: false,
+            ..Options::default()
+        };
+        let (result, repeats) = run(
+            &list(json!([0, 1])),
+            &list(json!([0, 0])),
+            Some(&list(json!([0, 0, 1]))),
+            &no_prune,
+        );
+        assert_eq!(result, list(json!([0, 1, 0])));
+        assert_eq!(repeats, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_lone_record_the_app_extended_inside_an_array_still_counts_as_the_one_applied() {
+        let applied = list(json!([{"id": 1, "rgb": [1, 2]}, {"id": 1, "v": 2}]));
+        let (result, _) = run(
+            &list(json!([{"id": 1, "rgb": [1, 2, 3]}])),
+            &applied,
+            Some(&applied),
+            &options(&["id"]),
+        );
+        assert_eq!(
+            result,
+            list(json!([{"id": 1, "rgb": [1, 2, 3]}, {"id": 1, "v": 2}]))
+        );
+    }
+
+    #[test]
+    fn records_under_a_key_desired_dropped_go_without_a_warning_while_they_are_bases() {
+        let applied = json!([{"id": 1, "v": 1}, {"id": 1, "v": 2}]);
+        let (result, repeats) = run(
+            &list(json!([{"id": 1, "v": 1}, {"id": 1, "v": 2}, {"id": 3}])),
+            &list(json!([{"id": 2}])),
+            Some(&list(applied)),
+            &options(&["id"]),
+        );
+        assert_eq!(result, list(json!([{"id": 3}, {"id": 2}])));
+        assert_eq!(repeats, Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_app_record_warns_only_where_it_may_be_the_one_added() {
+        // The app extended `a`, which is still declared, and `n` is new: no doubt.
+        let extended = with_tokens(&["a"])[0].clone();
+        let target = json!([extended, {"type": "ssh", "host": "b"}]);
+        let both = declared(&["a", "b"]);
+        assert_eq!(tokens(&target, &declared(&["a", "b", "n"]), &both).1, 0);
+        // It may be `n` where DESIRED replaced one with it, though TARGET lacks a
+        // declared one as well.
+        let three = declared(&["a", "b", "c"]);
+        assert_eq!(tokens(&target, &declared(&["a", "b", "n"]), &three).1, 1);
+        // Nor is there doubt where the app wrote nothing.
+        let (target, desired) = (declared(&["a", "b"]), declared(&["a", "b", "n"]));
+        assert_eq!(tokens(&target, &desired, &three).1, 0);
+    }
+
+    #[test]
+    fn a_plain_record_and_one_that_holds_it_are_two() {
+        let declared = json!([{"id": 1, "v": 1}, {"id": 1}]);
+        let (result, _) = run(
+            &list(json!([{"id": 1, "v": 1}])),
+            &list(declared.clone()),
+            Some(&list(declared.clone())),
+            &options(&["id"]),
+        );
+        assert_eq!(result, list(declared));
+    }
+
+    #[test]
+    fn a_key_desired_holds_once_is_one_record() {
+        // What a run that matched by value left: the app's record beside DESIRED's.
+        let left =
+            json!([{"id": "a", "v": 1, "x": 1}, {"id": "a", "v": 2}, {"id": "b"}, {"id": "b"}]);
+        let declared = json!([{"id": "a", "v": 2}]);
+        for base in [Some(json!({"l": declared})), None] {
+            let (result, warnings) = reconciled_with(
+                json!({"l": left}),
+                json!({"l": declared}),
+                base,
+                &options(&["id"]),
+            );
+            assert_eq!(
+                result,
+                json!({"l": [{"id": "a", "v": 2, "x": 1}, {"id": "b"}, {"id": "b"}]})
+            );
+            let warnings: Vec<String> = warnings.iter().map(|w| w.render(".")).collect();
+            assert_eq!(
+                warnings,
+                [
+                    "array `l` in TARGET holds [id=\"a\"] 2 times; DESIRED holds one record under \
+                  that key, so the merge keeps the first and drops the rest"
+                ]
+            );
+        }
+    }
+
+    /// `app` marks a record the app edited, each its own way, so BASE never holds it.
+    #[test]
+    fn no_record_the_app_edited_is_lost_without_a_warning() {
+        let lists = lists(json!([{"id": "a"}, {"id": "a", "v": 1}, {"id": "b"}]), 3);
+        let opts = options(&["id"]);
+        let (mut compared, mut lost) = (0, 0);
+        for i in 0..lists.len().pow(3) {
+            let [target, desired, base] =
+                [i, i / lists.len(), i / lists.len().pow(2)].map(|i| &lists[i % lists.len()]);
+            // Every other record of TARGET's is as it was applied.
+            let mut target = target.clone();
+            for (place, record) in target.iter_mut().enumerate().skip(i % 2).step_by(2) {
+                if let Node::Map(fields) = record {
+                    fields.insert("app".to_string(), n(json!(place)));
+                }
+            }
+            let (result, repeats) = run(&target, desired, Some(base), &opts);
+            let marks = |list: &List| -> Vec<String> {
+                let mark = |record: &Node<JsonLeaf>| record.get_path(&keys(&["app"])).cloned();
+                list.iter()
+                    .filter_map(mark)
+                    .map(|mark| mark.to_string())
+                    .collect()
+            };
+            let kept = marks(&result);
+            if marks(&target).iter().any(|mark| !kept.contains(mark)) {
+                lost += 1;
+                assert!(
+                    repeats.iter().any(|warning| warning.contains("in TARGET")),
+                    "{}: {:?}",
+                    shown(&target, desired, Some(base)),
+                    Node::Array(result).to_string()
+                );
+            }
+            compared += 1;
+        }
+        assert_eq!(compared, 64_000);
+        assert!(lost > 0);
+    }
+
+    #[test]
+    fn a_dropped_record_the_app_edited_is_reported_though_desired_dropped_one_too() {
+        let (result, repeats) = run(
+            &list(json!([{"id": 1, "v": 1}, {"id": 1, "v": 2, "app": 9}])),
+            &list(json!([{"id": 1, "v": 1}])),
+            Some(&list(json!([{"id": 1, "v": 1}, {"id": 1, "v": 2}]))),
+            &options(&["id"]),
+        );
+        assert_eq!(result, list(json!([{"id": 1, "v": 1}])));
+        assert_eq!(repeats.len(), 1, "{repeats:?}");
+    }
+
+    #[test]
+    fn a_record_the_app_added_under_a_key_stays_beside_the_one_desired_adds() {
+        let (result, repeats) = run(
+            &list(json!([{"id": 1}, {"id": 1, "app": "x"}])),
+            &list(json!([{"id": 1}, {"id": 1, "z": 3}, {"id": 2}])),
+            Some(&list(json!([{"id": 1}]))),
+            &options(&["id"]),
+        );
+        assert_eq!(
+            result,
+            list(json!([{"id": 1}, {"id": 1, "app": "x"}, {"id": 1, "z": 3}, {"id": 2}]))
+        );
+        assert_eq!(repeats, Vec::<String>::new());
+    }
+
+    /// How many of a run's warnings are about records that match none.
+    fn unmatched(warnings: &[Warning<JsonLeaf>]) -> usize {
+        let about = |w: &&Warning<JsonLeaf>| matches!(w.kind, WarningKind::UnmatchedRecords { .. });
+        warnings.iter().filter(about).count()
+    }
+
+    /// The host and the app's token of each record of the list a run leaves, and how many
+    /// keys it warned about, under `--merge-key type`. A host stands for a declared record.
+    fn tokens(target: &Value, desired: &Value, base: &Value) -> (Vec<(String, String)>, usize) {
+        let document = |list: &Value| json!({"l": list});
+        let (result, warnings) = reconciled_with(
+            document(target),
+            document(desired),
+            Some(document(base)),
+            &options(&["type"]),
+        );
+        let text = |record: &Value, field: &str| record[field].as_str().unwrap_or("").to_owned();
+        let records = result["l"].as_array().unwrap();
+        let tokens = records.iter().map(|r| (text(r, "host"), text(r, "token")));
+        (tokens.collect(), unmatched(&warnings))
+    }
+
+    fn declared(hosts: &[&str]) -> Value {
+        hosts
+            .iter()
+            .map(|host| json!({"type": "ssh", "host": host}))
+            .collect()
+    }
+
+    /// `hosts` as the app holds them, each with a token named for its host.
+    fn with_tokens(hosts: &[&str]) -> Value {
+        hosts
+            .iter()
+            .map(|host| json!({"type": "ssh", "host": host, "token": format!("of {host}")}))
+            .collect()
+    }
+
+    /// Every list of up to three of `hosts`, none twice.
+    fn host_lists<'a>(hosts: &[&'a str]) -> Vec<Vec<&'a str>> {
+        let mut all: Vec<Vec<&str>> = vec![Vec::new()];
+        for longer in 0..3 {
+            for i in 0..all.len() {
+                if all[i].len() == longer {
+                    for host in hosts
+                        .iter()
+                        .filter(|host| !all[i].contains(host))
+                        .copied()
+                        .collect::<Vec<_>>()
+                    {
+                        all.push([&all[i][..], &[host]].concat());
+                    }
+                }
+            }
+        }
+        all
+    }
+
+    #[test]
+    fn no_token_ends_up_with_another_record() {
+        let lists = host_lists(&["a", "b", "c", "n"]);
+        let (mut compared, mut warned) = (0, 0);
+        for target in &lists {
+            for desired in lists.iter().filter(|desired| desired.len() > 1) {
+                for base in &lists {
+                    let (records, warnings) =
+                        tokens(&with_tokens(target), &declared(desired), &declared(base));
+                    let case = || format!("target {target:?}, desired {desired:?}, base {base:?}");
+                    for (host, token) in &records {
+                        let own = token.is_empty() || *token == format!("of {host}");
+                        assert!(own, "{}: {records:?}", case());
+                    }
+                    for host in target.iter() {
+                        let kept = (host.to_string(), format!("of {host}"));
+                        assert!(records.contains(&kept), "{}: {records:?}", case());
+                    }
+                    for host in desired {
+                        let left_deleted = base.contains(host) && target.len() != 1;
+                        assert!(
+                            left_deleted || records.iter().any(|(h, _)| h == host),
+                            "{}: {records:?}",
+                            case()
+                        );
+                    }
+                    warned += warnings;
+                    compared += 1;
+                }
+            }
+        }
+        assert_eq!(compared, 41 * 36 * 41);
+        assert!(warned > 0);
+    }
+
+    #[test]
+    fn reordering_the_declared_records_moves_no_token() {
+        for base in host_lists(&["a", "b", "c"]) {
+            for desired in host_lists(&["a", "b", "c"]) {
+                if desired.len() != base.len() || desired.iter().any(|host| !base.contains(host)) {
+                    continue;
+                }
+                let (records, warned) =
+                    tokens(&with_tokens(&base), &declared(&desired), &declared(&base));
+                let expected: Vec<(String, String)> = base
+                    .iter()
+                    .map(|host| (host.to_string(), format!("of {host}")))
+                    .collect();
+                assert_eq!((records, warned), (expected, 0), "{base:?} to {desired:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn records_under_one_key_are_told_apart_by_what_they_hold() {
+        let pairs = |list: &[(&str, &str)]| -> Vec<(String, String)> {
+            list.iter()
+                .map(|(h, t)| (h.to_string(), t.to_string()))
+                .collect()
+        };
+        let both = declared(&["a", "b"]);
+        // The app put one of its own before them.
+        assert_eq!(
+            tokens(&with_tokens(&["x", "a", "b"]), &both, &both),
+            (pairs(&[("x", "of x"), ("a", "of a"), ("b", "of b")]), 0)
+        );
+        // It deleted one of three, which stays deleted. One left of several is what an
+        // earlier version kept of them, so there the others come back.
+        let three = declared(&["a", "b", "c"]);
+        assert_eq!(
+            tokens(&with_tokens(&["b", "c"]), &three, &three),
+            (pairs(&[("b", "of b"), ("c", "of c")]), 0)
+        );
+        assert_eq!(
+            tokens(&with_tokens(&["b"]), &both, &both),
+            (pairs(&[("b", "of b"), ("a", "")]), 0)
+        );
+        // DESIRED added one, or dropped the first of three, which the app had
+        // put its token in.
+        assert_eq!(
+            tokens(
+                &with_tokens(&["a", "b"]),
+                &declared(&["n", "a", "b"]),
+                &both
+            ),
+            (pairs(&[("a", "of a"), ("b", "of b"), ("n", "")]), 0)
+        );
+        assert_eq!(
+            tokens(
+                &with_tokens(&["a", "b", "c"]),
+                &declared(&["b", "c"]),
+                &declared(&["a", "b", "c"])
+            ),
+            (pairs(&[("a", "of a"), ("b", "of b"), ("c", "of c")]), 0)
+        );
+        // It changed one: nothing says that `n` was `b`, so both stay, with a warning.
+        assert_eq!(
+            tokens(&with_tokens(&["a", "b"]), &declared(&["a", "n"]), &both),
+            (pairs(&[("a", "of a"), ("b", "of b"), ("n", "")]), 1)
+        );
+        // Unless the app wrote nothing in it, and it is still BASE's.
+        assert_eq!(
+            tokens(&both, &declared(&["a", "n"]), &both),
+            (pairs(&[("a", ""), ("n", "")]), 0)
+        );
+    }
+
+    #[test]
+    fn an_unmatched_record_is_reported_by_its_key() {
+        let (_, warnings) = reconciled_with(
+            json!({"l": with_tokens(&["a", "b"])}),
+            json!({"l": declared(&["m", "n"])}),
+            None,
+            &options(&["type"]),
+        );
+        let warnings: Vec<String> = warnings.iter().map(|w| w.render(".")).collect();
+        assert_eq!(
+            warnings,
+            [
+                "array `l` holds a record [type=\"ssh\"] that matches none of the several DESIRED \
+              holds under that key, so it is kept, and DESIRED's is added beside it; remove one \
+              if they are the same record"
+            ]
+        );
+    }
+
+    #[test]
+    fn records_sharing_a_key_keep_the_fields_the_app_added() {
+        let declared = json!([{"id": "a", "v": 1}, {"id": "a", "v": 2}]);
+        let (result, warnings) = reconciled_with(
+            json!({"l": [{"id": "a", "v": 1, "x": 1}, {"id": "a", "v": 2}]}),
+            json!({"l": declared}),
+            Some(json!({"l": declared})),
+            &options(&["id"]),
+        );
+        assert_eq!(
+            result,
+            json!({"l": [{"id": "a", "v": 1, "x": 1}, {"id": "a", "v": 2}]})
+        );
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn an_element_that_stays_keeps_targets_spelling() {
+        let parse = |text: &str| Json::parse(text.as_bytes()).unwrap();
+        let (result, _) = reconcile(
+            &parse(r#"{"l": [0.0, 1.0, 0]}"#),
+            &parse(r#"{"l": [0, 0.0, 0, 2]}"#),
+            Some(&parse(r#"{"l": [0, 1, 0]}"#)),
+            &Options::default(),
+        );
+        assert_eq!(result.to_string(), r#"{"l":[0.0,0,0,2]}"#);
+    }
+
+    #[test]
+    fn both_sides_changing_a_list_keep_each_element_once() {
+        let (result, repeats) = run(
+            &list(json!([0, 0, 0, 5])),
+            &list(json!([0, 0, 1])),
+            Some(&list(json!([0, 0, 0]))),
+            &Options::default(),
+        );
+        assert_eq!(result, list(json!([0, 5, 1])));
+        assert_eq!(repeats.len(), 2, "{repeats:?}");
     }
 }

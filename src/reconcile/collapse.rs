@@ -1,26 +1,28 @@
 //! What normalization cost an array merge.
 //!
 //! Normalizing an input (an XML plist run floors dates) can make two array elements
-//! equal, and array membership is a set, so only one survives. Whether that loses
-//! anything depends on how the engine matched each array, so the judgement walks
-//! the inputs the way the engine did, through [`merge_key_fields`] and [`key_of`],
-//! which is why it lives beside the array merge rather than in the run driver.
+//! equal, and the array merge may then keep only one. Whether that loses anything
+//! depends on how the engine matched each array, so the judgement walks the inputs
+//! the way the engine did, through [`merge_key_fields`], [`key_of`] and the engine's
+//! own [`Pairing`], which is why it lives beside the array merge rather than in the run
+//! driver.
 
 use std::collections::{HashMap, HashSet};
 
 use super::arrays::{key_of, merge_key_fields};
+use super::pairing::Pairing;
 use super::uncarried::uncarried_keys;
-use super::{reconcile, ManagedPath, Options};
+use super::{reconcile_paired, ManagedPath, Options};
 use crate::value::{Leaf, Node};
 use crate::warning::{DiagnosticPath, Source, Step, Warning, WarningKind};
 
 /// One value a format's `normalize_for_run` rewrote, at the path where it sits (an
 /// array element by its position): `original` is what the file held, `value` what
-/// the run will use. Two array elements that differed only in such a value can no
-/// longer both survive, since array membership is a set -- but whether that actually
-/// loses anything depends on whether the array is managed at all, which only the run
-/// knows. So normalization reports what it rewrote and [`judge`] decides whether to
-/// warn. Defined here, beside its reader, so the engine needs nothing from `format`.
+/// the run will use. Two array elements that differed only in such a value are now
+/// one repeated, of which the merge may keep fewer -- but whether it does depends on
+/// what else holds the array, which only the run knows. So normalization reports what
+/// it rewrote and [`judge`] decides whether to warn. Defined here, beside its reader, so
+/// the engine needs nothing from `format`.
 pub(crate) struct Normalized<L: Leaf> {
     pub(crate) path: DiagnosticPath,
     pub(crate) original: Node<L>,
@@ -56,14 +58,14 @@ pub(crate) fn reconcile_and_judge<L: Leaf>(
     desired: NormalizedInput<'_, L>,
     base: Option<&Node<L>>,
     opts: &Options,
-) -> (Node<L>, Vec<Warning<L>>) {
-    let (result, mut warnings) = reconcile(target.seen, desired.seen, base, opts);
+) -> (Node<L>, Vec<Warning<L>>, Pairing) {
+    let (result, mut warnings, pairing) = reconcile_paired(target.seen, desired.seen, base, opts);
     let inputs = [Some(target.seen), Some(desired.seen), base];
     let mut unmatched = opts.merge_keys.unused_scopes(inputs.into_iter().flatten());
-    unmatched.extend(uncarried_keys(target.seen, desired.seen, opts));
+    unmatched.extend(uncarried_keys(target.seen, desired.seen, &pairing, opts));
     warnings.splice(0..0, unmatched);
-    judge(target, desired, &result, opts, &mut warnings);
-    (result, warnings)
+    judge([target, desired], &result, &pairing, opts, &mut warnings);
+    (result, warnings, pairing)
 }
 
 /// Judge what normalizing `target` and `desired` cost the merge that produced
@@ -72,9 +74,9 @@ pub(crate) fn reconcile_and_judge<L: Leaf>(
 /// input's normalization warnings (DESIRED's first) and, last, each array where
 /// normalization made one of more distinct originals than the merge kept.
 fn judge<L: Leaf>(
-    target: NormalizedInput<'_, L>,
-    desired: NormalizedInput<'_, L>,
+    [target, desired]: [NormalizedInput<'_, L>; 2],
     result: &Node<L>,
+    pairing: &Pairing,
     opts: &Options,
     warnings: &mut Vec<Warning<L>>,
 ) {
@@ -97,6 +99,7 @@ fn judge<L: Leaf>(
                 rewritten_under: &desired_rewritten_under,
             },
             result,
+            pairing,
             opts,
         )
     } else {
@@ -248,12 +251,14 @@ fn combined_arrays<'a, L: Leaf>(
     target: WalkedInput<'a, L>,
     desired: WalkedInput<'a, L>,
     result: &'a Node<L>,
+    pairing: &Pairing,
     opts: &'a Options,
 ) -> Vec<CombinedArray<'a, L>> {
     let mut found = Vec::new();
     collect_combined(
         [target, desired],
         result,
+        Some(pairing),
         opts,
         &mut ManagedPath::new(),
         &mut DiagnosticPath::new(),
@@ -263,13 +268,15 @@ fn combined_arrays<'a, L: Leaf>(
     found
 }
 
-/// [`combined_arrays`]' walk. `scope` is the path merge-key candidates are looked
+/// [`combined_arrays`]' walk. `pairing` says which records the engine paired here, `scope` is the path merge-key candidates are looked
 /// up by, which restarts inside a keyed record as the engine's does; `path` is
 /// where a warning about this level points; `positions` is where each input holds
 /// it, which is how normalization records name what they rewrote.
+#[allow(clippy::too_many_arguments)]
 fn collect_combined<'a, L: Leaf>(
     [target, desired]: [WalkedInput<'a, L>; 2],
     result: &'a Node<L>,
+    pairing: Option<&Pairing>,
     opts: &'a Options,
     scope: &mut ManagedPath,
     path: &mut DiagnosticPath,
@@ -292,6 +299,7 @@ fn collect_combined<'a, L: Leaf>(
                 collect_combined(
                     [target, desired],
                     result,
+                    pairing.and_then(|pairing| pairing.key(key)),
                     opts,
                     scope,
                     path,
@@ -340,43 +348,25 @@ fn collect_combined<'a, L: Leaf>(
             });
 
             let Some(keys) = keys else { return };
-            let first_index_by_key = |seen: &'a [Node<L>]| {
-                let mut first: HashMap<(&'a [String], &'a Node<L>), usize> = HashMap::new();
-                for (index, element) in seen.iter().enumerate() {
-                    if let Some(identity) = key_of(element, keys) {
-                        first.entry(identity).or_insert(index);
-                    }
-                }
-                first
-            };
-            let (target_first, desired_first) = (
-                first_index_by_key(target_seen),
-                first_index_by_key(desired_seen),
-            );
-            for survivor in result_seen {
-                let Some(identity) = key_of(survivor, keys) else {
+            for record in pairing.map_or(&[][..], Pairing::records) {
+                let survivor = &result_seen[record.result];
+                let (field, value) = key_of(survivor, keys).expect("a paired record is keyed");
+                let (Some(target), Some(desired)) = (
+                    target.element(record.target),
+                    desired.element(record.desired),
+                ) else {
                     continue;
                 };
-                let (Some(&target_index), Some(&desired_index)) =
-                    (target_first.get(&identity), desired_first.get(&identity))
-                else {
-                    continue;
-                };
-                let (Some(target), Some(desired)) =
-                    (target.element(target_index), desired.element(desired_index))
-                else {
-                    continue;
-                };
-                let (field, value) = identity;
                 path.push(Step::Selector {
                     field: field.to_vec(),
                     value: value.to_string(),
                 });
-                positions[0].push(Step::Index(target_index));
-                positions[1].push(Step::Index(desired_index));
+                positions[0].push(Step::Index(record.target));
+                positions[1].push(Step::Index(record.desired));
                 collect_combined(
                     [target, desired],
                     survivor,
+                    record.below(),
                     opts,
                     &mut ManagedPath::new(),
                     path,
@@ -397,14 +387,14 @@ fn collect_combined<'a, L: Leaf>(
 /// the reconcile then kept fewer of them than there were distinct originals.
 ///
 /// Normalizing can make two array elements equal (an XML plist run floors dates, so
-/// two instants under a second apart become one value), and array membership is a
-/// set, so only one survives. This is diagnostic, not fatal: the run reports what it
-/// conflated and writes anyway, because the same normalization is what keeps TARGET
-/// comparable to BASE.
+/// two instants under a second apart become one value), and where both sides changed
+/// the array the merge keeps one of them. This is diagnostic, not fatal: the run
+/// reports what it conflated and writes anyway, because the same normalization is
+/// what keeps TARGET comparable to BASE.
 ///
 /// Judged per element, by the identity the engine matched it by, rather than per
-/// rewritten value: membership is a set over elements, so a date anywhere inside
-/// one counts (issue #37), while two elements that still differ elsewhere do not,
+/// rewritten value: the merge keeps or drops whole elements, so a date anywhere
+/// inside one counts (issue #37), while two elements that still differ elsewhere do not,
 /// however equal a value nested in them became. The originals are pooled across
 /// both inputs, since membership unions the two arrays and a collapse can fall
 /// between them rather than inside either one.

@@ -13,9 +13,11 @@ use std::collections::{HashMap, HashSet};
 mod arrays;
 pub(crate) mod collapse;
 pub(crate) mod merged;
+mod pairing;
 mod path_spec;
 mod uncarried;
 
+pub(crate) use pairing::Pairing;
 use path_spec::{quoting_hint, scope_end, split_path};
 
 /// What the engine can address, and so manage: a sequence of object keys. Arrays
@@ -359,14 +361,26 @@ pub fn reconcile<L: Leaf>(
     base: Option<&Node<L>>,
     opts: &Options,
 ) -> (Node<L>, Vec<Warning<L>>) {
+    let (result, warnings, _) = reconcile_paired(target, desired, base, opts);
+    (result, warnings)
+}
+
+/// [`reconcile`], with which records of the keyed arrays it made each of the result's
+/// from, for what walks the result beside the inputs.
+fn reconcile_paired<L: Leaf>(
+    target: &Node<L>,
+    desired: &Node<L>,
+    base: Option<&Node<L>>,
+    opts: &Options,
+) -> (Node<L>, Vec<Warning<L>>, Pairing) {
     let mut result = match target {
         Node::Map(..) => copy_for_merge(target, desired),
         _ => Node::empty_map(),
     };
 
     // 1-3: prune leaves we managed before (present in BASE) but no longer do
-    // (gone from DESIRED) -- but only where TARGET still holds the BASE value, so
-    // a value the user/app changed by hand is left alone, as is a key `--keep`
+    // (gone from DESIRED) -- but only where TARGET still holds the BASE value, or
+    // an array as an earlier version left it, so a value the user/app changed by hand is left alone, as is a key `--keep`
     // names, or an array one runs into.
     let pruned: Vec<ManagedPath> = match base {
         Some(base) if opts.prune => {
@@ -380,7 +394,15 @@ pub fn reconcile<L: Leaf>(
                     Some(Node::Array(_)) => !opts.kept_keys.run_into(p),
                     _ => true,
                 })
-                .filter(|p| result.get_path(p) == base.get_path(p))
+                .filter(|p| {
+                    let (Some(held), Some(base)) = (result.get_path(p), base.get_path(p)) else {
+                        return false;
+                    };
+                    let merge_keys = &opts.merge_keys;
+                    held == base
+                        || arrays::without_repeats(base, merge_keys, &mut p.clone()).as_ref()
+                            == Some(held)
+                })
                 .collect()
         }
         _ => Vec::new(),
@@ -391,7 +413,7 @@ pub fn reconcile<L: Leaf>(
     // alongside so the three-way array merge can see it. Array warnings bubble up
     // as `deep_merge`'s return, gaining a path segment at each level, so a location
     // is built only for the (rare) warnings.
-    let array_warnings = deep_merge(
+    let (array_warnings, pairing) = deep_merge(
         &mut result,
         target,
         desired,
@@ -428,7 +450,7 @@ pub fn reconcile<L: Leaf>(
         _ => Vec::new(),
     };
     warnings.extend(array_warnings);
-    (result, warnings)
+    (result, warnings, pairing)
 }
 
 /// A warning for each `--keep` path that ran into an array and so kept something in
@@ -558,7 +580,8 @@ fn collect<L: Leaf>(
 ///
 /// Returns any [`Warning`]s found, each with a path *relative to* `result`. Callers
 /// prepend their own key as the warnings bubble up, so a location is built only for
-/// the (rare) warnings, never for clean subtrees.
+/// the (rare) warnings, never for clean subtrees. Beside them, which records the merge
+/// paired below `result`.
 ///
 /// `path` is this node's full object-key path from the reconcile root (the Map arm
 /// pushes each key as it descends, and pops after); the array engine uses it to
@@ -570,11 +593,11 @@ fn deep_merge<L: Leaf>(
     base: Option<&Node<L>>,
     opts: &Options,
     path: &mut ManagedPath,
-) -> Vec<Warning<L>> {
+) -> (Vec<Warning<L>>, Pairing) {
     match desired {
         Node::Map(d) => {
             if let Node::Map(t) = result {
-                let mut warnings = Vec::new();
+                let (mut warnings, mut pairing) = (Vec::new(), Pairing::default());
                 for (k, dv) in d {
                     let bv = base.and_then(|b| b.as_map()).and_then(|bm| bm.get(k));
                     if let Some(rv) = t.get_mut(k) {
@@ -583,8 +606,9 @@ fn deep_merge<L: Leaf>(
                             .and_then(|tm| tm.get(k))
                             .expect("a pruned copy holds only keys TARGET holds");
                         path.push(k.clone());
-                        let sub = deep_merge(rv, tv, dv, bv, opts, path);
+                        let (sub, below) = deep_merge(rv, tv, dv, bv, opts, path);
                         path.pop();
+                        pairing.insert(k, below);
                         for mut c in sub {
                             c.path.prepend(Step::Key(k.clone()));
                             warnings.push(c);
@@ -593,19 +617,19 @@ fn deep_merge<L: Leaf>(
                         t.insert(k.clone(), dv.clone());
                     }
                 }
-                return warnings;
+                return (warnings, pairing);
             }
         }
         Node::Array(d) => {
             if let (Node::Array(_), Node::Array(t)) = (&*result, target) {
-                let (combined, warnings) =
+                let (combined, warnings, pairing) =
                     arrays::combine(t, d, base, &opts.within_array(path), path);
                 *result = Node::Array(combined);
                 // Warnings arrive with paths relative to this array (empty for the
                 // array itself, a `[field=value]` selector + subpath for one nested
                 // in a keyed record); the Map arm above prepends this array's own
                 // key as they bubble further up.
-                return warnings;
+                return (warnings, pairing);
             }
         }
         _ => {}
@@ -617,7 +641,7 @@ fn deep_merge<L: Leaf>(
     if result != desired {
         *result = desired.clone();
     }
-    Vec::new()
+    (Vec::new(), Pairing::default())
 }
 
 /// TARGET as the merge starts from it: a copy, except that a TARGET array DESIRED

@@ -240,7 +240,7 @@ impl Eq for FsLeaf {}
 // `Hash` mirrors the hand-written `PartialEq` above: a `File`'s identity is
 // `(len, digest, attrs)` and deliberately excludes `source` (path-independence
 // is what keeps re-apply a no-op), so the hash must skip `source` too or equal
-// files could hash differently and break `HashSet` dedup.
+// files could hash differently and not be matched.
 impl Hash for FsLeaf {
     fn hash<H: Hasher>(&self, state: &mut H) {
         std::mem::discriminant(self).hash(state);

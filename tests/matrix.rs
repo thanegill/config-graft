@@ -595,6 +595,57 @@ fn arrays_merge_three_way() {
 }
 
 #[test]
+fn a_list_with_repeats_is_taken_whole_from_the_side_that_changed_it() {
+    let color = |list: [i64; 3]| json!({"color": list});
+    let declared = color([0, 0, 0]);
+    for (target, desired, base, expected) in [
+        // Nobody, only DESIRED, only the app.
+        (&declared, &declared, Some(&declared), &declared),
+        (
+            &declared,
+            &color([0, 0, 1]),
+            Some(&declared),
+            &color([0, 0, 1]),
+        ),
+        (
+            &color([255, 0, 0]),
+            &declared,
+            Some(&declared),
+            &color([255, 0, 0]),
+        ),
+        // A first apply, over a key TARGET lacks or one that holds an empty list.
+        (&json!({}), &declared, None, &declared),
+        (&json!({"color": []}), &declared, None, &declared),
+        // The key deleted from a file that BASE says held it.
+        (&json!({}), &declared, Some(&declared), &declared),
+    ] {
+        writes(target, desired, base, &[], expected);
+        for next_base in [base, Some(desired)] {
+            writes(expected, desired, next_base, &["--check"], expected);
+        }
+    }
+}
+
+#[test]
+fn records_declared_under_one_key_all_stay() {
+    let declared = json!({"s": [{"name": "web", "a": 1}, {"name": "web", "b": 2}]});
+    writes(
+        &json!({}),
+        &declared,
+        None,
+        &["--merge-key=name"],
+        &declared,
+    );
+    writes(
+        &json!({"s": [{"name": "web", "a": 1, "app": 1}, {"name": "web", "b": 2}]}),
+        &declared,
+        Some(&declared),
+        &["--merge-key=name"],
+        &json!({"s": [{"name": "web", "a": 1, "app": 1}, {"name": "web", "b": 2}]}),
+    );
+}
+
+#[test]
 fn a_merge_key_matches_records_by_field() {
     // `a` is matched by its key and its fields merge (`up` is the app's), `b` is
     // pruned, `c` is unchanged and `app` is the app's own record.
@@ -743,7 +794,7 @@ fn a_diagnostic_joins_a_nested_merge_key_with_the_separator() {
         let case = Case::new(
             format,
             Some(&json!({"s": [record(json!(["x", "y"])), record(json!([]))]})),
-            &json!({"s": [record(json!(["y", "x"]))]}),
+            &json!({"s": [record(json!(["y", "x"])), {"m": {"n": "b"}}]}),
             None,
         );
         let out = case.run(&[&format.merge_key("m.n")]);
@@ -891,10 +942,11 @@ fn a_merge_key_no_element_carries_is_reported_once_for_each_list_in_a_record() {
             in_record("a") + &in_record("new"),
             "{format:?}"
         );
-        // A key DESIRED repeats is one record, so its list is reported once.
+        // Records DESIRED holds under one key are named alike, so their lists are
+        // reported once.
         let twice =
             json!({"s": [server("a", json!([{"id": 1}])), server("a", json!([{"id": 2}]))]});
-        let err = keyed_stderr(format, Some(&target), &twice, None, &["s=n", "p=port"]);
+        let err = keyed_stderr(format, None, &twice, None, &["s=n", "p=port"]);
         assert_eq!(err.matches("no element of the array").count(), 1, "{err}");
         // Matched by whole value, a record is not a place a scope starts, so only
         // the outer key is at fault.
@@ -1305,7 +1357,8 @@ fn a_duplicate_in_a_target_array_warns_without_failing() {
                     String::from_utf8(out.stderr).unwrap(),
                     format!(
                         "config-graft: warning: array `l` in TARGET holds {named} 2 times; \
-                         array membership is a set, so one is in the result\n"
+                         TARGET and DESIRED both differ from BASE here, so the merge keeps \
+                         one of them\n"
                     ),
                     "{format:?} {flags:?}"
                 );

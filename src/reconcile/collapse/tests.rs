@@ -85,6 +85,7 @@ fn a_duplicate_is_reported_only_while_more_were_held_than_kept() {
             key: None,
             held,
             kept,
+            declared_once: false,
         },
     };
     let mut warnings = vec![duplicate(1, 0), duplicate(2, 2), duplicate(2, 1)];
@@ -164,7 +165,7 @@ fn xml_pass_warnings(
         merge_keys: MergeKeys::parse(&specs, Plist::KIND.path_sep()).unwrap(),
         ..Options::default()
     };
-    let (_, warnings) = reconcile_and_judge(
+    let (_, warnings, _) = reconcile_and_judge(
         NormalizedInput {
             seen: &target,
             original: target_original.as_ref(),
@@ -206,7 +207,7 @@ fn collapses(stderr: &str) -> Vec<&str> {
 fn repeats(stderr: &str) -> Vec<&str> {
     stderr
         .lines()
-        .filter(|line| line.contains("times; array membership"))
+        .filter(|line| line.contains("times; TARGET and DESIRED"))
         .collect()
 }
 
@@ -372,7 +373,7 @@ fn a_key_collision_made_by_the_floor_is_reported_as_a_collapse() {
         );
         let count = |needle: &str| err.lines().filter(|l| l.contains(needle)).count();
         let counts = (
-            count("times; array membership"),
+            count("times; TARGET and DESIRED"),
             count("keys that normalizing made"),
         );
         (err, counts)
@@ -408,24 +409,17 @@ fn a_key_collision_made_by_the_floor_is_reported_as_a_collapse() {
         Some(&[at(200_000_000)]),
     );
     assert_eq!(counts, (0, 1));
-    // Both inputs collapsing onto one key are one collapse, of all four values.
-    let (err, counts) = run_case(
-        "both-sides",
-        &[at(200_000_000), at(700_000_000)],
-        &[at(300_000_000), at(800_000_000)],
-        None,
-    );
-    assert_eq!(counts, (0, 1));
-    assert!(err.contains("held 4 keys"), "{err}");
-    // An input's genuine repeat still counts toward the other input's collapse.
-    let (err, counts) = run_case(
-        "genuine-and-floored",
-        &[at(200_000_000), at(200_000_000)],
-        &[at(300_000_000), at(700_000_000)],
-        None,
-    );
-    assert_eq!(counts, (1, 1));
-    assert!(err.contains("held 3 keys"), "{err}");
+    // Records DESIRED holds under one key all stay, beside TARGET's that match none of
+    // them, so a key the floor made one costs neither side a record.
+    for target_ids in [[200_000_000, 700_000_000], [200_000_000, 200_000_000]] {
+        let (err, counts) = run_case(
+            "both-sides",
+            &target_ids.map(at),
+            &[at(300_000_000), at(800_000_000)],
+            None,
+        );
+        assert_eq!(counts, (0, 0), "{err}");
+    }
     // A key from each input that only the floor made equal: the merge matches the
     // two records and folds them into one, which is a collapse too.
     let (err, counts) = run_case("matched-across", &[at(700_000_000)], &[at(0)], None);
@@ -483,7 +477,7 @@ fn an_array_inside_an_element_is_not_judged_as_one_the_reconcile_combined() {
         collapses(&err),
         [format!(
             "config-graft: warning: array `arr` held 2 values that normalizing made \
-             identical, and membership is a set, so only 1 survived; {FLOOR}"
+             identical, and the merge kept only 1 of them; {FLOOR}"
         )],
         "stderr was: {err}"
     );
@@ -530,8 +524,8 @@ fn a_repeat_is_counted_by_the_original_that_repeats() {
     assert_eq!(
         repeats(&err),
         [format!(
-            "config-graft: warning: array `l` in TARGET holds {FLOORED} 2 times; array \
-             membership is a set, so one is in the result"
+            "config-graft: warning: array `l` in TARGET holds {FLOORED} 2 times; TARGET \
+             and DESIRED both differ from BASE here, so the merge keeps one of them"
         )],
         "stderr was: {err}"
     );
@@ -555,7 +549,7 @@ fn a_collapse_inside_a_keyed_record_is_reported_at_the_record() {
     };
     let at_tags = format!(
         "config-graft: warning: array `servers[name=\"web\"]:tags` held 2 values that \
-         normalizing made identical, and membership is a set, so only 1 survived; {FLOOR}"
+         normalizing made identical, and the merge kept only 1 of them; {FLOOR}"
     );
     let merge_key = ["--merge-key", "name"];
 

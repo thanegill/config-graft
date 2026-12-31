@@ -2,10 +2,8 @@
 //! the TARGET and DESIRED nodes the engine merged it from, for a format that
 //! settles in the result what its syntax cannot hold.
 
-use std::collections::HashMap;
-
 use super::arrays::{key_of, merge_key_fields};
-use super::{ManagedPath, Options};
+use super::{ManagedPath, Options, Pairing};
 use crate::value::{Leaf, Node};
 use crate::warning::{DiagnosticPath, Step};
 
@@ -20,15 +18,15 @@ pub(crate) struct Merged<'a, L: Leaf> {
 /// Calls `visit` on each node of `result` the reconcile merged out of `target`'s
 /// and `desired`'s, outermost first, and lets it change that node: the roots,
 /// each map key both inputs and the result hold and, under `--merge-key`, each
-/// record the two inputs share, paired as the engine paired it, through
-/// [`merge_key_fields`] and [`key_of`]. An element of an array matched by whole
-/// value is taken whole, so nothing below one is visited. `visit` is given its
-/// parent's context and returns its own, which the nodes below it are given;
-/// what it removes from a node is not walked.
+/// record the engine merged out of one of each input's, as `pairing` has it. An
+/// element matched by whole value is taken whole, so nothing below one is visited.
+/// `visit` is given its parent's context and returns its own, which the nodes below
+/// it are given; what it removes from a node is not walked.
 pub(crate) fn for_each_merged<L: Leaf, C>(
     target: &Node<L>,
     desired: &Node<L>,
     result: &mut Node<L>,
+    pairing: &Pairing,
     opts: &Options,
     context: &C,
     visit: &mut impl FnMut(&C, Merged<'_, L>, &mut Node<L>) -> C,
@@ -44,6 +42,7 @@ pub(crate) fn for_each_merged<L: Leaf, C>(
         target,
         desired,
         result,
+        Some(pairing),
         opts,
         &mut ManagedPath::new(),
         &mut DiagnosticPath::new(),
@@ -60,6 +59,7 @@ fn walk_below<L: Leaf, C>(
     target: &Node<L>,
     desired: &Node<L>,
     result: &mut Node<L>,
+    pairing: Option<&Pairing>,
     opts: &Options,
     scope: &mut ManagedPath,
     path: &mut DiagnosticPath,
@@ -84,7 +84,10 @@ fn walk_below<L: Leaf, C>(
                     },
                     result,
                 );
-                walk_below(target, desired, result, opts, scope, path, &inner, visit);
+                let below = pairing.and_then(|pairing| pairing.key(key));
+                walk_below(
+                    target, desired, result, below, opts, scope, path, &inner, visit,
+                );
                 scope.pop();
                 path.pop();
             }
@@ -93,27 +96,15 @@ fn walk_below<L: Leaf, C>(
             let Some(keys) = merge_key_fields(target_seen, desired_seen, opts, scope) else {
                 return;
             };
-            let (target_first, desired_first) = (
-                first_index_by_key(target_seen, keys),
-                first_index_by_key(desired_seen, keys),
-            );
-            for survivor in result_seen.iter_mut() {
-                let Some((selector, target_index, desired_index)) = key_of(survivor, keys)
-                    .and_then(|identity| {
-                        let (field, value) = identity;
-                        Some((
-                            Step::Selector {
-                                field: field.to_vec(),
-                                value: value.to_string(),
-                            },
-                            *target_first.get(&identity)?,
-                            *desired_first.get(&identity)?,
-                        ))
-                    })
-                else {
-                    continue;
+            for record in pairing.map_or(&[][..], Pairing::records) {
+                let survivor = &mut result_seen[record.result];
+                let (field, value) = key_of(survivor, keys).expect("a paired record is keyed");
+                let selector = Step::Selector {
+                    field: field.to_vec(),
+                    value: value.to_string(),
                 };
-                let (target, desired) = (&target_seen[target_index], &desired_seen[desired_index]);
+                let (target, desired) =
+                    (&target_seen[record.target], &desired_seen[record.desired]);
                 path.push(selector);
                 let inner = visit(
                     context,
@@ -128,6 +119,7 @@ fn walk_below<L: Leaf, C>(
                     target,
                     desired,
                     survivor,
+                    record.below(),
                     opts,
                     &mut ManagedPath::new(),
                     path,
@@ -139,19 +131,4 @@ fn walk_below<L: Leaf, C>(
         }
         _ => {}
     }
-}
-
-/// Where each identity first appears among `seen`, which is the record the
-/// engine merges for it.
-pub(super) fn first_index_by_key<'a, L: Leaf>(
-    seen: &'a [Node<L>],
-    keys: &'a [ManagedPath],
-) -> HashMap<(&'a [String], &'a Node<L>), usize> {
-    let mut first = HashMap::new();
-    for (index, element) in seen.iter().enumerate() {
-        if let Some(identity) = key_of(element, keys) {
-            first.entry(identity).or_insert(index);
-        }
-    }
-    first
 }

@@ -764,6 +764,23 @@ fn a_nested_text_key_matches_no_empty_element_and_leaves_the_rest_as_written() {
 }
 
 #[test]
+fn equal_elements_desired_repeats_all_stay() {
+    let declared = "<r><c>0</c><c>0</c><c>0</c></r>";
+    let changed = "<r><c>0</c><c>0</c><c>1</c></r>";
+    let written = reconciled("", declared, None, &[]);
+    assert_eq!(written.matches("<c>0</c>").count(), 3, "{written}");
+    for base in [None, Some(declared)] {
+        assert_eq!(reconciled(&written, declared, base, &[]), written);
+    }
+    let edited = reconciled(declared, changed, Some(declared), &[]);
+    assert_eq!(edited, changed);
+    assert_eq!(reconciled(&edited, changed, Some(declared), &[]), edited);
+    // The app removed one, and its list stands.
+    let shorter = "<r><c>0</c><c>0</c></r>";
+    assert_eq!(reconciled(shorter, declared, Some(declared), &[]), shorter);
+}
+
+#[test]
 fn a_nested_merge_key_is_named_with_a_slash() {
     let fx = Fixture::new("xml");
     let (target, desired) = (fx.target(), fx.desired());
@@ -774,8 +791,8 @@ fn a_nested_merge_key_is_named_with_a_slash() {
     let out = run(&["xml", "--merge-key", "r/f=t/@id", paths[0], paths[1]]);
     assert_eq!(
         String::from_utf8_lossy(&out.stderr),
-        "config-graft: warning: array `r/f` in TARGET holds [t/@id=\"a\"] 2 times; array \
-         membership is a set, so one is in the result\n"
+        "config-graft: warning: array `r/f` in TARGET holds [t/@id=\"a\"] 2 times; DESIRED \
+         holds one record under that key, so the merge keeps the first and drops the rest\n"
     );
     fs::write(&target, "<r><f/></r>").unwrap();
     let out = run(&["xml", "--merge-key", "r/f=t/@id,@n", paths[0], paths[1]]);

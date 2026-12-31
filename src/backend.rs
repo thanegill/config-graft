@@ -20,7 +20,7 @@ use crate::format::{
 };
 use crate::hook::{self, EncodeMismatch, Hook, HookEnv, HookFailure};
 use crate::reconcile::collapse::{self, Normalized, NormalizedInput};
-use crate::reconcile::{KeptKeys, MergeKeys, Options};
+use crate::reconcile::{KeptKeys, MergeKeys, Options, Pairing};
 use crate::run::{deliver, run_passes, Disposition, Pass};
 use crate::value::{Leaf, Node};
 use crate::warning::{drop_superseded, emit, DiagnosticPath, Warning, WarningKind};
@@ -144,13 +144,14 @@ pub(crate) trait Backend {
     }
 
     /// Settle in the reconciled `result`, against `target` and `desired` as the
-    /// reconcile saw them, what only the writer can judge, before `--diff` and
-    /// [`Backend::prepare`] compare them, with a warning for what that removed.
-    /// Default: nothing.
+    /// reconcile saw them and paired their records, what only the writer can judge,
+    /// before `--diff` and [`Backend::prepare`] compare them, with a warning for what
+    /// that removed. Default: nothing.
     fn settle_result(
         _options: &Options,
         _target: &Node<Self::Leaf>,
         _desired: &Node<Self::Leaf>,
+        _pairing: &Pairing,
         _result: &mut Node<Self::Leaf>,
     ) -> Vec<Warning<Self::Leaf>> {
         Vec::new()
@@ -220,13 +221,14 @@ pub(crate) trait Backend {
         };
         let mut warnings = Self::unify(args, &mut target.node, &mut desired.node, base.as_mut())?;
         // Diagnostics only: none of these change the exit code.
-        let (mut result, reconciled) = collapse::reconcile_and_judge(
+        let (mut result, reconciled, pairing) = collapse::reconcile_and_judge(
             target.for_audit(),
             desired.for_audit(),
             base.as_ref(),
             &opts,
         );
-        let settled = Self::settle_result(&opts, &target.node, &desired.node, &mut result);
+        let settled =
+            Self::settle_result(&opts, &target.node, &desired.node, &pairing, &mut result);
         warnings.extend(reconciled);
         warnings.extend(settled);
         drop_superseded(&mut warnings);
@@ -497,9 +499,10 @@ impl<F: Format> Backend for ByteBackend<F> {
         options: &Options,
         target: &Node<F::Leaf>,
         desired: &Node<F::Leaf>,
+        pairing: &Pairing,
         result: &mut Node<F::Leaf>,
     ) -> Vec<Warning<F::Leaf>> {
-        F::settle_result(options, target, desired, result)
+        F::settle_result(options, target, desired, pairing, result)
     }
 
     /// Read through a symlinked TARGET, so under `--follow-symlinks` this is the

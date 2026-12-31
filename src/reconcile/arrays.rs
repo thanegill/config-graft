@@ -5,20 +5,28 @@
 //! matches elements by whole value by default, or -- when a key field is configured
 //! and every element of both sides is an object carrying it -- by that key,
 //! deep-merging the matched records.
+//!
+//! A value an input repeats is matched by its count too: the second `0` of one input is
+//! the second `0` of another. So repeats merge like any other element, except where
+//! both sides changed the array, which drops them first
+//! ([`Identified::drop_contested_repeats`]). A key DESIRED holds several records of says
+//! of none which it is, so those are matched by whole value too
+//! ([`Identified::tell_declared_repeats_apart`]).
 
-use super::{reconcile, ManagedPath, Options};
+use super::pairing::Pairing;
+use super::{reconcile_paired, ManagedPath, MergeKeys, Options};
 use crate::value::{Leaf, Node};
 use crate::warning::{DiagnosticPath, Source, Step, Warning, WarningKind};
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
-use std::hash::Hash;
+use std::cell::LazyCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Merge a TARGET array with a DESIRED array three-way against `base`, returning
-/// the new element list and any [`Warning`]s (each with a path *relative to* this
-/// array -- empty for a contradictory reorder of the array itself, a
-/// `[field=value]` element selector for a conflict nested inside a keyed record).
-/// BASE elements only matter when BASE is itself an array here; anything else
-/// (absent / type change) leaves membership a plain two-way union. `path` is this
+/// the new element list, any [`Warning`]s (each with a path *relative to* this array --
+/// empty for a contradictory reorder of the array itself, a `[field=value]` element
+/// selector for a conflict nested inside a keyed record), and which records of the two
+/// it paired. BASE elements only matter when BASE is itself an array here; anything
+/// else (absent / type change) leaves membership a plain two-way union. `path` is this
 /// array's full object-key path from the reconcile root -- used to resolve per-path
 /// merge keys.
 pub(super) fn combine<L: Leaf>(
@@ -27,7 +35,7 @@ pub(super) fn combine<L: Leaf>(
     base: Option<&Node<L>>,
     opts: &Options,
     path: &ManagedPath,
-) -> (Vec<Node<L>>, Vec<Warning<L>>) {
+) -> (Vec<Node<L>>, Vec<Warning<L>>, Pairing) {
     let base_arr: &[Node<L>] = match base {
         Some(Node::Array(b)) => b,
         _ => &[],
@@ -60,347 +68,737 @@ pub(super) fn merge_key_fields<'o, L: Leaf>(
 
 /// Move-aware three-way merge of two arrays via a generalized topological sort
 /// (GTS). Elements are matched by **identity** -- the whole value by default, or,
-/// when [`merge_key_fields`] found `keys`, by the first of them each element
-/// carries (a keyed record). Matched keyed records are three-way *merged* (fields
-/// reconciled); value-matched elements are taken as-is. Returns the ordered
-/// survivors and any [`Warning`]s (a contradictory reorder at this array,
-/// plus, in keyed mode, conflicts nested inside a merged record).
+/// when [`merge_key_fields`] found `keys`, the first of them each element carries (a
+/// keyed record). Copies of one value are matched by how many come before them, and so
+/// are the records of a key DESIRED holds several of, each by its whole value. Records
+/// matched by key are three-way *merged* (fields reconciled); value-matched elements
+/// are taken as TARGET spells them. Returns the ordered survivors, any [`Warning`]s --
+/// a contradictory reorder of this array, those from inside a merged record, with a
+/// `[field=value]` selector prepended to their path so it locates down to the record
+/// (`[name="web"].tags`), each repeat dropped and each key whose records it left unsure
+/// -- and which records it paired.
 fn ordered_merge<L: Leaf>(
     target: &[Node<L>],
     desired: &[Node<L>],
     base: &[Node<L>],
     opts: &Options,
     keys: Option<&[ManagedPath]>,
-) -> (Vec<Node<L>>, Vec<Warning<L>>) {
-    match keys {
-        Some(keys) => keyed_merge(target, desired, base, opts, keys),
-        None => value_merge(target, desired, base, opts.prune),
+) -> (Vec<Node<L>>, Vec<Warning<L>>, Pairing) {
+    let mut inputs = Identified::new(target, desired, base, keys);
+    let held = inputs.held();
+    let (target_held, desired_held) = (inputs.target.clone(), inputs.desired.clone());
+    if keys.is_some() {
+        inputs.keep_one_of_each_declared_once(&held);
+        inputs.drop_contested_repeats_of_undeclared(&held);
+        inputs.tell_declared_repeats_apart(&held, [target, desired, base]);
+    } else {
+        inputs.take_a_shortened_target_as_applied();
+        inputs.drop_contested_repeats();
     }
-}
-
-/// Value-identity merge: survivors are the membership set (by value); each is
-/// emitted as-is. Elements are whole values (no recursion), so the only possible
-/// conflict is a contradictory reorder of the array itself.
-fn value_merge<L: Leaf>(
-    target: &[Node<L>],
-    desired: &[Node<L>],
-    base: &[Node<L>],
-    prune: bool,
-) -> (Vec<Node<L>>, Vec<Warning<L>>) {
-    let values = Interned::new(target, desired, base);
-    let survivors = membership_merge(&values, prune);
-    let mut survivor_index = vec![None; values.distinct.len()];
-    for (index, &value) in survivors.iter().enumerate() {
-        survivor_index[value] = Some(index);
-    }
-    let position = |&value: &usize| survivor_index[value];
-    let merged = survivors
-        .iter()
-        .map(|&value| Cow::Borrowed(values.distinct[value]))
-        .collect();
-    let (out, mut warnings) = assemble(
-        merged,
-        values.target.iter().map(position),
-        values.desired.iter().map(position),
-        values.base.iter().map(position),
+    let elements = Elements::new(&inputs);
+    let mut survivors = elements.survivors(target, base, &inputs.held(), opts, keys.is_some());
+    inputs.restore_shortened_keys(
+        &elements,
+        &mut survivors,
+        &held,
+        [target, desired, base],
+        opts,
     );
-    warnings.extend(value_duplicates(
-        target,
-        &values.target,
-        &survivor_index,
+
+    let mut kept = vec![0; held.target.len()];
+    let mut place = vec![None; elements.all.len()];
+    let mut merged: Vec<Cow<'_, Node<L>>> = Vec::with_capacity(survivors.len());
+    let mut paired = Vec::new();
+    for (index, &survivor) in survivors.iter().enumerate() {
+        let element = &elements.all[survivor];
+        place[survivor] = Some(index);
+        kept[inputs.key[element.identity]] += 1;
+        merged.push(match (element.target, element.desired) {
+            (Some(t), Some(d)) if keys.is_some() && !inputs.is_by_value(element.identity) => {
+                let (record, warnings, pairing) = reconcile_paired(
+                    &target[t],
+                    &desired[d],
+                    element.base.map(|b| &base[b]),
+                    opts,
+                );
+                paired.push((index, [t, d], warnings, pairing));
+                Cow::Owned(record)
+            }
+            (Some(t), _) => Cow::Borrowed(&target[t]),
+            (None, Some(d)) => Cow::Borrowed(&desired[d]),
+            (None, None) => unreachable!("a survivor comes from target or desired"),
+        });
+    }
+
+    let removed_from_target = |identity: usize| {
+        if opts.prune {
+            held.base[identity].saturating_sub(held.desired[identity])
+        } else {
+            0
+        }
+    };
+    // Copies matched by value are all alike, but records under one key are not: only
+    // one that is still BASE's is a removal, and any other the merge drops is lost.
+    let removed_records = LazyCell::new(|| {
+        let base_records: HashSet<&Node<L>> = base.iter().collect();
+        let mut dropped = vec![true; target.len()];
+        for t in survivors.iter().filter_map(|&s| elements.all[s].target) {
+            dropped[t] = false;
+        }
+        let mut removed = vec![0; held.target.len()];
+        for &(identity, t) in &target_held {
+            removed[identity] += usize::from(dropped[t] && base_records.contains(&target[t]));
+        }
+        removed
+    });
+    let placed = |seq: &[usize]| seq.iter().filter_map(|&e| place[e]).collect();
+    let (mut out, order, mut warnings) = assemble(
+        merged,
+        placed(&elements.target),
+        placed(&elements.desired),
+        placed(&elements.base),
+    );
+
+    let mut place_of = vec![0; order.len()];
+    for (result, &index) in order.iter().enumerate() {
+        place_of[index] = result;
+    }
+    if keys.is_none()
+        && inputs.is_shortened_desired(&order, &desired_held, |index| {
+            elements.all[survivors[index]].identity
+        })
+    {
+        // As the next run would, for which this is DESIRED's array as an earlier version
+        // left it.
+        out = in_targets_spelling(&target_held, &desired_held, [target, desired]);
+        kept.clone_from(&held.desired);
+    }
+    let mut pairing = Pairing::default();
+    for (index, [t, d], nested, below) in paired {
+        for mut warning in nested {
+            let (field, key) =
+                identity_of(&target[t], keys).expect("gated: every target element is keyed");
+            warning.path.prepend(Step::Selector {
+                field: field.to_vec(),
+                value: key.to_string(),
+            });
+            warnings.push(warning);
+        }
+        pairing.push([place_of[index], t, d], below);
+    }
+    pairing.settle();
+
+    warnings.extend(dropped_repeats(
         Source::Target,
+        target,
+        &target_held,
+        keys,
+        &held,
+        &kept,
+        |identity| match (removed_from_target(identity), keys) {
+            (0, _) => 0,
+            (removed, None) => removed,
+            (removed, Some(_)) => removed.min(removed_records[identity]),
+        },
     ));
-    warnings.extend(value_duplicates(
-        desired,
-        &values.desired,
-        &survivor_index,
+    warnings.extend(dropped_repeats(
         Source::Desired,
+        desired,
+        &desired_held,
+        keys,
+        &held,
+        &kept,
+        |identity| held.base[identity].saturating_sub(held.target[identity]),
     ));
-    (out, warnings)
+    let unmatched = inputs.unmatched(&elements, |element| place[element].is_some());
+    for &(identity, t) in &inputs.first_copies(&target_held, |_| true) {
+        if !unmatched.contains(&identity) {
+            continue;
+        }
+        let (field, key) =
+            identity_of(&target[t], keys).expect("gated: every target element is keyed");
+        warnings.push(Warning {
+            path: DiagnosticPath::new(),
+            kind: WarningKind::UnmatchedRecords {
+                key: key.clone(),
+                field: field.to_vec(),
+            },
+        });
+    }
+    (out, warnings, pairing)
 }
 
-/// The three inputs of a value merge with each element replaced by the index of
-/// its value among the distinct values they hold, numbered in the order TARGET,
-/// DESIRED, then BASE first holds each. `distinct` keeps that first copy, so where
-/// two inputs spell one value differently (`1.0` and `1`) it is TARGET's, then
-/// DESIRED's, then BASE's. Hashing an element is what a long array spends its
-/// time on (a JSON number hashes by the value its literal denotes), so each
-/// element is hashed here once and the merge works on the indexes.
-struct Interned<'a, L: Leaf> {
-    distinct: Vec<&'a Node<L>>,
-    target: Vec<usize>,
-    desired: Vec<usize>,
-    base: Vec<usize>,
+/// An element: the number of its identity, and its index in its input.
+type Numbered = (usize, usize);
+
+/// The three inputs of a merge with their elements' identities numbered. Hashing an
+/// element is what a long array spends its time on (a JSON number hashes by the
+/// value its literal denotes), so each is hashed here once and the merge works on
+/// the numbers.
+struct Identified {
+    /// For each identity, that of its key: itself, but for a record matched by its whole
+    /// value though the array is keyed.
+    key: Vec<usize>,
+    target: Vec<Numbered>,
+    desired: Vec<Numbered>,
+    base: Vec<Numbered>,
 }
 
-impl<'a, L: Leaf> Interned<'a, L> {
-    fn new(target: &'a [Node<L>], desired: &'a [Node<L>], base: &'a [Node<L>]) -> Self {
-        // An upper bound on the distinct values, so the map never grows: growing
-        // hashes every entry again.
-        let mut index_of: HashMap<&'a Node<L>, usize> =
+impl Identified {
+    fn new<L: Leaf>(
+        target: &[Node<L>],
+        desired: &[Node<L>],
+        base: &[Node<L>],
+        keys: Option<&[ManagedPath]>,
+    ) -> Self {
+        // An upper bound on the identities, so the map never grows: growing hashes
+        // every entry again.
+        let mut number_of: HashMap<Ident<'_, L>, usize> =
             HashMap::with_capacity(target.len() + desired.len() + base.len());
-        let mut distinct = Vec::new();
-        let mut intern = |seq: &'a [Node<L>]| -> Vec<usize> {
-            seq.iter()
-                .map(|element| {
-                    *index_of.entry(element).or_insert_with(|| {
-                        distinct.push(element);
-                        distinct.len() - 1
-                    })
-                })
-                .collect()
-        };
-        let (target, desired, base) = (intern(target), intern(desired), intern(base));
-        Interned {
-            distinct,
+        let mut distinct = 0;
+        let mut numbered = Vec::with_capacity(3);
+        for input in [target, desired, base] {
+            let mut numbers = Vec::with_capacity(input.len());
+            for (index, element) in input.iter().enumerate() {
+                // A BASE element that carries no key is like no other.
+                let number = match identity_of(element, keys) {
+                    Some(identity) => *number_of.entry(identity).or_insert(distinct),
+                    None => distinct,
+                };
+                distinct = distinct.max(number + 1);
+                numbers.push((number, index));
+            }
+            numbered.push(numbers);
+        }
+        let [target, desired, base] =
+            <[Vec<Numbered>; 3]>::try_from(numbered).expect("one for each input");
+        Identified {
+            key: (0..distinct).collect(),
             target,
             desired,
             base,
         }
     }
-}
 
-/// Key-identity merge: elements are matched by the first present `keys` field.
-/// Survivors are the membership set of *keys*, except that a record DESIRED dropped
-/// is pruned only while TARGET's still equals BASE's, as one value; each survivor's
-/// value is the three-way merge of the matched objects (or the lone side's object
-/// when present on only one branch). A conflict *inside* a merged record is surfaced
-/// too, with a `[field=value]` element selector prepended to its path so it locates
-/// down to the record (e.g. `[name="web"].tags`).
-fn keyed_merge<'a, L: Leaf>(
-    target: &'a [Node<L>],
-    desired: &'a [Node<L>],
-    base: &'a [Node<L>],
-    opts: &Options,
-    keys: &'a [ManagedPath],
-) -> (Vec<Node<L>>, Vec<Warning<L>>) {
-    let key = |e: &'a Node<L>| key_of(e, keys);
-    let mut by_key: HashMap<Ident<'a, L>, KeyedRecords<'a, L>> = HashMap::new();
-    for e in target {
-        let k = key(e).expect("gated: every target element is keyed");
-        by_key.entry(k).or_default().target.get_or_insert(e);
+    /// Whether an identity is a record's whole value though the array is keyed.
+    fn is_by_value(&self, identity: usize) -> bool {
+        self.key[identity] != identity
     }
-    for e in desired {
-        let k = key(e).expect("gated: every desired element is keyed");
-        by_key.entry(k).or_default().desired.get_or_insert(e);
-    }
-    for e in base {
-        if let Some(records) = key(e).and_then(|k| by_key.get_mut(&k)) {
-            records.base.get_or_insert(e);
+
+    /// How many times each input holds each identity.
+    fn held(&self) -> Held {
+        Held {
+            target: self.tally(&self.target),
+            desired: self.tally(&self.desired),
+            base: self.tally(&self.base),
         }
     }
 
-    // Survivor keys, in membership order: the `membership_merge` rule on keys,
-    // except that a dropped record the app edited survives.
-    let mut survivors: Vec<Ident<'a, L>> = Vec::new();
-    let mut survive = |k: Ident<'a, L>, records: &mut KeyedRecords<'a, L>| {
-        if records.survivor_index.is_none() {
-            records.survivor_index = Some(survivors.len());
-            survivors.push(k);
+    /// How many times `seq` holds each identity.
+    fn tally(&self, seq: &[Numbered]) -> Vec<usize> {
+        let mut held = vec![0; self.key.len()];
+        for &(identity, _) in seq {
+            held[identity] += 1;
         }
-    };
-    for e in target {
-        let k = key(e).expect("gated: every target element is keyed");
-        let records = by_key.get_mut(&k).expect("every target key was noted");
-        let pruned = opts.prune && records.desired.is_none() && records.base == records.target;
-        if !pruned {
-            survive(k, records);
-        }
-    }
-    for e in desired {
-        let k = key(e).expect("gated: every desired element is keyed");
-        let records = by_key.get_mut(&k).expect("every desired key was noted");
-        let removed_from_target = records.base.is_some() && records.target.is_none();
-        if !removed_from_target {
-            survive(k, records);
-        }
+        held
     }
 
-    // Merged value per survivor key. When a survivor is present on both sides its
-    // fields are reconciled recursively; any conflict from that merge is kept,
-    // tagged with the record's `[field=value]` selector so it locates inside the
-    // array.
-    let mut merged: Vec<Cow<'a, Node<L>>> = Vec::with_capacity(survivors.len());
-    let mut nested: Vec<Warning<L>> = Vec::new();
-    for k in &survivors {
-        let records = &by_key[k];
-        let value = match (records.target, records.desired) {
-            (Some(t), Some(d)) => {
-                let (m, conflicts) = reconcile(t, d, records.base, opts);
-                let (field, key_value) = k;
-                let selector = Step::Selector {
-                    field: field.to_vec(),
-                    value: key_value.to_string(),
-                };
-                for mut c in conflicts {
-                    c.path.prepend(selector.clone());
-                    nested.push(c);
-                }
-                Cow::Owned(m)
+    /// Keep only the first of TARGET's and BASE's records under each key DESIRED holds
+    /// once. A key names one record where DESIRED says there is one, and a second is
+    /// most often what a run that matched the array by value left behind.
+    fn keep_one_of_each_declared_once(&mut self, held: &Held) {
+        let once = |identity: usize| held.desired[identity] == 1;
+        self.target = self.first_copies(&self.target, once);
+        self.base = self.first_copies(&self.base, once);
+    }
+
+    /// Match the records of each key DESIRED holds several of by their whole values: the
+    /// key does not say which is which, and a guess could put what the app wrote in one
+    /// record beside another's fields.
+    fn tell_declared_repeats_apart<L: Leaf>(&mut self, held: &Held, inputs: [&[Node<L>]; 3]) {
+        let repeated = |identity: usize| held.desired[identity] > 1;
+        let key = &mut self.key;
+        let mut number_of: HashMap<(usize, &Node<L>), usize> = HashMap::new();
+        for (seq, input) in [&mut self.target, &mut self.desired, &mut self.base]
+            .into_iter()
+            .zip(inputs)
+        {
+            for (identity, index) in seq.iter_mut().filter(|(identity, _)| repeated(*identity)) {
+                let of_key = *identity;
+                *identity = *number_of
+                    .entry((of_key, &input[*index]))
+                    .or_insert_with(|| {
+                        key.push(of_key);
+                        key.len() - 1
+                    });
             }
-            (Some(t), None) => Cow::Borrowed(t),
-            (None, Some(d)) => Cow::Borrowed(d),
-            (None, None) => unreachable!("a survivor key comes from target or desired"),
+        }
+    }
+
+    /// Up to 0.1.1 a run kept one record under a key, so where TARGET holds just one, or
+    /// the merge would leave just one, those DESIRED still declares were cut rather than
+    /// deleted: put them among the `survivors`, all but the one TARGET's was made from.
+    /// Where TARGET's is still BASE's but for repeats cut inside it too, take it out, and
+    /// DESIRED's own takes its place.
+    fn restore_shortened_keys<L: Leaf>(
+        &self,
+        elements: &Elements,
+        survivors: &mut Vec<usize>,
+        held: &Held,
+        [target, desired, base]: [&[Node<L>]; 3],
+        opts: &Options,
+    ) {
+        let key_of = |&element: &usize| {
+            let identity = elements.all[element].identity;
+            self.is_by_value(identity).then(|| self.key[identity])
         };
-        merged.push(value);
+        let mut left: HashMap<usize, Vec<usize>> = HashMap::new();
+        for element in elements.desired.iter().chain(&elements.target) {
+            if let Some(key) = key_of(element) {
+                left.entry(key).or_default();
+            }
+        }
+        for element in survivors.iter() {
+            if let Some(key) = key_of(element) {
+                left.entry(key).or_default().push(*element);
+            }
+        }
+        left.retain(|&key, left| held.target[key] == 1 || left.len() == 1);
+        if left.is_empty() {
+            return;
+        }
+
+        // The record of TARGET's own under each key that DESIRED does not hold as it is.
+        let own: HashMap<usize, &Node<L>> = left
+            .iter()
+            .filter_map(|(&key, left)| {
+                let elements = left.iter().map(|&element| &elements.all[element]);
+                let mut own = elements.filter(|element| element.desired.is_none());
+                own.find_map(|element| Some((key, &target[element.target?])))
+            })
+            .collect();
+        let mut taken_out: HashSet<usize> = HashSet::new();
+        for element in &elements.base {
+            let (Some(key), Some(b)) = (key_of(element), elements.all[*element].base) else {
+                continue;
+            };
+            let is_cut = |record: &Node<L>| {
+                record_without_repeats(&base[b], &opts.merge_keys).as_ref() == Some(record)
+            };
+            // Without a prune nothing goes but what DESIRED holds whole.
+            let may_go = opts.prune || elements.all[*element].desired.is_some();
+            if may_go
+                && left.contains_key(&key)
+                && own.get(&key).is_some_and(|record| is_cut(record))
+            {
+                taken_out.insert(key);
+            }
+        }
+        survivors.retain(|element| {
+            let is_targets = elements.all[*element].target.is_some();
+            !(is_targets && key_of(element).is_some_and(|key| taken_out.contains(&key)))
+        });
+
+        let mut in_result = vec![false; elements.all.len()];
+        for &element in survivors.iter() {
+            in_result[element] = true;
+        }
+        let mut restored: Vec<usize> = Vec::new();
+        for &element in &elements.desired {
+            if !in_result[element] && key_of(&element).is_some_and(|key| left.contains_key(&key)) {
+                restored.push(element);
+            }
+        }
+        let mut origin_of: HashMap<usize, usize> = HashMap::new();
+        for element in &restored {
+            let (Some(key), Some(d)) = (key_of(element), elements.all[*element].desired) else {
+                continue;
+            };
+            let is_origin = !taken_out.contains(&key)
+                && own
+                    .get(&key)
+                    .is_some_and(|record| holds(record, &desired[d]));
+            if is_origin {
+                let identity = elements.all[*element].identity;
+                origin_of.entry(key).or_insert(identity);
+            }
+        }
+        // Of equal ones the last stays out: the next run numbers the others from the first.
+        let mut left_out: HashMap<usize, usize> = HashMap::new();
+        for &element in &restored {
+            let identity = elements.all[element].identity;
+            if origin_of.get(&self.key[identity]) == Some(&identity) {
+                left_out.insert(identity, element);
+            }
+        }
+        restored.retain(|&element| left_out.get(&elements.all[element].identity) != Some(&element));
+        survivors.extend(restored);
     }
 
-    let position = |e: &Node<L>| key_of(e, keys).and_then(|k| by_key.get(&k)?.survivor_index);
-    let (out, mut conflicts) = assemble(
-        merged,
-        target.iter().map(position),
-        desired.iter().map(position),
-        base.iter().map(position),
-    );
-    conflicts.append(&mut nested);
-    conflicts.extend(key_duplicates(target, keys, &out, Source::Target));
-    conflicts.extend(key_duplicates(desired, keys, &out, Source::Desired));
-    (out, conflicts)
-}
+    /// The keys DESIRED holds several records of where it added one while one the app
+    /// wrote something in matches none of DESIRED's: the two may be one record. Not
+    /// where each of the app's can be one that DESIRED still declares and TARGET no
+    /// longer holds, and DESIRED changed none.
+    fn unmatched(&self, elements: &Elements, survives: impl Fn(usize) -> bool) -> BTreeSet<usize> {
+        #[derive(Default)]
+        struct Changes {
+            added: bool,
+            written: usize,
+            edited: usize,
+            replaced: bool,
+        }
+        let in_base = self.tally(&self.base);
+        let mut changes: BTreeMap<usize, Changes> = BTreeMap::new();
+        for (index, element) in elements.all.iter().enumerate() {
+            if !self.is_by_value(element.identity) {
+                continue;
+            }
+            let changes = changes.entry(self.key[element.identity]).or_default();
+            match (element.target, element.desired, element.base) {
+                (Some(_), None, None) if survives(index) => {
+                    changes.written += usize::from(in_base[element.identity] == 0);
+                }
+                (None, Some(_), _) if survives(index) => changes.added = true,
+                (None, Some(_), _) => changes.edited += 1,
+                (None, None, Some(_)) => changes.replaced = true,
+                _ => {}
+            }
+        }
+        changes
+            .into_iter()
+            .filter(|(_, c)| c.added && c.written > 0 && (c.replaced || c.written > c.edited))
+            .map(|(key, _)| key)
+            .collect()
+    }
 
-/// Where one merge key turns up: its first record in each input, which is the one
-/// a match uses, and its index among the survivors if it survives. Only keys TARGET
-/// or DESIRED holds get an entry; survival and the merge consult BASE for no other.
-struct KeyedRecords<'a, L: Leaf> {
-    target: Option<&'a Node<L>>,
-    desired: Option<&'a Node<L>>,
-    base: Option<&'a Node<L>>,
-    survivor_index: Option<usize>,
-}
+    /// Up to 0.1.1 a run cut an array's repeats, so a TARGET that is BASE's array with
+    /// each element once counts as unchanged by the app, as if BASE held each once too.
+    fn take_a_shortened_target_as_applied(&mut self) {
+        let once = self.first_copies(&self.base, |_| true);
+        if once.len() < self.base.len() && same_identities(&once, &self.target) {
+            self.base = once;
+        }
+    }
 
-impl<L: Leaf> Default for KeyedRecords<'_, L> {
-    fn default() -> Self {
-        Self {
-            target: None,
-            desired: None,
-            base: None,
-            survivor_index: None,
+    /// Whether the result, whose elements `order` gives, is `desired` with each element
+    /// once where that repeats some.
+    fn is_shortened_desired(
+        &self,
+        order: &[usize],
+        desired: &[Numbered],
+        identity: impl Fn(usize) -> usize,
+    ) -> bool {
+        let once = self.first_copies(desired, |_| true);
+        once.len() < desired.len()
+            && once.len() == order.len()
+            && (once.iter().zip(order)).all(|(&(wanted, _), &index)| wanted == identity(index))
+    }
+
+    /// Whether both sides changed the array since BASE and TARGET lacks some of what
+    /// DESIRED holds. Where only one side changed it, the other has no say in what it
+    /// repeats, and where TARGET holds all DESIRED does, as after a run that brought it
+    /// in, there is nothing to add.
+    fn is_contested(&self) -> bool {
+        let (in_target, in_desired) = (self.tally(&self.target), self.tally(&self.desired));
+        !self.is_base(&self.target)
+            && !self.is_base(&self.desired)
+            && in_target
+                .iter()
+                .zip(&in_desired)
+                .any(|(held, wanted)| held < wanted)
+    }
+
+    fn is_base(&self, seq: &[Numbered]) -> bool {
+        same_identities(seq, &self.base)
+    }
+
+    /// `seq` without what it repeats, of the identities `once` picks.
+    fn first_copies(&self, seq: &[Numbered], once: impl Fn(usize) -> bool) -> Vec<Numbered> {
+        let mut seen = vec![false; self.key.len()];
+        seq.iter()
+            .copied()
+            .filter(|&(identity, _)| {
+                !std::mem::replace(&mut seen[identity], true) || !once(identity)
+            })
+            .collect()
+    }
+
+    /// Drop what TARGET and DESIRED repeat where the array
+    /// [`is_contested`](Self::is_contested), since nothing then says which of two counts
+    /// of one value is meant.
+    ///
+    /// Where TARGET differs from BASE only by repeats, dropping them leaves it
+    /// unchanged, so DESIRED keeps its own, as it would on the next run.
+    fn drop_contested_repeats(&mut self) {
+        if !self.is_contested() {
+            return;
+        }
+        self.target = self.first_copies(&self.target, |_| true);
+        self.take_a_shortened_target_as_applied();
+        if !self.is_base(&self.target) {
+            self.desired = self.first_copies(&self.desired, |_| true);
+        }
+    }
+
+    /// Of a keyed array that [`is_contested`](Self::is_contested), keep only TARGET's
+    /// first record under each key DESIRED does not hold.
+    fn drop_contested_repeats_of_undeclared(&mut self, held: &Held) {
+        if self.is_contested() {
+            self.target = self.first_copies(&self.target, |identity| held.desired[identity] == 0);
         }
     }
 }
 
-/// Warn for each value `input` holds more than once, saying how many survived.
-/// `values` is `input` as interned, element for element. Membership is a set, so
-/// one copy survives at most, and none where the value was pruned. The warning
-/// names the value as this input spells it, which another input's equal copy may
-/// not. Nothing is cloned unless there is something to report. The path is empty,
+/// Whether two inputs hold the same elements in the same order.
+fn same_identities(a: &[Numbered], b: &[Numbered]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|((a, _), (b, _))| a == b)
+}
+
+/// DESIRED's array, each element TARGET holds too as TARGET spells it.
+fn in_targets_spelling<L: Leaf>(
+    target_held: &[Numbered],
+    desired_held: &[Numbered],
+    [target, desired]: [&[Node<L>]; 2],
+) -> Vec<Node<L>> {
+    let mut spelled: HashMap<usize, &Node<L>> = HashMap::new();
+    for &(identity, t) in target_held {
+        spelled.entry(identity).or_insert(&target[t]);
+    }
+    desired_held
+        .iter()
+        .map(|&(identity, d)| (*spelled.get(&identity).unwrap_or(&&desired[d])).clone())
+        .collect()
+}
+
+/// What a run up to 0.1.1 made of `applied` when it was applied again: each array with
+/// only the first of what it repeats, matched as `merge_keys` says for the one at `path`.
+/// `None` where that is `applied` itself.
+pub(super) fn without_repeats<L: Leaf>(
+    applied: &Node<L>,
+    merge_keys: &MergeKeys,
+    path: &mut ManagedPath,
+) -> Option<Node<L>> {
+    match applied {
+        Node::Leaf(_) => None,
+        Node::Map(map) => {
+            let mut cut: Vec<(&String, Node<L>)> = Vec::new();
+            for (key, value) in map {
+                path.push(key.clone());
+                cut.extend(without_repeats(value, merge_keys, path).map(|value| (key, value)));
+                path.pop();
+            }
+            if cut.is_empty() {
+                return None;
+            }
+            let mut map = map.clone();
+            map.extend(cut.into_iter().map(|(key, value)| (key.clone(), value)));
+            Some(Node::Map(map))
+        }
+        Node::Array(elements) => {
+            let keys = merge_keys.keyed_by(path, |keys| all_keyed(elements, keys));
+            let mut seen = HashSet::new();
+            let once: Vec<Cow<'_, Node<L>>> = elements
+                .iter()
+                .filter(|element| seen.insert(identity_of(element, keys)))
+                .map(|element| {
+                    let cut = keys.and_then(|_| record_without_repeats(element, merge_keys));
+                    cut.map_or(Cow::Borrowed(element), Cow::Owned)
+                })
+                .collect();
+            let is_same = once.len() == elements.len()
+                && once
+                    .iter()
+                    .all(|element| matches!(element, Cow::Borrowed(_)));
+            (!is_same).then(|| Node::Array(once.into_iter().map(Cow::into_owned).collect()))
+        }
+    }
+}
+
+/// [`without_repeats`] for a keyed record, where paths start again.
+fn record_without_repeats<L: Leaf>(record: &Node<L>, merge_keys: &MergeKeys) -> Option<Node<L>> {
+    without_repeats(record, merge_keys, &mut ManagedPath::new())
+}
+
+/// Whether `held` holds everything `wanted` does: each key's value at any depth, and
+/// each element of an array.
+fn holds<L: Leaf>(held: &Node<L>, wanted: &Node<L>) -> bool {
+    match (held, wanted) {
+        (Node::Map(held), Node::Map(wanted)) => wanted
+            .iter()
+            .all(|(key, wanted)| held.get(key).is_some_and(|held| holds(held, wanted))),
+        (Node::Array(held), Node::Array(wanted)) => {
+            let held: HashSet<&Node<L>> = held.iter().collect();
+            wanted.iter().all(|element| held.contains(element))
+        }
+        _ => held == wanted,
+    }
+}
+
+/// One element of the merge: its index in each input that holds it.
+struct Element {
+    identity: usize,
+    target: Option<usize>,
+    desired: Option<usize>,
+    base: Option<usize>,
+}
+
+/// The elements of all three inputs, matched up, and each input's in its own order.
+struct Elements {
+    all: Vec<Element>,
+    target: Vec<usize>,
+    desired: Vec<usize>,
+    base: Vec<usize>,
+}
+
+impl Elements {
+    /// Match each input's elements with those of the same identity in the others, by how
+    /// many of it come before them.
+    fn new(inputs: &Identified) -> Elements {
+        let mut all: Vec<Element> = Vec::new();
+        let mut copies: Vec<Vec<usize>> = vec![Vec::new(); inputs.key.len()];
+        let mut enter = |seq: &[Numbered], slot: fn(&mut Element) -> &mut Option<usize>| {
+            let mut seen = vec![0; inputs.key.len()];
+            seq.iter()
+                .map(|&(identity, index)| {
+                    let nth = seen[identity];
+                    seen[identity] += 1;
+                    if nth == copies[identity].len() {
+                        copies[identity].push(all.len());
+                        all.push(Element {
+                            identity,
+                            target: None,
+                            desired: None,
+                            base: None,
+                        });
+                    }
+                    let element = copies[identity][nth];
+                    *slot(&mut all[element]) = Some(index);
+                    element
+                })
+                .collect()
+        };
+        let target = enter(&inputs.target, |element| &mut element.target);
+        let desired = enter(&inputs.desired, |element| &mut element.desired);
+        let base = enter(&inputs.base, |element| &mut element.base);
+        Elements {
+            all,
+            target,
+            desired,
+            base,
+        }
+    }
+
+    /// Three-way membership (order aside): the elements that TARGET or DESIRED holds
+    /// and neither deleted since BASE, TARGET's first. With a prune, one DESIRED holds
+    /// fewer times than BASE did is dropped from TARGET as well, though only while
+    /// TARGET's is still one BASE held, which a record matched by its key need not
+    /// be. One the user removed from TARGET stays removed, unless DESIRED now holds more of
+    /// it than BASE did.
+    fn survivors<L: Leaf>(
+        &self,
+        target: &[Node<L>],
+        base: &[Node<L>],
+        held: &Held,
+        opts: &Options,
+        keyed: bool,
+    ) -> Vec<usize> {
+        let base_values = LazyCell::new(|| -> HashSet<Cow<'_, Node<L>>> {
+            let cut = (base.iter().filter(|_| keyed))
+                .filter_map(|record| record_without_repeats(record, &opts.merge_keys));
+            cut.map(Cow::Owned)
+                .chain(base.iter().map(Cow::Borrowed))
+                .collect()
+        });
+        let pruned = |element: &Element, t: usize| {
+            element.desired.is_none()
+                && held.desired[element.identity] < held.base[element.identity]
+                && (!keyed
+                    || element.base.is_some_and(|b| base[b] == target[t])
+                    || base_values.contains(&target[t]))
+        };
+        let from_target = self.target.iter().filter(|&&e| {
+            let element = &self.all[e];
+            !(opts.prune && element.target.is_some_and(|t| pruned(element, t)))
+        });
+        let from_desired = self.desired.iter().filter(|&&e| {
+            let element = &self.all[e];
+            let more = held.desired[element.identity] > held.base[element.identity];
+            element.target.is_none() && (element.base.is_none() || more)
+        });
+        from_target.chain(from_desired).copied().collect()
+    }
+}
+
+/// How many times each input holds each identity.
+struct Held {
+    target: Vec<usize>,
+    desired: Vec<usize>,
+    base: Vec<usize>,
+}
+
+/// A warning for each element of an input that repeats it more often than the result
+/// does (`held` and `kept`, by identity), unless the other side `removed` as many of
+/// what `input` holds since BASE. Of a key DESIRED holds several records of, only copies
+/// of one BASE held are ever dropped, which is a removal. The warning names the element
+/// as this input spells it, which another input's equal copy may not. The path is empty,
 /// relative to this array, as callers expect.
-fn value_duplicates<L: Leaf>(
+fn dropped_repeats<L: Leaf>(
+    source: Source,
     input: &[Node<L>],
-    values: &[usize],
-    survivor_index: &[Option<usize>],
-    source: Source,
+    numbered: &[Numbered],
+    keys: Option<&[ManagedPath]>,
+    held: &Held,
+    kept: &[usize],
+    removed: impl Fn(usize) -> usize,
 ) -> Vec<Warning<L>> {
-    let mut held = vec![0usize; survivor_index.len()];
-    let mut repeats = false;
-    for &value in values {
-        held[value] += 1;
-        repeats |= held[value] == 2;
-    }
-    if !repeats {
-        return Vec::new();
-    }
-    let mut reported = vec![false; survivor_index.len()];
+    let by_value = |identity: usize| keys.is_some() && held.desired[identity] > 1;
+    let held_here = match source {
+        Source::Target => &held.target,
+        Source::Desired => &held.desired,
+    };
+    let mut reported = vec![false; kept.len()];
     let mut warnings = Vec::new();
-    for (element, &value) in input.iter().zip(values) {
-        if held[value] < 2 || std::mem::replace(&mut reported[value], true) {
+    for &(identity, index) in numbered {
+        let (count, kept) = (held_here[identity], kept[identity]);
+        if count < 2
+            || by_value(identity)
+            || count <= kept + removed(identity)
+            || std::mem::replace(&mut reported[identity], true)
+        {
             continue;
         }
+        let (field, matched) =
+            identity_of(&input[index], keys).expect("gated: every element of both sides is keyed");
         warnings.push(Warning {
             path: DiagnosticPath::new(),
             kind: WarningKind::DuplicateCollapsed {
                 source,
-                matched: element.clone(),
-                key: None,
-                held: held[value],
-                kept: usize::from(survivor_index[value].is_some()),
+                matched: matched.clone(),
+                key: keys.map(|_| field.to_vec()),
+                held: count,
+                kept,
+                declared_once: keys.is_some() && held.desired[identity] == 1,
             },
         });
     }
     warnings
 }
 
-/// The same for key identity: two records sharing a merge key collapse to one, so
-/// the loser's fields go entirely. Reported with the `[field=value]` selector that
-/// names the record elsewhere.
-fn key_duplicates<L: Leaf>(
-    seq: &[Node<L>],
-    keys: &[ManagedPath],
-    out: &[Node<L>],
-    source: Source,
-) -> Vec<Warning<L>> {
-    let idents: Vec<Ident<'_, L>> = seq.iter().filter_map(|e| key_of(e, keys)).collect();
-    let held = tally(&idents);
-    let mut kept_counts = None;
-    let mut reported: HashSet<&Ident<'_, L>> = HashSet::new();
-    let mut warnings = Vec::new();
-    for ident in &idents {
-        if held[ident] < 2 || !reported.insert(ident) {
-            continue;
-        }
-        let (field, value) = ident;
-        warnings.push(Warning {
-            path: DiagnosticPath::new(),
-            kind: WarningKind::DuplicateCollapsed {
-                source,
-                matched: (*value).clone(),
-                key: Some(field.to_vec()),
-                held: held[ident],
-                kept: kept_counts
-                    .get_or_insert_with(|| tally(out.iter().filter_map(|e| key_of(e, keys))))
-                    .get(ident)
-                    .copied()
-                    .unwrap_or(0),
-            },
-        });
-    }
-    warnings
-}
-
-/// How many times each item occurs.
-fn tally<T: Hash + Eq>(items: impl IntoIterator<Item = T>) -> HashMap<T, usize> {
-    let mut counts = HashMap::new();
-    for item in items {
-        *counts.entry(item).or_default() += 1;
-    }
-    counts
-}
-
-/// Shared GTS assembly: given the output value per survivor (`merged`) and, for
-/// each element of TARGET, DESIRED and BASE in turn, its survivor index, order the
-/// survivors move-aware and report any contradictory reorder as a single warning at
-/// this array (empty path -- callers prepend the array's own key).
+/// Order the survivors move-aware, given the output value of each (`merged`) and, for
+/// TARGET, DESIRED and BASE in turn, the survivors it holds in its own order, and
+/// report any contradictory reorder as a single warning at this array (empty path --
+/// callers prepend the array's own key). The order is returned too, as indexes into
+/// `merged`.
 ///
 /// Each survivor is moved into the result, or copied there if it is borrowed from
 /// an input, so the array is held once while it is assembled.
 fn assemble<L: Leaf>(
     merged: Vec<Cow<'_, Node<L>>>,
-    target: impl IntoIterator<Item = Option<usize>>,
-    desired: impl IntoIterator<Item = Option<usize>>,
-    base: impl IntoIterator<Item = Option<usize>>,
-) -> (Vec<Node<L>>, Vec<Warning<L>>) {
-    let n = merged.len();
-    if n <= 1 {
-        return (
-            merged.into_iter().map(Cow::into_owned).collect(),
-            Vec::new(),
-        );
-    }
-    // Restrict each input to the survivors, in its own order (deduped), as an
-    // index sequence.
-    fn restrict(n: usize, seq: impl IntoIterator<Item = Option<usize>>) -> Vec<usize> {
-        let mut seen = vec![false; n];
-        seq.into_iter()
-            .flatten()
-            .filter(|&i| !std::mem::replace(&mut seen[i], true))
-            .collect()
-    }
-    let (order, conflict_ids) = gts_order(
-        n,
-        &restrict(n, target),
-        &restrict(n, desired),
-        &restrict(n, base),
-    );
+    target: Vec<usize>,
+    desired: Vec<usize>,
+    base: Vec<usize>,
+) -> (Vec<Node<L>>, Vec<usize>, Vec<Warning<L>>) {
+    let (order, conflict_ids) = gts_order(merged.len(), &target, &desired, &base);
     let conflicts = if conflict_ids.is_empty() {
         Vec::new()
     } else {
@@ -424,7 +822,7 @@ fn assemble<L: Leaf>(
                 .into_owned()
         })
         .collect();
-    (out, conflicts)
+    (out, order, conflicts)
 }
 
 /// The order of the survivors, given the three inputs as vertex-index sequences
@@ -749,7 +1147,7 @@ fn merge_sort(mut items: Vec<usize>, moved_ahead: impl Fn(usize, usize) -> bool)
 /// A record's identity for keyed matching: the first `keys` field it carries, as a
 /// path from the record, and that field's value, borrowed from the record (the field
 /// disambiguates `name:"x"` from `id:"x"`).
-type Ident<'a, L> = (&'a [String], &'a Node<L>);
+pub(super) type Ident<'a, L> = (&'a [String], &'a Node<L>);
 
 /// The [`Ident`] of `e`, or `None` if `e` isn't an object with a candidate field. A
 /// nested field is reached through objects only, so an element lacking a step of it,
@@ -761,58 +1159,27 @@ pub(super) fn key_of<'a, L: Leaf>(e: &'a Node<L>, keys: &'a [ManagedPath]) -> Op
         .find_map(|field| Some((&field[..], e.get_path(field)?)))
 }
 
+/// What the merge matches `element` by: the [`Ident`] of a keyed record, which not
+/// every BASE element has, or, without `keys`, its whole value, under no field.
+fn identity_of<'a, L: Leaf>(
+    element: &'a Node<L>,
+    keys: Option<&'a [ManagedPath]>,
+) -> Option<Ident<'a, L>> {
+    match keys {
+        Some(keys) => key_of(element, keys),
+        None => Some((&[], element)),
+    }
+}
+
 /// Whether every element of `seq` is an object carrying a candidate key field.
 fn all_keyed<L: Leaf>(seq: &[Node<L>], keys: &[ManagedPath]) -> bool {
     seq.iter().all(|e| key_of(e, keys).is_some())
 }
 
-/// Three-way membership merge of two arrays (membership only, abstracting away
-/// order). An element survives iff it is present in TARGET or DESIRED and was
-/// deleted on *neither* branch relative to BASE: a BASE element dropped from
-/// DESIRED is pruned, a BASE element the user removed from TARGET stays removed,
-/// and an insertion on either side is kept. Without `prune` nothing TARGET holds is
-/// dropped. Survivors are emitted in TARGET order, then DESIRED-only insertions
-/// appended. Membership is by value equality, so duplicate values collapse (an
-/// ordered set, not a bag). Returns the survivors as indexes into
-/// `values.distinct`.
-fn membership_merge<L: Leaf>(values: &Interned<'_, L>, prune: bool) -> Vec<usize> {
-    let held_in = |seq: &[usize]| {
-        let mut held = vec![false; values.distinct.len()];
-        for &value in seq {
-            held[value] = true;
-        }
-        held
-    };
-    let (in_target, in_desired, in_base) = (
-        held_in(&values.target),
-        held_in(&values.desired),
-        held_in(&values.base),
-    );
-
-    let mut kept = vec![false; values.distinct.len()];
-    let mut out = Vec::new();
-    // TARGET order first: keep each element unless pruning and it is a BASE element
-    // that DESIRED dropped (a managed deletion).
-    for &e in &values.target {
-        let dropped_from_desired = prune && in_base[e] && !in_desired[e];
-        if !dropped_from_desired && !std::mem::replace(&mut kept[e], true) {
-            out.push(e);
-        }
-    }
-    // Then DESIRED-only insertions, in DESIRED order -- but a BASE element the user
-    // already removed from TARGET stays removed (don't resurrect it).
-    for &e in &values.desired {
-        let removed_from_target = in_base[e] && !in_target[e];
-        if !removed_from_target && !std::mem::replace(&mut kept[e], true) {
-            out.push(e);
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{gts_order, value_merge};
+    use super::{gts_order, ordered_merge};
+    use crate::reconcile::Options;
     use crate::value::{Leaf, Node};
     use std::cell::Cell;
     use std::hash::{Hash, Hasher};
@@ -855,7 +1222,8 @@ mod tests {
         let base = leaves((0..n).collect());
         LEAVES_HASHED.with(|hashed| hashed.set(0));
 
-        let (merged, warnings) = value_merge(&target, &desired, &base, true);
+        let (merged, warnings, _) =
+            ordered_merge(&target, &desired, &base, &Options::default(), None);
 
         let hashed = LEAVES_HASHED.with(Cell::get);
         assert_eq!(hashed, target.len() + desired.len() + base.len());

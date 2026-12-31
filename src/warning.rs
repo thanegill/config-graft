@@ -101,8 +101,10 @@ pub enum WarningKind<L: Leaf> {
     /// order is still resolved deterministically; `elements` are the ones it placed
     /// against an order one side asked for.
     ContradictoryReorder { elements: Vec<Node<L>> },
-    /// One input array held the same identity twice. Membership is a set, so the
-    /// repeats cannot all survive -- and where the value was also pruned, none do.
+    /// One input array held the same identity more often than the result does,
+    /// without the other side having removed any: both changed the array since BASE,
+    /// so the merge kept one copy, or none where the value was also pruned, or
+    /// DESIRED holds a single record under a merge key TARGET repeats.
     DuplicateCollapsed {
         source: Source,
         /// What repeated: the element itself, or the key field's value under a
@@ -114,7 +116,13 @@ pub enum WarningKind<L: Leaf> {
         /// How many times it appeared in that input, and how many survived.
         held: usize,
         kept: usize,
+        /// Whether it is a key DESIRED holds once.
+        declared_once: bool,
     },
+    /// An array where DESIRED holds several records under one merge key, and added one
+    /// while one the app wrote something in matches none of DESIRED's: the two may be one
+    /// record. `key` is the key's value and `field` its path from the record.
+    UnmatchedRecords { key: Node<L>, field: Vec<String> },
     /// The tail of a run of `ValueNormalized`s, summarised rather than printed one
     /// by one -- a `defaults export` domain stores every date as an `f64`, so
     /// listing each would bury every other diagnostic.
@@ -139,7 +147,7 @@ pub enum WarningKind<L: Leaf> {
         because: &'static str,
     },
     /// Normalization made array elements (or, under a merge key, their keys) equal
-    /// that an input distinguished, and membership is a set, so fewer survived.
+    /// that an input distinguished, and the merge kept fewer of them.
     ArrayCollapsed {
         /// The merge-key field and its value (a `--diff` token) the collapsed
         /// records now share, when the array matches its records by merge key;
@@ -239,19 +247,35 @@ impl<L: Leaf> Warning<L> {
                 key,
                 held,
                 kept,
+                declared_once,
             } => format!(
-                "array `{at}` in {} holds {} {held} times; array membership \
-                 is a set, so {} in the result",
+                "array `{at}` in {} holds {} {held} times; {}",
                 source.label(),
                 match key {
                     Some(field) => render_selector(field, matched, sep),
                     None => matched.to_string(),
                 },
-                match kept {
-                    0 => "none of them are".to_string(),
-                    1 => "one is".to_string(),
-                    n => format!("{n} are"),
+                if *declared_once {
+                    "DESIRED holds one record under that key, so the merge keeps the first \
+                     and drops the rest"
+                        .to_string()
+                } else {
+                    let kept = match kept {
+                        0 => "none".to_string(),
+                        1 => "one".to_string(),
+                        n => n.to_string(),
+                    };
+                    format!(
+                        "TARGET and DESIRED both differ from BASE here, so the merge keeps \
+                         {kept} of them"
+                    )
                 }
+            ),
+            WarningKind::UnmatchedRecords { key, field } => format!(
+                "array `{at}` holds a record {} that matches none of the several DESIRED \
+                 holds under that key, so it is kept, and DESIRED's is added beside it; \
+                 remove one if they are the same record",
+                render_selector(field, key, sep)
             ),
             WarningKind::NonConformingByteKept { character, because } => format!(
                 "`{at}` holds U+{:04X}, which XML 1.0 cannot represent; the file \
@@ -266,8 +290,7 @@ impl<L: Leaf> Warning<L> {
                 because,
             } => format!(
                 "array `{at}` held {distinct} values that normalizing made \
-                 identical, and membership is a set, so only {kept} survived; \
-                 {because}"
+                 identical, and the merge kept only {kept} of them; {because}"
             ),
             WarningKind::ArrayCollapsed {
                 key: Some((field, value)),

@@ -24,7 +24,7 @@ use super::{
 };
 use crate::error::{Error, Refusal};
 use crate::reconcile::merged::for_each_merged;
-use crate::reconcile::{ManagedPath, MergeKeys, Options};
+use crate::reconcile::{ManagedPath, MergeKeys, Options, Pairing};
 use crate::render::quote;
 use crate::value::{Leaf, Node};
 use crate::warning::{DiagnosticPath, Step, Warning, WarningKind};
@@ -194,9 +194,10 @@ impl Format for Xml {
         options: &Options,
         target: &Node<XmlLeaf>,
         desired: &Node<XmlLeaf>,
+        pairing: &Pairing,
         result: &mut Node<XmlLeaf>,
     ) -> Vec<Warning<XmlLeaf>> {
-        let warnings = settle_content(options, target, desired, result);
+        let warnings = settle_content(options, target, desired, pairing, result);
         *result = with_root_kept(target, result);
         warnings
     }
@@ -323,6 +324,7 @@ fn settle_content(
     options: &Options,
     target: &Node<XmlLeaf>,
     desired: &Node<XmlLeaf>,
+    pairing: &Pairing,
     result: &mut Node<XmlLeaf>,
 ) -> Vec<Warning<XmlLeaf>> {
     fn says_nil(value: &Node<XmlLeaf>) -> bool {
@@ -333,6 +335,7 @@ fn settle_content(
         target,
         desired,
         result,
+        pairing,
         options,
         &(
             Prefixes::default(),
