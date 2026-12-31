@@ -13,22 +13,28 @@
 //! as for YAML); any edit this writer cannot make correctly is refused as an
 //! [`Error::UnsafeEdit`] before anything is written.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::mem;
 
 use indexmap::IndexMap;
-use toml_edit::{Decor, DocumentMut, Item, Table};
+use toml_edit::{ArrayOfTables, Decor, DocumentMut, Item, Table};
 
-use super::toml::{node_to_value, Toml, TomlLeaf};
+use super::toml::{decode_table, encode_table, node_to_value, Toml, TomlLeaf};
 use super::{mostly_crlf, Format};
 use crate::error::{Error, Refusal};
+use crate::reconcile::{origins, Pairing};
 use crate::value::Node;
 
 /// Apply `result` onto the original TOML `text`, preserving comments/formatting
 /// on untouched regions. Returns `Err(Error::UnsafeEdit)` (caller must not write)
 /// when the document can't be edited; the caller checks that the edited text
-/// reads back as `result`.
-pub(super) fn edit(text: &str, result: &Node<TomlLeaf>) -> Result<String, Error> {
+/// reads back as `result`. `pairing` says which of TARGET's records
+/// the merge made each of the result's from.
+pub(super) fn edit(
+    text: &str,
+    result: &Node<TomlLeaf>,
+    pairing: &Pairing,
+) -> Result<String, Error> {
     let rmap = result
         .as_map()
         .ok_or_else(|| refuse("the result is not a table"))?;
@@ -36,7 +42,10 @@ pub(super) fn edit(text: &str, result: &Node<TomlLeaf>) -> Result<String, Error>
         .parse::<DocumentMut>()
         .map_err(|_| refuse("the target no longer parses"))?;
 
-    let mut editor = Editor::default();
+    let mut editor = Editor {
+        pairing: Some(pairing),
+        comments: Vec::new(),
+    };
     editor.merge_table(doc.as_table_mut(), rmap);
     editor.place_comments(&mut doc);
 
@@ -62,14 +71,15 @@ fn refuse(why: &'static str) -> Error {
 /// would take along all that stands above it, the file's own header included. Only
 /// the comment directly above it is about it: what a blank line sets apart (see
 /// [`set_apart`]) is handed to whatever comes next.
-#[derive(Default)]
-struct Editor {
+struct Editor<'p> {
+    /// The merge's pairing of what is being edited, when it paired any record there.
+    pairing: Option<&'p Pairing>,
     /// Comments for the next header, each with the least position (`toml_edit`'s
     /// count of the document's headers) that header can have.
     comments: Vec<(usize, String)>,
 }
 
-impl Editor {
+impl Editor<'_> {
     /// Reconcile one TOML table toward `desired`, mutating it in place. Recurses
     /// into sub-tables present on both sides so their inner comments survive. A
     /// sub-table the result empties is made explicit: a dotted or implicit table
@@ -93,6 +103,8 @@ impl Editor {
         comments: &mut String,
     ) {
         for (mut key, item) in table.iter_mut() {
+            let outer = self.pairing;
+            self.pairing = outer.and_then(|pairing| pairing.key(key.get()));
             match (item, desired.get(key.get())) {
                 (Item::Table(sub), Some(Node::Map(m))) => {
                     if sub.is_dotted() {
@@ -106,19 +118,105 @@ impl Editor {
                     }
                 }
                 (Item::Value(_), Some(_)) => put_above(comments, key.leaf_decor_mut()),
+                (Item::ArrayOfTables(records), Some(Node::Array(results)))
+                    if are_records(results) =>
+                {
+                    self.merge_records(records, results);
+                }
                 (item, _) => self.leave_comments(key.leaf_decor(), item, comments),
             }
+            self.pairing = outer;
         }
         table.retain(|key, _| desired.contains_key(key));
         for (key, node) in desired {
-            let kept = match table.get(key) {
-                Some(Item::Table(_)) => node.is_map(),
-                Some(item) => item_eq(item, node),
-                None => false,
+            let kept = match (table.get(key), node) {
+                (Some(Item::Table(_)), Node::Map(_)) => true,
+                (Some(Item::ArrayOfTables(_)), Node::Array(results)) => are_records(results),
+                (Some(item), _) => item_eq(item, node),
+                (None, _) => false,
             };
             if !kept {
                 set_or_insert(table, key, node, comments);
             }
+        }
+    }
+
+    /// Reconcile an array of tables toward `results`, which are all maps, a
+    /// `[[header]]` for each. A record equal to a result keeps its text, one that
+    /// changed (see [`origins`]) is edited key by key, a new one goes after the
+    /// one before it, and one left over is removed.
+    fn merge_records(&mut self, records: &mut ArrayOfTables, results: &[Node<TomlLeaf>]) {
+        let read: Vec<Node<TomlLeaf>> = records
+            .iter()
+            .map(|record| decode_table(record).expect("a parsed table holds no empty item"))
+            .collect();
+        let pairs = origins(self.pairing, &read, results);
+        let is_unchanged = |(original, result): (&Option<usize>, &Node<TomlLeaf>)| {
+            original.is_some_and(|original| read[original] == *result)
+        };
+        let unchanged: Vec<bool> = pairs.iter().zip(results).map(is_unchanged).collect();
+        drop(read);
+
+        let mut originals: Vec<Option<Table>> = mem::take(records).into_iter().map(Some).collect();
+        let positions: Vec<Vec<usize>> = originals
+            .iter()
+            .flatten()
+            .map(|original| {
+                let mut headers = Vec::new();
+                collect_table_headers(original, &mut headers);
+                let mut positions: Vec<usize> = headers.into_iter().map(|(at, _)| at).collect();
+                positions.sort_unstable();
+                positions
+            })
+            .collect();
+
+        // `toml_edit` prints by position. A new record takes that of one removed there,
+        // or shares that of the last header of the record before it. In another order,
+        // or with a new record before them all, the records share out the positions.
+        let removed: Vec<bool> = {
+            let stay: HashSet<usize> = pairs.iter().flatten().copied().collect();
+            (0..originals.len())
+                .map(|original| !stay.contains(&original))
+                .collect()
+        };
+        let outer = self.pairing;
+        let in_place = pairs.iter().flatten().is_sorted() && (pairs[0].is_some() || removed[0]);
+        let mut next = 0;
+        let mut last = 0;
+        for (i, (result, original)) in results.iter().zip(&pairs).enumerate() {
+            let Some(result) = result.as_map() else {
+                continue;
+            };
+            let table = match original.and_then(|original| originals[original].take()) {
+                Some(mut table) => {
+                    if !unchanged[i] {
+                        self.pairing = outer.and_then(|pairing| pairing.below(i));
+                        self.merge_table(&mut table, result);
+                    }
+                    table
+                }
+                None => {
+                    let mut table = encode_table(result);
+                    if removed.get(next) == Some(&true) {
+                        last = positions[next][0];
+                        next += 1;
+                    }
+                    table.set_position(last);
+                    table
+                }
+            };
+            if let Some(original) = *original {
+                next = original + 1;
+                last = positions[original].last().copied().unwrap_or(last);
+            }
+            records.push(table);
+        }
+        self.pairing = outer;
+        for original in originals.into_iter().flatten() {
+            self.leave_header_comments(&Item::Table(original));
+        }
+        if !in_place {
+            renumber(records, &pairs, positions.into_iter().flatten().collect());
         }
     }
 
@@ -135,19 +233,22 @@ impl Editor {
                     self.leave_comments(decor, item, comments);
                 }
             }
-            _ => {
-                let mut headers = Vec::new();
-                collect_headers(item, &mut headers);
-                headers.sort_unstable_by_key(|(position, _)| *position);
-                let mut last = None;
-                for (position, decor) in headers {
-                    let apart = set_apart(prefix(decor));
-                    if !apart.is_empty() && last.is_none_or(|last| last + 1 < position) {
-                        self.comments.push((position, apart.to_owned()));
-                    }
-                    last = Some(position);
-                }
+            _ => self.leave_header_comments(item),
+        }
+    }
+
+    /// [`Editor::leave_comments`] for a table or an array of tables.
+    fn leave_header_comments(&mut self, item: &Item) {
+        let mut headers = Vec::new();
+        collect_headers(item, &mut headers);
+        headers.sort_unstable_by_key(|(position, _)| *position);
+        let mut last = None;
+        for (position, decor) in headers {
+            let apart = set_apart(prefix(decor));
+            if !apart.is_empty() && last.is_none_or(|last| last + 1 < position) {
+                self.comments.push((position, apart.to_owned()));
             }
+            last = Some(position);
         }
     }
 
@@ -162,7 +263,7 @@ impl Editor {
         // after, whether it is new, and its place in this walk; then as printed.
         let mut headers: Vec<(usize, bool, usize)> = Vec::new();
         let mut position = 0;
-        for_each_header(doc.as_table_mut(), &mut |table| {
+        for_each_header_below(doc.as_table_mut(), &mut |table| {
             position = table.position().unwrap_or(position);
             headers.push((position, table.position().is_none(), headers.len()));
         });
@@ -190,7 +291,7 @@ impl Editor {
             push_comments(place, comments);
         }
         let mut walked = 0;
-        for_each_header(doc.as_table_mut(), &mut |table| {
+        for_each_header_below(doc.as_table_mut(), &mut |table| {
             if let Some(comments) = above.get_mut(&walked) {
                 put_above(comments, table.decor_mut());
             }
@@ -201,37 +302,83 @@ impl Editor {
     }
 }
 
-/// Each table under `item` that has a header in the document, with its position.
+/// Collects each table under `item` that has a header in the document, with its
+/// position.
 fn collect_headers<'t>(item: &'t Item, headers: &mut Vec<(usize, &'t Decor)>) {
-    let tables: Vec<&Table> = match item {
-        Item::Table(table) => vec![table],
-        Item::ArrayOfTables(records) => records.iter().collect(),
-        Item::Value(_) | Item::None => return,
-    };
-    for table in tables {
-        headers.extend(table.position().map(|position| (position, table.decor())));
-        for (_, item) in table.iter() {
-            collect_headers(item, headers);
+    match item {
+        Item::Table(table) => collect_table_headers(table, headers),
+        Item::ArrayOfTables(records) => {
+            for record in records {
+                collect_table_headers(record, headers);
+            }
+        }
+        Item::Value(_) | Item::None => {}
+    }
+}
+
+fn collect_table_headers<'t>(table: &'t Table, headers: &mut Vec<(usize, &'t Decor)>) {
+    headers.extend(table.position().map(|position| (position, table.decor())));
+    for (_, item) in table {
+        collect_headers(item, headers);
+    }
+}
+
+/// Calls `visit` on `table`, if it prints a header, and on every table below it that
+/// does, in the order `toml_edit` comes to them, which is not the one it prints them
+/// in.
+fn for_each_header(table: &mut Table, visit: &mut impl FnMut(&mut Table)) {
+    let prints_header = !(table.is_implicit() && table.get_values().is_empty());
+    if prints_header && !table.is_dotted() {
+        visit(table);
+    }
+    for_each_header_below(table, visit);
+}
+
+/// [`for_each_header`] without `table` itself.
+fn for_each_header_below(table: &mut Table, visit: &mut impl FnMut(&mut Table)) {
+    for (_, item) in table.iter_mut() {
+        match item {
+            Item::Table(sub) => for_each_header(sub, visit),
+            Item::ArrayOfTables(records) => {
+                for record in records.iter_mut() {
+                    for_each_header(record, visit);
+                }
+            }
+            Item::Value(_) | Item::None => {}
         }
     }
 }
 
-/// Calls `visit` on every table below `table` that prints a header, in the order
-/// `toml_edit` comes to them, which is not the one it prints them in.
-fn for_each_header(table: &mut Table, visit: &mut impl FnMut(&mut Table)) {
-    let mut below = |table: &mut Table| {
-        let prints_header = !(table.is_implicit() && table.get_values().is_empty());
-        if prints_header && !table.is_dotted() {
-            visit(table);
-        }
-        for_each_header(table, visit);
-    };
-    for (_, item) in table.iter_mut() {
-        match item {
-            Item::Table(sub) => below(sub),
-            Item::ArrayOfTables(records) => records.iter_mut().for_each(&mut below),
-            Item::Value(_) | Item::None => {}
-        }
+/// Whether `elements` are what an array of tables can hold: at least one, and only
+/// maps.
+fn are_records(elements: &[Node<TomlLeaf>]) -> bool {
+    !elements.is_empty() && elements.iter().all(Node::is_map)
+}
+
+/// Gives the headers of `records`, in this order, the positions `free` in ascending
+/// order, those past the last sharing it. `pairs` says which records are originals.
+/// What stands above one of those but apart from it, blank lines included, stays where
+/// it is while the records move.
+fn renumber(records: &mut ArrayOfTables, pairs: &[Option<usize>], mut free: Vec<usize>) {
+    free.sort_unstable();
+    let last = free.last().copied().unwrap_or(0);
+    let mut free = free.into_iter();
+
+    let mut above: Vec<(usize, String)> = Vec::new();
+    for (record, original) in records.iter().zip(pairs) {
+        let (apart, _) = split_at_last_blank_line(prefix(record.decor()));
+        above.extend(original.map(|original| (original, apart.to_owned())));
+    }
+    above.sort_unstable_by_key(|(original, _)| *original);
+    let mut above = above.into_iter().map(|(_, apart)| apart);
+
+    for record in records.iter_mut() {
+        let (_, about) = split_at_last_blank_line(prefix(record.decor()));
+        let prefix = above.next().unwrap_or_else(|| "\n".to_owned()) + about;
+        record.decor_mut().set_prefix(prefix);
+        for_each_header(record, &mut |table| {
+            table.set_position(free.next().unwrap_or(last));
+        });
     }
 }
 
@@ -247,20 +394,28 @@ fn is_blank_line(line: &str) -> bool {
     line.ends_with('\n') && line.trim().is_empty()
 }
 
-/// What of `prefix`, the lines above a key or a header, is not about it: through the
-/// last comment that has a blank line between it and the key.
-fn set_apart(prefix: &str) -> &str {
-    let mut end = prefix.len();
-    let mut blank_below = false;
+/// `prefix`, the lines above a key or a header, as what stands apart from it, through
+/// the last blank line, and the comment directly above it.
+fn split_at_last_blank_line(prefix: &str) -> (&str, &str) {
+    let mut about = prefix.len();
     for line in prefix.split_inclusive('\n').rev() {
-        if line.trim().is_empty() {
-            blank_below |= is_blank_line(line);
-        } else if blank_below {
-            return &prefix[..end];
+        if is_blank_line(line) {
+            break;
         }
-        end -= line.len();
+        about -= line.len();
     }
-    ""
+    prefix.split_at(about)
+}
+
+/// The comments in `prefix`, the lines above a key or a header, that a blank line sets
+/// apart from it, without the blank lines below them.
+fn set_apart(prefix: &str) -> &str {
+    let (apart, _) = split_at_last_blank_line(prefix);
+    let comments = apart.trim_end();
+    match apart[comments.len()..].find('\n') {
+        Some(line_end) if !comments.is_empty() => &apart[..=comments.len() + line_end],
+        _ => "",
+    }
 }
 
 /// Adds `more` below `comments`, a blank line between them.
@@ -317,10 +472,7 @@ fn set_or_insert(table: &mut Table, key: &str, node: &Node<TomlLeaf>, comments: 
     if let Some(suffix) = header.suffix() {
         value.decor_mut().set_suffix(suffix.clone());
     }
-    let above = prefix(&header);
-    let about = above[set_apart(above).len()..]
-        .trim_start_matches(['\r', '\n'])
-        .to_owned();
+    let (_, about) = split_at_last_blank_line(prefix(&header));
     table.insert(key, item);
     let mut key = table.key_mut(key).expect("the key just inserted");
     key.leaf_decor_mut().set_prefix(about);
@@ -330,8 +482,7 @@ fn set_or_insert(table: &mut Table, key: &str, node: &Node<TomlLeaf>, comments: 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::reconcile::Pairing;
-    use crate::test_support::within_a_minute;
+    use crate::test_support::{merged, within_a_minute};
 
     /// The reconciled result expressed directly as a TOML document.
     fn result(toml: &str) -> Node<TomlLeaf> {
@@ -341,8 +492,15 @@ mod tests {
     /// `text` written as a run writes it, through `Toml::serialize`: unchanged when
     /// it already reads as `result`, else edited and read back.
     fn apply(text: &str, result: &Node<TomlLeaf>) -> Result<String, Error> {
+        apply_by(&["name", "id", "n"], text, result)
+    }
+
+    /// [`apply`] with each of `merge_keys` a `--merge-key`.
+    fn apply_by(merge_keys: &[&str], text: &str, result: &Node<TomlLeaf>) -> Result<String, Error> {
         let target = Toml::parse(text.as_bytes()).unwrap();
-        let pairing = Pairing::default();
+        // All of TARGET is managed, so that the merge comes to `result`.
+        let (merged, pairing) = merged(&target, result, Some(&target), merge_keys, ".");
+        assert_eq!(merged, *result);
         let written = Toml::serialize(result, &target, text.as_bytes(), &(), &pairing)?;
         Ok(String::from_utf8(written).unwrap())
     }
@@ -533,7 +691,7 @@ mod tests {
     #[test]
     fn a_comment_set_apart_from_a_removed_table_is_not_left_to_a_dotted_one() {
         comes_to(
-            "[t]\nd.x = 1\n\n# apart\n\n[gone]\n",
+            "[t]\nd.x = 1\n\n# apart\n\n[gone]\ny = 1\n",
             "[t]\nd.x = 1\n\n# apart\n",
         );
     }
@@ -544,6 +702,156 @@ mod tests {
             "y = 1\n\n# apart\n\n# about x\n[x]  # why\nz = 1\n\n[t]\n",
             "y = 1\n# about x\nx = 5  # why\n\n# apart\n\n[t]\n",
         );
+    }
+
+    const SERVERS: &str = concat!(
+        "# file\n\n# about a\n[[server]]\nname = \"a\"  # main\nport = 1\n\n",
+        "# about b\n[[server]]  # spare\nname = \"b\"\nport = 2\n",
+        "[server.tls]  # b's\non = true\n\n# -- other --\n\n[other]\nx = 1\n",
+    );
+
+    #[test]
+    fn a_changed_record_is_edited_and_the_others_keep_their_text() {
+        for (from, to) in [
+            ("port = 1\n", "port = 9\nnew = true\n"),
+            ("port = 2\n", ""),
+            ("on = true\n", "on = false\n"),
+            ("on = true\n", "on = true\n\n[server.tls.new]\nk = 1\n"),
+        ] {
+            comes_to(SERVERS, &SERVERS.replacen(from, to, 1));
+        }
+    }
+
+    #[test]
+    fn a_new_record_goes_after_the_one_before_it() {
+        let c = "[[server]]\nname = \"c\"\n\n[server.tls]\non = false\n\n";
+        for before in ["# about a\n", "# about b\n", "# -- other --\n"] {
+            comes_to(
+                SERVERS,
+                &SERVERS.replacen(before, &format!("{c}{before}"), 1),
+            );
+        }
+    }
+
+    #[test]
+    fn a_removed_record_goes_with_the_comments_about_it() {
+        let b = SERVERS.find("# about b").unwrap();
+        let (a, other) = (
+            SERVERS.find("# about a").unwrap(),
+            SERVERS.find("# -- other").unwrap(),
+        );
+        comes_to(SERVERS, &[&SERVERS[..a], &SERVERS[b..]].concat());
+        comes_to(SERVERS, &[&SERVERS[..b], &SERVERS[other..]].concat());
+        comes_to(SERVERS, &[&SERVERS[..a], &SERVERS[other..]].concat());
+        comes_to(
+            SERVERS,
+            &[
+                &SERVERS[..a],
+                "[[server]]\nname = \"c\"\nport = 2\n\n",
+                &SERVERS[other..],
+            ]
+            .concat(),
+        );
+        assert_eq!(
+            apply(SERVERS, &result("server = []\n[other]\nx = 1\n")).unwrap(),
+            "server = []\n# file\n\n# -- other --\n\n[other]\nx = 1\n"
+        );
+    }
+
+    #[test]
+    fn new_records_take_the_places_of_removed_ones() {
+        let text = "[[r]]\nn = \"a\"\n\n[k]\n\n[[r]]\nn = \"b\"\n\n[l]\n";
+        comes_to(text, &text.replace("\"b\"", "\"c\""));
+        comes_to(
+            text,
+            &text.replace("\"a\"", "\"c\"").replace("\"b\"", "\"d\""),
+        );
+    }
+
+    #[test]
+    fn records_in_another_order_move_with_the_comments_about_them() {
+        let (a, b) = (
+            SERVERS.find("# about a").unwrap(),
+            SERVERS.find("# about b").unwrap(),
+        );
+        let other = SERVERS.find("# -- other").unwrap();
+        comes_to(
+            SERVERS,
+            &[
+                &SERVERS[..a],
+                &SERVERS[b..other],
+                &SERVERS[a..b],
+                &SERVERS[other..],
+            ]
+            .concat(),
+        );
+        // `[k]` keeps its place between the two, and each record what is its own.
+        assert_eq!(
+            apply(
+                "[[r]]\nid = 1\n# 1's\n[r.x]\n\n[k]\n\n[[r]]\nid = 2\n",
+                &result("[[r]]\nid = 2\n[[r]]\nid = 1\n[r.x]\n[k]\n")
+            )
+            .unwrap(),
+            "[[r]]\nid = 2\n\n[[r]]\nid = 1\n\n[k]\n# 1's\n[r.x]\n"
+        );
+    }
+
+    #[test]
+    fn nested_records_are_edited_in_place() {
+        let text = concat!(
+            "[[a.b]]\nid = 1\n# about x\n[[a.b.r]]\nn = \"x\"  # x\nv = 1\n\n[[a.b.r]]\nn = \"y\"\n\n",
+            "[a.k]  # k\n\n[[a.b]]\nid = 2  # two\n",
+        );
+        comes_to(text, &text.replacen("v = 1\n", "v = 2\n", 1));
+        comes_to(
+            text,
+            &text.replacen("[a.k]", "[[a.b.r]]\nn = \"z\"\n\n[a.k]", 1),
+        );
+        comes_to(
+            text,
+            &text.replacen("# about x\n[[a.b.r]]\nn = \"x\"  # x\nv = 1\n", "", 1),
+        );
+    }
+
+    #[test]
+    fn a_changed_record_is_told_by_its_merge_key_alone() {
+        // Of two values that change places, one is a record's name.
+        let text = "[[r]]\nimage = \"x\"  # a's\nname = \"a\"\n\n[[r]]\nimage = \"y\"  # b's\nname = \"b\"\n";
+        let swapped = "[[r]]\nimage = \"y\"  # a's\nname = \"a\"\n\n[[r]]\nimage = \"x\"  # b's\nname = \"b\"\n";
+        comes_to(text, swapped);
+        comes_to(text, &swapped[..swapped.find("\n[[r]]").unwrap()]);
+        // Without a key, or with one two of the result's share, nothing says which.
+        let anew = "[[r]]\nimage = \"y\"\nname = \"a\"\n\n[[r]]\nimage = \"x\"\nname = \"b\"\n";
+        assert_eq!(apply_by(&[], text, &result(anew)).unwrap(), anew);
+        let twice = "[[r]]\nn = \"a\"  # 1\nv = 1\n\n[[r]]\nn = \"a\"  # 2\nv = 2\n";
+        comes_to(
+            twice,
+            "[[r]]\nn = \"a\"  # 1\nv = 1\n\n[[r]]\nn = \"a\"\nv = 3\n",
+        );
+        // The merge makes one record under a key of the first TARGET holds.
+        comes_to(twice, "[[r]]\nn = \"a\"  # 1\nv = 3\n");
+        comes_to(twice, "[[r]]\nn = \"a\"  # 1\nv = 2\n");
+    }
+
+    #[test]
+    fn a_scoped_merge_key_reaches_a_list_inside_a_record() {
+        let text = "[[a.r]]\nn = 1\n[[a.r.s]]\nk = 1\nv = 1  # v\n";
+        let changed = text.replace("v = 1", "v = 2");
+        let apply = |keys: &[&str]| apply_by(keys, text, &result(&changed)).unwrap();
+        assert_eq!(apply(&["a.r=n", "s=k"]), changed);
+        assert_eq!(
+            apply(&["a.r=n", "a.r.s=k"]),
+            "[[a.r]]\nn = 1\n\n[[a.r.s]]\nk = 1\nv = 2\n"
+        );
+    }
+
+    #[test]
+    fn what_an_array_of_tables_cannot_hold_is_written_inline() {
+        assert_eq!(
+            apply("[[r]]\nx = 1\n\n[t]\n", &result("r = [{x = 1}, 2]\n[t]\n")).unwrap(),
+            "r = [{ x = 1 }, 2]\n\n[t]\n"
+        );
+        comes_to("r = [{x = 1}]  # c\n", "r = [{ x = 1 }, { x = 2 }]  # c\n");
     }
 
     #[test]
@@ -577,5 +885,19 @@ mod tests {
         let half = result(&table(2));
         let out = within_a_minute(move || apply(&text, &half));
         assert_eq!(out.unwrap(), table(2));
+    }
+
+    // Every record is changed, so each has to be found among all of them.
+    #[test]
+    fn changing_every_record_of_a_long_array_scales() {
+        let records = |v: usize| -> String {
+            (0..SCALE / 5)
+                .map(|i| format!("[[r]]\nid = \"{i}\"  # c\nv = {v}\n"))
+                .collect()
+        };
+        let (text, changed) = (records(1), records(2));
+        let wanted = result(&changed);
+        let out = within_a_minute(move || apply(&text, &wanted));
+        assert_eq!(out.unwrap(), changed);
     }
 }

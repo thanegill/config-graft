@@ -142,9 +142,9 @@ impl EditsInPlace for Toml {
         body: &str,
         _target: &Node<TomlLeaf>,
         result: &Node<TomlLeaf>,
-        _pairing: &Pairing,
+        pairing: &Pairing,
     ) -> Result<String, Error> {
-        super::toml_edit_apply::edit(body, result)
+        super::toml_edit_apply::edit(body, result, pairing)
     }
 
     /// A canonical first apply is read back too: it writes arrays of tables inline,
@@ -192,7 +192,7 @@ fn join_lines_outside_backticks(message: &str) -> String {
 }
 
 /// Decode a TOML table into a map node. Total: TOML keys are always strings.
-fn decode_table(t: &Table) -> Result<Node<TomlLeaf>, ParseFailure> {
+pub(super) fn decode_table(t: &Table) -> Result<Node<TomlLeaf>, ParseFailure> {
     let mut map = IndexMap::with_capacity(t.len());
     for (k, v) in t.iter() {
         map.insert(k.to_string(), Toml::decode(v)?);
@@ -220,7 +220,7 @@ fn decode_value(v: &Value) -> Node<TomlLeaf> {
 }
 
 /// Build a TOML table from a map node (children become `[section]` tables).
-fn encode_table(m: &IndexMap<String, Node<TomlLeaf>>) -> Table {
+pub(super) fn encode_table(m: &IndexMap<String, Node<TomlLeaf>>) -> Table {
     let mut table = Table::new();
     for (k, v) in m {
         table.insert(k, Toml::encode(v));

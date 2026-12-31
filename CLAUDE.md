@@ -84,6 +84,8 @@ Each codec's mechanics are documented at the code. These are the decisions that 
 
 The root is always a table, so `NotMapping` can never fire for TOML; TOML's `mapping_name` in `FormatKind::info` is never printed and exists only because that match is total (its `root_mapping` still names DESIRED in `toml --help`).
 
+`toml_edit` prints tables by `position()`, not in tree order, and a comment belongs to the key or header it stands above. So `Editor` in `toml_edit_apply.rs` places a new `[[record]]` by giving it a position, and hands the comments set apart from what it removes to the next line or header. A table without a position prints after the one the tree walk visited before it, which need not be the last header of the record before it. A changed record is paired with its old one by `reconcile::origins` only, as in YAML.
+
 ### XML (`xml.rs`)
 
 - The mapping is **xmltodict's** (`@attr`, `#text`, a repeated name as a list) because nixpkgs' `pkgs.formats.xml` writes DESIRED with it. `@` and `#` cannot start an XML name, so those keys never collide with a child element.
