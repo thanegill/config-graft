@@ -184,6 +184,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **YAML: an alias inside the value it names is refused as a key too.** `b: &y {*y : 1, c: 2}` was read as a mapping without its first entry; such an alias as a value was already refused.
 - **YAML: replacing a quoted value keeps the comment on its line.** `k: "x"  # note` set to `z` became `k: z`: saphyr's span of a quoted value runs through the comment. The same span made config-graft refuse to add a key to a flow mapping over several lines whose last value is quoted and followed by a comment, and put the new comma after the spaces in `{ "a": "x" }`.
 - **YAML: more of a file's ways of writing a value can be edited.** An explicit `? key` with no `:` can be set when another follows it, a block scalar whose header is on the line below its `:` can be replaced, and the first key of a mapping that starts on an explicit key's `:` line can be pruned. All were refused (exit 1).
+- **YAML: a mapping that writes a string key twice can be edited.** Such a mapping is read as the key's last entry, but pruning the key, or most changes to a flow mapping such as `{"b":1,"a":1,"b":2}`, were refused (exit 1). A change now edits the last entry, a prune removes them all, and a mapping that repeats 40,000 keys is read in under a second rather than ten.
 
 ## [0.1.1] - 2026-07-07
 

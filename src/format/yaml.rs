@@ -108,10 +108,9 @@ impl Yaml {
                 // refused: they are different keys, or one written two ways, to
                 // every other reader. So are two numbers of one value (`1`,
                 // `1.0`; `0.0`, `-0.0`), which other readers take for one key.
-                let mut entries: IndexMap<String, (&saphyr::Yaml, bool)> =
-                    IndexMap::with_capacity(m.len());
+                let mut entries: IndexMap<String, LastEntry> = IndexMap::with_capacity(m.len());
                 let mut numbers = HashSet::new();
-                for (k, val) in m {
+                for (at, (k, value)) in m.iter().enumerate() {
                     if let Some(literal) = integer_outside_i64(k) {
                         let failure = ParseFailure::IntegerOutOfRange {
                             literal: literal.to_string(),
@@ -149,16 +148,20 @@ impl Yaml {
                         }
                         _ => return Err(ParseFailure::Unsupported("a tagged mapping key")),
                     };
-                    if let Some((_, was_string)) = entries.shift_remove(&key) {
-                        if !(was_string && is_string) {
-                            return Err(ParseFailure::Unsupported(TWICE));
-                        }
+                    let entry = LastEntry {
+                        at,
+                        value,
+                        is_string,
+                    };
+                    let overridden = entries.insert(key, entry);
+                    if overridden.is_some_and(|entry| !(entry.is_string && is_string)) {
+                        return Err(ParseFailure::Unsupported(TWICE));
                     }
-                    entries.insert(key, (val, is_string));
                 }
+                entries.sort_unstable_by(|_, one, _, other| one.at.cmp(&other.at));
                 let mut map = IndexMap::with_capacity(entries.len());
-                for (key, (val, _)) in entries {
-                    let decoded = Yaml::decode(val)
+                for (key, entry) in entries {
+                    let decoded = Yaml::decode(entry.value)
                         .map_err(|failure| failure.within(|| Step::Key(key.clone())))?;
                     map.insert(key, decoded);
                 }
@@ -377,6 +380,15 @@ pub(super) fn resolved<'a, 'input>(
         ),
         _ => Cow::Borrowed(value),
     }
+}
+
+/// The last entry [`Yaml::decode`] has met of one key.
+struct LastEntry<'a, 'input> {
+    /// Its position among the mapping's entries.
+    at: usize,
+    value: &'a saphyr::Yaml<'input>,
+    /// Whether its key is a string.
+    is_string: bool,
 }
 
 /// Why a mapping is refused for one key written twice (see [`Yaml::decode`]).
@@ -822,6 +834,7 @@ fn double_quoted_body(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::within_a_minute;
 
     fn yaml_to_node(text: &str) -> Option<Node<YamlLeaf>> {
         Yaml::parse(text.as_bytes()).ok()
@@ -1163,6 +1176,19 @@ mod tests {
             let node = yaml_to_node(&format!("a: {overridden}\n\"a\": 2\n"));
             assert_eq!(node, yaml_to_node("a: 2\n"), "{overridden:?}");
         }
+    }
+
+    // Taking each overridden entry out of the mapping moves every later one.
+    #[test]
+    fn reading_many_keys_written_twice_scales() {
+        const KEYS: usize = 100_000;
+        let keys = |quote: &str| -> String {
+            let line = |i| format!("{quote}k{i}{quote}: {i}\n");
+            (0..KEYS).map(line).collect()
+        };
+        let text = keys("") + &keys("\"");
+        let read = within_a_minute(move || yaml_to_node(&text));
+        assert_eq!(read, yaml_to_node(&keys("")));
     }
 
     #[test]

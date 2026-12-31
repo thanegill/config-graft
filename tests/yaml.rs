@@ -878,6 +878,50 @@ fn a_key_added_after_a_quoted_value_in_a_flow_mapping() {
 }
 
 #[test]
+fn a_mapping_that_repeats_a_key_is_edited_at_its_last_entry() {
+    for (target, desired, base, expected) in [
+        (
+            "{\"b\":1,\"a\":1,\"b\":2}\n",
+            "c: 1\n",
+            None,
+            "{\"b\":1,\"a\":1,\"b\":2,\"c\":1}\n",
+        ),
+        (
+            "{\"b\":1,\"a\":1,\"b\":2}\n",
+            "a: 2\nb: 3\n",
+            None,
+            "{\"b\":1,\"a\":2,\"b\":3}\n",
+        ),
+        (
+            "{\"b\":1,\"a\":1,\"b\":2}\n",
+            "a: 1\n",
+            Some("a: 1\nb: 2\n"),
+            "{\"a\":1}\n",
+        ),
+        (
+            "x: {\n  b: 1,\n  a: 1,\n  b: {p: 1},\n}\n",
+            "x: {a: 2, b: {q: 1}, c: 1}\n",
+            None,
+            "x: {\n  b: 1,\n  a: 2,\n  b: {p: 1, q: 1},\n  c: 1,\n}\n",
+        ),
+        (
+            "b: 1  # one\na: 1\n\"b\": 2\n",
+            "a: 1\n",
+            Some("b: 2\n"),
+            "a: 1\n",
+        ),
+        (
+            "b: 1\na: 1\nb: 2\n",
+            "b: [3]\nc: 1\n",
+            None,
+            "b: 1\na: 1\nb:\n  - 3\nc: 1\n",
+        ),
+    ] {
+        yaml_golden_settles(target, desired, base, expected);
+    }
+}
+
+#[test]
 fn an_explicit_key_with_no_colon_is_set_before_another() {
     yaml_golden_settles("? k0\n? k1\n", "k0: 1\n", None, "? k0\n: 1\n? k1\n");
     yaml_golden_settles(
