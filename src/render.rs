@@ -4,7 +4,8 @@
 //! Three format-agnostic primitives -- `quote` (a JSON-escaped string),
 //! `render_f64` (a float as JSON spells it, or as TOML spells NaN and the
 //! infinities) and `write_separated` (a `Display`-based join) -- then
-//! `escape_debug`, for a selector field and a parser's message, and
+//! `escape_debug`, for a selector field and a parser's message, `show_path`, for a
+//! file name in any message, and
 //! [`DiagnosticPath::render`], the paths that warnings and refusals name; and the
 //! two renderings of a whole [`Node`]: its `Display` (the compact single-line
 //! token) and [`Node::diff`], the leaf-level `+`/`-`/`~` listing behind `--diff`.
@@ -16,6 +17,7 @@
 //! what reaches disk. Neither of those decides how anything looks.
 
 use std::fmt::{self, Write as _};
+use std::path::Path;
 
 use indexmap::IndexMap;
 use json_syntax::Print;
@@ -92,6 +94,26 @@ pub fn write_separated<T, D: std::fmt::Display>(
 /// real one, or a path built for display could no longer be looked up.
 pub(crate) fn escape_debug(text: &str) -> String {
     text.escape_debug().to_string()
+}
+
+/// `path` for a message, with each character that could write to the reader's terminal
+/// or start a line of its own escaped as [`escape_debug`] escapes it. A quote, a
+/// backslash, a space of any width, or a joiner, which emoji and Persian names hold,
+/// is part of an ordinary name and stays.
+pub(crate) fn show_path(path: &Path) -> impl fmt::Display + '_ {
+    let ends_line = |c| matches!(c, '\u{2028}' | '\u{2029}');
+    fmt::from_fn(move |f| {
+        for c in path.to_string_lossy().chars() {
+            let is_space = c.is_whitespace() && !c.is_control() && !ends_line(c);
+            let is_ordinary = matches!(c, '"' | '\'' | '\\' | '\u{200c}' | '\u{200d}');
+            if is_space || is_ordinary || !escaped_by_debug(c) {
+                f.write_char(c)?;
+            } else {
+                write!(f, "{}", c.escape_debug())?;
+            }
+        }
+        Ok(())
+    })
 }
 
 /// Whether `escape_debug` escapes `c` where it does not start the text. A combining
@@ -379,7 +401,9 @@ impl<L: Leaf> Node<L> {
 
 #[cfg(test)]
 mod tests {
-    use super::{escape_debug, render_f64, render_fields};
+    use std::path::Path;
+
+    use super::{escape_debug, render_f64, render_fields, show_path};
     use crate::format::json::JsonLeaf;
     use crate::format::{Format, Json};
     use crate::value::Node;
@@ -524,6 +548,17 @@ mod tests {
         );
         let node = json(&format!(r#"{{"k{rlo}":["{csi}2J{rlo}", 1]}}"#));
         assert_eq!(node.to_string(), r#"{"k\u202e":["\u009b2J\u202e",1]}"#);
+    }
+
+    #[test]
+    fn a_path_is_escaped_only_where_it_could_reach_the_terminal() {
+        let ordinary = "/Tom's \"é\"/日本 cafe\u{301}/9.41\u{202f}PM\u{a0}\u{3000}\\x\u{200c}y\u{1f468}\u{200d}\u{1f467}.png";
+        assert_eq!(show_path(Path::new(ordinary)).to_string(), ordinary);
+        let hostile = Path::new("a\nb\r\t\u{1b}[2J\u{9b}\u{202e}\u{2028}");
+        assert_eq!(
+            show_path(hostile).to_string(),
+            r"a\nb\r\t\u{1b}[2J\u{9b}\u{202e}\u{2028}"
+        );
     }
 
     #[test]

@@ -481,6 +481,27 @@ fn refuses_special_file_in_target() {
 }
 
 #[test]
+fn a_file_name_in_a_refusal_cannot_forge_a_line() {
+    let fx = Fixture::tree();
+    let (target, desired) = (fx.target(), fx.desired());
+    write(&desired.join("x.txt"), "managed");
+    let name = "caf\u{e9} 'a'\u{202f}b\nconfig-graft: \u{1b}[32mdone";
+    fs::create_dir_all(&target).unwrap();
+    let made = Command::new("mkfifo").arg(target.join(name)).status();
+    if !matches!(made, Ok(s) if s.success()) {
+        eprintln!("skipping: mkfifo unavailable");
+        return;
+    }
+
+    let out = graft(&[target.to_str().unwrap(), desired.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(err.lines().count(), 1, "{err:?}");
+    let shown = "caf\u{e9} 'a'\u{202f}b\\nconfig-graft: \\u{1b}[32mdone";
+    assert!(err.contains(shown), "{err:?}");
+}
+
+#[test]
 fn a_dangling_link_as_target_is_refused_by_check_too() {
     let fx = Fixture::tree();
     let (target, desired) = (fx.target(), fx.desired());

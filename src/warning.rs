@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use crate::format::FormatKind;
 use crate::mode::{special_bit_names, ModeCause, ModeChange};
-use crate::render::{render_fields, render_selector, write_separated};
+use crate::render::{render_fields, render_selector, show_path, write_separated};
 use crate::value::{Leaf, Node};
 
 /// One step of a [`DiagnosticPath`].
@@ -437,20 +437,20 @@ impl<L: Leaf> Warning<L> {
                 }
                 format!(
                     "`{}` had mode 0{from:03o}; the rewrite cleared {}, so it is now 0{to:03o}",
-                    file.display(),
+                    show_path(file),
                     parts.join(", and ")
                 )
             }
             WarningKind::TargetChanged { file, pass, passes } => format!(
                 "{} changed between config-graft's read and its write, so pass {pass} \
                  of {passes} wrote nothing",
-                file.display()
+                show_path(file)
             ),
             WarningKind::TargetEmptied { file, pass, passes } => format!(
                 "{} is empty or missing after an earlier pass read content from it, as \
                  an app partway through saving it would leave it, so pass {pass} of \
                  {passes} wrote nothing",
-                file.display()
+                show_path(file)
             ),
             WarningKind::BaseUnusable { reason } => format!(
                 "BASE cannot be used, so this run reconciles without it and prunes \
