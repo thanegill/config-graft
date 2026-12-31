@@ -329,16 +329,11 @@ impl EditsInPlace for Yaml {
     }
 
     fn edit(body: &str, target: &Node<YamlLeaf>, result: &Node<YamlLeaf>) -> Result<String, Error> {
-        // TARGET's parse strips one byte-order mark and keeps a second in the first
-        // key; the editor reads `body` with that second mark stripped, so it parses
-        // `body` here to keep its refusals (pinned by tests/yaml.rs
-        // a_second_byte_order_mark_is_refused_by_the_key_it_hides).
         if body.starts_with(super::BYTE_ORDER_MARK) {
-            let target = Yaml::parse(body.as_bytes()).map_err(|_| Error::UnsafeEdit {
+            return Err(Error::UnsafeEdit {
                 kind: Yaml::KIND,
-                refusal: Refusal::because("the target no longer parses"),
-            })?;
-            return super::yaml_edit::edit(body, &target, result);
+                refusal: Refusal::because("it opens with two byte-order marks"),
+            });
         }
         super::yaml_edit::edit(body, target, result)
     }
@@ -373,7 +368,9 @@ impl EditsInPlace for Yaml {
 
 /// `value`, with a scalar resolved to its type the way saphyr's loader does by
 /// default.
-fn resolved<'a, 'input>(value: &'a saphyr::Yaml<'input>) -> Cow<'a, saphyr::Yaml<'input>> {
+pub(super) fn resolved<'a, 'input>(
+    value: &'a saphyr::Yaml<'input>,
+) -> Cow<'a, saphyr::Yaml<'input>> {
     match value {
         saphyr::Yaml::Representation(text, style, tag) => Cow::Owned(
             saphyr::Yaml::value_from_cow_and_metadata(text.clone(), *style, tag.as_ref()),

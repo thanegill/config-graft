@@ -814,6 +814,104 @@ fn a_scalar_replaced_in_json_read_as_yaml_stays_json() {
 }
 
 #[test]
+fn a_block_scalar_that_opens_with_a_flow_character_is_edited_like_any_other() {
+    let target = "data:\n  app.json: |\n    {\"debug\": false}\n";
+    yaml_golden_settles(
+        target,
+        "data: {x: 1}\ntop: 1\n",
+        None,
+        "data:\n  app.json: |\n    {\"debug\": false}\n  x: 1\ntop: 1\n",
+    );
+    yaml_golden_settles(
+        target,
+        "data: {app.json: off}\n",
+        None,
+        "data:\n  app.json: \"off\"\n",
+    );
+    for opening in ["{", "}", "[", "]", ",", "{{ x }}"] {
+        let target = format!("a: 1\nb: >\n  {opening} t\n\nc:\n  - |\n    {opening}\n");
+        yaml_golden_settles(
+            &target,
+            "a: 1\n",
+            Some(&target.replace("a: 1\n", "")),
+            "a: 1\n",
+        );
+        yaml_golden_settles(&target, "d: 1\n", None, &format!("{target}d: 1\n"));
+    }
+}
+
+#[test]
+fn a_block_scalar_below_its_colons_line_is_replaced() {
+    yaml_golden_settles(
+        "k:  # c\n  &a |-  # d\n    t\nz: 1\n",
+        "k: x\n",
+        None,
+        "k:  # c\n  &a x  # d\nz: 1\n",
+    );
+}
+
+#[test]
+fn a_quoted_value_replaced_keeps_the_comment_on_its_line() {
+    yaml_golden_settles(
+        "k: \"x \\\" # y\"  # note\nj: 'it''s # z' # kept\nl: [\"a\"]\n",
+        "k: z\nj: 5\n",
+        None,
+        "k: z  # note\nj: 5 # kept\nl: [\"a\"]\n",
+    );
+    yaml_golden_settles("k:\n  \"x\"  # note\n", "k: z\n", None, "k:\n  z  # note\n");
+}
+
+#[test]
+fn a_key_added_after_a_quoted_value_in_a_flow_mapping() {
+    yaml_golden_settles(
+        "m: {\n  a: \"x\" # c\n }\n",
+        "m: {b: 1}\n",
+        None,
+        "m: {\n  a: \"x\", # c\n  b: 1\n }\n",
+    );
+    yaml_golden_settles(
+        "{ \"a\": \"x\" }\n",
+        "b: y\n",
+        None,
+        "{ \"a\": \"x\", \"b\": \"y\" }\n",
+    );
+}
+
+#[test]
+fn an_explicit_key_with_no_colon_is_set_before_another() {
+    yaml_golden_settles("? k0\n? k1\n", "k0: 1\n", None, "? k0\n: 1\n? k1\n");
+    yaml_golden_settles(
+        "m:\n  ? k0 # c\n  # d\n  ? k1\n",
+        "m: {k0: 1}\n",
+        None,
+        "m:\n  ? k0 # c\n  : 1\n  # d\n  ? k1\n",
+    );
+}
+
+#[test]
+fn the_first_key_of_a_mapping_that_starts_on_an_explicit_keys_value_line_is_pruned() {
+    let target = "? a\n: x: 1  # one\n  # about y\n  y: 2\n  z: 3\n";
+    yaml_golden_settles(
+        target,
+        "a: {y: 2, z: 3}\n",
+        Some("a: {x: 1, y: 2, z: 3}\n"),
+        "? a\n: # about y\n  y: 2\n  z: 3\n",
+    );
+    yaml_golden_settles(
+        "? a\n: x: 1\n  y: 2\n  z: 3\n",
+        "a: {z: 3}\n",
+        Some("a: {x: 1, y: 2, z: 3}\n"),
+        "? a\n: z: 3\n",
+    );
+    yaml_golden_settles(
+        "? a\n: x: 1\n  y: 2\n",
+        "a: {w: 3, v: 4}\n",
+        Some("a: {x: 1, y: 2}\n"),
+        "? a\n: w: 3\n  v: 4\n",
+    );
+}
+
+#[test]
 fn edit_after_a_multibyte_value() {
     yaml_golden(
         "name: \"héllo wörld\"\nport: 1\n",
@@ -885,10 +983,10 @@ fn a_target_of_only_a_byte_order_mark_is_a_first_apply() {
     }
 }
 
-/// The reconcile reads a second byte-order mark as part of the first key, and the
-/// editor reads past it, so it finds no entry for the key it is asked to edit.
+/// The reader takes a second byte-order mark for the start of the first key, and
+/// the read-back would strip it as if it were the first.
 #[test]
-fn a_second_byte_order_mark_is_refused_by_the_key_it_hides() {
+fn a_change_to_a_file_with_two_byte_order_marks_is_refused() {
     let fx = Fixture::new("yaml");
     let (target, desired) = (fx.target(), fx.desired());
     let text = "\u{feff}\u{feff}a: 1\n";
@@ -898,8 +996,8 @@ fn a_second_byte_order_mark_is_refused_by_the_key_it_hides() {
         let err = stderr_of(&["yaml", target.to_str().unwrap(), desired.to_str().unwrap()]);
         assert_eq!(
             err,
-            "config-graft: cannot safely edit this YAML at `a`: the key has no entry in \
-             the target's text; aborting rather than risk corrupting the file\n",
+            "config-graft: cannot safely edit this YAML: it opens with two byte-order marks; \
+             aborting rather than risk corrupting the file\n",
             "{desired_text:?}"
         );
         assert_eq!(fs::read_to_string(&target).unwrap(), text);
@@ -907,7 +1005,7 @@ fn a_second_byte_order_mark_is_refused_by_the_key_it_hides() {
 }
 
 /// The editor refuses this file whatever it is asked to change
-/// (`a_second_byte_order_mark_is_refused_by_the_key_it_hides`), but a DESIRED it
+/// (`a_change_to_a_file_with_two_byte_order_marks_is_refused`), but a DESIRED it
 /// already matches asks for nothing.
 #[test]
 fn a_run_that_changes_nothing_is_not_refused_by_the_editor() {
@@ -1169,10 +1267,11 @@ fn a_block_scalar_in_a_sequence_item_goes_whole() {
 }
 
 #[test]
-fn prune_of_a_block_scalar_key_with_a_blank_first_line_is_refused() {
+fn prune_of_a_block_scalar_key_with_a_blank_first_line() {
     for indicator in ["|", ">"] {
         let target = format!("a:\n  q: 1\n  ? {indicator}\n\n    # k\nb: 1\n");
-        yaml_refuses_with_base(&target, "a:\n  q: 1\nb: 1\n", Some(&target));
+        let kept = "a:\n  q: 1\nb: 1\n";
+        yaml_prune_golden(&target, kept, kept);
     }
 }
 
