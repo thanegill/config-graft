@@ -14,7 +14,9 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
 
-use saphyr_parser::{Event, Marker, Parser, ScalarStyle, Tag};
+use saphyr_parser::{Event, Marker, ScalarStyle, Tag};
+
+use super::yaml::events;
 
 /// A YAML text and its nodes, held in one list so that no walk or drop of the
 /// tree recurses unless its caller does.
@@ -130,7 +132,7 @@ impl<'t> Tree<'t> {
             at: 0,
         };
         let mut documents = 0;
-        for event in Parser::new_from_iter(src.chars()) {
+        for event in events(src) {
             let (event, span) = event.ok()?;
             let start = builder.tree.offsets.of(span.start)?;
             let span = start..builder.tree.offsets.of(span.end)?;

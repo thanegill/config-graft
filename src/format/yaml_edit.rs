@@ -735,10 +735,9 @@ fn key_of(tree: &Tree, id: NodeId) -> Option<(String, KeyKind)> {
 }
 
 /// Whether `tree` ends inside a literal or folded block scalar. One that ends
-/// the text with no line break after it has none at the end of its value, but
-/// saphyr reads one in regardless, so a line added after it would change the
-/// value for every other reader without the round trip seeing it. Only a
-/// stripped one (`|-`) would be safe; it is not told apart.
+/// the text with no line break after it has none at the end of its value, so a
+/// line added after it would change the value. Only a stripped one (`|-`) would be
+/// safe; it is not told apart.
 ///
 /// A scalar may follow it, as the empty value after a `? |` key does. A comment
 /// indented less than its content ends it, and its end then stops at the
@@ -1602,9 +1601,10 @@ mod tests {
             "a: 1\n? |\n  key",
             "a: 1\n? >\n  # c",
         ] {
-            let refusal = apply(text, &result(&format!("{text}\nb: 2\n")))
-                .unwrap_err()
-                .to_string();
+            let mut wanted = result(text);
+            let two = Node::Leaf(YamlLeaf::Int(2));
+            wanted.as_map_mut().unwrap().insert("b".to_string(), two);
+            let refusal = apply(text, &wanted).unwrap_err().to_string();
             assert!(
                 refusal.contains(" at `b`: the file ends in a block scalar with no line break"),
                 "{text:?}: {refusal}"

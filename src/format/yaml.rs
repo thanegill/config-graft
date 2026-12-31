@@ -9,6 +9,7 @@ use std::hash::Hash;
 
 use indexmap::IndexMap;
 use saphyr::LoadableYamlNode;
+use saphyr_parser::{Event, Marker, Parser, ScalarStyle, ScanError, Span, SpannedEventReceiver};
 
 use super::{
     is_blank, write_in_place, EditsInPlace, Format, FormatKind, ParseFailure, Written,
@@ -294,13 +295,15 @@ impl Format for Yaml {
             std::str::from_utf8(bytes).map_err(|error| ParseFailure::not_utf8(bytes, error))?;
         let text = text.strip_prefix(super::BYTE_ORDER_MARK).unwrap_or(text);
         check_expansion(text)?;
-        let mut parser = saphyr_parser::Parser::new_from_iter(text.chars());
         let mut loader = saphyr::YamlLoader::<saphyr::Yaml>::default();
         loader.early_parse(false);
-        parser.load(&mut loader, true).map_err(|error| {
-            let marker = error.marker();
-            ParseFailure::syntax_at_line(marker.line(), marker.col() + 1, error.info())
-        })?;
+        for event in events(text) {
+            let (event, span) = event.map_err(|error| {
+                let marker = error.marker();
+                ParseFailure::syntax_at_line(marker.line(), marker.col() + 1, error.info())
+            })?;
+            loader.on_event(event, span);
+        }
         match loader.into_documents().as_slice() {
             [] if is_blank(bytes) => Err(ParseFailure::syntax("no document")),
             [] => Ok(Node::empty_map()),
@@ -602,6 +605,52 @@ fn is_empty_document(text: &str) -> bool {
         .is_ok_and(|docs| matches!(docs.as_slice(), [root] if root.span.start == root.span.end))
 }
 
+/// The parser's events over `text` and where each is, for every reading of it.
+/// They differ from the parser's own in the value of a block scalar that runs
+/// to the end of the text, which the parser reads as if a line break followed.
+pub(super) fn events(
+    text: &str,
+) -> impl Iterator<Item = Result<(Event<'_>, Span), ScanError>> + '_ {
+    let length = text.chars().count();
+    Parser::new_from_iter(text.chars()).map(move |event| {
+        let (mut event, span) = event?;
+        if let Event::Scalar(value, ScalarStyle::Literal | ScalarStyle::Folded, ..) = &mut event {
+            if span.end.index() >= length {
+                *value = block_scalar_at_the_end(text, span.start, value).into();
+            }
+        }
+        Ok((event, span))
+    })
+}
+
+/// What the block scalar that ends `text` holds, when the parser reads `value`
+/// and has it start at `start`: at its first line of content, or at its header
+/// when it has none.
+fn block_scalar_at_the_end(text: &str, start: Marker, value: &str) -> String {
+    let from_start = text
+        .char_indices()
+        .nth(start.index())
+        .map_or("", |(at, _)| &text[at..]);
+    let has_no_content = value.chars().all(|c| c == '\n') && from_start.starts_with(['|', '>']);
+    if has_no_content {
+        let (header, blank_lines) = from_start.split_once('\n').unwrap_or((from_start, ""));
+        let indicators = header.split([' ', '\t', '\r']).next().unwrap_or("");
+        let kept = if indicators.contains('+') {
+            blank_lines.matches('\n').count()
+        } else {
+            0
+        };
+        return "\n".repeat(kept);
+    }
+    let last_line = text.rsplit(['\r', '\n']).next().unwrap_or("");
+    let is_short_of_the_indent =
+        last_line.chars().all(|c| c == ' ') && last_line.len() < start.col();
+    if last_line.is_empty() || is_short_of_the_indent {
+        return value.to_string();
+    }
+    value.strip_suffix('\n').unwrap_or(value).to_string()
+}
+
 /// Refuses `text` if loading it would build a tree nested deeper than
 /// `MAX_DEPTH` ([`ParseFailure::TooDeep`]) or copy more than
 /// `MAX_EXPANDED_BYTES` for its shared values ([`ParseFailure::TooLarge`]),
@@ -618,11 +667,9 @@ fn is_empty_document(text: &str) -> bool {
 /// a kept tag, which is a copy per node (see `kept_tag_len`): a file that
 /// shares nothing takes memory in proportion to its own size. The copies are
 /// summed over the whole stream, which is loaded before a second document is
-/// refused. The scan reads the text the way the loader in `Yaml::parse` does,
+/// refused. The scan reads the same [`events`] as the loader in `Yaml::parse`,
 /// so text that fails to parse passes here for the loader to report.
 fn check_expansion(text: &str) -> Result<(), ParseFailure> {
-    use saphyr_parser::{Event, Parser};
-
     struct OpenCollection {
         anchor: usize,
         deepest_child: usize,
@@ -668,7 +715,7 @@ fn check_expansion(text: &str) -> Result<(), ParseFailure> {
     let mut anchors: HashMap<usize, Extent> = HashMap::new();
     let mut open: Vec<OpenCollection> = Vec::new();
     let mut copied: u64 = 0;
-    for event in Parser::new_from_iter(text.chars()) {
+    for event in events(text) {
         let Ok((event, _)) = event else {
             return if copied > MAX_EXPANDED_BYTES {
                 Err(ParseFailure::TooLarge)
@@ -1239,6 +1286,40 @@ mod tests {
             "!!map x",
         ] {
             assert_eq!(yaml_to_node(&format!("k: {text}\n")), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_block_scalar_that_ends_the_text_holds_no_line_break_of_its_own() {
+        for (text, expected) in [
+            ("|\n  a", "a"),
+            ("|\n  a\n", "a\n"),
+            ("|\n  a\r\n  b", "a\nb"),
+            ("|+\n  a", "a"),
+            ("|+\n  a\n\n  ", "a\n\n"),
+            ("|-\n  a", "a"),
+            (">\n  a\n  b", "a b"),
+            ("|\n  a\n   ", "a\n "),
+            ("|\n  a\n ", "a\n"),
+            ("|\n  | # c", "| # c"),
+            ("|", ""),
+            ("|\n", ""),
+            ("|\n\n", ""),
+            ("|+", ""),
+            ("|+\n", ""),
+            ("|+ # c +\n  \n\n", "\n\n"),
+            (">2 # +\n\n", ""),
+            ("|\n  a\n# c", "a\n"),
+        ] {
+            for before in ["k: ", "\u{e9}:\n- "] {
+                let node = yaml_to_node(&format!("{before}{text}")).unwrap();
+                let value = match node.as_map().unwrap().values().next().unwrap() {
+                    Node::Array(items) => items[0].clone(),
+                    value => value.clone(),
+                };
+                let expected = Node::Leaf(YamlLeaf::String(expected.to_string()));
+                assert_eq!(value, expected, "{before:?} {text:?}");
+            }
         }
     }
 
