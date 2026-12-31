@@ -2312,6 +2312,42 @@ fn an_xml_plist_is_written_with_one_final_newline() {
     }
 }
 
+// Read as text, data would be written back as a string holding `<0fbd77>`.
+#[test]
+fn an_openstep_plist_holding_data_is_refused_and_not_used_as_base() {
+    let data = "{ a = <0fbd77>; }";
+    let fx = Fixture::new("plist");
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
+    let paths = [&target, &desired, &base].map(|path| path.to_str().unwrap().to_owned());
+
+    fs::write(&target, data).unwrap();
+    fs::write(&desired, "{ b = 1; }").unwrap();
+    let stderr = stderr_of(&["plist", &paths[0], &paths[1]]);
+    assert!(stderr.contains("binary data"), "{stderr}");
+    assert!(stderr.contains("`plutil -convert xml1 FILE`"), "{stderr}");
+    assert_eq!(fs::read_to_string(&target).unwrap(), data);
+
+    fs::write(&target, "{ a = x; }").unwrap();
+    fs::write(&desired, data).unwrap();
+    let stderr = stderr_of(&["plist", &paths[0], &paths[1]]);
+    assert!(stderr.contains("binary data"), "{stderr}");
+    assert_eq!(fs::read_to_string(&target).unwrap(), "{ a = x; }");
+
+    fs::write(&base, data).unwrap();
+    fs::write(&desired, "{ b = 1; }").unwrap();
+    let out = run(&["plist", &paths[0], &paths[1], &paths[2]]);
+    assert!(out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("warning: BASE cannot be used"), "{stderr}");
+    assert_eq!(
+        read_plist(&target),
+        pdict(vec![
+            ("a", plist::Value::String("x".to_owned())),
+            ("b", plist::Value::String("1".to_owned())),
+        ])
+    );
+}
+
 #[test]
 fn an_integer_declared_over_an_openstep_number_settles_in_one_run() {
     let fx = Fixture::new("plist");

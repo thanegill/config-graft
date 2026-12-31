@@ -135,6 +135,12 @@ fn markup(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
+/// What is unsupported about an OpenStep plist holding a `<...>` value: data, or a
+/// number, boolean or date as GNUstep writes one.
+const OPENSTEP_DATA: &str = "binary data (or another `<...>` value) in an old-style \
+     (OpenStep) plist, which a rewrite would turn into text; convert the file to XML or \
+     binary first, on macOS with `plutil -convert xml1 FILE`";
+
 /// What an OpenStep plist may hold next.
 #[derive(Clone, Copy, PartialEq)]
 enum Expected {
@@ -195,7 +201,8 @@ impl Expected {
 ///
 /// The reader passes over separators without a look at them, and so reads other values
 /// than are there from a file that lacks one, or from JSON (`{"a":1}` holds `:1`), so
-/// text the format does not allow is refused.
+/// text the format does not allow is refused. So is a `<...>` value, which the reader
+/// takes for text.
 fn openstep_as_macos_reads_it(bytes: &[u8]) -> Result<Cow<'_, [u8]>, ParseFailure> {
     let mut text = Vec::with_capacity(bytes.len());
     let mut open = Vec::new();
@@ -219,6 +226,7 @@ fn openstep_as_macos_reads_it(bytes: &[u8]) -> Result<Cow<'_, [u8]>, ParseFailur
             }
             b'}' | b'(' | b')' | b',' | b'=' | b';' => as_it_is(1),
             b'"' | b'\'' => as_it_is(quoted_len(rest)),
+            b'<' => return Err(ParseFailure::Unsupported(OPENSTEP_DATA)),
             _ => {
                 let ends = |byte: &u8| b" \t\r\n{}(),;=".contains(byte);
                 let word = &rest[..rest.iter().position(ends).unwrap_or(rest.len())];
@@ -1589,6 +1597,47 @@ mod tests {
             assert!(
                 matches!(Plist::parse(text.as_bytes()), Err(ParseFailure::Syntax(_))),
                 "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_value_in_angle_brackets_in_an_openstep_plist_is_refused() {
+        for text in [
+            "{ a = <0fbd77>; }",
+            "{ a = <0f bd 77>; }",
+            "{ a = <>; }",
+            "{ a = (1, <0f>); }",
+            "{ a = { b = (\"x\"<0f>); }; }",
+            "{ <0f> = 1; }",
+            "{ a = <*I5>; }",
+            "{ a = <[D713]>; }",
+            "/* c */ { a = /* d */<0f>; }",
+        ] {
+            assert!(
+                matches!(
+                    Plist::parse(text.as_bytes()),
+                    Err(ParseFailure::Unsupported(OPENSTEP_DATA))
+                ),
+                "{text}"
+            );
+        }
+        for text in [
+            "{ a = \"<0f>\"; b = '<0f>'; \"<c>\" = \"\\\"<0f>\"; }",
+            "/* <0f> */ { a = 1; // <0f>\n }",
+            "{ a = x<0f>; }",
+        ] {
+            assert!(Plist::parse(text.as_bytes()).is_ok(), "{text}");
+        }
+        let holding = pdict_of(vec![(
+            "a",
+            plist::Value::String("{ b = <0f>; }".to_owned()),
+        )]);
+        let xml = xml_dict("<key>a</key><string>{ b = &lt;0f&gt;; }</string>");
+        for bytes in [&binary(&holding), xml.as_bytes()] {
+            assert_eq!(
+                Plist::parse(bytes).unwrap(),
+                Plist::decode(&holding).unwrap()
             );
         }
     }
