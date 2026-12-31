@@ -3580,6 +3580,15 @@ fn nesting_one_past_the_cap_is_refused() {
 }
 
 #[test]
+fn a_flow_collection_nests_as_deep_as_the_parser_reads() {
+    let nested = |depth: usize| format!("a: {}1{}\n", "[".repeat(depth), "]".repeat(depth));
+    let target = nested(255);
+    yaml_golden(&target, "b: 1\n", None, &format!("{target}b: 1\n"));
+    let err = yaml_stderr(&nested(256), Side::Target);
+    assert!(err.contains("recursion limit exceeded"), "{err}");
+}
+
+#[test]
 fn many_sibling_collections_are_not_nesting() {
     let fx = Fixture::new("yaml");
     let (target, desired) = (fx.target(), fx.desired());

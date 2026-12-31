@@ -126,7 +126,7 @@ YAML 1.2, parsed with [saphyr](https://github.com/saphyr-rs/saphyr).
 - A float config-graft writes takes its shortest form (`1.0`, `1.0e+300`, `.inf`). DESIRED's spelling is not kept.
 - An integer outside the 64-bit range is refused, naming its key, rather than rounded to a float.
 - Comments are not moved when their key moves. A block mapping the result empties, and an empty `{}` or `[]` it fills, is re-rendered whole, which drops its comments, including the one on its key line. In a flow mapping, and for any other flow value in a block mapping, only the value is rewritten, so the rest of the line keeps its comment.
-- A document nested deeper than 512 containers is refused, with an alias counted as deep as the node it names. So is one whose anchors and aliases would make more than an estimated 256 MiB of copies (about a million copied values): each alias is replaced by a copy of the node it names, and each anchored node is held twice while the file is read. A file without anchors, aliases or custom tags is never refused for its size.
+- A document nested deeper than 512 containers is refused, with an alias counted as deep as the node it names, and so is one with more than 255 flow collections (`[...]`, `{...}`) one inside another. So is one whose anchors and aliases would make more than an estimated 256 MiB of copies (about a million copied values): each alias is replaced by a copy of the node it names, and each anchored node is held twice while the file is read. A file without anchors, aliases or custom tags is never refused for its size.
 
 ## TOML
 
