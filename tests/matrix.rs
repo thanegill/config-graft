@@ -1243,6 +1243,26 @@ fn diff_shows_an_empty_mapping_added() {
     }
 }
 
+#[test]
+fn diff_lists_a_value_that_becomes_an_object_and_back_once() {
+    let (scalar, object) = (json!({"a": 5}), json!({"a": {"x": 1, "y": {}}}));
+    for format in FORMATS {
+        let sep = format.sep();
+        let into = Case::new(format, Some(&scalar), &object, None);
+        assert_eq!(
+            diff_then_apply(&into),
+            format!("- a = 5\n+ a{sep}x = 1\n+ a{sep}y = {{}}\n"),
+            "{format:?}"
+        );
+        let back = Case::new(format, Some(&object), &scalar, None);
+        assert_eq!(
+            diff_then_apply(&back),
+            format!("+ a = 5\n- a{sep}x = 1\n- a{sep}y = {{}}\n"),
+            "{format:?}"
+        );
+    }
+}
+
 /// `-0.0` and `0.0` are different values, so a declared negative zero replaces
 /// the zero TARGET holds and an array holds both, each keeping its sign.
 #[test]

@@ -628,6 +628,35 @@ fn diff_reports_added_removed_changed_with_slash_paths() {
 }
 
 #[test]
+fn diff_tells_equal_lengths_apart_and_lists_a_new_directory_once() {
+    let fx = Fixture::tree();
+    let (target, desired) = (fx.target(), fx.desired());
+    write(&target.join("same-length"), "1");
+    write(&desired.join("same-length"), "2");
+    write(&target.join("a"), "1");
+    write(&desired.join("a/b"), "2");
+
+    let out = graft(&[
+        "--check",
+        "--diff",
+        "--no-owner",
+        "--xattrs",
+        "none",
+        target.to_str().unwrap(),
+        desired.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "- a = file(1 bytes, 0644, ?:?)\n\
+         + a/ = dir(0755, ?:?)\n\
+         + a/b = file(1 bytes, 0644, ?:?)\n\
+         ~ same-length: file(1 bytes, sha256:6b86b273, 0644, ?:?) => \
+         file(1 bytes, sha256:d4735e3a, 0644, ?:?)\n"
+    );
+}
+
+#[test]
 fn stdout_flag_is_a_usage_error_for_directory() {
     // The directory subcommand no longer exposes `--stdout`, so clap rejects it
     // structurally as a usage error (exit 2), not a runtime error.

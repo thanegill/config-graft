@@ -38,6 +38,14 @@ use crate::value::{Leaf, Node};
 /// A file's content digest (SHA-256).
 type Digest = [u8; 32];
 
+/// The first digits of `digest`, which tell two values apart in `--diff`.
+fn digest_prefix(digest: &Digest) -> String {
+    digest[..4]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 /// A file's or directory's tracked metadata: a filesystem-agnostic map of
 /// `attribute name -> raw value` (see [`FsLeaf`] for the well-known keys). A
 /// newtype (rather than a bare `BTreeMap` alias) so it can carry attribute logic
@@ -94,12 +102,7 @@ impl fmt::Display for FsAttrs {
         }
         f.write_str(", xattr[")?;
         write_separated(f, xattrs, ", ", |(name, value)| {
-            fmt::from_fn(move |f| {
-                write!(f, "{name}=")?;
-                Sha256::digest(value)[..4]
-                    .iter()
-                    .try_for_each(|byte| write!(f, "{byte:02x}"))
-            })
+            format!("{name}={}", digest_prefix(&Sha256::digest(value).into()))
         })?;
         f.write_str("]")
     }
@@ -268,14 +271,20 @@ fn dir_attrs(node: &Node<FsLeaf>) -> Option<&FsAttrs> {
 }
 
 /// Compact `--diff` rendering. Never dumps contents (files may be huge or
-/// binary): a file shows its length, mode, owner, and extended attributes
-/// (each as `name=<value-digest>`); a symlink its target; a directory's own
-/// attributes their `dir(...)` summary.
+/// binary): a file shows its length, mode, owner, and extended attributes (each as
+/// `name=<value-digest>`), and in the alternate form the start of its digest; a
+/// symlink its target; a directory's own attributes their `dir(...)` summary.
 impl fmt::Display for FsLeaf {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            FsLeaf::File { len, attrs, .. } => {
-                write!(f, "file({len} bytes, {attrs})")
+            FsLeaf::File {
+                len, digest, attrs, ..
+            } => {
+                write!(f, "file({len} bytes, ")?;
+                if let Some(digest) = digest.as_ref().filter(|_| f.alternate()) {
+                    write!(f, "sha256:{}, ", digest_prefix(digest))?;
+                }
+                write!(f, "{attrs})")
             }
             FsLeaf::Symlink { target } => write!(f, "-> {}", target.display()),
             FsLeaf::DirectoryAttributes(attrs) => write!(f, "dir({attrs})"),
@@ -1367,6 +1376,10 @@ mod tests {
         assert_eq!(
             leaf("/x", "hello world", owner()).to_string(),
             "file(11 bytes, 0755, 501:20)"
+        );
+        assert_eq!(
+            format!("{:#}", leaf("/x", "hello world", owner())),
+            "file(11 bytes, sha256:b94d27b9, 0755, 501:20)"
         );
         assert_eq!(
             FsLeaf::Symlink {

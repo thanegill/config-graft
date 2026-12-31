@@ -261,18 +261,13 @@ impl<L: Leaf> Node<L> {
                 .or(new_node)
                 .is_some_and(|node| matches!(node, Node::Leaf(leaf) if leaf.is_dir_attrs()));
             let disp = Self::diff_label(path, sep, is_dir_attrs);
-            let (old_node, new_node) = match (old_node, new_node) {
-                // An emptied or filled object: the empty side is the leaf here, and
-                // the other side's contents are listed as leaves of their own.
-                (Some(Node::Map(old_map)), Some(empty @ Node::Map(_))) if !old_map.is_empty() => {
-                    (None, Some(empty))
-                }
-                (Some(empty @ Node::Map(_)), Some(Node::Map(new_map))) if !new_map.is_empty() => {
-                    (Some(empty), None)
-                }
-                nodes => nodes,
-            };
-            match (old_node, new_node) {
+            // A side that holds an object with keys here lists them as leaves of
+            // their own, so an emptied object, or a value that became an object,
+            // shows here only as what the other side holds.
+            fn leaf<L: Leaf>(node: Option<&Node<L>>) -> Option<&Node<L>> {
+                node.filter(|node| !matches!(node, Node::Map(map) if !map.is_empty()))
+            }
+            match (leaf(old_node), leaf(new_node)) {
                 (None, Some(new_node)) => {
                     lines.push((path.clone(), format!("+ {disp} = {new_node}")))
                 }
@@ -280,7 +275,13 @@ impl<L: Leaf> Node<L> {
                     lines.push((path.clone(), format!("- {disp} = {old_node}")))
                 }
                 (Some(old_node), Some(new_node)) if old_node != new_node => {
-                    lines.push((path.clone(), format!("~ {disp}: {old_node} => {new_node}")))
+                    let [old_shown, new_shown] = [old_node, new_node].map(ToString::to_string);
+                    let change = if old_shown == new_shown {
+                        format!("{old_node:#} => {new_node:#}")
+                    } else {
+                        format!("{old_shown} => {new_shown}")
+                    };
+                    lines.push((path.clone(), format!("~ {disp}: {change}")))
                 }
                 _ => {}
             }
@@ -333,7 +334,12 @@ impl<L: Leaf> Node<L> {
 /// is one in a token no JSON quoting touched, such as a directory symlink's target.
 impl<L: Leaf> fmt::Display for Node<L> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let token = fmt::from_fn(|f| self.write_token(f)).to_string();
+        let token = fmt::from_fn(|f| self.write_token(f));
+        let token = if f.alternate() {
+            format!("{token:#}")
+        } else {
+            token.to_string()
+        };
         f.write_str(&escape_debug_json(&token))
     }
 }
@@ -359,7 +365,7 @@ impl<L: Leaf> Node<L> {
                 })?;
                 f.write_str("]")
             }
-            Node::Leaf(l) => write!(f, "{l}"),
+            Node::Leaf(l) => fmt::Display::fmt(l, f),
         }
     }
 }
