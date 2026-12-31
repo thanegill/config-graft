@@ -42,7 +42,6 @@ pub(super) struct Placed {
     /// Just past the node's last character. A block scalar's end takes in the
     /// blank lines after it and the indentation of the line that follows.
     pub(super) end: usize,
-    pub(super) anchored: bool,
     pub(super) tag: Option<PlacedTag>,
     pub(super) content: Content,
 }
@@ -202,8 +201,7 @@ impl<'t> Tree<'t> {
     pub(super) fn scalar(&self, id: NodeId) -> Option<saphyr::Yaml<'_>> {
         let node = self.resolved(id);
         let (text, style) = match &node.content {
-            Content::Empty if node.anchored || node.tag.is_some() => ("", ScalarStyle::Plain),
-            Content::Empty => ("~", ScalarStyle::Plain),
+            Content::Empty => ("", ScalarStyle::Plain),
             Content::Scalar { text, style, .. } => (text.as_str(), *style),
             _ => return None,
         };
@@ -468,7 +466,6 @@ impl<'t> Builder<'t> {
             outer: outer.unwrap_or(self.at),
             start: self.at,
             end: self.at,
-            anchored: anchor != 0,
             tag: placed_tag,
             content,
         })
@@ -1126,7 +1123,7 @@ mod tests {
             }
         }
         assert_eq!(disagreeing, Vec::<std::path::PathBuf>::new());
-        assert_eq!(read, 1614);
+        assert_eq!(read, 1612);
     }
 
     #[test]

@@ -834,7 +834,7 @@ fn yaml_corpus() {
                 "yaml-test-suite valid",
                 "target",
                 "refused: NotMapping",
-                125,
+                124,
             ),
             (
                 "yaml-test-suite valid",
@@ -846,13 +846,13 @@ fn yaml_corpus() {
                 "yaml-test-suite valid",
                 "target",
                 "refused: unsupported a tagged mapping key",
-                2,
+                1,
             ),
             (
                 "yaml-test-suite valid",
                 "target",
                 "refused: unsupported a null mapping key",
-                9,
+                11,
             ),
             (
                 "yaml-test-suite valid",

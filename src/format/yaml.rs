@@ -304,7 +304,11 @@ impl Format for Yaml {
         match loader.into_documents().as_slice() {
             [] if is_blank(bytes) => Err(ParseFailure::syntax("no document")),
             [] => Ok(Node::empty_map()),
-            [doc] if resolved(doc).is_null() && is_empty_document(text) => Ok(Node::empty_map()),
+            [saphyr::Yaml::Representation(root, _, None)]
+                if root == "~" && is_empty_document(text) =>
+            {
+                Ok(Node::empty_map())
+            }
             [doc] => Yaml::decode(doc),
             _ => Err(ParseFailure::Unsupported("more than one document")),
         }
@@ -369,17 +373,95 @@ impl EditsInPlace for Yaml {
     }
 }
 
-/// `value`, with a scalar resolved to its type the way saphyr's loader does by
-/// default.
+/// `value`, with a scalar resolved to its type by YAML 1.2's core schema:
+/// quoted and block text is a string, plain text is what [`core_scalar`] says,
+/// one of the schema's own tags makes plain text that type or, where it does not
+/// fit, a `BadValue`, and any other tag stays on the value. The reader and the
+/// editor both read every scalar through here. saphyr's own resolver leaves out
+/// `True`, `TRUE`, `False`, `FALSE` and `Null`, takes a value that is only an
+/// anchor for an empty string, and reads `+-5` and `0x-1` as numbers.
 pub(super) fn resolved<'a, 'input>(
     value: &'a saphyr::Yaml<'input>,
 ) -> Cow<'a, saphyr::Yaml<'input>> {
-    match value {
-        saphyr::Yaml::Representation(text, style, tag) => Cow::Owned(
-            saphyr::Yaml::value_from_cow_and_metadata(text.clone(), *style, tag.as_ref()),
-        ),
-        _ => Cow::Borrowed(value),
+    use saphyr::Scalar;
+    let saphyr::Yaml::Representation(text, style, tag) = value else {
+        return Cow::Borrowed(value);
+    };
+    let as_string = || Some(Scalar::String(text.clone()));
+    let scalar = match tag {
+        Some(tag) if !tag.is_yaml_core_schema() => {
+            let value = Box::new(saphyr::Yaml::Value(Scalar::String(text.clone())));
+            return Cow::Owned(saphyr::Yaml::Tagged(tag.clone(), value));
+        }
+        _ if *style != saphyr::ScalarStyle::Plain => as_string(),
+        None => core_scalar(text).or_else(as_string),
+        Some(tag) => match tag.suffix.as_str() {
+            "str" => as_string(),
+            "null" => core_scalar(text).filter(Scalar::is_null),
+            "bool" => core_scalar(text).filter(Scalar::is_boolean),
+            "int" => core_scalar(text).filter(Scalar::is_integer),
+            "float" => core_float(text).map(|float| Scalar::FloatingPoint(float.into())),
+            _ => None,
+        },
+    };
+    Cow::Owned(scalar.map_or(saphyr::Yaml::BadValue, saphyr::Yaml::Value))
+}
+
+/// What YAML 1.2's core schema reads plain `text` as, `None` for a string. An
+/// integer outside `i64` is not told from its float here (see
+/// [`integer_outside_i64`]).
+fn core_scalar(text: &str) -> Option<saphyr::Scalar<'static>> {
+    match text {
+        "" | "~" | "null" | "Null" | "NULL" => Some(saphyr::Scalar::Null),
+        "true" | "True" | "TRUE" => Some(saphyr::Scalar::Boolean(true)),
+        "false" | "False" | "FALSE" => Some(saphyr::Scalar::Boolean(false)),
+        _ => match core_integer(text) {
+            Some(Ok(integer)) => Some(saphyr::Scalar::Integer(integer)),
+            _ => core_float(text).map(|float| saphyr::Scalar::FloatingPoint(float.into())),
+        },
     }
+}
+
+/// `text` as a core-schema integer (`[-+]?[0-9]+`, `0o[0-7]+` or
+/// `0x[0-9a-fA-F]+`), an error when it does not fit in an `i64`; `None` when it is
+/// not one.
+fn core_integer(text: &str) -> Option<Result<i64, std::num::ParseIntError>> {
+    let (digits, radix) = match (text.strip_prefix("0x"), text.strip_prefix("0o")) {
+        (Some(hex), _) => (hex, 16),
+        (_, Some(octal)) => (octal, 8),
+        _ => (text.strip_prefix(['+', '-']).unwrap_or(text), 10),
+    };
+    if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
+        return None;
+    }
+    Some(match radix {
+        10 => text.parse(),
+        _ => i64::from_str_radix(digits, radix),
+    })
+}
+
+/// `text` as a core-schema float
+/// (`[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?`, `[-+]?.inf` or
+/// `.nan`), a decimal integer included.
+fn core_float(text: &str) -> Option<f64> {
+    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+    if matches!(unsigned, ".inf" | ".Inf" | ".INF") {
+        let is_negative = text.starts_with('-');
+        return Some(if is_negative {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        });
+    }
+    if matches!(text, ".nan" | ".NaN" | ".NAN") {
+        return Some(f64::NAN);
+    }
+    // Rust reads each float of the schema, and beyond them only names
+    // (`inf`, `nan`), which hold other letters.
+    unsigned
+        .bytes()
+        .all(|b| b.is_ascii_digit() || b".eE+-".contains(&b))
+        .then(|| text.parse().ok())?
 }
 
 /// The last entry [`Yaml::decode`] has met of one key.
@@ -508,23 +590,7 @@ fn integer_outside_i64<'a>(value: &'a saphyr::Yaml<'_>) -> Option<&'a str> {
     let read_as_integer = tag
         .as_ref()
         .is_none_or(|tag| tag.is_yaml_core_schema() && tag.suffix == "int");
-    (read_as_integer && is_integer_outside_i64(text)).then_some(text)
-}
-
-/// Whether `text` is a YAML 1.2 core-schema integer (`[-+]?[0-9]+`, `0o[0-7]+`
-/// or `0x[0-9a-fA-F]+`) that does not fit in an `i64`.
-fn is_integer_outside_i64(text: &str) -> bool {
-    let (digits, radix) = match (text.strip_prefix("0x"), text.strip_prefix("0o")) {
-        (Some(hex), _) => (hex, 16),
-        (_, Some(octal)) => (octal, 8),
-        _ => (text.strip_prefix(['+', '-']).unwrap_or(text), 10),
-    };
-    !digits.is_empty()
-        && digits.chars().all(|c| c.is_digit(radix))
-        && match radix {
-            10 => text.parse::<i64>().is_err(),
-            _ => i64::from_str_radix(digits, radix).is_err(),
-        }
+    (read_as_integer && matches!(core_integer(text), Some(Err(_)))).then_some(text)
 }
 
 /// Whether `text` is one document whose marked root has an empty span, as a
@@ -1110,6 +1176,73 @@ mod tests {
     }
 
     #[test]
+    fn a_plain_scalar_is_resolved_by_the_core_schema() {
+        let null = || YamlLeaf::Null;
+        let float = |f: f64| YamlLeaf::Float(CanonicalF64(f));
+        let string = |s: &str| YamlLeaf::String(s.to_string());
+        let cases = [
+            ("", null()),
+            ("~", null()),
+            ("null", null()),
+            ("Null", null()),
+            ("NULL", null()),
+            ("&a", null()),
+            ("!!null", null()),
+            ("!!null Null", null()),
+            ("true", YamlLeaf::Bool(true)),
+            ("True", YamlLeaf::Bool(true)),
+            ("&a TRUE", YamlLeaf::Bool(true)),
+            ("!!bool True", YamlLeaf::Bool(true)),
+            ("false", YamlLeaf::Bool(false)),
+            ("False", YamlLeaf::Bool(false)),
+            ("FALSE", YamlLeaf::Bool(false)),
+            ("-017", YamlLeaf::Int(-17)),
+            ("+5", YamlLeaf::Int(5)),
+            ("0x1F", YamlLeaf::Int(31)),
+            ("!!int 0o17", YamlLeaf::Int(15)),
+            ("1.", float(1.0)),
+            ("-.5E+1", float(-5.0)),
+            ("!!float 1", float(1.0)),
+            ("!!float 99999999999999999999", float(1e20)),
+            ("+.Inf", float(f64::INFINITY)),
+            ("-.INF", float(f64::NEG_INFINITY)),
+            (".NaN", float(f64::NAN)),
+            ("tRUE", string("tRUE")),
+            ("nUll", string("nUll")),
+            ("yes", string("yes")),
+            ("+-5", string("+-5")),
+            ("++1", string("++1")),
+            ("0x-1", string("0x-1")),
+            ("0o+7", string("0o+7")),
+            ("0x", string("0x")),
+            ("0o8", string("0o8")),
+            ("-0x1", string("-0x1")),
+            ("1_0", string("1_0")),
+            (".", string(".")),
+            ("1e", string("1e")),
+            ("+.nan", string("+.nan")),
+            (".iNf", string(".iNf")),
+            ("infinity1", string("infinity1")),
+            ("'True'", string("True")),
+            ("!!str", string("")),
+            ("!!str Null", string("Null")),
+        ];
+        for (text, expected) in cases {
+            let node = yaml_to_node(&format!("k: {text}\n")).unwrap();
+            assert_eq!(leaf(&node, "k"), expected, "{text:?}");
+        }
+        for text in [
+            "!!int 1.5",
+            "!!bool yes",
+            "!!null 0",
+            "!!float x",
+            "!!map x",
+        ] {
+            assert_eq!(yaml_to_node(&format!("k: {text}\n")), None, "{text:?}");
+        }
+    }
+
+    #[test]
     fn an_integer_literal_is_checked_against_the_i64_range() {
         for (text, outside) in [
             ("9223372036854775807", false),
@@ -1129,7 +1262,11 @@ mod tests {
             ("99999999999999999999a", false),
             ("0o99999999999999999999999", false),
         ] {
-            assert_eq!(is_integer_outside_i64(text), outside, "{text:?}");
+            assert_eq!(
+                matches!(core_integer(text), Some(Err(_))),
+                outside,
+                "{text:?}"
+            );
         }
     }
 

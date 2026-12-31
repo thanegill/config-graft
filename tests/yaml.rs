@@ -922,6 +922,62 @@ fn a_mapping_that_repeats_a_key_is_edited_at_its_last_entry() {
 }
 
 #[test]
+fn a_bool_or_null_in_any_case_the_schema_names_is_not_a_string() {
+    yaml_golden_settles(
+        "l:\n  - True\n  - Null\nn: FALSE\nz: &a\n",
+        "l: [true, null, x]\nn: false\nz: null\n",
+        Some("l: [true, null]\n"),
+        "l:\n  - true\n  - ~\n  - x\nn: FALSE\nz: &a\n",
+    );
+    yaml_golden("k: True\nz: 1\n", "z: 1\n", Some("k: true\n"), "z: 1\n");
+    yaml_golden_settles(
+        "z: 1\n",
+        "k: TRUE\nm: Null\n",
+        None,
+        "z: 1\nk: true\nm: ~\n",
+    );
+    yaml_golden_settles(
+        "True: 1\n",
+        "\"true\": 2\n\"false\": 3\n",
+        None,
+        "True: 2\nfalse: 3\n",
+    );
+}
+
+#[test]
+fn a_bool_an_earlier_release_wrote_as_a_string_is_set_again() {
+    yaml_golden_settles("k: \"True\"\n", "k: True\n", Some("k: True\n"), "k: true\n");
+}
+
+#[test]
+fn a_record_is_matched_by_a_bool_or_null_in_any_case() {
+    let written = applies_then_settles(
+        "yaml",
+        b"l:\n  - on: True\n    v: 1\n",
+        b"l:\n  - on: true\n    v: 2\n",
+        &["--merge-key", "on"],
+        "~ l: [{\"on\":true,\"v\":1}] => [{\"on\":true,\"v\":2}]\n",
+    );
+    assert_eq!(
+        String::from_utf8(written).unwrap(),
+        "l:\n  - \"on\": true\n    v: 2\n"
+    );
+}
+
+#[test]
+fn a_null_key_is_refused_however_it_is_written() {
+    for target in [
+        "Null: 1\n",
+        "{a: 1, &x }\n",
+        "{a: 1, &x : 2}\n",
+        "? &x\n: 1\n",
+    ] {
+        let err = yaml_stderr(target, Side::Target);
+        assert!(err.contains("a null mapping key"), "{target:?}: {err}");
+    }
+}
+
+#[test]
 fn an_explicit_key_with_no_colon_is_set_before_another() {
     yaml_golden_settles("? k0\n? k1\n", "k0: 1\n", None, "? k0\n: 1\n? k1\n");
     yaml_golden_settles(
