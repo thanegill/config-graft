@@ -605,7 +605,7 @@ const XML_DATE_RESOLUTION: &str =
 fn floor_dates_to_whole_seconds(
     node: &mut Node<PlistLeaf>,
     path: &mut DiagnosticPath,
-    rewritten: &mut Rewrites<PlistLeaf>,
+    rewritten: &mut Rewrites,
 ) -> Result<(), Error> {
     match node {
         Node::Map(m) => {
@@ -632,12 +632,9 @@ fn floor_dates_to_whole_seconds(
             if floored == *date {
                 return Ok(());
             }
-            let original = node.clone();
             *node = Node::Leaf(PlistLeaf::Date(floored));
             rewritten.push(|| Normalized {
                 path: path.clone(),
-                original,
-                value: node.clone(),
                 because: XML_DATE_RESOLUTION,
             });
         }

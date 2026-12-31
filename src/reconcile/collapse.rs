@@ -17,18 +17,15 @@ use crate::value::{Leaf, Node};
 use crate::warning::{DiagnosticPath, Source, Step, Warning, WarningKind};
 
 /// One value a format's `normalize_for_run` rewrote, at the path where it sits (an
-/// array element by its position): `original` is what the file held, `value` what
-/// the run will use. Two array elements that differed only in such a value are now
-/// one repeated, of which the merge may keep fewer -- but whether it does depends on
+/// array element by its position). Two array elements that differed only in such a value
+/// are now one repeated, of which the merge may keep fewer -- but whether it does depends on
 /// what else holds the array, which only the run knows. So normalization reports what
 /// it rewrote and [`judge`] decides whether to warn. Defined here, beside its reader, so
 /// the engine needs nothing from `format`.
-pub(crate) struct Normalized<L: Leaf> {
+pub(crate) struct Normalized {
     pub(crate) path: DiagnosticPath,
-    pub(crate) original: Node<L>,
-    pub(crate) value: Node<L>,
     /// Why the value could not be carried as it stood, completing the normalization
-    /// warning (`... was read as X because <because>`) and, when the conflation
+    /// warning (`... was read less exactly than it is stored, because <because>`) and, when the conflation
     /// costs something, the collapse warning.
     pub(crate) because: &'static str,
 }
@@ -42,13 +39,13 @@ const SHOWN: usize = 5;
 /// snapshotted with `defaults export` stores every date as an `f64`, so naming each
 /// would bury every other diagnostic, and keeping each one's path would take memory by
 /// the square of the file's size.
-pub(crate) struct Rewrites<L: Leaf> {
-    first: Vec<Normalized<L>>,
+pub(crate) struct Rewrites {
+    first: Vec<Normalized>,
     total: usize,
 }
 
-impl<L: Leaf> Rewrites<L> {
-    pub(crate) fn new() -> Rewrites<L> {
+impl Rewrites {
+    pub(crate) fn new() -> Rewrites {
         Rewrites {
             first: Vec::new(),
             total: 0,
@@ -56,7 +53,7 @@ impl<L: Leaf> Rewrites<L> {
     }
 
     /// Note one more, built by `normalized` only if it is to be kept.
-    pub(crate) fn push(&mut self, normalized: impl FnOnce() -> Normalized<L>) {
+    pub(crate) fn push(&mut self, normalized: impl FnOnce() -> Normalized) {
         if self.first.len() <= SHOWN {
             self.first.push(normalized());
         }
@@ -69,7 +66,7 @@ impl<L: Leaf> Rewrites<L> {
 pub(crate) struct NormalizedInput<'a, L: Leaf> {
     pub(crate) seen: &'a Node<L>,
     pub(crate) original: Option<&'a Node<L>>,
-    pub(crate) rewritten: &'a Rewrites<L>,
+    pub(crate) rewritten: &'a Rewrites,
 }
 
 impl<L: Leaf> Clone for NormalizedInput<'_, L> {
@@ -500,7 +497,7 @@ fn genuine_repeats<'a, L: Leaf>(
 /// The diagnostics for values normalization rewrote in one input. Built here rather
 /// than in the codec, which has no idea which of the three inputs it is looking at
 /// -- and so that BASE's, which nobody needs, are never built at all.
-fn normalization_warnings<L: Leaf>(rewritten: &Rewrites<L>, source: Source) -> Vec<Warning<L>> {
+fn normalization_warnings<L: Leaf>(rewritten: &Rewrites, source: Source) -> Vec<Warning<L>> {
     let mut warnings: Vec<Warning<L>> = rewritten
         .first
         .iter()
@@ -509,8 +506,6 @@ fn normalization_warnings<L: Leaf>(rewritten: &Rewrites<L>, source: Source) -> V
             path: n.path.clone(),
             kind: WarningKind::ValueNormalized {
                 source,
-                from: n.original.to_string(),
-                to: n.value.to_string(),
                 because: n.because,
             },
         })

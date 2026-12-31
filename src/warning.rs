@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use crate::format::FormatKind;
 use crate::mode::{special_bit_names, ModeCause, ModeChange};
-use crate::render::{render_fields, render_selector, show_path, write_separated};
+use crate::render::{render_fields, render_key, render_selector, show_path, write_separated};
 use crate::value::{Leaf, Node};
 
 /// One step of a [`DiagnosticPath`].
@@ -100,7 +100,7 @@ pub enum WarningKind<L: Leaf> {
     /// An array where TARGET's and DESIRED's reorders admit no single order. The
     /// order is still resolved deterministically; `elements` are the ones it placed
     /// against an order one side asked for.
-    ContradictoryReorder { elements: Vec<Node<L>> },
+    ContradictoryReorder { elements: Vec<Element<L>> },
     /// One input array held the same identity more often than the result does,
     /// without the other side having removed any: both changed the array since BASE,
     /// so the merge kept one copy, or none where the value was also pruned, or
@@ -110,6 +110,8 @@ pub enum WarningKind<L: Leaf> {
         /// What repeated: the element itself, or the key field's value under a
         /// merge key.
         matched: Node<L>,
+        /// Where `source` first holds it.
+        index: usize,
         /// The merge-key field `matched` is the value of, as a path from the
         /// record, or `None` when the array is matched by whole value.
         key: Option<Vec<String>>,
@@ -135,13 +137,11 @@ pub enum WarningKind<L: Leaf> {
         more: usize,
         because: &'static str,
     },
-    /// A value the run's output encoding cannot render, replaced as soon as it was
+    /// A value the run's output encoding cannot hold exactly, replaced as soon as it was
     /// read with one that it can -- so the reconcile, `--diff` and the write all
     /// agree. `because` completes the sentence `... because <because>`.
     ValueNormalized {
         source: Source,
-        from: String,
-        to: String,
         because: &'static str,
     },
     /// A byte the output encoding cannot carry, kept because the file already had
@@ -232,6 +232,32 @@ pub enum WarningKind<L: Leaf> {
     BaseUnusable { reason: String },
 }
 
+/// An element of an array, as a warning names it.
+pub enum Element<L: Leaf> {
+    /// A record by its merge key: the key field's path from the record, and its value.
+    Keyed { field: Vec<String>, value: Node<L> },
+    /// An element matched by whole value, which is at `index` in `source`.
+    At {
+        source: Source,
+        index: usize,
+        value: Node<L>,
+    },
+}
+
+/// The element `value` of the array at `array` as a warning shows it: a plain value of a
+/// list that is not part of a record, itself. Any other is named by its [`place`].
+fn shown<L: Leaf>(array: &DiagnosticPath, value: &Node<L>) -> Option<String> {
+    let in_record = array.iter().any(|step| !matches!(step, Step::Key(_)));
+    (!in_record && matches!(value, Node::Leaf(_))).then(|| value.to_string())
+}
+
+/// Where the element at `index` of the array at `array` is, as a path.
+fn place(array: &DiagnosticPath, index: usize, sep: &str) -> String {
+    let mut place = array.clone();
+    place.push(Step::Index(index));
+    format!("`{}`", place.render(sep))
+}
+
 impl<L: Leaf> Warning<L> {
     /// The message body, without the `config-graft: warning: ` prefix. `sep` is
     /// the format's key-path separator (`.`, `:` for plist, `/` for XML and for a
@@ -240,7 +266,17 @@ impl<L: Leaf> Warning<L> {
         let at = self.path.render(sep);
         match &self.kind {
             WarningKind::ContradictoryReorder { elements } => {
-                let elements = fmt::from_fn(|f| write_separated(f, elements, ", ", |e| e));
+                let name = |element: &Element<L>| match element {
+                    Element::Keyed { field, value } => render_key(field, value, sep),
+                    Element::At {
+                        source,
+                        index,
+                        value,
+                    } => shown(&self.path, value).unwrap_or_else(|| {
+                        format!("{} in {}", place(&self.path, *index, sep), source.label())
+                    }),
+                };
+                let elements = fmt::from_fn(|f| write_separated(f, elements, ", ", name));
                 format!(
                     "array `{at}` had a contradictory reorder of [{elements}] between \
                      TARGET and DESIRED; resolved deterministically (TARGET order \
@@ -250,6 +286,7 @@ impl<L: Leaf> Warning<L> {
             WarningKind::DuplicateCollapsed {
                 source,
                 matched,
+                index,
                 key,
                 held,
                 kept,
@@ -259,7 +296,8 @@ impl<L: Leaf> Warning<L> {
                 source.label(),
                 match key {
                     Some(field) => render_selector(field, matched, sep),
-                    None => matched.to_string(),
+                    None =>
+                        shown(&self.path, matched).unwrap_or_else(|| place(&self.path, *index, sep)),
                 },
                 if *declared_once {
                     "DESIRED holds one record under that key, so the merge keeps the first \
@@ -461,17 +499,12 @@ impl<L: Leaf> Warning<L> {
                 more,
                 because,
             } => format!(
-                "{more} further values in {} were read the same way because \
+                "{more} further values in {} were read the same way, because \
                  {because}",
                 source.label()
             ),
-            WarningKind::ValueNormalized {
-                source,
-                from,
-                to,
-                because,
-            } => format!(
-                "`{at}` in {}: {from} was read as {to} because {because}",
+            WarningKind::ValueNormalized { source, because } => format!(
+                "`{at}` in {} was read less exactly than it is stored, because {because}",
                 source.label()
             ),
         }

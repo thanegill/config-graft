@@ -2344,7 +2344,7 @@ fn an_integer_outside_64_bits_is_refused_naming_its_key() {
         let err = yaml_stderr("ids:\n  big: 9223372036854775809\n", side);
         assert!(
             err.contains(
-                "is valid YAML but its integer 9223372036854775809 at `ids.big` is outside \
+                "is valid YAML but its integer at `ids.big` is outside \
                  the 64-bit range config-graft holds integers in"
             ),
             "{side:?}: {err}"

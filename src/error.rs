@@ -367,9 +367,9 @@ fn write_reason(
             f,
             "is valid {name} but config-graft cannot reconcile {what}"
         ),
-        ParseFailure::IntegerOutOfRange { literal, path } => write!(
+        ParseFailure::IntegerOutOfRange { path, .. } => write!(
             f,
-            "is valid {name} but its integer {literal} at `{}` is outside the 64-bit \
+            "is valid {name} but its integer at `{}` is outside the 64-bit \
              range config-graft holds integers in",
             path.render(kind.path_sep())
         ),

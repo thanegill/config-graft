@@ -16,7 +16,7 @@
 use super::pairing::Pairing;
 use super::{reconcile_paired, ManagedPath, MergeKeys, Options};
 use crate::value::{Leaf, Node};
-use crate::warning::{DiagnosticPath, Source, Step, Warning, WarningKind};
+use crate::warning::{DiagnosticPath, Element as NamedElement, Source, Step, Warning, WarningKind};
 use std::borrow::Cow;
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -152,12 +152,47 @@ fn ordered_merge<L: Leaf>(
         removed
     });
     let placed = |seq: &[usize]| seq.iter().filter_map(|&e| place[e]).collect();
-    let (mut out, order, mut warnings) = assemble(
+    let (mut out, order, conflicts) = assemble(
         merged,
         placed(&elements.target),
         placed(&elements.desired),
         placed(&elements.base),
     );
+
+    let mut warnings = Vec::new();
+    if !conflicts.is_empty() {
+        let name = |&index: &usize| {
+            let element = &elements.all[survivors[index]];
+            let (source, index, value) = match (element.target, element.desired) {
+                (Some(t), _) => (Source::Target, t, &target[t]),
+                (None, d) => {
+                    let d = d.expect("a survivor comes from target or desired");
+                    (Source::Desired, d, &desired[d])
+                }
+            };
+            match keys {
+                None => NamedElement::At {
+                    source,
+                    index,
+                    value: value.clone(),
+                },
+                Some(keys) => {
+                    let (field, value) =
+                        key_of(value, keys).expect("gated: every element of both sides is keyed");
+                    NamedElement::Keyed {
+                        field: field.to_vec(),
+                        value: value.clone(),
+                    }
+                }
+            }
+        };
+        warnings.push(Warning {
+            path: DiagnosticPath::new(),
+            kind: WarningKind::ContradictoryReorder {
+                elements: conflicts.iter().map(name).collect(),
+            },
+        });
+    }
 
     let mut place_of = vec![0; order.len()];
     for (result, &index) in order.iter().enumerate() {
@@ -774,6 +809,7 @@ fn dropped_repeats<L: Leaf>(
             kind: WarningKind::DuplicateCollapsed {
                 source,
                 matched: matched.clone(),
+                index,
                 key: keys.map(|_| field.to_vec()),
                 held: count,
                 kept,
@@ -785,10 +821,9 @@ fn dropped_repeats<L: Leaf>(
 }
 
 /// Order the survivors move-aware, given the output value of each (`merged`) and, for
-/// TARGET, DESIRED and BASE in turn, the survivors it holds in its own order, and
-/// report any contradictory reorder as a single warning at this array (empty path --
-/// callers prepend the array's own key). The order is returned too, as indexes into
-/// `merged`.
+/// TARGET, DESIRED and BASE in turn, the survivors it holds in its own order. Returns
+/// the array, its order and what a contradictory reorder placed against one side's
+/// order, both as indexes into `merged`.
 ///
 /// Each survivor is moved into the result, or copied there if it is borrowed from
 /// an input, so the array is held once while it is assembled.
@@ -797,21 +832,8 @@ fn assemble<L: Leaf>(
     target: Vec<usize>,
     desired: Vec<usize>,
     base: Vec<usize>,
-) -> (Vec<Node<L>>, Vec<usize>, Vec<Warning<L>>) {
-    let (order, conflict_ids) = gts_order(merged.len(), &target, &desired, &base);
-    let conflicts = if conflict_ids.is_empty() {
-        Vec::new()
-    } else {
-        vec![Warning {
-            path: DiagnosticPath::new(),
-            kind: WarningKind::ContradictoryReorder {
-                elements: conflict_ids
-                    .iter()
-                    .map(|&i| Node::clone(&merged[i]))
-                    .collect(),
-            },
-        }]
-    };
+) -> (Vec<Node<L>>, Vec<usize>, Vec<usize>) {
+    let (order, conflicts) = gts_order(merged.len(), &target, &desired, &base);
     let mut unplaced: Vec<Option<Cow<'_, Node<L>>>> = merged.into_iter().map(Some).collect();
     let out = order
         .iter()

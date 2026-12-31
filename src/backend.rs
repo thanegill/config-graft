@@ -267,7 +267,7 @@ pub(crate) trait Backend {
 struct ReadInput<L: Leaf> {
     node: Node<L>,
     original: Option<Node<L>>,
-    rewritten: Rewrites<L>,
+    rewritten: Rewrites,
 }
 
 impl<L: Leaf> ReadInput<L> {

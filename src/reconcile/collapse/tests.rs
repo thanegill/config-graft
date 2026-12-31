@@ -5,12 +5,10 @@ use crate::format::{Format, Plist, PlistFormat};
 use crate::reconcile::MergeKeys;
 
 fn rendered_normalization_warnings(count: i64) -> Vec<String> {
-    let mut rewritten = Rewrites::<JsonLeaf>::new();
+    let mut rewritten = Rewrites::new();
     for i in 0..count {
         rewritten.push(|| Normalized {
             path: [Step::Key(format!("k{i}"))].into_iter().collect(),
-            original: Node::Leaf(JsonLeaf::Int(i)),
-            value: Node::Leaf(JsonLeaf::Int(0)),
             because: if i == 5 {
                 "the sixth"
             } else {
@@ -18,7 +16,7 @@ fn rendered_normalization_warnings(count: i64) -> Vec<String> {
             },
         });
     }
-    normalization_warnings(&rewritten, Source::Target)
+    normalization_warnings::<JsonLeaf>(&rewritten, Source::Target)
         .iter()
         .map(|warning| warning.render("."))
         .collect()
@@ -27,7 +25,11 @@ fn rendered_normalization_warnings(count: i64) -> Vec<String> {
 #[test]
 fn normalization_warnings_show_five_then_summarise_the_rest() {
     let per_value_lines: Vec<String> = (0..5)
-        .map(|i| format!("`k{i}` in TARGET: {i} was read as 0 because an earlier one"))
+        .map(|i| {
+            format!(
+                "`k{i}` in TARGET was read less exactly than it is stored, because an earlier one"
+            )
+        })
         .collect();
     assert_eq!(rendered_normalization_warnings(5), per_value_lines);
 
@@ -35,14 +37,14 @@ fn normalization_warnings_show_five_then_summarise_the_rest() {
     assert_eq!(six[..5], per_value_lines);
     assert_eq!(
         six[5..],
-        ["1 further values in TARGET were read the same way because the sixth"]
+        ["1 further values in TARGET were read the same way, because the sixth"]
     );
 
     let seven = rendered_normalization_warnings(7);
     assert_eq!(seven[..5], per_value_lines);
     assert_eq!(
         seven[5..],
-        ["2 further values in TARGET were read the same way because the sixth"]
+        ["2 further values in TARGET were read the same way, because the sixth"]
     );
 }
 
@@ -53,6 +55,7 @@ fn a_duplicate_is_reported_only_while_more_were_held_than_kept() {
         kind: WarningKind::DuplicateCollapsed {
             source: Source::Target,
             matched: Node::Leaf(JsonLeaf::Int(1)),
+            index: 0,
             key: None,
             held,
             kept,
@@ -122,11 +125,7 @@ fn instant(secs: u64, nanos: u32) -> plist::Value {
 
 /// An input as [`xml_pass_warnings`] reads it: the node the reconcile sees, the
 /// input as read when normalization rewrote it, and what it rewrote.
-type Read = (
-    Node<PlistLeaf>,
-    Option<Node<PlistLeaf>>,
-    Rewrites<PlistLeaf>,
-);
+type Read = (Node<PlistLeaf>, Option<Node<PlistLeaf>>, Rewrites);
 
 /// What an XML run over `target` and `desired` (and `base`, if any) prints on
 /// stderr before it writes, run in process through the pass's own
@@ -189,7 +188,7 @@ fn xml_pass_warnings(
         })
         .collect();
     assert!(
-        err.contains("was read as"),
+        err.contains("was read less exactly"),
         "{name} floored nothing, so it tests nothing:\n{err}"
     );
     err

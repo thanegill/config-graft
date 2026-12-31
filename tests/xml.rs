@@ -979,6 +979,21 @@ fn a_record_written_empty_across_lines_settles_against_itself() {
 }
 
 #[test]
+fn an_unknown_entity_is_refused_by_its_place() {
+    let fx = Fixture::new("xml");
+    let (target, desired) = (fx.target(), fx.desired());
+    fs::write(&target, "<r><a>red&blue;</a></r>").unwrap();
+    fs::write(&desired, "<r><a>x</a></r>").unwrap();
+    let out = run(&["xml", target.to_str().unwrap(), desired.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("is not valid XML (line 1, column 10: unknown entity reference)"),
+        "{err}"
+    );
+}
+
+#[test]
 fn an_undeclared_namespace_prefix_is_refused_by_name() {
     let fx = Fixture::new("xml");
     let (target, desired) = (fx.target(), fx.desired());

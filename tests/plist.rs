@@ -520,8 +520,8 @@ fn xml_write_emits_whole_second_dates_cfpropertylist_can_parse() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
         err.contains(
-            "`SULastCheckTime` in TARGET: <date 1970-01-12T13:46:40.5Z> \
-                      was read as <date 1970-01-12T13:46:40Z>"
+            "`SULastCheckTime` in TARGET was read less exactly than it is stored, because an \
+                      XML plist carries dates at one-second resolution"
         ),
         "stderr was: {err}"
     );
@@ -1872,7 +1872,7 @@ fn xml_run(
     let err = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(out.status.success(), "{name} failed the run:\n{err}");
     assert!(
-        err.contains("was read as"),
+        err.contains("was read less exactly"),
         "{name} floored nothing, so it tests nothing:\n{err}"
     );
     err
@@ -1944,8 +1944,14 @@ fn a_collapse_inside_an_array_of_dicts_warns() {
     );
     // The value warning names the element the date is in: `k` is an array, so there
     // is no `k:d`.
-    assert!(err.contains("`k[0]:d` in TARGET: "), "stderr was: {err}");
-    assert!(err.contains("`k[1]:d` in TARGET: "), "stderr was: {err}");
+    assert!(
+        err.contains("`k[0]:d` in TARGET was read"),
+        "stderr was: {err}"
+    );
+    assert!(
+        err.contains("`k[1]:d` in TARGET was read"),
+        "stderr was: {err}"
+    );
     assert!(!err.contains("`k:d`"), "stderr was: {err}");
 
     let plist::Value::Dictionary(d) = read_plist(&target) else {
@@ -2478,7 +2484,7 @@ fn an_unusable_base_is_reported_before_what_normalization_rewrote() {
         "{err}"
     );
     assert!(
-        lines[1].starts_with("config-graft: warning: `SULastCheckTime` in TARGET:"),
+        lines[1].starts_with("config-graft: warning: `SULastCheckTime` in TARGET was read"),
         "{err}"
     );
 }

@@ -964,14 +964,83 @@ mod warnings {
             None,
             &Options::default(),
         );
-        assert_eq!(conflicts.len(), 1);
-        let WarningKind::ContradictoryReorder { elements } = &conflicts[0].kind else {
-            panic!(
-                "expected a contradictory-reorder warning, got: {}",
-                conflicts[0].render(".")
-            );
-        };
-        assert_eq!(j(&Node::Array(elements.clone())), json!(["x", "y"]));
+        let conflicts: Vec<String> = conflicts.iter().map(|c| c.render(".")).collect();
+        assert_eq!(
+            conflicts,
+            [
+                "array `l` had a contradictory reorder of [\"x\", \"y\"] between TARGET and \
+                 DESIRED; resolved deterministically (TARGET order preferred)"
+            ]
+        );
+    }
+
+    /// The elements an order conflict names, and what else is warned about.
+    fn conflict_names(target: Value, desired: Value, global_keys: &[&str]) -> Vec<String> {
+        warnings_of(target, desired, global_keys)
+            .into_iter()
+            .map(|warning| {
+                let names = warning.split_once("reorder of ").map(|(_, rest)| rest);
+                let names = names.and_then(|rest| rest.split_once(" between "));
+                names.map_or(warning.clone(), |(names, _)| names.to_owned())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_conflict_names_a_record_by_its_key() {
+        let record = |name: &str, colour: &str| json!({"name": name, "colour": colour});
+        assert_eq!(
+            conflict_names(
+                json!({"l": [record("b", "red"), record("c", "blue")]}),
+                json!({"l": [record("c", "green"), record("b", "green")]}),
+                &["name"],
+            ),
+            [r#"[name="b", name="c"]"#]
+        );
+    }
+
+    #[test]
+    fn a_conflict_names_an_element_that_is_no_plain_value_by_its_place() {
+        assert_eq!(
+            conflict_names(
+                json!({"l": [{"colour": "red"}, 5, ["blue"]]}),
+                json!({"l": [["blue"], 5, {"colour": "red"}]}),
+                &[],
+            ),
+            ["[`l[0]` in TARGET, 5, `l[2]` in TARGET]"]
+        );
+    }
+
+    #[test]
+    fn a_warning_inside_a_record_names_an_element_by_its_place() {
+        let list = |colours: &[&str]| json!({"l": [{"id": "a", "colours": colours}]});
+        assert_eq!(
+            conflict_names(list(&["red", "blue"]), list(&["blue", "red"]), &["id"]),
+            [r#"[`l[id="a"].colours[0]` in TARGET, `l[id="a"].colours[1]` in TARGET]"#]
+        );
+        let repeats = warnings_of(list(&["blue", "red", "red"]), list(&["green"]), &["id"]);
+        assert_eq!(repeats.len(), 1, "{repeats:?}");
+        assert!(
+            repeats[0].starts_with(
+                "array `l[id=\"a\"].colours` in TARGET holds `l[id=\"a\"].colours[1]` 2 times;"
+            ),
+            "{repeats:?}"
+        );
+    }
+
+    #[test]
+    fn a_repeated_element_that_is_no_plain_value_is_named_by_its_place() {
+        let record = json!({"colour": "red"});
+        let warnings = warnings_of(
+            json!({"l": ["x", record, record]}),
+            json!({"l": ["y"]}),
+            &[],
+        );
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].starts_with("array `l` in TARGET holds `l[1]` 2 times;"),
+            "{warnings:?}"
+        );
     }
 
     #[test]

@@ -333,7 +333,7 @@ pub trait Format {
 /// nothing costs no allocation and the default folds away.
 pub struct Normalization<L: Leaf> {
     pub node: Node<L>,
-    pub rewritten: Rewrites<L>,
+    pub rewritten: Rewrites,
 }
 
 /// Which encoding a plist run writes.

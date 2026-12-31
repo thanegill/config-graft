@@ -539,7 +539,14 @@ impl<'t> Source<'t> {
             return ParseFailure::Unsupported(UNDECLARED_PREFIX);
         }
         let pos = error.pos();
-        let message = error.to_string();
+        let message = match &error {
+            // What stands where an entity's or a tag's name should may be text.
+            roxmltree::Error::UnknownEntityReference(..) => "unknown entity reference".to_string(),
+            roxmltree::Error::UnexpectedCloseTag(expected, ..) => {
+                format!("expected the closing tag of '{expected}'")
+            }
+            error => error.to_string(),
+        };
         let message = message
             .strip_suffix(&format!(" at {pos}"))
             .unwrap_or(&message);
@@ -2556,7 +2563,7 @@ mod tests {
         let ParseFailure::Syntax(detail) = refused("<r>\n  <k></r>") else {
             panic!("expected a syntax failure");
         };
-        assert_eq!(detail, "line 2, column 6: expected 'k' tag, not 'r'");
+        assert_eq!(detail, "line 2, column 6: expected the closing tag of 'k'");
     }
 
     #[test]

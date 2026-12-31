@@ -33,7 +33,7 @@ A list that isn't in the file yet, or is empty there on a run with no BASE, is w
 
 **A list the app already has.** On a run with no BASE, a list already in the file counts as one the app made, so yours is merged into it rather than replacing it: `[255, 0, 0]` in the file and `[0, 0, 0]` declared give `[255, 0]`, with a warning. Later runs leave that alone, since you haven't changed the list since. To get a fixed-length list as you declared it, delete its key from the file once, and the next run writes it whole. Don't leave an empty list there: with a BASE, that says the app removed every element. In XML a list with no elements and no list are the same thing, so delete its elements before the first run, or delete them and then run once without BASE.
 
-If TARGET and DESIRED reorder elements in ways no single order can satisfy, that is a conflict. config-graft still produces a deterministic result, preferring TARGET's order where nothing else decides, and prints a warning naming the array and every element placed against one side's order. Reorders elsewhere in the array still land. The exit code is unchanged.
+If TARGET and DESIRED reorder elements in ways no single order can satisfy, that is a conflict. config-graft still produces a deterministic result, preferring TARGET's order where nothing else decides, and prints a warning naming the array and every element placed against one side's order: a record by its key (`name="b"`), a plain value as it is, and anything else by its place (`` `l[0]` in TARGET``). Reorders elsewhere in the array still land. The exit code is unchanged.
 
 ## Keyed lists: `--merge-key`
 

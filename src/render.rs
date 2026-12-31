@@ -182,9 +182,14 @@ fn shows_bare(key: &str, sep: &str) -> bool {
 /// a path, or as the identity a merge key matched. `field` is the key field's path
 /// from the record. `value` is a `--diff` token, whose strings are already quoted.
 pub(crate) fn render_selector(field: &[String], value: impl fmt::Display, sep: &str) -> String {
+    format!("[{}]", render_key(field, value, sep))
+}
+
+/// What a [`render_selector`] holds, `field=value`, for a list of records.
+pub(crate) fn render_key(field: &[String], value: impl fmt::Display, sep: &str) -> String {
     let field = render_field(field, sep);
     let value = escape_debug_json(&value.to_string());
-    format!("[{field}={value}]")
+    format!("{field}={value}")
 }
 
 /// Merge-key candidates as `--merge-key` takes them, joined by `,`.
