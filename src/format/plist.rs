@@ -339,9 +339,11 @@ fn reads_as_xml(bytes: &[u8]) -> bool {
 }
 
 /// The parts of a binary plist the expansion check reads: the trailer's fields,
-/// and the object table they locate, cut off where the trailer starts.
+/// and the object table they locate, which ends at `body_len`, where the trailer
+/// starts.
 struct ObjectTable<'a> {
-    body: &'a [u8],
+    bytes: &'a [u8],
+    body_len: usize,
     offset_size: usize,
     ref_size: usize,
     objects: usize,
@@ -376,7 +378,8 @@ impl ObjectTable<'_> {
         let widths = [1, 2, 3, 4, 8];
         let (offset_size, ref_size) = (usize::from(trailer[6]), usize::from(trailer[7]));
         let table = ObjectTable {
-            body: &bytes[..body_len],
+            bytes,
+            body_len,
             offset_size,
             ref_size,
             objects: field(8)?,
@@ -396,20 +399,21 @@ impl ObjectTable<'_> {
     /// Object `index`, or `None` where the reader refuses it when it gets there.
     fn object(&self, index: usize) -> Option<Object> {
         let at = self.offsets_at + index * self.offset_size;
-        let at = usize::try_from(big_endian(self.body, at, self.offset_size)?).ok()?;
-        let token = *self.body.get(at)?;
+        let at = usize::try_from(big_endian(self.bytes, at, self.offset_size)?).ok()?;
+        let token = *self.bytes[..self.body_len].get(at)?;
         let (kind, short_len) = (token >> 4, token & 0x0f);
         let (len, after) = if short_len == 0x0f && matches!(kind, 0x4 | 0x5 | 0x6 | 0xa | 0xd) {
-            let width = 1 << (self.body.get(at + 1)? & 0x03);
-            (big_endian(self.body, at + 2, width)?, at + 2 + width)
+            let width = 1 << (self.bytes.get(at + 1)? & 0x03);
+            (big_endian(self.bytes, at + 2, width)?, at + 2 + width)
         } else {
             (u64::from(short_len), at + 1)
         };
         let len = usize::try_from(len).ok()?;
+        // The reader measures from the start of the object, so what it takes can run
+        // into the trailer by the bytes of the token and the length.
         let fits = |bytes: usize| {
-            after
-                .checked_add(bytes)
-                .is_some_and(|end| end <= self.body.len())
+            at.checked_add(bytes)
+                .is_some_and(|end| end <= self.body_len)
         };
         let object = match kind {
             0xa | 0xd => {
@@ -447,7 +451,7 @@ impl ObjectTable<'_> {
     /// The object the reference `n` of the container at `refs_at` names, if the
     /// table holds one.
     fn reference(&self, refs_at: usize, n: usize) -> Option<usize> {
-        let object = big_endian(self.body, refs_at + n * self.ref_size, self.ref_size)?;
+        let object = big_endian(self.bytes, refs_at + n * self.ref_size, self.ref_size)?;
         usize::try_from(object)
             .ok()
             .filter(|&object| object < self.objects)
@@ -456,9 +460,9 @@ impl ObjectTable<'_> {
 
 /// How much a binary plist grows, in estimated bytes, from the copies the `plist`
 /// reader makes of its shared objects: it copies an object into every place that
-/// refers to it while it builds the tree, before the depth check can look at it, so
-/// an object table that refers to one array ten times per level grows tenfold per
-/// level, and a file of 134 bytes reaches gigabytes. The walk stops once the copies
+/// refers to it while it builds the tree, so an object table that refers to one array
+/// ten times per level grows tenfold per level, and a file of 134 bytes reaches
+/// gigabytes well within the depth the reader allows. The walk stops once the copies
 /// pass the limit, and returns what they came to by then; `None` when the reader
 /// refuses the trailer before reading any object.
 ///
@@ -500,7 +504,7 @@ fn shared_copies(bytes: &[u8]) -> Option<u64> {
     let mut seen = vec![Seen::Not; table.objects];
     let mut open: Vec<Open> = Vec::new();
     let mut copies = 0u64;
-    let mut unshared_left = table.body.len() as u64;
+    let mut unshared_left = table.body_len as u64;
     let mut first_use = |encoded: u64| {
         let overlaps = encoded > unshared_left;
         unshared_left = unshared_left.saturating_sub(encoded);
@@ -1365,6 +1369,99 @@ mod tests {
         let started = std::time::Instant::now();
         assert!(shared_copies(&file).unwrap() > MAX_EXPANDED_BYTES);
         assert!(started.elapsed().as_secs() < 5);
+    }
+
+    /// How many values `value` holds, and the bytes of its strings and data.
+    fn size_of(value: &plist::Value) -> (u64, u64) {
+        let of_all = |values: &mut dyn Iterator<Item = &plist::Value>| {
+            values
+                .map(size_of)
+                .fold((1, 0), |sum, size| (sum.0 + size.0, sum.1 + size.1))
+        };
+        match value {
+            plist::Value::Array(a) => of_all(&mut a.iter()),
+            plist::Value::Dictionary(d) => {
+                let (values, payload) = of_all(&mut d.values());
+                (
+                    values,
+                    payload + d.keys().map(|key| key.len() as u64).sum::<u64>(),
+                )
+            }
+            plist::Value::String(s) => (1, s.len() as u64),
+            plist::Value::Data(d) => (1, d.len() as u64),
+            _ => (1, 0),
+        }
+    }
+
+    // Whatever one byte is changed to, a file the reader takes holds no more than the
+    // walk counted, beside what the file itself has room for.
+    #[test]
+    fn the_expansion_walk_counts_every_object_the_reader_accepts() {
+        let level = |fan: u8, next: u8| [vec![0xa0 | fan], vec![next; fan.into()]].concat();
+        let levels = [
+            level(9, 2),
+            level(9, 3),
+            level(9, 4),
+            b"\x5f\x10\x03abc".to_vec(),
+        ];
+        // The offsets stand before the last object, so that it ends at the trailer, whose
+        // first bytes the reader does not look at.
+        let ending_with = |last: &[u8], unread: [u8; 6]| {
+            let mut bytes = b"bplist00".to_vec();
+            let mut offsets = Vec::new();
+            for object in &levels {
+                offsets.push(bytes.len() as u8);
+                bytes.extend(object);
+            }
+            let table_at = bytes.len();
+            offsets.insert(0, (table_at + levels.len() + 1) as u8);
+            bytes.extend(&offsets);
+            bytes.extend(last);
+            bytes.extend(unread);
+            bytes.extend([1, 1]);
+            for field in [offsets.len(), 0, table_at] {
+                bytes.extend((field as u64).to_be_bytes());
+            }
+            bytes
+        };
+        let (mut read, mut expanded) = (0, 0);
+        for file in [
+            ending_with(&[0xa2, 1, 4], [4; 6]),
+            ending_with(&[0xaf, 0x10, 2, 1, 4], [4; 6]),
+            ending_with(&[0xd1, 4, 1], [4; 6]),
+            ending_with(&[0xdf, 0x11, 0, 1, 4, 1], [4; 6]),
+            ending_with(&[0xaf], [0x10, 1, 1, 4, 4, 4]),
+        ] {
+            for at in 8..file.len() {
+                let was = file[at];
+                let changes = [was, was ^ 1, was ^ 0x10, was ^ 0x20, was.wrapping_add(1)];
+                for byte in changes
+                    .into_iter()
+                    .chain(0..=9)
+                    .chain([0x0f, 0x5f, 0xaf, 0xff])
+                {
+                    let mut bytes = file.clone();
+                    bytes[at] = byte;
+                    let Ok(value) = plist::Value::from_reader(Cursor::new(&bytes)) else {
+                        continue;
+                    };
+                    let (values, payload) = size_of(&value);
+                    let copies = shared_copies(&bytes).expect("a table the reader reads");
+                    let own = bytes.len() as u64;
+                    assert!(
+                        values * EXPANDED_VALUE_COST + payload
+                            <= copies + own * (EXPANDED_VALUE_COST + 3),
+                        "{values} values, {payload} bytes, {copies} counted: byte {at} is {byte:#x}"
+                    );
+                    read += 1;
+                    expanded += usize::from(values > own);
+                }
+            }
+        }
+        assert!(
+            read > 500 && expanded > 200,
+            "{read} read, {expanded} expanded"
+        );
     }
 
     #[test]
