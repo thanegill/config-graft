@@ -1102,12 +1102,13 @@ impl<'a> FlowStyle<'a> {
         }
     }
 
-    /// `s` as a scalar, double-quoted in a JSON-style mapping. saphyr leaves a
-    /// string plain only when it holds no `"`, `\` or line break, so quoting
-    /// its plain form needs no escapes.
+    /// `s` as a scalar, double-quoted in a JSON-style mapping, and when it ends in
+    /// a dash on its own (`tar xf -`), which saphyr refuses to read before a comma
+    /// or bracket. saphyr leaves a string plain only when it holds no `"`, `\` or
+    /// line break, so quoting its plain form needs no escapes.
     fn string(&self, s: &str) -> String {
         let emitted = emit_fragment(&yaml_string(s.to_string()));
-        if self.json && !emitted.starts_with('"') {
+        if (self.json || emitted.ends_with(" -")) && !emitted.starts_with('"') {
             format!("\"{emitted}\"")
         } else {
             emitted

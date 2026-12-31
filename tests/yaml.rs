@@ -978,6 +978,17 @@ fn a_null_key_is_refused_however_it_is_written() {
 }
 
 #[test]
+fn a_string_that_ends_in_a_dash_is_quoted_in_a_flow_mapping() {
+    yaml_golden_settles(
+        "{a: 1}\n",
+        "cmd: tar xf -\nl: [\"x -\", y-]\n",
+        None,
+        "{a: 1, cmd: \"tar xf -\", l: [\"x -\", y-]}\n",
+    );
+    yaml_golden_settles("a: 1\n", "cmd: tar xf -\n", None, "a: 1\ncmd: tar xf -\n");
+}
+
+#[test]
 fn an_explicit_key_with_no_colon_is_set_before_another() {
     yaml_golden_settles("? k0\n? k1\n", "k0: 1\n", None, "? k0\n: 1\n? k1\n");
     yaml_golden_settles(

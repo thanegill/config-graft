@@ -187,6 +187,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **YAML: more of a file's ways of writing a value can be edited.** An explicit `? key` with no `:` can be set when another follows it, a block scalar whose header is on the line below its `:` can be replaced, and the first key of a mapping that starts on an explicit key's `:` line can be pruned. All were refused (exit 1).
 - **YAML: a mapping that writes a string key twice can be edited.** Such a mapping is read as the key's last entry, but pruning the key, or most changes to a flow mapping such as `{"b":1,"a":1,"b":2}`, were refused (exit 1). A change now edits the last entry, a prune removes them all, and a mapping that repeats 40,000 keys is read in under a second rather than ten.
 - **YAML: a block scalar that ends the file with no line break is read without one.** `k: |` and `  a` with nothing after it held `"a\n"`, where every other reader has `"a"`, and a `|` with no lines below it at the end of a file held a line break rather than nothing. So a list rewritten around such an element changed its value.
+- **YAML: a string ending in a dash on its own (`tar xf -`) can be written into a flow mapping.** It is quoted there; written plain, saphyr could not read it back, and the write was refused (exit 1).
 
 ## [0.1.1] - 2026-07-07
 
