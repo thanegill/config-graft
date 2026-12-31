@@ -6,7 +6,7 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 
 use indexmap::IndexMap;
-use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, Value};
+use toml_edit::{Array, Datetime, DocumentMut, InlineTable, Item, Offset, Table, Value};
 
 use super::{write_in_place, EditsInPlace, Format, FormatKind, ParseFailure, Written};
 use crate::error::{Error, Refusal};
@@ -19,28 +19,43 @@ pub struct Toml;
 
 /// A TOML leaf value. TOML has no null; datetimes (offset/local date-time, date,
 /// and time) ride through the engine as an opaque leaf, like plist's `Date`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TomlLeaf {
     Bool(bool),
     Int(i64),
     Float(CanonicalF64),
     String(String),
-    Datetime(toml_edit::Datetime),
+    Datetime(TomlDatetime),
 }
 
-// Hand-written because `Datetime` is `Eq` but not `Hash`: it hashes via its
-// canonical `Display` form, and equal datetimes render identically, which keeps
-// the hash consistent with `Eq`.
-impl Hash for TomlLeaf {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        std::mem::discriminant(self).hash(state);
-        match self {
-            TomlLeaf::Bool(b) => b.hash(state),
-            TomlLeaf::Int(i) => i.hash(state),
-            TomlLeaf::Float(f) => f.hash(state),
-            TomlLeaf::String(s) => s.hash(state),
-            TomlLeaf::Datetime(d) => d.to_string().hash(state),
+/// A datetime as the file spells it. It compares and hashes by what it says, so the
+/// two spellings of a UTC offset, `Z` and `+00:00`, are one value.
+#[derive(Clone, Copy, Debug)]
+pub struct TomlDatetime(pub Datetime);
+
+impl TomlDatetime {
+    /// The datetime with a UTC offset spelled `Z`.
+    fn canonical(self) -> Datetime {
+        let mut datetime = self.0;
+        if datetime.offset == Some(Offset::Custom { minutes: 0 }) {
+            datetime.offset = Some(Offset::Z);
         }
+        datetime
+    }
+}
+
+impl PartialEq for TomlDatetime {
+    fn eq(&self, other: &Self) -> bool {
+        self.canonical() == other.canonical()
+    }
+}
+
+impl Eq for TomlDatetime {}
+
+// `Datetime` has no `Hash`, but equal ones render identically.
+impl Hash for TomlDatetime {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.canonical().to_string().hash(state);
     }
 }
 
@@ -52,7 +67,7 @@ impl fmt::Display for TomlLeaf {
             TomlLeaf::Float(v) => f.write_str(&render_f64(v.0)),
             TomlLeaf::String(s) => f.write_str(&quote(s)),
             // No JSON rendering -- a readable token, mirroring plist's `<date ...>`.
-            TomlLeaf::Datetime(d) => write!(f, "<datetime {d}>"),
+            TomlLeaf::Datetime(d) => write!(f, "<datetime {}>", d.0),
         }
     }
 }
@@ -207,7 +222,7 @@ pub(super) fn decode_value(v: &Value) -> Node<TomlLeaf> {
         Value::Integer(f) => Node::Leaf(TomlLeaf::Int(*f.value())),
         Value::Float(f) => Node::Leaf(TomlLeaf::Float(CanonicalF64(*f.value()))),
         Value::Boolean(f) => Node::Leaf(TomlLeaf::Bool(*f.value())),
-        Value::Datetime(f) => Node::Leaf(TomlLeaf::Datetime(*f.value())),
+        Value::Datetime(f) => Node::Leaf(TomlLeaf::Datetime(TomlDatetime(*f.value()))),
         Value::Array(a) => Node::Array(a.iter().map(decode_value).collect()),
         Value::InlineTable(it) => {
             let mut map = IndexMap::with_capacity(it.len());
@@ -261,7 +276,7 @@ impl From<&TomlLeaf> for Value {
             TomlLeaf::Int(i) => Value::from(*i),
             TomlLeaf::Float(f) => Value::from(f.0),
             TomlLeaf::String(s) => Value::from(s.clone()),
-            TomlLeaf::Datetime(d) => Value::from(*d),
+            TomlLeaf::Datetime(d) => Value::from(d.0),
         }
     }
 }
@@ -307,14 +322,32 @@ mod tests {
         }
     }
 
+    fn datetime(text: &str) -> TomlLeaf {
+        TomlLeaf::Datetime(TomlDatetime(text.parse().unwrap()))
+    }
+
+    #[test]
+    fn a_utc_offset_is_one_value_however_it_is_spelled() {
+        let utc = datetime("2020-01-01T00:00:00Z");
+        for spelling in ["2020-01-01T00:00:00+00:00", "2020-01-01T00:00:00-00:00"] {
+            assert_eq!(datetime(spelling), utc);
+            assert_eq!(hash_of(&datetime(spelling)), hash_of(&utc));
+        }
+        for other in [
+            "2020-01-01T00:00:00",
+            "2020-01-01T00:00:00+00:01",
+            "2020-01-01T01:00:00+01:00",
+        ] {
+            assert_ne!(datetime(other), utc);
+        }
+    }
+
     #[test]
     fn leaves_that_differ_hash_apart() {
-        let date: toml_edit::Datetime = "1979-05-27".parse().unwrap();
-        let time: toml_edit::Datetime = "07:32:00".parse().unwrap();
         // Not required by the `Hash` contract; this guards against a constant hash.
         assert_ne!(
-            hash_of(&TomlLeaf::Datetime(date)),
-            hash_of(&TomlLeaf::Datetime(time))
+            hash_of(&datetime("1979-05-27")),
+            hash_of(&datetime("07:32:00"))
         );
         assert_ne!(hash_of(&TomlLeaf::Int(1)), hash_of(&TomlLeaf::Int(2)));
     }
@@ -357,7 +390,7 @@ mod tests {
     fn datetime_is_a_leaf() {
         let node = toml_to_node("when = 1979-05-27T07:32:00Z\n").unwrap();
         match leaf(&node, "when") {
-            TomlLeaf::Datetime(d) => assert_eq!(d.to_string(), "1979-05-27T07:32:00Z"),
+            TomlLeaf::Datetime(d) => assert_eq!(d.0.to_string(), "1979-05-27T07:32:00Z"),
             other => panic!("expected datetime, got {other:?}"),
         }
     }

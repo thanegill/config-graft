@@ -107,6 +107,45 @@ fn datetime_round_trips_unchanged() {
     assert_eq!(doc(&text)["n"].as_integer(), Some(2));
 }
 
+// `Z` and `+00:00` were two values, so an array held one instant twice and a date the
+// app spelled the other way was never pruned.
+#[test]
+fn a_utc_datetime_spelled_another_way_is_not_a_change() {
+    let fx = Fixture::new("toml");
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
+    let paths = [&target, &desired, &base].map(|path| path.to_str().unwrap().to_owned());
+    let offset = "at = 2020-01-01T00:00:00+00:00\nlist = [2020-01-01T00:00:00+00:00]\n";
+    let zulu = "at = 2020-01-01T00:00:00Z\nlist = [2020-01-01T00:00:00Z]\n";
+
+    fs::write(&target, format!("{offset}app = 1\n")).unwrap();
+    fs::write(&desired, format!("{zulu}new = 2\n")).unwrap();
+    let out = run(&["toml", "--diff", &paths[0], &paths[1]]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "+ new = 2\n");
+    assert_eq!(
+        fs::read_to_string(&target).unwrap(),
+        format!("{offset}app = 1\nnew = 2\n")
+    );
+
+    fs::write(&base, zulu).unwrap();
+    fs::write(&desired, "").unwrap();
+    let out = run(&["toml", &paths[0], &paths[1], &paths[2]]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(fs::read_to_string(&target).unwrap(), "app = 1\nnew = 2\n");
+
+    // Of the two copies the first stays, moved, with its spelling and its comment.
+    let list = "at = [\n  2020-01-01T00:00:00+00:00, # 1\n  1,\n  2020-01-01T00:00:00Z, # 2\n]\n";
+    fs::write(&target, list).unwrap();
+    fs::write(&base, list).unwrap();
+    fs::write(&desired, "at = [1, 2020-01-01T00:00:00Z]\n").unwrap();
+    let out = run(&["toml", &paths[0], &paths[1], &paths[2]]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        fs::read_to_string(&target).unwrap(),
+        "at = [\n  1,\n  2020-01-01T00:00:00+00:00, # 1\n]\n"
+    );
+}
+
 #[test]
 fn keeps_target_key_order_and_appends_new_keys() {
     let fx = Fixture::new("toml");

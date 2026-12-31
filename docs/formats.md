@@ -138,7 +138,7 @@ Parsed and edited with [toml_edit](https://github.com/toml-rs/toml).
 - A list of tables (`[[server]]`) is edited record by record: an unchanged record keeps its text and comments, one merged by its `--merge-key` is edited key by key, a new one is added as another `[[server]]`, and a removed one goes with its comments. Without `--merge-key`, or under a key DESIRED holds several records of, a changed record is a new one, which replaces the old one and its comments. A list written inline (`ports = [80, 443]`) stays inline, and its elements keep their lines and comments in the same way.
 - A removed key, `[table]` or `[[table]]` takes the comments directly above it with it. A comment that a blank line sets apart from it, such as the file's header, stays.
 - Every write, a first apply included, is checked to read back as the intended result, and an edit that can't be made safely is refused (exit 1, file untouched).
-- Date-times round-trip unchanged. TOML has no `null`.
+- Date-times round-trip unchanged. `Z` and `+00:00` are the same value, and the target keeps its spelling. TOML has no `null`.
 - Comments are not moved when their key moves. A dotted or implicit table that the result empties is rewritten as an explicit `[table]` header.
 
 ## XML
