@@ -17,6 +17,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::mem;
+use std::rc::Rc;
 
 use indexmap::IndexMap;
 
@@ -1922,36 +1923,50 @@ const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 /// The namespace prefixes in scope at an element, as its own and its
 /// ancestors' `@xmlns:` keys in one input declare them, nearest first.
 #[derive(Clone, Default)]
-struct Prefixes(Vec<(String, String)>);
+struct Prefixes(Option<Rc<Declaration>>);
+
+/// A namespace prefix an element declares, inside the scope `outer`. Each element
+/// has a scope of its own, so they share the one they are in: a copy each would take
+/// time and memory in the product of the declarations and the elements.
+struct Declaration {
+    prefix: String,
+    is_xsi: bool,
+    outer: Prefixes,
+}
 
 impl Prefixes {
     /// These, with what `element` declares itself.
     fn within(&self, element: &Node<XmlLeaf>) -> Prefixes {
         let mut prefixes = self.clone();
-        if let Node::Map(map) = element {
-            for (key, value) in map {
-                if let (Some(prefix), Node::Leaf(XmlLeaf(uri))) =
-                    (key.strip_prefix("@xmlns:"), value)
-                {
-                    prefixes.0.insert(0, (prefix.to_owned(), uri.clone()));
-                }
+        for (key, value) in element.as_map().into_iter().flatten() {
+            if let (Some(prefix), Node::Leaf(XmlLeaf(uri))) = (key.strip_prefix("@xmlns:"), value) {
+                prefixes = Prefixes(Some(Rc::new(Declaration {
+                    prefix: prefix.to_owned(),
+                    is_xsi: uri == XSI,
+                    outer: prefixes,
+                })));
             }
         }
         prefixes
     }
 
-    fn uri(&self, prefix: &str) -> Option<&str> {
-        self.0
-            .iter()
-            .find(|(bound, _)| bound == prefix)
-            .map(|(_, uri)| uri.as_str())
+    /// Whether the innermost declaration of `prefix` binds it to [`XSI`].
+    fn binds_xsi(&self, prefix: &str) -> bool {
+        let mut scope = self;
+        while let Some(declaration) = &scope.0 {
+            if declaration.prefix == prefix {
+                return declaration.is_xsi;
+            }
+            scope = &declaration.outer;
+        }
+        false
     }
 
     /// Whether `key` is `xsi:nil` under some prefix these bind to [`XSI`].
     fn binds_nil(&self, key: &str) -> bool {
         key.strip_prefix(ATTRIBUTE_PREFIX)
             .and_then(|name| name.split_once(':'))
-            .is_some_and(|(prefix, local)| local == "nil" && self.uri(prefix) == Some(XSI))
+            .is_some_and(|(prefix, local)| local == "nil" && self.binds_xsi(prefix))
     }
 
     /// `element`'s `xsi:nil` attribute, by whatever prefix these bind to
@@ -1963,7 +1978,7 @@ impl Prefixes {
         };
         map.iter().find_map(|(key, value)| {
             let (prefix, local) = key.strip_prefix(ATTRIBUTE_PREFIX)?.split_once(':')?;
-            (local == "nil" && self.uri(prefix) == Some(XSI)).then(|| {
+            (local == "nil" && self.binds_xsi(prefix)).then(|| {
                 let nil = matches!(value, Node::Leaf(XmlLeaf(text))
                     if matches!(text.trim_matches(is_xml_space), "true" | "1"));
                 (key.as_str(), value, nil)
@@ -2319,6 +2334,21 @@ mod tests {
 
     fn parse(text: &str) -> Node<XmlLeaf> {
         Xml::parse(text.as_bytes()).unwrap_or_else(|failure| panic!("{text}: {failure:?}"))
+    }
+
+    // A copy for each element would take the declarations times the elements.
+    #[test]
+    fn an_element_shares_the_declarations_it_is_under() {
+        let outer = Prefixes::default().within(&map([("@xmlns:a", leaf(XSI))]));
+        let declaration = |scope: &Prefixes| scope.0.clone().expect("a declaration in scope");
+        let inside = outer.within(&map([("@b", leaf("1"))]));
+        assert!(Rc::ptr_eq(&declaration(&inside), &declaration(&outer)));
+        let rebound = outer.within(&map([("@xmlns:a", leaf("u"))]));
+        assert!(Rc::ptr_eq(
+            &declaration(&declaration(&rebound).outer),
+            &declaration(&outer)
+        ));
+        assert!(outer.binds_xsi("a") && !rebound.binds_xsi("a"));
     }
 
     fn paths() -> InputPaths<'static> {
