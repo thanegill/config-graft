@@ -29,24 +29,24 @@ rec {
   # trap of a run that ends inside a function sees that one's locals, which would
   # stand in `releasePhase` for a user's attributes of the same name. The others:
   #
-  # - `askRunning` sets its caller's `configGraftRunning` to whether app `$1` of
-  #   option `$2` runs: `true`, `false`, or empty, after showing any error, when
-  #   there is no telling. It asks AppleScript by bundle id, which never launches
-  #   the app. osascript exits 0 whether it prints `true` or `false`, so its output
-  #   is compared, stdout alone, so a warning on stderr cannot turn `true` into
-  #   anything else. An id macOS does not know fails the question with -1728, which
-  #   is warned about and counts as not running. Error numbers are matched, never
-  #   the text, which Darwin localizes. An answer of not running counts only where
-  #   apps can be seen at all, or an ssh session would find none: loginwindow, which
-  #   runs in every session at the screen, must then be running, which is asked once
-  #   a run (`configGraftSeesApps`).
+  # - `appStates` prints a line for each bundle id it is given: `running`,
+  #   `stopped`, or `unknown` for one macOS does not know. It lists the running apps
+  #   once, and launches none. Where no app can be seen, as over ssh, all would look
+  #   stopped, so it prints `unseen` alone when loginwindow, which runs in every
+  #   session at the screen, is not in the list.
+  # - `checkApp` takes app `$1`, its line `$2` and the option `$3` that names it, and
+  #   sets its caller's `configGraftBlocked` to why there is no telling, for any line
+  #   but the first three, a missing one too. An id macOS does not know is warned
+  #   about and counts as not running.
   # - `quitApp` quits app `$1` if it runs, and sets its caller's `configGraftBlocked`
-  #   to why the entry must be skipped, if it must. The quit is sent only after a
-  #   `true`, since telling an app that is not running to quit can launch it, and
-  #   under `with timeout`, since the reply waits on the app (a save sheet holds it
-  #   for AppleScript's default two minutes); one deadline covers the reply and the
-  #   poll, and a reply timeout (-1712) leaves the poll to decide. The app is in
-  #   `quitApps` before it is asked, so that an interrupt while it replies still
+  #   to why the entry must be skipped, if it must. The quit is sent only to an app
+  #   that runs, since telling one that does not to quit can launch it, and under
+  #   `with timeout`, since the reply waits on the app (a save sheet holds it for
+  #   AppleScript's default two minutes); one deadline covers the reply and the
+  #   poll, and a reply timeout (-1712) leaves the poll to decide. An app deleted or
+  #   updated while it ran, or run from a disk image, may be `unknown` once it has
+  #   quit. Error numbers are matched, never the text, which Darwin localizes. The app
+  #   is in `quitApps` before it is asked, so that an interrupt while it replies still
   #   relaunches it, and off it again when the request never reached it (-1743 and
   #   -1744, the Automation permission). Nothing is ever force-killed.
   runningApps =
@@ -74,7 +74,6 @@ rec {
       passthru = args.passthru or { } // {
         functions = ''
           quitApps=()
-          configGraftSeesApps=
           runAsUser() {
             if [[ -n $asUser ]]; then
               launchctl asuser "$(id -u -- "$asUser")" sudo --user="$asUser" -- "$@"
@@ -82,48 +81,47 @@ rec {
               "$@"
             fi
           }
-          isRunning() { runAsUser osascript -e "application id \"$1\" is running"; }
-          askRunning() {
-            local configGraftErrorsFile configGraftError
-            configGraftErrorsFile=$(mktemp)
-            tempFiles+=("$configGraftErrorsFile")
-            configGraftRunning=$(isRunning "$1" 2>"$configGraftErrorsFile") || true
-            configGraftError=$(<"$configGraftErrorsFile")
-            if [[ $configGraftRunning == true ]]; then
-              return
-            fi
-            if [[ $configGraftRunning != false && $configGraftError != *"(-1728)"* ]]; then
-              configGraftRunning=
-              printf '%s\n' "$configGraftError" >&2
-              return
-            fi
-            if [[ -z $configGraftSeesApps && "$(isRunning com.apple.loginwindow 2>/dev/null)" != true ]]; then
-              configGraftRunning=
-              warn "No app can be seen from here; run the activation from a session at the screen, not over ssh"
-              return
-            fi
-            configGraftSeesApps=1
-            if [[ $configGraftRunning != false ]]; then
-              configGraftRunning=false
-              warn "$target: macOS knows no app $1, so it counts as not running: it is misspelt, not installed, or a launchd service's label ($2)"
+          appStates() {
+            runAsUser osascript -l JavaScript - "$@" <<'JS'
+          ObjC.import('AppKit')
+          function run(ids) {
+            const workspace = $.NSWorkspace.sharedWorkspace
+            const running = ObjC.deepUnwrap(workspace.runningApplications.valueForKey('bundleIdentifier'))
+              .filter(id => id)
+              .map(id => id.toLowerCase())
+            if (!running.includes('com.apple.loginwindow')) return 'unseen'
+            return ids.map(id => {
+              if (running.includes(id.toLowerCase())) return 'running'
+              return workspace.URLForApplicationWithBundleIdentifier(id).isNil() ? 'unknown' : 'stopped'
+            }).join('\n')
+          }
+          JS
+          }
+          checkApp() {
+            configGraftBlocked=
+            if [[ $2 == unknown ]]; then
+              warn "$target: macOS knows no app $1, so it counts as not running: it is misspelt, not installed, or a launchd service's label ($3)"
+            elif [[ $2 != running && $2 != stopped ]]; then
+              configGraftBlocked="could not tell whether $1 is running"
+              if [[ $2 == unseen ]]; then
+                configGraftBlocked+=": no app can be seen from here, as over ssh or with nobody logged in; run the activation from a session at the screen"
+              fi
             fi
           }
           quitApp() {
-            local configGraftRequest configGraftReply configGraftDeadline
+            local configGraftState configGraftRequest configGraftReply configGraftDeadline
             local configGraftTries=0 configGraftSeconds="$quitTimeout seconds"
             ((quitTimeout != 1)) || configGraftSeconds="1 second"
-            configGraftBlocked=
-            askRunning "$1" restartIfChanged
-            if [[ -z $configGraftRunning ]]; then
-              configGraftBlocked="could not tell whether $1 is running"
-            elif [[ $configGraftRunning == true && -n $dryRun ]]; then
+            configGraftState=$(appStates "$1") || true
+            checkApp "$1" "$configGraftState" restartIfChanged
+            if [[ $configGraftState == running && -n $dryRun ]]; then
               info "Would quit $1 and relaunch it after the reconcile"
-            elif [[ $configGraftRunning == true ]]; then
+            elif [[ $configGraftState == running ]]; then
               configGraftDeadline=$((SECONDS + quitTimeout))
               quitApps+=("$1")
               configGraftRequest=(-e "with timeout of $quitTimeout seconds" -e "tell application id \"$1\" to quit" -e 'end timeout')
               if configGraftReply=$(runAsUser osascript "''${configGraftRequest[@]}" 2>&1 >/dev/null) || [[ $configGraftReply == *-1712* ]]; then
-                until [[ "$(isRunning "$1" 2>/dev/null)" == false ]]; do
+                until [[ "$(appStates "$1" 2>/dev/null)" == @(stopped|unknown) ]]; do
                   if ((++configGraftTries > quitTimeout * 2 || SECONDS > configGraftDeadline)); then
                     configGraftBlocked="$1 did not quit within $configGraftSeconds"
                     break
@@ -139,20 +137,26 @@ rec {
             fi
           }
           skipWhileRunning() {
-            local configGraftApp configGraftRunning
-            for configGraftApp in "''${skipIfRunning[@]}"; do
-              askRunning "$configGraftApp" skipIfRunning
-              if [[ $configGraftRunning == true ]]; then
-                warn "Skipping $target: $configGraftApp is running (skipIfRunning)"
-                exit 0
-              elif [[ -z $configGraftRunning ]]; then
-                warn "Skipping $target: could not tell whether $configGraftApp is running (skipIfRunning)"
+            local configGraftIndex configGraftApp configGraftState configGraftStates configGraftBlocked
+            if ((''${#skipIfRunning[@]} == 0)); then
+              return
+            fi
+            mapfile -t configGraftStates < <(appStates "''${skipIfRunning[@]}")
+            for configGraftIndex in "''${!skipIfRunning[@]}"; do
+              configGraftApp=''${skipIfRunning[configGraftIndex]}
+              configGraftState=''${configGraftStates[configGraftIndex]-}
+              checkApp "$configGraftApp" "$configGraftState" skipIfRunning
+              if [[ $configGraftState == running ]]; then
+                configGraftBlocked="$configGraftApp is running"
+              fi
+              if [[ -n $configGraftBlocked ]]; then
+                warn "Skipping $target: $configGraftBlocked (skipIfRunning)"
                 exit 0
               fi
             done
           }
           quitListedApps() {
-            local configGraftApp configGraftRunning configGraftBlocked
+            local configGraftApp configGraftBlocked
             checkStatus=0
             detectChange
             if ((checkStatus != 0 && checkStatus != 3)); then
@@ -174,7 +178,7 @@ rec {
           relaunchApps() {
             local configGraftApp
             for configGraftApp in "''${quitApps[@]}"; do
-              if [[ "$(isRunning "$configGraftApp" 2>/dev/null)" != true ]]; then
+              if [[ "$(appStates "$configGraftApp" 2>/dev/null)" != running ]]; then
                 runAsUser open -g -b "$configGraftApp" || warn "Could not relaunch $configGraftApp after $target (restartIfChanged)"
               fi
             done
