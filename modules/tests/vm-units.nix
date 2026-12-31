@@ -695,6 +695,14 @@
         assert "skipIfRunning" not in out, out
         assert read(enter) == {"keep": 1, "drop": 1}, read(enter)
 
+    with subtest("a rewrite by root in an activation keeps the file's owner, group and mode"):
+        machine.succeed(f"echo '{{\"keep\": 0, \"drop\": 1}}' > {enter}")
+        machine.succeed(f"chown hass:media {enter} && chmod 0640 {enter}")
+        switch("same")
+        assert read(enter) == {"keep": 1, "drop": 1}, read(enter)
+        got = machine.succeed(f"stat -c '%U %G %a' {enter}").strip()
+        assert got == "hass media 640", got
+
     with subtest("an update of config-graft restarts nothing, and the next start runs it"):
         before = {unit: invocation(unit) for unit in ("app", "hass", "pkgapp", "rootapp", "legacy")}
         switch("updated")
