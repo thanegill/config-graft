@@ -247,9 +247,9 @@ impl EditsInPlace for Xml {
         body: &str,
         target: &Node<XmlLeaf>,
         result: &Node<XmlLeaf>,
-        _pairing: &Pairing,
+        pairing: &Pairing,
     ) -> Result<String, Error> {
-        super::xml_edit::apply(body, target, result)
+        super::xml_edit::apply(body, target, result, pairing)
     }
 
     /// A result that pruned away TARGET's root element reads back as that root,
@@ -2136,7 +2136,7 @@ pub(super) struct Parts<'r> {
     pub(super) attributes: Vec<(&'r str, &'r str)>,
     pub(super) text: &'r str,
     /// Child elements by name, in the result's order, an empty list left out.
-    pub(super) children: Vec<(&'r str, Vec<&'r Node<XmlLeaf>>)>,
+    pub(super) children: Vec<(&'r str, &'r Node<XmlLeaf>)>,
 }
 
 impl<'r> Parts<'r> {
@@ -2182,11 +2182,7 @@ impl<'r> Parts<'r> {
                 };
                 parts.text = text;
             } else if is_child(key, value) {
-                let elements = match value {
-                    Node::Array(elements) => elements.iter().collect(),
-                    element => vec![element],
-                };
-                parts.children.push((key, elements));
+                parts.children.push((key, value));
             }
         }
         if !parts.children.is_empty() && !parts.text.chars().all(is_xml_space) {
@@ -2203,6 +2199,14 @@ impl<'r> Parts<'r> {
     }
 }
 
+/// The elements `node`, one of [`Parts::children`], stands for: a list's, or itself.
+pub(super) fn elements_of(node: &Node<XmlLeaf>) -> &[Node<XmlLeaf>] {
+    match node {
+        Node::Array(elements) => elements,
+        element => std::slice::from_ref(element),
+    }
+}
+
 /// Writes `node` as the element `name`, or as one element per item of a list,
 /// each line opening with `indent` and a child a level deeper, as `style` says.
 pub(super) fn write_element(
@@ -2213,59 +2217,56 @@ pub(super) fn write_element(
     style: &Style,
     path: &mut DiagnosticPath,
 ) -> Result<(), Refusal> {
-    let elements: Vec<&Node<XmlLeaf>> = match node {
-        Node::Array(elements) => elements.iter().collect(),
-        element => vec![element],
-    };
-    write_elements(out, name, &elements, indent, style, path)
+    path.push(Step::Key(name.to_owned()));
+    for element in elements_of(node) {
+        write_lone_element(out, name, element, indent, style, path)?;
+    }
+    path.pop();
+    Ok(())
 }
 
-/// Writes each of `elements` as the element `name`, as [`write_element`] does.
-fn write_elements(
+/// [`write_element`] for one element, at `path`.
+pub(super) fn write_lone_element(
     out: &mut String,
     name: &str,
-    elements: &[&Node<XmlLeaf>],
+    element: &Node<XmlLeaf>,
     indent: &str,
     style: &Style,
     path: &mut DiagnosticPath,
 ) -> Result<(), Refusal> {
-    path.push(Step::Key(name.to_owned()));
-    for element in elements {
-        let parts = Parts::of(element, path)?;
-        out.push_str(indent);
-        out.push('<');
-        out.push_str(name);
-        for (attribute, value) in &parts.attributes {
-            out.push(' ');
-            out.push_str(attribute);
-            out.push('=');
-            out.push(style.quote);
-            escape_attribute(out, value, style.quote);
-            out.push(style.quote);
-        }
-        if !parts.children.is_empty() {
-            out.push('>');
-            out.push_str(style.newline);
-            let child_indent = format!("{indent}{}", style.unit);
-            for (key, children) in &parts.children {
-                write_elements(out, key, children, &child_indent, style, path)?;
-            }
-            out.push_str(indent);
-            out.push_str("</");
-            out.push_str(name);
-            out.push('>');
-        } else if parts.text.is_empty() {
-            out.push_str(&style.empty_tail(name));
-        } else {
-            out.push('>');
-            escape_text(out, parts.text);
-            out.push_str("</");
-            out.push_str(name);
-            out.push('>');
-        }
-        out.push_str(style.newline);
+    let parts = Parts::of(element, path)?;
+    out.push_str(indent);
+    out.push('<');
+    out.push_str(name);
+    for (attribute, value) in &parts.attributes {
+        out.push(' ');
+        out.push_str(attribute);
+        out.push('=');
+        out.push(style.quote);
+        escape_attribute(out, value, style.quote);
+        out.push(style.quote);
     }
-    path.pop();
+    if !parts.children.is_empty() {
+        out.push('>');
+        out.push_str(style.newline);
+        let child_indent = format!("{indent}{}", style.unit);
+        for (key, children) in &parts.children {
+            write_element(out, key, children, &child_indent, style, path)?;
+        }
+        out.push_str(indent);
+        out.push_str("</");
+        out.push_str(name);
+        out.push('>');
+    } else if parts.text.is_empty() {
+        out.push_str(&style.empty_tail(name));
+    } else {
+        out.push('>');
+        escape_text(out, parts.text);
+        out.push_str("</");
+        out.push_str(name);
+        out.push('>');
+    }
+    out.push_str(style.newline);
     Ok(())
 }
 
