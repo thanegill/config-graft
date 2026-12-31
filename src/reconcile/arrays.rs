@@ -10,8 +10,7 @@ use super::{reconcile, ManagedPath, Options};
 use crate::value::{Leaf, Node};
 use crate::warning::{DiagnosticPath, Source, Step, Warning, WarningKind};
 use std::borrow::Cow;
-use std::cmp::Reverse;
-use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 
 /// Merge a TARGET array with a DESIRED array three-way against `base`, returning
@@ -429,8 +428,8 @@ fn assemble<L: Leaf>(
 }
 
 /// The order of the survivors, given the three inputs as vertex-index sequences
-/// over `n` vertices (`target_seq`, `desired_seq`, `base_seq`). Deterministic and
-/// idempotent; ties break by [`tie_break_key`].
+/// over `n` vertices (`target_seq`, `desired_seq`, `base_seq`). Deterministic, and
+/// unchanged by a rerun whose TARGET is what this one wrote.
 ///
 /// The inputs ask for `u` before `v` when a branch holds that order, unless BASE
 /// held it too and the other branch reversed it. That is the edge rule of
@@ -438,19 +437,16 @@ fn assemble<L: Leaf>(
 /// changes: it applies to every pair, where applied only to neighbours, as in the
 /// paper, it loses order once both branches move something; and it drops a
 /// branch's order only when the other branch reversed the pair, not when it merely
-/// lacks one of the two. It orders every pair both branches hold, so those elements
-/// sort into the one order the rule allows, if it allows one. An element only one
-/// branch holds then goes after the last of them that branch puts before it, and
-/// before the first it puts after. The result keeps every order the inputs ask for
-/// whenever those orders admit one.
+/// lacks one of the two.
+///
+/// That orders every pair TARGET holds, so those elements are ordered first, and
+/// the ones only DESIRED holds are put among them where DESIRED has them. The result
+/// keeps every order the inputs ask for whenever those orders admit one.
 ///
 /// Returns `(order, conflict_ids)`:
 /// - `order`: the `n` vertex indices in merged order (a permutation of `0..n`).
 /// - `conflict_ids`: when the orders the inputs ask for form a cycle, the vertices
-///   `order` places against one of them, in index order; otherwise empty. The sort
-///   starts from TARGET's order and compares a pair the branches order differently,
-///   with no BASE to tell which moved, TARGET's way, which settles it unless the
-///   rest of a cycle forces otherwise. A move elsewhere in the array still lands.
+///   `order` places against one of them, in index order; otherwise empty.
 fn gts_order(
     n: usize,
     target_seq: &[usize],
@@ -458,92 +454,11 @@ fn gts_order(
     base_seq: &[usize],
 ) -> (Vec<usize>, Vec<usize>) {
     let inputs = Inputs::new(n, target_seq, desired_seq, base_seq);
-    let in_both: Vec<usize> = target_seq
-        .iter()
-        .copied()
-        .filter(|&v| inputs.desired[v].is_some())
-        .collect();
-    let shared = merge_sort(in_both, |a, b| inputs.shared_before(a, b));
-    let unordered = inputs.misplaced(&shared, n, false).contains(&true);
-    let mut rank = vec![None; n];
-    for (r, &v) in shared.iter().enumerate() {
-        rank[v] = Some(r);
-    }
-
-    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
-    for w in shared.windows(2) {
-        adj[w[0]].push(w[1]);
-    }
-    anchor_one_sided(target_seq, &shared, &rank, &mut adj);
-    anchor_one_sided(desired_seq, &shared, &rank, &mut adj);
-    for row in adj.iter_mut() {
-        row.sort_unstable();
-        row.dedup();
-    }
-
-    // The graph above has a cycle only where an element one branch holds is
-    // anchored between two that the merged order swapped.
-    let (comp, ncomp) = strongly_connected_components(&adj);
-
-    // Condensation: members, cross-component edges, in-degrees. The members of
-    // component `c` are `by_component[starts[c]..starts[c + 1]]`, in vertex order.
-    let mut starts = vec![0usize; ncomp + 1];
-    for &c in &comp {
-        starts[c + 1] += 1;
-    }
-    for c in 0..ncomp {
-        starts[c + 1] += starts[c];
-    }
-    let mut by_component = vec![0usize; n];
-    let mut filled = starts.clone();
-    for (v, &c) in comp.iter().enumerate() {
-        by_component[filled[c]] = v;
-        filled[c] += 1;
-    }
-    let members = |c: usize| &by_component[starts[c]..starts[c + 1]];
-    // Two edges between the same pair of components are both counted and both
-    // released, so the condensation needs no deduplication.
-    let mut cadj: Vec<Vec<usize>> = vec![Vec::new(); ncomp];
-    let mut cindeg = vec![0usize; ncomp];
-    for (a, successors) in adj.iter().enumerate() {
-        for &b in successors {
-            let (ca, cb) = (comp[a], comp[b]);
-            if ca != cb {
-                cadj[ca].push(cb);
-                cindeg[cb] += 1;
-            }
-        }
-    }
-
-    let key = |v: usize| tie_break_key(&inputs.target, &inputs.desired, v);
-    let ckey: Vec<(usize, usize, usize)> = (0..ncomp)
-        .map(|c| members(c).iter().map(|&v| key(v)).min().unwrap())
-        .collect();
-
-    // Topological sort of the condensation (Kahn), emitting a ready component with
-    // the smallest key, each serialized internally by the marking rule.
-    let mut ready: BinaryHeap<_> = (0..ncomp)
-        .filter(|&c| cindeg[c] == 0)
-        .map(|c| Reverse((ckey[c], c)))
-        .collect();
-    let mut out: Vec<usize> = Vec::with_capacity(n);
-    while let Some(Reverse((_, c))) = ready.pop() {
-        out.extend(order_scc(members(c), &adj, &inputs.target, &inputs.desired));
-        for &d in &cadj[c] {
-            cindeg[d] -= 1;
-            if cindeg[d] == 0 {
-                ready.push(Reverse((ckey[d], d)));
-            }
-        }
-    }
-
-    let conflict_ids = if unordered || ncomp < n {
-        let marked = inputs.misplaced(&out, n, true);
-        (0..n).filter(|&v| marked[v]).collect()
-    } else {
-        Vec::new()
-    };
-    (out, conflict_ids)
+    let held = inputs.order_target_held(target_seq, desired_seq);
+    let order = inputs.place_desired_only(&held, desired_seq);
+    let marked = inputs.misplaced(&order);
+    let conflict_ids = (0..n).filter(|&v| marked[v]).collect();
+    (order, conflict_ids)
 }
 
 /// Each vertex's position in each input, `None` where the input lacks it.
@@ -555,44 +470,148 @@ struct Inputs {
 
 impl Inputs {
     fn new(n: usize, target_seq: &[usize], desired_seq: &[usize], base_seq: &[usize]) -> Inputs {
-        let positions = |seq: &[usize]| {
-            let mut pos = vec![None; n];
-            for (i, &v) in seq.iter().enumerate() {
-                pos[v] = Some(i);
-            }
-            pos
-        };
         Inputs {
-            target: positions(target_seq),
-            desired: positions(desired_seq),
-            base: positions(base_seq),
+            target: places(n, target_seq),
+            desired: places(n, desired_seq),
+            base: places(n, base_seq),
         }
     }
 
-    /// Whether `a` goes before `b`, two vertices both branches hold: where the
-    /// branches disagree, the one that changed BASE's order wins, and without
-    /// BASE's order to tell which, TARGET does.
-    fn shared_before(&self, a: usize, b: usize) -> bool {
-        let target_says = self.target[a] < self.target[b];
-        if target_says == (self.desired[a] < self.desired[b]) {
-            return target_says;
-        }
-        match (self.base[a], self.base[b]) {
-            (Some(x), Some(y)) => y < x,
-            _ => target_says,
+    /// Whether `later`, which TARGET holds after `earlier`, still goes before it: only
+    /// where DESIRED holds them that way round and BASE does not, so that it was
+    /// DESIRED that moved them. Every other pair goes as TARGET has it, one BASE's
+    /// order can't settle included.
+    fn moved_ahead(&self, later: usize, earlier: usize) -> bool {
+        match (
+            self.in_desired_and_base(later),
+            self.in_desired_and_base(earlier),
+        ) {
+            (Some((desired_later, base_later)), Some((desired_earlier, base_earlier))) => {
+                desired_later < desired_earlier && base_earlier < base_later
+            }
+            _ => false,
         }
     }
 
-    /// Mark each vertex `order` places against an order the inputs ask for: the
-    /// later vertex of each such pair, and with `both_ends` the earlier one too.
+    fn in_desired_and_base(&self, v: usize) -> Option<(usize, usize)> {
+        Some((self.desired[v]?, self.base[v]?))
+    }
+
+    /// TARGET's vertices in TARGET's order, but for the pairs DESIRED moved
+    /// ([`Inputs::moved_ahead`]). Where the orders of the pairs form a cycle, the
+    /// vertices that reach each other through it keep TARGET's order, so a pair
+    /// every input agrees on is never reversed, and the next run, which starts from
+    /// this order, finds the same cycle and leaves it.
+    ///
+    /// Every pair goes one way or the other, so the merge sort leaves each vertex going
+    /// before its neighbour even where there are cycles. The vertices of a
+    /// cycle are then next to each other, in a group that ends where nothing after it
+    /// goes before anything in it.
+    fn order_target_held(&self, target_seq: &[usize], desired_seq: &[usize]) -> Vec<usize> {
+        let mut order = merge_sort(target_seq.to_vec(), |later, earlier| {
+            self.moved_ahead(later, earlier)
+        });
+        let first_led = self.first_led(&order, target_seq, desired_seq);
+        let mut group_end = order.len();
+        let mut reached = order.len();
+        for start in (0..order.len()).rev() {
+            reached = reached.min(first_led[start]);
+            if reached >= start {
+                order[start..group_end].sort_unstable_by_key(|&v| self.target[v]);
+                group_end = start;
+            }
+        }
+        order
+    }
+
+    /// For each place in `order`, the first place whose vertex the one there goes
+    /// before, as a pair, `usize::MAX` for none.
+    ///
+    /// `a` goes before `b` when TARGET says so and DESIRED or BASE lacks one of them,
+    /// or when two of these hold: TARGET says so, DESIRED says so, BASE says the
+    /// opposite. A walk back through TARGET's order, then through DESIRED's, finds
+    /// each of those with a prefix-minimum tree, so this is O(n log n).
+    fn first_led(
+        &self,
+        order: &[usize],
+        target_seq: &[usize],
+        desired_seq: &[usize],
+    ) -> Vec<usize> {
+        let n = self.target.len();
+        let place = places(n, order);
+        let mut first_led = vec![usize::MAX; order.len()];
+
+        let (mut any, mut lacking) = (usize::MAX, usize::MAX);
+        let (mut by_desired, mut by_base) = (PrefixMin::new(n), PrefixMin::new(n));
+        for &v in target_seq.iter().rev() {
+            let at = place[v].expect("`order` holds what TARGET does");
+            first_led[at] = match self.in_desired_and_base(v) {
+                Some((desired, base)) => {
+                    let from_desired_end = n - 1 - desired;
+                    let led = lacking
+                        .min(by_desired.min_before(from_desired_end))
+                        .min(by_base.min_before(base));
+                    by_desired.lower(from_desired_end, at);
+                    by_base.lower(base, at);
+                    led
+                }
+                None => {
+                    lacking = lacking.min(at);
+                    any
+                }
+            };
+            any = any.min(at);
+        }
+
+        let mut by_base = PrefixMin::new(n);
+        for &v in desired_seq.iter().rev() {
+            if let (Some(at), Some(base)) = (place[v], self.base[v]) {
+                first_led[at] = first_led[at].min(by_base.min_before(base));
+                by_base.lower(base, at);
+            }
+        }
+        first_led
+    }
+
+    /// `held`, the merged order of TARGET's vertices, with the ones only DESIRED
+    /// holds put in: each before the first vertex DESIRED puts after it, or, where
+    /// that is also before one DESIRED puts ahead of it, right after the last of
+    /// those. Either way they keep DESIRED's order among themselves.
+    fn place_desired_only(&self, held: &[usize], desired_seq: &[usize]) -> Vec<usize> {
+        let place = places(self.target.len(), held);
+        let mut first_following = vec![held.len(); desired_seq.len()];
+        let mut following = held.len();
+        for (i, &v) in desired_seq.iter().enumerate().rev() {
+            following = place[v].map_or(following, |at| at.min(following));
+            first_following[i] = following;
+        }
+
+        let mut out = Vec::with_capacity(self.target.len());
+        let (mut taken, mut after_preceding) = (0, 0);
+        for (&v, &following) in desired_seq.iter().zip(&first_following) {
+            if let Some(at) = place[v] {
+                after_preceding = after_preceding.max(at + 1);
+                continue;
+            }
+            let slot = following.max(after_preceding);
+            out.extend_from_slice(&held[taken..slot]);
+            taken = slot;
+            out.push(v);
+        }
+        out.extend_from_slice(&held[taken..]);
+        out
+    }
+
+    /// Mark both vertices of each pair `order` places against an order the inputs
+    /// ask for.
     ///
     /// For `u` placed before `v`, a branch asks for `v` first when it holds `v`
     /// first and either `u` or `v` is missing from BASE or the other branch, or
     /// BASE holds `u` first, or the other branch holds `u` later. Each of those is
     /// a pair of comparisons between `u` and `v`, which one sweep over `order`
     /// finds with a prefix-minimum tree, so the check is O(n log n).
-    fn misplaced(&self, order: &[usize], n: usize, both_ends: bool) -> Vec<bool> {
-        let mut marked = vec![false; n];
+    fn misplaced(&self, order: &[usize]) -> Vec<bool> {
+        let mut marked = vec![false; self.target.len()];
         let base = &self.base;
         for (pos, other) in [(&self.target, &self.desired), (&self.desired, &self.target)] {
             let size = pos.iter().flatten().max().map_or(0, |&p| p + 1);
@@ -608,25 +627,33 @@ impl Inputs {
                 (&other_later, &other_later),
             ];
             for (earlier, later) in cases {
-                mark_inversions(order, size, earlier, later, both_ends, &mut marked);
+                mark_inversions(order, size, earlier, later, &mut marked);
             }
         }
         marked
     }
 }
 
+/// Each of `n` vertices' index in `seq`, `None` where it lacks the vertex.
+fn places(n: usize, seq: &[usize]) -> Vec<Option<usize>> {
+    let mut places = vec![None; n];
+    for (i, &v) in seq.iter().enumerate() {
+        places[v] = Some(i);
+    }
+    places
+}
+
 /// A vertex's point in one of [`Inputs::misplaced`]'s comparisons, if it has one.
 type Coordinates<'a> = &'a dyn Fn(usize) -> Option<(usize, usize)>;
 
-/// Mark each vertex `v` of `order` that some `u` before it beats: `earlier(u)` is
-/// above `later(v)` in both coordinates, the first of which is below `size`. With
-/// `both_ends`, mark each such `u` as well.
+/// Mark each vertex `v` of `order` that some `u` before it beats, and each such `u`:
+/// `earlier(u)` is above `later(v)` in both coordinates, the first of which is below
+/// `size`.
 fn mark_inversions(
     order: &[usize],
     size: usize,
     earlier: Coordinates,
     later: Coordinates,
-    both_ends: bool,
     marked: &mut [bool],
 ) {
     let flipped = |(x, y): (usize, usize)| (size - 1 - x, !y);
@@ -637,9 +664,7 @@ fn mark_inversions(
         |v| later(v).map(flipped),
         marked,
     );
-    if both_ends {
-        sweep(order.iter().rev().copied(), size, later, earlier, marked);
-    }
+    sweep(order.iter().rev().copied(), size, later, earlier, marked);
 }
 
 /// Walk `vertices`, marking each whose `query` point has an `insert` point of an
@@ -691,9 +716,10 @@ impl PrefixMin {
     }
 }
 
-/// A stable merge sort by `before`, which never panics when `before` is not a
-/// total order (as the standard sorts may); its result is then only some order.
-fn merge_sort(mut items: Vec<usize>, before: impl Fn(usize, usize) -> bool) -> Vec<usize> {
+/// A stable merge sort that keeps `items` in order but for the pairs where
+/// `moved_ahead(later, earlier)`. Unlike the standard sorts it never panics where those
+/// run in a cycle, and each item of its result still goes before the next.
+fn merge_sort(mut items: Vec<usize>, moved_ahead: impl Fn(usize, usize) -> bool) -> Vec<usize> {
     let len = items.len();
     let mut merged = items.clone();
     let mut width = 1;
@@ -704,7 +730,7 @@ fn merge_sort(mut items: Vec<usize>, before: impl Fn(usize, usize) -> bool) -> V
             let (mut left, mut right) = (start, middle);
             for slot in &mut merged[start..end] {
                 let take_right =
-                    right < end && (left == middle || before(items[right], items[left]));
+                    right < end && (left == middle || moved_ahead(items[right], items[left]));
                 if take_right {
                     *slot = items[right];
                     right += 1;
@@ -718,122 +744,6 @@ fn merge_sort(mut items: Vec<usize>, before: impl Fn(usize, usize) -> bool) -> V
         width *= 2;
     }
     items
-}
-
-/// Add the edges that place each element of `seq` that is not in `shared` (it is
-/// in one branch only): after the latest element of `shared` that `seq` puts
-/// before it, before the earliest it puts after, and after the previous such
-/// element. `rank` is each vertex's index in `shared`.
-fn anchor_one_sided(
-    seq: &[usize],
-    shared: &[usize],
-    rank: &[Option<usize>],
-    adj: &mut [Vec<usize>],
-) {
-    let mut latest: Option<usize> = None;
-    let mut previous: Option<usize> = None;
-    for &v in seq {
-        if let Some(r) = rank[v] {
-            latest = latest.max(Some(r));
-            continue;
-        }
-        if let Some(r) = latest {
-            adj[shared[r]].push(v);
-        }
-        if let Some(u) = previous {
-            adj[u].push(v);
-        }
-        previous = Some(v);
-    }
-    let mut earliest: Option<usize> = None;
-    for &v in seq.iter().rev() {
-        match rank[v] {
-            Some(r) => earliest = Some(earliest.map_or(r, |e| e.min(r))),
-            None => {
-                if let Some(r) = earliest {
-                    adj[v].push(shared[r]);
-                }
-            }
-        }
-    }
-}
-
-/// Label every vertex of the graph `adj` with its strongly connected component,
-/// numbering the components in order of their smallest vertex. Returns the labels
-/// and the number of components.
-///
-/// Tarjan's algorithm, linear in vertices plus edges, with an explicit stack so an
-/// array of thousands of elements cannot overflow the call stack.
-fn strongly_connected_components(adj: &[Vec<usize>]) -> (Vec<usize>, usize) {
-    const UNVISITED: usize = usize::MAX;
-    let n = adj.len();
-    let mut index = vec![UNVISITED; n];
-    let mut lowlink = vec![0; n];
-    let mut on_stack = vec![false; n];
-    let mut open: Vec<usize> = Vec::new();
-    let mut found = vec![UNVISITED; n];
-    let mut next_index = 0;
-    let mut ncomp = 0;
-    // Each frame is a vertex being visited and how many of its successors it has
-    // already followed.
-    let mut frames: Vec<(usize, usize)> = Vec::new();
-    for root in 0..n {
-        if index[root] != UNVISITED {
-            continue;
-        }
-        index[root] = next_index;
-        lowlink[root] = next_index;
-        next_index += 1;
-        open.push(root);
-        on_stack[root] = true;
-        frames.push((root, 0));
-        while let Some(frame) = frames.last_mut() {
-            let (v, followed) = *frame;
-            if let Some(&w) = adj[v].get(followed) {
-                frame.1 += 1;
-                if index[w] == UNVISITED {
-                    index[w] = next_index;
-                    lowlink[w] = next_index;
-                    next_index += 1;
-                    open.push(w);
-                    on_stack[w] = true;
-                    frames.push((w, 0));
-                } else if on_stack[w] {
-                    lowlink[v] = lowlink[v].min(index[w]);
-                }
-                continue;
-            }
-            frames.pop();
-            if let Some(&(parent, _)) = frames.last() {
-                lowlink[parent] = lowlink[parent].min(lowlink[v]);
-            }
-            if lowlink[v] == index[v] {
-                loop {
-                    let w = open.pop().expect("v is still on the stack");
-                    on_stack[w] = false;
-                    found[w] = ncomp;
-                    if w == v {
-                        break;
-                    }
-                }
-                ncomp += 1;
-            }
-        }
-    }
-    // Tarjan finds components sinks-first; renumber them by smallest vertex.
-    let mut renumbered = vec![UNVISITED; ncomp];
-    let mut next_label = 0;
-    let comp = found
-        .iter()
-        .map(|&c| {
-            if renumbered[c] == UNVISITED {
-                renumbered[c] = next_label;
-                next_label += 1;
-            }
-            renumbered[c]
-        })
-        .collect();
-    (comp, ncomp)
 }
 
 /// A record's identity for keyed matching: the first `keys` field it carries, as a
@@ -900,87 +810,11 @@ fn membership_merge<L: Leaf>(values: &Interned<'_, L>, prune: bool) -> Vec<usize
     out
 }
 
-/// The fixed tie-break between vertices that are otherwise free to go in either
-/// order: earliest in TARGET, then in DESIRED, then by index.
-fn tie_break_key(
-    target_pos: &[Option<usize>],
-    desired_pos: &[Option<usize>],
-    v: usize,
-) -> (usize, usize, usize) {
-    (
-        target_pos[v].unwrap_or(usize::MAX),
-        desired_pos[v].unwrap_or(usize::MAX),
-        v,
-    )
-}
-
-/// Serialize the vertices of one strongly connected component. A trivial (size-1)
-/// component is the vertex itself; a cycle is emitted by a marking rule -- start
-/// from the vertices first in TARGET or DESIRED, follow successor edges, and mark
-/// each emitted vertex's successors as eligible -- so the intra-cycle order follows
-/// an actual input rather than inventing one. Ties break by [`tie_break_key`].
-fn order_scc(
-    members: &[usize],
-    adj: &[Vec<usize>],
-    target_pos: &[Option<usize>],
-    desired_pos: &[Option<usize>],
-) -> Vec<usize> {
-    if members.len() == 1 {
-        return vec![members[0]];
-    }
-    let key = |v: usize| tie_break_key(target_pos, desired_pos, v);
-    // Both ordered by key, which ends in the vertex: the members not yet emitted,
-    // and those of them that are marked.
-    let mut remaining: BTreeSet<(usize, usize, usize)> = members.iter().map(|&v| key(v)).collect();
-    let mut marked: BTreeSet<(usize, usize, usize)> = BTreeSet::new();
-    // Mark the vertex first in TARGET and the vertex first in DESIRED.
-    if let Some(&v) = members
-        .iter()
-        .filter(|&&v| target_pos[v].is_some())
-        .min_by_key(|&&v| target_pos[v].unwrap())
-    {
-        marked.insert(key(v));
-    }
-    if let Some(&v) = members
-        .iter()
-        .filter(|&&v| desired_pos[v].is_some())
-        .min_by_key(|&&v| desired_pos[v].unwrap())
-    {
-        marked.insert(key(v));
-    }
-
-    let mut successors: Vec<(usize, usize, usize)> = Vec::new();
-    let mut out: Vec<usize> = Vec::with_capacity(members.len());
-    // Prefer a marked successor of the last-emitted vertex; else any marked
-    // remaining vertex; else (defensive) the smallest-key remaining vertex.
-    while let Some(pick) = successors
-        .iter()
-        .min()
-        .or_else(|| marked.first())
-        .or_else(|| remaining.first())
-        .copied()
-    {
-        let (_, _, v) = pick;
-        out.push(v);
-        remaining.remove(&pick);
-        marked.remove(&pick);
-        successors.clear();
-        for &s in &adj[v] {
-            if remaining.contains(&key(s)) {
-                marked.insert(key(s));
-                successors.push(key(s));
-            }
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{gts_order, order_scc, strongly_connected_components, tie_break_key, value_merge};
+    use super::{gts_order, value_merge};
     use crate::value::{Leaf, Node};
     use std::cell::Cell;
-    use std::collections::HashSet;
     use std::hash::{Hash, Hasher};
 
     thread_local! {
@@ -1030,48 +864,6 @@ mod tests {
         assert_eq!(rendered.len(), 1, "only the repeat: {rendered:?}");
     }
 
-    /// The components by brute force, numbered the same way: a Warshall
-    /// reachability closure, grouping vertices that reach each other.
-    fn components_by_closure(adj: &[Vec<usize>]) -> (Vec<usize>, usize) {
-        let n = adj.len();
-        let mut reach = vec![vec![false; n]; n];
-        for (v, row) in reach.iter_mut().enumerate() {
-            row[v] = true;
-        }
-        for (a, successors) in adj.iter().enumerate() {
-            for &b in successors {
-                reach[a][b] = true;
-            }
-        }
-        for k in 0..n {
-            let row_k = reach[k].clone();
-            for row_i in reach.iter_mut() {
-                if row_i[k] {
-                    for (j, &reachable) in row_k.iter().enumerate() {
-                        if reachable {
-                            row_i[j] = true;
-                        }
-                    }
-                }
-            }
-        }
-        let mut comp = vec![usize::MAX; n];
-        let mut ncomp = 0;
-        for v in 0..n {
-            if comp[v] != usize::MAX {
-                continue;
-            }
-            comp[v] = ncomp;
-            for u in (v + 1)..n {
-                if comp[u] == usize::MAX && reach[v][u] && reach[u][v] {
-                    comp[u] = ncomp;
-                }
-            }
-            ncomp += 1;
-        }
-        (comp, ncomp)
-    }
-
     /// A small deterministic generator, so the comparison needs no dependency and
     /// fails the same way every run.
     struct Lcg(u64);
@@ -1086,43 +878,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn components_match_a_reachability_closure() {
-        let mut rng = Lcg(1);
-        let mut compared = 0;
-        for _ in 0..2000 {
-            let n = rng.below(24);
-            let edge_count = if n == 0 { 0 } else { rng.below(3 * n + 1) };
-            let mut adj = vec![Vec::new(); n];
-            for _ in 0..edge_count {
-                let from = rng.below(n);
-                adj[from].push(rng.below(n));
-            }
-            for row in adj.iter_mut() {
-                row.sort_unstable();
-                row.dedup();
-            }
-            assert_eq!(
-                strongly_connected_components(&adj),
-                components_by_closure(&adj),
-                "graph: {adj:?}"
-            );
-            compared += 1;
-        }
-        assert_eq!(compared, 2000);
-    }
-
-    #[test]
-    fn components_of_a_long_cycle_and_chain_do_not_overflow_the_stack() {
-        let n = 100_000;
-        let cycle: Vec<Vec<usize>> = (0..n).map(|v| vec![(v + 1) % n]).collect();
-        assert_eq!(strongly_connected_components(&cycle), (vec![0; n], 1));
-        let chain: Vec<Vec<usize>> = (0..n)
-            .map(|v| if v + 1 < n { vec![v + 1] } else { Vec::new() })
-            .collect();
-        assert_eq!(strongly_connected_components(&chain), ((0..n).collect(), n));
-    }
-
     /// A random sequence of distinct vertices below `n`, of random length.
     fn random_sequence(rng: &mut Lcg, n: usize) -> Vec<usize> {
         let mut vertices: Vec<usize> = (0..n).filter(|_| rng.below(4) != 0).collect();
@@ -1130,98 +885,6 @@ mod tests {
             vertices.swap(i, rng.below(i + 1));
         }
         vertices
-    }
-
-    /// `order_scc`'s marking rule by brute force: every pick rescans the vertices
-    /// not yet emitted.
-    fn order_scc_by_scan(
-        members: &[usize],
-        adj: &[Vec<usize>],
-        target_pos: &[Option<usize>],
-        desired_pos: &[Option<usize>],
-    ) -> Vec<usize> {
-        let key = |v: usize| tie_break_key(target_pos, desired_pos, v);
-        let mut marked: HashSet<usize> = HashSet::new();
-        let first_in = |pos: &[Option<usize>]| {
-            members
-                .iter()
-                .copied()
-                .filter(|&v| pos[v].is_some())
-                .min_by_key(|&v| pos[v])
-        };
-        marked.extend(first_in(target_pos));
-        marked.extend(first_in(desired_pos));
-        let mut remaining: HashSet<usize> = members.iter().copied().collect();
-        let mut queue: Vec<usize> = Vec::new();
-        let mut out = Vec::new();
-        while !remaining.is_empty() {
-            let pick = queue
-                .iter()
-                .copied()
-                .filter(|v| remaining.contains(v) && marked.contains(v))
-                .min_by_key(|&v| key(v))
-                .or_else(|| {
-                    remaining
-                        .iter()
-                        .copied()
-                        .filter(|v| marked.contains(v))
-                        .min_by_key(|&v| key(v))
-                })
-                .or_else(|| remaining.iter().copied().min_by_key(|&v| key(v)))
-                .unwrap();
-            out.push(pick);
-            remaining.remove(&pick);
-            queue.clear();
-            for &s in &adj[pick] {
-                if remaining.contains(&s) {
-                    marked.insert(s);
-                    queue.push(s);
-                }
-            }
-        }
-        out
-    }
-
-    #[test]
-    fn scc_order_matches_a_scan() {
-        let mut rng = Lcg(7);
-        let mut compared = 0;
-        for _ in 0..2000 {
-            let n = rng.below(24);
-            let edge_count = if n == 0 { 0 } else { rng.below(3 * n + 1) };
-            let mut adj = vec![Vec::new(); n];
-            for _ in 0..edge_count {
-                let from = rng.below(n);
-                adj[from].push(rng.below(n));
-            }
-            for row in adj.iter_mut() {
-                row.sort_unstable();
-                row.dedup();
-            }
-            let positions = |seq: Vec<usize>| {
-                let mut pos = vec![None; n];
-                for (i, v) in seq.into_iter().enumerate() {
-                    pos[v] = Some(i);
-                }
-                pos
-            };
-            let target_pos = positions(random_sequence(&mut rng, n));
-            let desired_pos = positions(random_sequence(&mut rng, n));
-            let (comp, ncomp) = strongly_connected_components(&adj);
-            for c in 0..ncomp {
-                let members: Vec<usize> = (0..n).filter(|&v| comp[v] == c).collect();
-                if members.len() < 2 {
-                    continue;
-                }
-                assert_eq!(
-                    order_scc(&members, &adj, &target_pos, &desired_pos),
-                    order_scc_by_scan(&members, &adj, &target_pos, &desired_pos),
-                    "members: {members:?}, graph: {adj:?}"
-                );
-                compared += 1;
-            }
-        }
-        assert_eq!(compared, 1324);
     }
 
     /// Whether the inputs, given as each vertex's position in them, ask for `u` to
@@ -1308,6 +971,73 @@ mod tests {
             conflicts += usize::from(cyclic);
         }
         assert_eq!(conflicts, 4446);
+    }
+
+    /// Every sequence of distinct vertices below `n`, of every length.
+    fn sequences(n: usize) -> Vec<Vec<usize>> {
+        let mut all = vec![Vec::new()];
+        let mut grown = 0;
+        while grown < all.len() {
+            let shorter = all[grown].clone();
+            for v in (0..n).filter(|v| !shorter.contains(v)) {
+                all.push(shorter.iter().copied().chain([v]).collect());
+            }
+            grown += 1;
+        }
+        all
+    }
+
+    // Over every three inputs of up to four elements, which TARGET holds in the order
+    // of their numbers, since only the numbering differs otherwise. A pair only DESIRED
+    // holds may have to give way: TARGET puts `a` before `b` for its `x` between them,
+    // and DESIRED puts `b` before `a` for its `y`.
+    #[test]
+    fn an_order_no_input_disputes_holds_and_a_rerun_moves_nothing() {
+        let n = 4;
+        let sequences = sequences(n);
+        let mut compared = 0;
+        for target in (0..=n).map(|len| (0..len).collect::<Vec<usize>>()) {
+            let target = &target;
+            for desired in &sequences {
+                if !(0..n).all(|v| target.contains(&v) || desired.contains(&v)) {
+                    continue;
+                }
+                for base in &sequences {
+                    let case = || format!("target {target:?}, desired {desired:?}, base {base:?}");
+                    let (order, _) = gts_order(n, target, desired, base);
+                    let before = |seq: &[usize], u: usize, v: usize| {
+                        let at = |x| seq.iter().position(|&y| y == x);
+                        Some(at(u)? < at(v)?)
+                    };
+                    for (u, v) in (0..n).flat_map(|u| (0..n).map(move |v| (u, v))) {
+                        let undisputed = before(target, u, v) == Some(true)
+                            && before(desired, u, v) != Some(false)
+                            && before(base, u, v) != Some(false);
+                        assert!(
+                            !undisputed || before(&order, u, v) == Some(true),
+                            "{}: {order:?} reverses {u} and {v}",
+                            case()
+                        );
+                    }
+                    for next_base in [base, desired] {
+                        let (again, _) = gts_order(n, &order, desired, next_base);
+                        assert_eq!(again, order, "{}: a rerun moved something", case());
+                    }
+                    compared += 1;
+                }
+            }
+        }
+        assert_eq!(compared, 13_390);
+    }
+
+    // DESIRED moved `a` last and TARGET moved it first, with `b` before `c` in every
+    // input, so the three form a cycle and TARGET's order of them stands.
+    #[test]
+    fn a_cycle_keeps_targets_order_of_its_elements() {
+        assert_eq!(
+            order("b a c", "a b c", "b c a"),
+            ("a b c".to_string(), "a c".to_string())
+        );
     }
 
     // BASE holds the odd elements before the even ones, TARGET holds everything
