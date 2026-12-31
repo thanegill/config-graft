@@ -10,6 +10,7 @@ use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, Value};
 
 use super::{write_in_place, EditsInPlace, Format, FormatKind, ParseFailure, Written};
 use crate::error::{Error, Refusal};
+use crate::reconcile::Pairing;
 use crate::render::{quote, render_f64};
 use crate::value::{CanonicalF64, Leaf, Node};
 
@@ -112,8 +113,9 @@ impl Format for Toml {
         target: &Node<TomlLeaf>,
         current: &[u8],
         _session: &(),
+        pairing: &Pairing,
     ) -> Result<Vec<u8>, Error> {
-        write_in_place::<Toml>(current, target, result)
+        write_in_place::<Toml>(current, target, result, pairing)
     }
 }
 
@@ -140,6 +142,7 @@ impl EditsInPlace for Toml {
         body: &str,
         _target: &Node<TomlLeaf>,
         result: &Node<TomlLeaf>,
+        _pairing: &Pairing,
     ) -> Result<String, Error> {
         super::toml_edit_apply::edit(body, result)
     }

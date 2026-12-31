@@ -207,8 +207,9 @@ impl Format for Xml {
         target: &Node<XmlLeaf>,
         current: &[u8],
         _session: &(),
+        pairing: &Pairing,
     ) -> Result<Vec<u8>, Error> {
-        write_in_place::<Xml>(current, target, result)
+        write_in_place::<Xml>(current, target, result, pairing)
     }
 }
 
@@ -240,7 +241,12 @@ impl EditsInPlace for Xml {
 
     /// Edits TARGET in place, keeping what the result leaves alone as the app
     /// wrote it (see [`super::xml_edit`]).
-    fn edit(body: &str, target: &Node<XmlLeaf>, result: &Node<XmlLeaf>) -> Result<String, Error> {
+    fn edit(
+        body: &str,
+        target: &Node<XmlLeaf>,
+        result: &Node<XmlLeaf>,
+        _pairing: &Pairing,
+    ) -> Result<String, Error> {
         super::xml_edit::apply(body, target, result)
     }
 
@@ -2315,7 +2321,8 @@ mod tests {
 
     fn written(node: &Node<XmlLeaf>, current: &str) -> String {
         let target = Xml::parse(current.as_bytes()).unwrap();
-        let bytes = Xml::serialize(node, &target, current.as_bytes(), &()).unwrap();
+        let pairing = Pairing::default();
+        let bytes = Xml::serialize(node, &target, current.as_bytes(), &(), &pairing).unwrap();
         String::from_utf8(bytes).unwrap()
     }
 
@@ -2805,13 +2812,13 @@ mod tests {
 
     #[test]
     fn a_result_xml_cannot_hold_is_refused() {
-        let refusal =
-            |node: &Node<XmlLeaf>| match Xml::serialize(node, &Node::empty_map(), b"", &())
-                .unwrap_err()
-            {
-                Error::UnsafeEdit { refusal, .. } => refusal.why,
-                other => panic!("{other}"),
-            };
+        let (target, pairing) = (Node::empty_map(), Pairing::default());
+        let refusal = |node: &Node<XmlLeaf>| match Xml::serialize(node, &target, b"", &(), &pairing)
+            .unwrap_err()
+        {
+            Error::UnsafeEdit { refusal, .. } => refusal.why,
+            other => panic!("{other}"),
+        };
         assert_eq!(
             refusal(&map([("r", map([("#text", leaf("t")), ("c", leaf(""))]))])),
             "the element would hold text beside child elements (mixed content)"
@@ -3259,7 +3266,7 @@ mod tests {
             "<?xml version=\"1.1\" encoding=\"UTF-8\"?>\n<r>a&#x1;b</r>\n"
         );
         let target = Xml::parse(b"<r/>").unwrap();
-        let error = Xml::serialize(&node, &target, b"<r/>", &()).unwrap_err();
+        let error = Xml::serialize(&node, &target, b"<r/>", &(), &Pairing::default()).unwrap_err();
         let Error::UnsafeEdit { refusal, .. } = error else {
             panic!("{error}");
         };

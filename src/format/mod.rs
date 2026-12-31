@@ -321,12 +321,15 @@ pub trait Format {
     /// Serialize `result` to bytes, so plist can write binary. `current` is the
     /// target's existing on-disk bytes and `target` what they parsed to: YAML,
     /// TOML and XML edit them in place through [`write_in_place`] to keep
-    /// comments, and JSON and plist ignore them.
+    /// comments, and JSON and plist ignore them. `pairing` says which
+    /// record of `target` the reconcile made each one of `result` from, for an editor
+    /// that has to tell what a changed one was.
     fn serialize(
         result: &Node<Self::Leaf>,
         target: &Node<Self::Leaf>,
         current: &[u8],
         session: &Self::Session,
+        pairing: &Pairing,
     ) -> Result<Vec<u8>, Error>;
 }
 
@@ -499,11 +502,13 @@ trait EditsInPlace: Format {
     /// `body`, TARGET's text without a byte-order mark, edited so it reads as
     /// `result`. `target` is what TARGET's whole bytes parsed to; the editor takes
     /// it rather than re-deriving it from `body`, though it may still parse `body`
-    /// for spans or for a document it can edit.
+    /// for spans or for a document it can edit. `pairing` is as for
+    /// [`Format::serialize`].
     fn edit(
         body: &str,
         target: &Node<Self::Leaf>,
         result: &Node<Self::Leaf>,
+        pairing: &Pairing,
     ) -> Result<String, Error>;
     /// Whether `text`, written `how`, reads back as exactly `result`: the backstop
     /// between the writer and the disk, refused in the words of how it was written.
@@ -525,6 +530,7 @@ fn write_in_place<F: EditsInPlace>(
     current: &[u8],
     target: &Node<F::Leaf>,
     result: &Node<F::Leaf>,
+    pairing: &Pairing,
 ) -> Result<Vec<u8>, Error> {
     let current = std::str::from_utf8(current).unwrap_or("");
     let (bom, body) = match current.strip_prefix(BYTE_ORDER_MARK) {
@@ -543,7 +549,7 @@ fn write_in_place<F: EditsInPlace>(
         let text = F::write_canonical(result).map_err(unsafe_edit)?;
         (text, Written::Canonically)
     } else {
-        (F::edit(body, target, result)?, Written::InPlace)
+        (F::edit(body, target, result, pairing)?, Written::InPlace)
     };
     F::reads_back(&text, result, how).map_err(unsafe_edit)?;
     Ok(format!("{bom}{text}").into_bytes())

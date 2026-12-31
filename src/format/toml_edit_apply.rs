@@ -99,6 +99,7 @@ fn set_or_insert(table: &mut Table, key: &str, node: &Node<TomlLeaf>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::reconcile::Pairing;
     use crate::test_support::within_a_minute;
 
     /// The reconciled result expressed directly as a TOML document.
@@ -110,7 +111,8 @@ mod tests {
     /// it already reads as `result`, else edited and read back.
     fn apply(text: &str, result: &Node<TomlLeaf>) -> Result<String, Error> {
         let target = Toml::parse(text.as_bytes()).unwrap();
-        let written = Toml::serialize(result, &target, text.as_bytes(), &())?;
+        let pairing = Pairing::default();
+        let written = Toml::serialize(result, &target, text.as_bytes(), &(), &pairing)?;
         Ok(String::from_utf8(written).unwrap())
     }
 

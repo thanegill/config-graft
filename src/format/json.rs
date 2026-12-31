@@ -9,6 +9,7 @@ use std::hash::{Hash, Hasher};
 use super::{Format, FormatKind, Indent, ParseFailure, MAX_DEPTH};
 use crate::error::Error;
 use crate::number::NumberValue;
+use crate::reconcile::Pairing;
 use crate::render::quote;
 use crate::value::{Leaf, Node};
 
@@ -206,6 +207,7 @@ impl Format for Json {
         _target: &Node<JsonLeaf>,
         _current: &[u8],
         &indent: &Indent,
+        _pairing: &Pairing,
     ) -> Result<Vec<u8>, Error> {
         let mut print = json_syntax::print::Options::pretty();
         print.indent = match indent {

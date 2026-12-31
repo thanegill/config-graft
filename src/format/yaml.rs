@@ -17,6 +17,7 @@ use super::{
     EXPANDED_VALUE_COST, MAX_DEPTH, MAX_EXPANDED_BYTES,
 };
 use crate::error::{Error, Refusal};
+use crate::reconcile::Pairing;
 use crate::render::{quote, render_f64};
 use crate::value::{CanonicalF64, Leaf, Node};
 use crate::warning::{DiagnosticPath, Step};
@@ -335,8 +336,9 @@ impl Format for Yaml {
         target: &Node<YamlLeaf>,
         current: &[u8],
         _session: &(),
+        pairing: &Pairing,
     ) -> Result<Vec<u8>, Error> {
-        write_in_place::<Yaml>(current, target, result)
+        write_in_place::<Yaml>(current, target, result, pairing)
     }
 }
 
@@ -349,7 +351,12 @@ impl EditsInPlace for Yaml {
         Ok(out)
     }
 
-    fn edit(body: &str, target: &Node<YamlLeaf>, result: &Node<YamlLeaf>) -> Result<String, Error> {
+    fn edit(
+        body: &str,
+        target: &Node<YamlLeaf>,
+        result: &Node<YamlLeaf>,
+        _pairing: &Pairing,
+    ) -> Result<String, Error> {
         if body.starts_with(super::BYTE_ORDER_MARK) {
             return Err(Error::UnsafeEdit {
                 kind: Yaml::KIND,
@@ -966,7 +973,8 @@ mod tests {
 
     /// What a first apply writes for `node`, once it has read back as `node`.
     fn write_canonical(node: &Node<YamlLeaf>) -> Result<String, Error> {
-        let written = write_in_place::<Yaml>(b"", &Node::empty_map(), node)?;
+        let pairing = Pairing::default();
+        let written = write_in_place::<Yaml>(b"", &Node::empty_map(), node, &pairing)?;
         Ok(String::from_utf8(written).expect("canonical YAML is UTF-8"))
     }
 
