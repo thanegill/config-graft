@@ -95,7 +95,7 @@ The root is always a table, so `NotMapping` can never fire for TOML; TOML's `map
 ### Directory mode (`directory.rs`)
 
 - Not a `Format` (a tree has no byte stream); it plugs into the shared run via `impl Backend for Directory`.
-- `FsLeaf::File` equality is `(len, digest, attrs)` and ignores the source path -- that is what keeps re-apply a no-op.
+- `FsFile` equality is length, attributes and contents, and ignores the source path -- that is what keeps re-apply a no-op. It reads nothing: `compare` has read each TARGET file beside its counterpart once, before the merge, and noted the outcome. Two files nobody compared fail a `debug_assert!`, so a new comparison in the engine shows in any test; a release build calls them different, which at worst rewrites a file that was right, or keeps a dropped one.
 - `parse` is the single place the reserved empty-string key is interpreted; the write path and `entry_paths` work on `FsTree`, which cannot express attrs-as-an-entry.
 
 ## The three parts

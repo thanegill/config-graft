@@ -678,6 +678,55 @@ fn diff_tells_equal_lengths_apart_and_lists_a_new_directory_once() {
 }
 
 #[test]
+fn diff_calls_a_long_file_different() {
+    let fx = Fixture::tree();
+    let (target, desired) = (fx.target(), fx.desired());
+    let long = "1".repeat(128 * 1024 + 1);
+    write(&target.join("long"), &long);
+    write(&desired.join("long"), &long.replacen('1', "2", 1));
+
+    let out = graft(&[
+        "--check",
+        "--diff",
+        "--no-owner",
+        "--xattrs",
+        "none",
+        target.to_str().unwrap(),
+        desired.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "~ long: file(131073 bytes, contents differ, 0644, ?:?) => \
+         file(131073 bytes, contents differ, 0644, ?:?)\n"
+    );
+}
+
+#[test]
+fn diff_of_a_mode_change_ignores_contents() {
+    let fx = Fixture::tree();
+    let (target, desired) = (fx.target(), fx.desired());
+    write(&target.join("f"), "1");
+    write(&desired.join("f"), "2");
+    fs::set_permissions(desired.join("f"), fs::Permissions::from_mode(0o755)).unwrap();
+
+    let out = graft(&[
+        "--check",
+        "--diff",
+        "--no-owner",
+        "--xattrs",
+        "none",
+        target.to_str().unwrap(),
+        desired.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "~ f: file(1 bytes, 0644, ?:?) => file(1 bytes, 0755, ?:?)\n"
+    );
+}
+
+#[test]
 fn stdout_flag_is_a_usage_error_for_directory() {
     // The directory subcommand no longer exposes `--stdout`, so clap rejects it
     // structurally as a usage error (exit 2), not a runtime error.

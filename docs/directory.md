@@ -14,7 +14,8 @@ The exact rules are in [SPEC §5b](../SPEC.md#5b-directory-mode-the-directory-su
 ## What gets written
 
 - **Only what changed.** Files are created, updated or deleted individually, so app-owned files keep their inode and mtime.
-- **Each file atomically.** A file is written to a temp file in the same directory and renamed into place. Its bytes stream from source to destination without being buffered, and its identity is a SHA-256 digest, so large trees stay cheap.
+- **Each file atomically.** A file is written to a temp file in the same directory and renamed into place. Its bytes stream from source to destination without being buffered.
+- **Files are compared byte by byte**, once per run and up to the first difference, and not at all where their length, mode, owner or extended attributes already differ. So a large file that changed is cheap to check, and one that didn't costs reading it once on each side.
 - A file is one value: config-graft never merges inside it, and DESIRED's copy replaces TARGET's whole.
 - **Symlinks** are managed by the path they point to and never followed. A dangling symlink is fine.
 - **Read-only directories** can still be updated. A managed directory whose mode lacks owner-write, such as a Nix store `source`'s `0555`, gets owner-write only while config-graft changes it, and its mode is then put back (or set to DESIRED's).

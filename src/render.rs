@@ -302,13 +302,8 @@ impl<L: Leaf> Node<L> {
             (None, Some(new)) => writeln!(f, "+ {} = {new}", label(new))?,
             (Some(old), None) => writeln!(f, "- {} = {old}", label(old))?,
             (Some(old), Some(new)) if old != new => {
-                let label = label(old);
-                let [old_shown, new_shown] = [old, new].map(ToString::to_string);
-                if old_shown == new_shown {
-                    writeln!(f, "~ {label}: {old:#} => {new:#}")?;
-                } else {
-                    writeln!(f, "~ {label}: {old_shown} => {new_shown}")?;
-                }
+                let [old_shown, new_shown] = old.shown_beside(new);
+                writeln!(f, "~ {}: {old_shown} => {new_shown}", label(old))?;
             }
             _ => {}
         }
@@ -328,6 +323,17 @@ impl<L: Leaf> Node<L> {
             path.pop();
         }
         Ok(())
+    }
+
+    /// `self` and `new`, which differ, with what tells them apart where they print alike.
+    fn shown_beside(&self, new: &Node<L>) -> [String; 2] {
+        let shown = [self, new].map(ToString::to_string);
+        match (self, new) {
+            (Node::Leaf(old), Node::Leaf(new)) if shown[0] == shown[1] => {
+                old.told_apart(new).map(|token| escape_debug_json(&token))
+            }
+            _ => shown,
+        }
     }
 
     /// The `--diff` label for a leaf path. When the leaf at `path` is a directory's
@@ -368,12 +374,7 @@ impl<L: Leaf> Node<L> {
 /// is one in a token no JSON quoting touched, such as a directory symlink's target.
 impl<L: Leaf> fmt::Display for Node<L> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let token = fmt::from_fn(|f| self.write_token(f));
-        let token = if f.alternate() {
-            format!("{token:#}")
-        } else {
-            token.to_string()
-        };
+        let token = fmt::from_fn(|f| self.write_token(f)).to_string();
         f.write_str(&escape_debug_json(&token))
     }
 }

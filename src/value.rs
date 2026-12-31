@@ -15,8 +15,7 @@ use crate::warning::{DiagnosticPath, Step};
 
 /// A format's atomic leaf value. The engine treats leaves opaquely -- it only
 /// needs `Clone` + `Eq` + `Hash` (and `Debug` for diagnostics/tests) -- plus
-/// `Display`, the compact single-line rendering `--diff` is built from. Its alternate
-/// form (`{:#}`) adds what tells apart two values that otherwise look the same.
+/// `Display`, the compact single-line rendering `--diff` is built from.
 /// `Eq`/`Hash` let the array merge match elements through a `HashMap` instead of
 /// quadratic linear scans; every impl must keep `Hash` consistent with
 /// `Eq` (equal values hash equal).
@@ -25,6 +24,12 @@ pub trait Leaf: Clone + Eq + Hash + std::fmt::Debug + std::fmt::Display {
     /// reserved directory-attrs slot, not a real entry.
     fn is_dir_attrs(&self) -> bool {
         false
+    }
+
+    /// `self` and `new`, which differ but print alike, with what tells them apart, if
+    /// there is anything to show.
+    fn told_apart(&self, new: &Self) -> [String; 2] {
+        [self.to_string(), new.to_string()]
     }
 }
 

@@ -336,6 +336,13 @@ pub struct Normalization<L: Leaf> {
     pub rewritten: Rewrites,
 }
 
+/// TARGET once everything that comparing it takes reading has been read.
+pub struct ComparedTarget<L: Leaf> {
+    pub target: Node<L>,
+    /// The failure to read something of BASE, which leaves BASE no word on anything.
+    pub unusable_base: Option<Error>,
+}
+
 /// Which encoding a plist run writes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, clap::ValueEnum)]
 pub enum PlistFormat {

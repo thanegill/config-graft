@@ -14,9 +14,9 @@ use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Outcome, Role};
-use crate::format::directory::{self, FsLeaf};
+use crate::format::directory::{self, Counterparts, FsLeaf};
 use crate::format::{
-    is_blank, parse_file, read_bytes, read_file, Format, InputPaths, Normalization,
+    is_blank, parse_file, read_bytes, read_file, ComparedTarget, Format, InputPaths, Normalization,
 };
 use crate::hook::{self, EncodeMismatch, Hook, HookEnv, HookFailure};
 use crate::reconcile::collapse::{self, NormalizedInput, Rewrites};
@@ -106,13 +106,27 @@ pub(crate) trait Backend {
     /// backend's mapping (a JSON array at the root, say), is refused: reconciling it
     /// as empty would write DESIRED over a file of keys the app owns. `desired` and
     /// `base` are the pass's other inputs, already read and normalized; a tree uses
-    /// them to choose which of TARGET's files to open.
+    /// them to tell TARGET's managed entries from the app's own.
     fn read_target(
         args: &RunArgs<Self::Flags>,
         target_bytes: &Self::TargetBytes,
         desired: &Node<Self::Leaf>,
         base: Option<&Node<Self::Leaf>>,
     ) -> Result<Option<Node<Self::Leaf>>, Error>;
+
+    /// Read what comparing `target` with `desired` and `base` takes reading. Default: the
+    /// values are at hand.
+    fn compare(
+        _args: &RunArgs<Self::Flags>,
+        target: Node<Self::Leaf>,
+        _desired: &Node<Self::Leaf>,
+        _base: Option<&Node<Self::Leaf>>,
+    ) -> Result<ComparedTarget<Self::Leaf>, Error> {
+        Ok(ComparedTarget {
+            target,
+            unusable_base: None,
+        })
+    }
 
     /// Reduce a freshly read input to the precision this run's output encoding can
     /// hold. [`read_inputs`] calls it on each of TARGET, DESIRED and BASE, so all
@@ -315,13 +329,13 @@ struct Inputs<L: Leaf> {
 /// BASE, then TARGET, each normalized as it is read for the encoding the write
 /// will use, which `target_bytes` settled before any of them was parsed.
 ///
-/// An unusable DESIRED ends the pass before BASE is read. An unusable BASE is
-/// reported at once, ahead of a refusal of TARGET's contents and of the reconcile's
-/// warnings, and the pass goes on without it, pruning nothing: a corrupt BASE must
-/// not look like a first run, or a dropped key is silently never pruned. A TARGET
-/// that does not parse, or is not this backend's mapping, then ends the pass. (A
-/// byte-format TARGET that cannot be opened at all was refused before the pass
-/// began, when `target_bytes` was read.)
+/// An unusable DESIRED ends the pass before BASE is read, except for a file of a tree
+/// that can't be read, which is found while comparing. An unusable BASE is reported at
+/// once, ahead of a refusal of TARGET's contents and of the reconcile's warnings, and the
+/// pass goes on without it, pruning nothing: a corrupt BASE must not look like a first
+/// run, or a dropped key is silently never pruned. A TARGET that does not parse, or is not
+/// this backend's mapping, then ends the pass. (A byte-format TARGET that cannot be opened
+/// at all was refused before the pass began, when `target_bytes` was read.)
 ///
 /// All three are normalized, so they stay comparable to each other and to what
 /// lands on disk: prune compares TARGET against BASE, and normalizing only one
@@ -335,17 +349,17 @@ fn read_inputs<B: Backend + ?Sized>(
     let normalization = B::normalize_for_run(target_bytes, &desired)?;
     let desired = ReadInput::new(desired, normalization);
 
+    let report_unusable_base = |error: Error| {
+        let reason = error.what_is_wrong();
+        let warning = Warning::<B::Leaf> {
+            path: DiagnosticPath::new(),
+            kind: WarningKind::BaseUnusable { reason },
+        };
+        emit(&[warning], B::PATH_SEP);
+    };
     let base = args.base.as_deref().and_then(|path| {
         B::read_base(args, path).unwrap_or_else(|error| {
-            emit::<B::Leaf>(
-                &[Warning {
-                    path: DiagnosticPath::new(),
-                    kind: WarningKind::BaseUnusable {
-                        reason: error.what_is_wrong(),
-                    },
-                }],
-                B::PATH_SEP,
-            );
+            report_unusable_base(error);
             None
         })
     });
@@ -356,6 +370,14 @@ fn read_inputs<B: Backend + ?Sized>(
 
     let target = B::read_target(args, target_bytes, &desired.node, base.as_ref())?
         .unwrap_or_else(Node::empty_map);
+    let ComparedTarget {
+        target,
+        unusable_base,
+    } = B::compare(args, target, &desired.node, base.as_ref())?;
+    let base = base.filter(|_| unusable_base.is_none());
+    if let Some(error) = unusable_base {
+        report_unusable_base(error);
+    }
     let normalization = B::normalize_for_run(target_bytes, &target)?;
     let target = ReadInput::new(target, normalization);
 
@@ -680,6 +702,17 @@ impl<F: Format> Backend for ByteBackend<F> {
 /// The `directory` (tree) backend.
 pub(crate) struct Directory;
 
+impl Directory {
+    /// BASE where the run prunes. `--no-prune` removes nothing on BASE's word, a type
+    /// change included, so what it holds then counts for nothing.
+    fn base_to_prune_by<'a>(
+        args: &RunArgs<DirFlags>,
+        base: Option<&'a Node<FsLeaf>>,
+    ) -> Option<&'a Node<FsLeaf>> {
+        base.filter(|_| !args.no_prune)
+    }
+}
+
 impl Backend for Directory {
     type Leaf = FsLeaf;
     // A tree is read entry by entry, so there are no bytes to check before the
@@ -698,7 +731,11 @@ impl Backend for Directory {
     }
 
     fn read_base(args: &RunArgs<DirFlags>, path: &Path) -> Result<Option<Node<FsLeaf>>, Error> {
-        directory::read_tree(path, args.flags.manage_root, args.flags.policy)
+        let base = directory::read_tree(path, args.flags.manage_root, args.flags.policy)?;
+        if let Some(base) = &base {
+            directory::check_readable(base, None)?;
+        }
+        Ok(base)
     }
 
     fn read_target_bytes(_args: &RunArgs<DirFlags>) -> Result<(), Error> {
@@ -712,12 +749,26 @@ impl Backend for Directory {
         base: Option<&Node<FsLeaf>>,
     ) -> Result<Option<Node<FsLeaf>>, Error> {
         let mut managed = directory::entry_paths(desired)?;
-        // BASE's contents decide only what is pruned.
-        if let Some(base) = base.filter(|_| !args.no_prune) {
+        if let Some(base) = Self::base_to_prune_by(args, base) {
             managed.extend(directory::entry_paths(base)?);
         }
         let (manage_root, policy) = (args.flags.manage_root, args.flags.policy);
         directory::read_target_tree(&args.target, manage_root, policy, &managed)
+    }
+
+    fn compare(
+        args: &RunArgs<DirFlags>,
+        target: Node<FsLeaf>,
+        desired: &Node<FsLeaf>,
+        base: Option<&Node<FsLeaf>>,
+    ) -> Result<ComparedTarget<FsLeaf>, Error> {
+        let counterparts = Counterparts {
+            desired: Some(desired),
+            base: Self::base_to_prune_by(args, base),
+        };
+        let compared = directory::compare(target, counterparts, args.flags.policy)?;
+        directory::check_readable(desired, Some(&compared.target))?;
+        Ok(compared)
     }
 
     fn settle_result(
@@ -739,8 +790,7 @@ impl Backend for Directory {
         base: Option<&Node<FsLeaf>>,
     ) -> Result<Prepared<(), FsLeaf>, Error> {
         directory::refuse_aliased_names(&args.target, target, result)?;
-        // `--no-prune` removes nothing on BASE's word, a type change included.
-        let base = base.filter(|_| !args.no_prune);
+        let base = Self::base_to_prune_by(args, base);
         directory::refuse_replacing_app_dirs(&args.target, target, result, base)?;
         // A tree has no byte form; change detection is a structural node compare.
         let changed = target != result;

@@ -22,9 +22,10 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
 use std::hash::{Hash, Hasher};
-use std::io;
+use std::io::{self, Read as _};
 use std::os::unix::fs::{chown, symlink, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use indexmap::IndexMap;
 // `Digest as _` brings the trait's methods into scope without binding the name,
@@ -32,12 +33,13 @@ use indexmap::IndexMap;
 use sha2::{Digest as _, Sha256};
 
 use crate::error::Error;
+use crate::format::ComparedTarget;
 use crate::mode::{mode_of, SPECIAL_BITS};
 use crate::render::write_separated;
 use crate::value::{Leaf, Node};
 use crate::write::TEMP_PREFIX;
 
-/// A file's content digest (SHA-256).
+/// The SHA-256 of a file's contents or of an extended attribute's value.
 type Digest = [u8; 32];
 
 /// The first digits of `digest`, which tell two values apart in `--diff`.
@@ -167,14 +169,6 @@ impl XattrScope {
 /// *own* attributes (the reserved-key entry -- see [`DIR_ATTRS_KEY`]). Directories
 /// themselves are `Node::Map`, never a leaf.
 ///
-/// A file is stored as a **content handle**, not its bytes. The engine only needs
-/// a file's *identity* -- to compare it for pruning and change detection -- plus a
-/// summary for `--diff`; it never needs the bytes themselves, which are streamed
-/// straight from `source` to the destination when a file is actually written. So
-/// the whole tree costs O(number of files), not O(total bytes). A TARGET file that
-/// no managed entry names is never opened at all (see [`read_target_tree`]), so
-/// its handle has no digest.
-///
 /// File metadata lives in a generic, filesystem-agnostic [`BTreeMap`] of
 /// `attribute name -> raw value` rather than a fixed set of fields, so new
 /// attribute kinds can be tracked without changing the type. Well-known keys:
@@ -182,25 +176,10 @@ impl XattrScope {
 /// (an extended attribute's raw value). The map is ordered, so equality, diffing,
 /// and rendering are deterministic.
 ///
-/// Equality is `(len, digest, attrs)` and deliberately ignores `source`: a file
-/// is equal to any file with the same contents and attributes wherever it lives,
-/// which is exactly what makes re-applying an unchanged tree a no-op. Symlinks
-/// carry no attributes (symlink metadata is niche and not portably settable).
-#[derive(Clone, Debug)]
+/// Symlinks carry no attributes (symlink metadata is niche and not portably settable).
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum FsLeaf {
-    File {
-        /// Where the bytes live, read (streamed) lazily only when writing. Not
-        /// part of identity.
-        source: PathBuf,
-        len: u64,
-        /// SHA-256 of the contents, computed by streaming at read time; `None` for
-        /// a TARGET file outside DESIRED and BASE, which is never opened. Nothing
-        /// compares such a file with another file's contents: the reconcile passes
-        /// it through as it was read, so it meets only itself.
-        digest: Option<Digest>,
-        /// Filesystem-agnostic metadata (see the type docs for well-known keys).
-        attrs: FsAttrs,
-    },
+    File(FsFile),
     Symlink {
         target: PathBuf,
     },
@@ -211,50 +190,233 @@ pub enum FsLeaf {
     DirectoryAttributes(FsAttrs),
 }
 
-impl PartialEq for FsLeaf {
-    fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (
-                FsLeaf::File {
-                    len: l1,
-                    digest: d1,
-                    attrs: a1,
-                    ..
-                },
-                FsLeaf::File {
-                    len: l2,
-                    digest: d2,
-                    attrs: a2,
-                    ..
-                },
-            ) => l1 == l2 && d1 == d2 && a1 == a2,
-            (FsLeaf::Symlink { target: t1 }, FsLeaf::Symlink { target: t2 }) => t1 == t2,
-            (FsLeaf::DirectoryAttributes(a1), FsLeaf::DirectoryAttributes(a2)) => a1 == a2,
-            _ => false,
-        }
+/// A regular file, by where its bytes live rather than the bytes themselves, so a tree
+/// costs O(number of files), not O(total bytes).
+///
+/// Two are equal if they have the same length, attributes and contents, wherever they
+/// live. Equality reads nothing, so it can answer for contents only where
+/// [`FsFile::compare_with`] has: two readings never compared count as different, and
+/// fail a debug build.
+#[derive(Clone, Debug)]
+pub struct FsFile {
+    source: PathBuf,
+    len: u64,
+    attrs: FsAttrs,
+    reading: Reading,
+    compared: Option<Compared>,
+}
+
+/// One reading of one file from its tree. Another reading of it, in a later pass, is
+/// another, so what was found out about this one can't be taken for that one's.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Reading(u64);
+
+impl Reading {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Reading(NEXT.fetch_add(1, Ordering::Relaxed))
     }
 }
 
-impl Eq for FsLeaf {}
+/// How a file's contents compare with those of the reading `with`, and of no other.
+#[derive(Clone, Debug)]
+struct Compared {
+    with: Reading,
+    outcome: Comparison,
+}
 
-// `Hash` mirrors the hand-written `PartialEq` above: a `File`'s identity is
-// `(len, digest, attrs)` and deliberately excludes `source` (path-independence
-// is what keeps re-apply a no-op), so the hash must skip `source` too or equal
-// files could hash differently and not be matched.
-impl Hash for FsLeaf {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        std::mem::discriminant(self).hash(state);
-        match self {
-            FsLeaf::File {
-                len, digest, attrs, ..
-            } => {
-                len.hash(state);
-                digest.hash(state);
-                attrs.hash(state);
-            }
-            FsLeaf::Symlink { target } => target.hash(state),
-            FsLeaf::DirectoryAttributes(attrs) => attrs.hash(state),
+#[derive(Clone, Debug)]
+enum Comparison {
+    Equal,
+    /// They were opened and differ, or the first is no longer the file that was listed.
+    /// Only files up to [`CHUNK`], and as long as when they were listed, are digested.
+    Differ(Option<Digests>),
+    /// Their lengths or attributes differ, so neither was read.
+    DifferUnread,
+}
+
+/// The digests of two files that differ.
+#[derive(Clone, Debug)]
+struct Digests {
+    own: Digest,
+    other: Digest,
+}
+
+/// How much of a file is read and compared at a time. Two that differ and are no longer
+/// than this are in memory whole when that is found, so their digests cost no reading.
+const CHUNK: u64 = 128 * 1024;
+
+/// Which of two compared files could not be read.
+#[derive(Debug)]
+enum ReadFailure {
+    Own(Error),
+    Other(Error),
+}
+
+impl From<ReadFailure> for Error {
+    fn from(failure: ReadFailure) -> Self {
+        let (ReadFailure::Own(error) | ReadFailure::Other(error)) = failure;
+        error
+    }
+}
+
+impl FsFile {
+    fn new(source: PathBuf, len: u64, attrs: FsAttrs) -> Self {
+        FsFile {
+            source,
+            len,
+            attrs,
+            reading: Reading::new(),
+            compared: None,
         }
+    }
+
+    /// Open the file to read it, or find what has taken its place since it was listed.
+    fn open(&self) -> Result<Opened, Error> {
+        let failed = |e| Error::read(&self.source, e);
+        let file = match self.source.open_itself() {
+            Err(e) if e.raw_os_error() == Some(libc::ELOOP) => return Ok(Opened::Link),
+            opened => opened.map_err(failed)?,
+        };
+        let now = file.metadata().map_err(failed)?;
+        if now.is_dir() {
+            return Err(failed(io::ErrorKind::IsADirectory.into()));
+        }
+        if !now.is_file() {
+            return Err(Error::UnsupportedFileType(self.source.clone()));
+        }
+        Ok(Opened::File(file))
+    }
+
+    /// Open a file that must still be the regular file it was when it was listed.
+    fn open_regular(&self) -> Result<fs::File, Error> {
+        match self.open()? {
+            Opened::File(file) => Ok(file),
+            Opened::Link => {
+                let changed_kind = io::Error::other("no longer a regular file");
+                Err(Error::read(&self.source, changed_kind))
+            }
+        }
+    }
+
+    /// Whether the file is still one with the attributes it was listed with.
+    fn has_listed_attrs(&self, policy: AttrPolicy) -> Result<bool, Error> {
+        let now = fs::symlink_metadata(&self.source).map_err(|e| Error::read(&self.source, e))?;
+        Ok(now.is_file() && FsAttrs::read(&self.source, &now, policy)? == self.attrs)
+    }
+
+    /// How `self` and `other` compare. `self` must be one this user may read, even where
+    /// nothing is read of it.
+    fn compare_with(&self, other: &FsFile) -> Result<Compared, ReadFailure> {
+        let outcome = if self.len == other.len && self.attrs == other.attrs {
+            self.compare_contents(other)?
+        } else {
+            self.open().map_err(ReadFailure::Own)?;
+            Comparison::DifferUnread
+        };
+        Ok(Compared {
+            with: other.reading,
+            outcome,
+        })
+    }
+
+    /// Reads both files up to the first difference, or to their ends, so one that
+    /// changed since its length was read is judged by what it holds now.
+    fn compare_contents(&self, other: &FsFile) -> Result<Comparison, ReadFailure> {
+        let own_opened = self.open().map_err(ReadFailure::Own)?;
+        let other_opened = other.open_regular().map_err(ReadFailure::Other)?;
+        let Opened::File(own_opened) = own_opened else {
+            return Ok(Comparison::Differ(None));
+        };
+        let mut own_chunks = ChunkReader {
+            file: self,
+            opened: own_opened,
+        };
+        let mut other_chunks = ChunkReader {
+            file: other,
+            opened: other_opened,
+        };
+        let mut is_first = true;
+        loop {
+            let own_chunk = own_chunks.next_chunk().map_err(ReadFailure::Own)?;
+            let other_chunk = other_chunks.next_chunk().map_err(ReadFailure::Other)?;
+            if own_chunk != other_chunk {
+                let are_whole = is_first
+                    && own_chunk.len() as u64 == self.len
+                    && other_chunk.len() as u64 == other.len;
+                return Ok(Comparison::Differ(are_whole.then(|| Digests {
+                    own: Sha256::digest(own_chunk).into(),
+                    other: Sha256::digest(other_chunk).into(),
+                })));
+            }
+            if own_chunk.is_empty() {
+                return Ok(Comparison::Equal);
+            }
+            is_first = false;
+        }
+    }
+
+    /// What comparing `self` with `other` found.
+    fn found_beside(&self, other: &FsFile) -> Option<&Comparison> {
+        let compared = self.compared.as_ref()?;
+        (compared.with == other.reading).then_some(&compared.outcome)
+    }
+
+    /// As `--diff` shows the file, with `contents` to tell it from one that looks alike.
+    fn render(&self, contents: Option<&str>) -> String {
+        let contents = contents.map_or(String::new(), |contents| format!("{contents}, "));
+        format!("file({} bytes, {contents}{})", self.len, self.attrs)
+    }
+}
+
+impl PartialEq for FsFile {
+    fn eq(&self, other: &Self) -> bool {
+        if self.reading == other.reading {
+            return true;
+        }
+        if self.len != other.len || self.attrs != other.attrs {
+            return false;
+        }
+        let found = self
+            .found_beside(other)
+            .or_else(|| other.found_beside(self));
+        debug_assert!(found.is_some(), "never compared: {self:?}, {other:?}");
+        matches!(found, Some(Comparison::Equal))
+    }
+}
+
+impl Eq for FsFile {}
+
+/// Leaves the contents out: nothing about them is known of one file alone.
+impl Hash for FsFile {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.len.hash(state);
+        self.attrs.hash(state);
+    }
+}
+
+/// What opening a listed file finds.
+enum Opened {
+    File(fs::File),
+    /// A link has taken the file's place.
+    Link,
+}
+
+/// A file read [`CHUNK`] bytes at a time.
+struct ChunkReader<'a> {
+    file: &'a FsFile,
+    opened: fs::File,
+}
+
+impl ChunkReader<'_> {
+    /// The next [`CHUNK`] bytes, fewer at the end of the file, and none past it.
+    fn next_chunk(&mut self) -> Result<Vec<u8>, Error> {
+        let mut chunk = Vec::with_capacity(self.file.len.min(CHUNK) as usize);
+        (&mut self.opened)
+            .take(CHUNK)
+            .read_to_end(&mut chunk)
+            .map_err(|e| Error::read(&self.file.source, e))?;
+        Ok(chunk)
     }
 }
 
@@ -269,20 +431,12 @@ fn dir_attrs(node: &Node<FsLeaf>) -> Option<&FsAttrs> {
 
 /// Compact `--diff` rendering. Never dumps contents (files may be huge or
 /// binary): a file shows its length, mode, owner, and extended attributes (each as
-/// `name=<value-digest>`), and in the alternate form the start of its digest; a
-/// symlink its target; a directory's own attributes their `dir(...)` summary.
+/// `name=<value-digest>`); a symlink its target; a directory's own attributes their
+/// `dir(...)` summary.
 impl fmt::Display for FsLeaf {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            FsLeaf::File {
-                len, digest, attrs, ..
-            } => {
-                write!(f, "file({len} bytes, ")?;
-                if let Some(digest) = digest.as_ref().filter(|_| f.alternate()) {
-                    write!(f, "sha256:{}, ", digest_prefix(digest))?;
-                }
-                write!(f, "{attrs})")
-            }
+            FsLeaf::File(file) => f.write_str(&file.render(None)),
             FsLeaf::Symlink { target } => write!(f, "-> {}", target.display()),
             FsLeaf::DirectoryAttributes(attrs) => write!(f, "dir({attrs})"),
         }
@@ -295,6 +449,26 @@ impl Leaf for FsLeaf {
     /// real entry.
     fn is_dir_attrs(&self) -> bool {
         matches!(self, FsLeaf::DirectoryAttributes(_))
+    }
+
+    /// Two files by the start of their digests, or as holding other contents where they
+    /// are too long to have been digested.
+    fn told_apart(&self, new: &Self) -> [String; 2] {
+        if let (FsLeaf::File(old), FsLeaf::File(new)) = (self, new) {
+            if let Some(Comparison::Differ(digests)) = old.found_beside(new) {
+                let [old_contents, new_contents] = match digests {
+                    Some(Digests { own, other }) => {
+                        [own, other].map(|digest| format!("sha256:{}", digest_prefix(digest)))
+                    }
+                    None => ["contents differ"; 2].map(String::from),
+                };
+                return [
+                    old.render(Some(&old_contents)),
+                    new.render(Some(&new_contents)),
+                ];
+            }
+        }
+        [self.to_string(), new.to_string()]
     }
 }
 
@@ -314,15 +488,13 @@ pub fn read_tree(
     manage_root: bool,
     policy: AttrPolicy,
 ) -> Result<Option<Node<FsLeaf>>, Error> {
-    read_root(path, manage_root, policy, Digests::All)
+    read_root(path, manage_root, policy, Managed::All)
 }
 
-/// Read TARGET like [`read_tree`], opening only the files DESIRED or BASE has an
-/// entry for (`managed`, relative to `path`, from [`entry_paths`]). Every other
-/// file is the app's: the reconcile passes it through untouched, so its contents
-/// are never needed, and an app file this user can't read (a `0000` lock file, a
-/// root-owned file left by `sudo`) doesn't stop the run. An unreadable file that
-/// is managed still refuses it.
+/// Read TARGET like [`read_tree`], given the entries DESIRED or BASE has too (`managed`,
+/// relative to `path`, from [`entry_paths`]). Every other entry is the app's: the
+/// reconcile passes it through untouched, so extended attributes of it that this user
+/// can't read don't stop the run, as a managed entry's do.
 pub fn read_target_tree(
     path: &Path,
     manage_root: bool,
@@ -333,16 +505,15 @@ pub fn read_target_tree(
         path,
         manage_root,
         policy,
-        Digests::Only {
+        Managed::Only {
             root: path,
-            managed,
+            entries: managed,
         },
     )
 }
 
 /// Every entry of `tree`, a tree as [`read_tree`] read it, as paths relative to
-/// its root. A TARGET file at none of them is not opened: the app's, passed
-/// through as it stands.
+/// its root.
 pub fn entry_paths(tree: &Node<FsLeaf>) -> Result<HashSet<PathBuf>, Error> {
     fn walk(tree: &FsTree<'_>, prefix: &Path, paths: &mut HashSet<PathBuf>) {
         let FsTree::Dir { entries, .. } = tree else {
@@ -359,37 +530,32 @@ pub fn entry_paths(tree: &Node<FsLeaf>) -> Result<HashSet<PathBuf>, Error> {
     Ok(paths)
 }
 
-/// Which files a tree read opens to digest.
+/// Which entries of a tree are managed; the rest are only the app's.
 #[derive(Clone, Copy)]
-enum Digests<'a> {
+enum Managed<'a> {
     All,
-    /// Only those at `managed`'s paths, relative to `root`.
+    /// Only those at `entries`, relative to `root`.
     Only {
         root: &'a Path,
-        managed: &'a HashSet<PathBuf>,
+        entries: &'a HashSet<PathBuf>,
     },
 }
 
-impl Digests<'_> {
-    /// Whether the entry at `path` is a managed one, not only the app's.
-    fn manages(self, path: &Path) -> bool {
+impl Managed<'_> {
+    fn holds(self, path: &Path) -> bool {
         match self {
-            Digests::All => true,
-            Digests::Only { root, managed } => path
+            Managed::All => true,
+            Managed::Only { root, entries } => path
                 .strip_prefix(root)
-                .is_ok_and(|relative| relative == Path::new("") || managed.contains(relative)),
+                .is_ok_and(|relative| relative == Path::new("") || entries.contains(relative)),
         }
-    }
-
-    fn of(self, file: &Path) -> Result<Option<Digest>, Error> {
-        self.manages(file).then(|| file.hash_file()).transpose()
     }
 
     /// The attributes of the entry at `path`. The app's own passes through untouched, so
     /// extended attributes it doesn't let this user read don't matter.
     fn attrs(self, path: &Path, meta: &fs::Metadata, policy: AttrPolicy) -> Result<FsAttrs, Error> {
         match FsAttrs::read(path, meta, policy) {
-            Err(Error::ReadXattrs { .. }) if !self.manages(path) => {
+            Err(Error::ReadXattrs { .. }) if !self.holds(path) => {
                 let xattrs = XattrScope::None;
                 FsAttrs::read(path, meta, AttrPolicy { xattrs, ..policy })
             }
@@ -407,7 +573,7 @@ fn read_root(
     path: &Path,
     manage_root: bool,
     policy: AttrPolicy,
-    digests: Digests,
+    managed: Managed,
 ) -> Result<Option<Node<FsLeaf>>, Error> {
     match fs::metadata(path) {
         Ok(m) if m.is_dir() => {
@@ -416,15 +582,138 @@ fn read_root(
             // nested directories are always reconciled). Not managing the root
             // means config-graft never chmod/chown's the directory you point it at.
             let meta = if manage_root {
-                digests.attrs(path, &m, policy)?
+                managed.attrs(path, &m, policy)?
             } else {
                 FsAttrs::default()
             };
-            Ok(Some(read_dir(path, meta, policy, digests, 0)?))
+            Ok(Some(read_dir(path, meta, policy, managed, 0)?))
         }
         Ok(_) => Err(Error::NotDirectory(path.to_path_buf())),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(Error::read(path, e)),
+    }
+}
+
+/// What DESIRED and BASE hold at one path of TARGET, where they hold anything.
+#[derive(Clone, Copy)]
+pub struct Counterparts<'a> {
+    pub desired: Option<&'a Node<FsLeaf>>,
+    pub base: Option<&'a Node<FsLeaf>>,
+}
+
+impl<'a> Counterparts<'a> {
+    /// Those of the entry `name`, one level down.
+    fn of_entry(self, name: &str) -> Self {
+        let entry = |tree: Option<&'a Node<FsLeaf>>| tree?.as_map()?.get(name);
+        Counterparts {
+            desired: entry(self.desired),
+            base: entry(self.base),
+        }
+    }
+}
+
+/// Compare each file of `target` with its counterpart: DESIRED's at its path or, where
+/// that has nothing there, BASE's. Each pair is read once, and one that length or
+/// attributes already tell apart not at all. A file of `target` either has an entry for
+/// must be one this user may read, even where nothing is read of it.
+pub fn compare(
+    target: Node<FsLeaf>,
+    counterparts: Counterparts<'_>,
+    policy: AttrPolicy,
+) -> Result<ComparedTarget<FsLeaf>, Error> {
+    let mut comparer = Comparer {
+        policy,
+        unusable_base: None,
+    };
+    let target = comparer.compare(target, counterparts)?;
+    Ok(ComparedTarget {
+        target,
+        unusable_base: comparer.unusable_base,
+    })
+}
+
+/// A walk of [`compare`]. Once a file of BASE can't be read, it goes on as if there were
+/// no BASE.
+struct Comparer {
+    policy: AttrPolicy,
+    unusable_base: Option<Error>,
+}
+
+impl Comparer {
+    fn compare(
+        &mut self,
+        target: Node<FsLeaf>,
+        counterparts: Counterparts<'_>,
+    ) -> Result<Node<FsLeaf>, Error> {
+        match target {
+            Node::Map(entries) => entries
+                .into_iter()
+                .map(|(name, child)| {
+                    let child = self.compare(child, counterparts.of_entry(&name))?;
+                    Ok((name, child))
+                })
+                .collect::<Result<_, _>>()
+                .map(Node::Map),
+            Node::Leaf(FsLeaf::File(file)) => {
+                let compared = self.compare_file(&file, counterparts)?;
+                Ok(Node::Leaf(FsLeaf::File(FsFile { compared, ..file })))
+            }
+            other => Ok(other),
+        }
+    }
+
+    fn compare_file(
+        &mut self,
+        file: &FsFile,
+        counterparts: Counterparts<'_>,
+    ) -> Result<Option<Compared>, Error> {
+        let base = counterparts.base.filter(|_| self.unusable_base.is_none());
+        match (counterparts.desired, base) {
+            (None, None) => Ok(None),
+            (Some(Node::Leaf(FsLeaf::File(desired))), _) => Ok(Some(file.compare_with(desired)?)),
+            (None, Some(Node::Leaf(FsLeaf::File(base)))) => match file.compare_with(base) {
+                Err(ReadFailure::Other(error)) => {
+                    self.unusable_base = Some(error);
+                    Ok(None)
+                }
+                compared => {
+                    let mut compared = compared?;
+                    // One equal to BASE's is deleted, so the app must not have touched it.
+                    if matches!(compared.outcome, Comparison::Equal)
+                        && !file.has_listed_attrs(self.policy)?
+                    {
+                        compared.outcome = Comparison::Differ(None);
+                    }
+                    Ok(Some(compared))
+                }
+            },
+            _ => {
+                file.open()?;
+                Ok(None)
+            }
+        }
+    }
+}
+
+/// Check that this user may read each file of `tree`. Those that `target` was compared
+/// with have been read, so they are not opened again.
+pub fn check_readable(tree: &Node<FsLeaf>, target: Option<&Node<FsLeaf>>) -> Result<(), Error> {
+    match tree {
+        Node::Map(entries) => entries.iter().try_for_each(|(name, child)| {
+            let target = target.and_then(|target| target.as_map()?.get(name));
+            check_readable(child, target)
+        }),
+        Node::Leaf(FsLeaf::File(file)) => {
+            let found = match target {
+                Some(Node::Leaf(FsLeaf::File(target))) => target.found_beside(file),
+                _ => None,
+            };
+            match found {
+                Some(Comparison::Equal | Comparison::Differ(_)) => Ok(()),
+                Some(Comparison::DifferUnread) | None => file.open_regular().map(drop),
+            }
+        }
+        Node::Leaf(_) | Node::Array(_) => Ok(()),
     }
 }
 
@@ -596,7 +885,7 @@ fn read_dir(
     dir: &Path,
     meta: FsAttrs,
     policy: AttrPolicy,
-    digests: Digests,
+    managed: Managed,
     depth: usize,
 ) -> Result<Node<FsLeaf>, Error> {
     if depth > MAX_TREE_DEPTH {
@@ -631,7 +920,7 @@ fn read_dir(
         );
     }
     for (name, path) in children {
-        map.insert(name, read_node(&path, policy, digests, depth)?);
+        map.insert(name, read_node(&path, policy, managed, depth)?);
     }
     Ok(Node::Map(map))
 }
@@ -640,7 +929,7 @@ fn read_dir(
 fn read_node(
     path: &Path,
     policy: AttrPolicy,
-    digests: Digests,
+    managed: Managed,
     depth: usize,
 ) -> Result<Node<FsLeaf>, Error> {
     let meta = fs::symlink_metadata(path).map_err(|e| Error::read(path, e))?;
@@ -650,15 +939,12 @@ fn read_node(
         Ok(Node::Leaf(FsLeaf::Symlink { target }))
     } else if ft.is_dir() {
         // A nested directory carries its own attributes (unlike the root).
-        let attrs = digests.attrs(path, &meta, policy)?;
-        read_dir(path, attrs, policy, digests, depth + 1)
+        let attrs = managed.attrs(path, &meta, policy)?;
+        read_dir(path, attrs, policy, managed, depth + 1)
     } else if ft.is_file() {
-        Ok(Node::Leaf(FsLeaf::File {
-            source: path.to_path_buf(),
-            len: meta.len(),
-            digest: digests.of(path)?,
-            attrs: digests.attrs(path, &meta, policy)?,
-        }))
+        let attrs = managed.attrs(path, &meta, policy)?;
+        let file = FsFile::new(path.to_path_buf(), meta.len(), attrs);
+        Ok(Node::Leaf(FsLeaf::File(file)))
     } else {
         Err(Error::UnsupportedFileType(path.to_path_buf()))
     }
@@ -673,8 +959,8 @@ impl FsAttrs {
     /// identity. The *dynamic* stat fields -- timestamps (`mtime`/`atime`/`ctime`),
     /// size, inode, link count -- are deliberately never captured, so they can't
     /// trigger a rewrite. That is exactly what keeps an unchanged file untouched
-    /// (inode and mtime preserved); a file is identified by its contents (len +
-    /// digest) plus these managed attributes, not by when it was last written.
+    /// (inode and mtime preserved); a file is identified by its contents plus these
+    /// managed attributes, not by when it was last written.
     ///
     /// Reading extended attributes is **filesystem-agnostic**: a filesystem that doesn't
     /// support them simply contributes no `xattr:*` entries.
@@ -722,12 +1008,7 @@ enum FsTree<'a> {
         attrs: Option<&'a FsAttrs>,
         entries: IndexMap<&'a str, FsTree<'a>>,
     },
-    File {
-        source: &'a Path,
-        len: u64,
-        digest: &'a Option<Digest>,
-        attrs: &'a FsAttrs,
-    },
+    File(&'a FsFile),
     Symlink {
         target: &'a Path,
     },
@@ -752,17 +1033,7 @@ fn parse(node: &Node<FsLeaf>) -> Result<FsTree<'_>, Error> {
             }
             Ok(FsTree::Dir { attrs, entries })
         }
-        Node::Leaf(FsLeaf::File {
-            source,
-            len,
-            digest,
-            attrs,
-        }) => Ok(FsTree::File {
-            source,
-            len: *len,
-            digest,
-            attrs,
-        }),
+        Node::Leaf(FsLeaf::File(file)) => Ok(FsTree::File(file)),
         Node::Leaf(FsLeaf::Symlink { target }) => Ok(FsTree::Symlink { target }),
         // A DirectoryAttributes leaf outside the reserved key, or an array, is malformed.
         Node::Leaf(FsLeaf::DirectoryAttributes(_)) | Node::Array(_) => {
@@ -1019,26 +1290,16 @@ fn write_node(
             changed |= apply_dir(path, cur_dir, want, policy, created)?;
             Ok(changed)
         }
-        FsTree::File {
-            source,
-            len,
-            digest,
-            attrs,
-        } => match cur {
-            Some(FsTree::File {
-                len: cl,
-                digest: cd,
-                attrs: ca,
-                ..
-            }) if cl == len && cd == digest && ca == attrs => Ok(false),
+        FsTree::File(file) => match cur {
+            Some(FsTree::File(on_disk)) if on_disk == file => Ok(false),
             Some(cur @ FsTree::Dir { .. }) => {
                 clear_dir_for_leaf(path, cur, parent)?;
-                write_file(path, source, attrs, policy)?;
+                write_file(path, file, policy)?;
                 Ok(true)
             }
             _ => {
                 parent.lift()?;
-                write_file(path, source, attrs, policy)?;
+                write_file(path, file, policy)?;
                 Ok(true)
             }
         },
@@ -1073,18 +1334,13 @@ fn clear_dir_for_leaf(
     Ok(())
 }
 
-/// Atomically write a file at `dest`, streaming its bytes from `source` (never
-/// buffering them) and applying `attrs` to the temp file **before** the rename,
+/// Atomically write `file` at `dest`, streaming its bytes from its source (never
+/// buffering them) and applying its attributes to the temp file **before** the rename,
 /// so a failure to set any attribute leaves nothing on disk.
-fn write_file(
-    dest: &Path,
-    source: &Path,
-    attrs: &FsAttrs,
-    policy: AttrPolicy,
-) -> Result<(), Error> {
+fn write_file(dest: &Path, file: &FsFile, policy: AttrPolicy) -> Result<(), Error> {
     let dir = crate::write::dest_dir(dest);
     fs::create_dir_all(&dir).map_err(|e| Error::write(&dir, e))?;
-    let mut src = fs::File::open(source).map_err(|e| Error::read(source, e))?;
+    let mut src = file.open_regular()?;
     let mut tmp = tempfile::Builder::new()
         .prefix(TEMP_PREFIX)
         .tempfile_in(&dir)
@@ -1096,7 +1352,7 @@ fn write_file(
     let carried = xattrs_a_rewrite_keeps(dest, policy)?;
     // Attributes go on the temp file, before the rename, so a failure to set any
     // of them leaves nothing on disk.
-    attrs.apply(tmp.path(), dest, policy, &carried)?;
+    file.attrs.apply(tmp.path(), dest, policy, &carried)?;
     tmp.persist(dest).map_err(|e| Error::write(dest, e.error))?;
     Ok(())
 }
@@ -1118,7 +1374,7 @@ pub fn check_kept_xattrs_readable(
                 check_kept_xattrs_readable(&path.join(name), on_disk, result, policy)
             })
         }
-        (Node::Leaf(existing @ FsLeaf::File { .. }), Node::Leaf(wanted @ FsLeaf::File { .. }))
+        (Node::Leaf(FsLeaf::File(existing)), Node::Leaf(FsLeaf::File(wanted)))
             if existing != wanted =>
         {
             xattrs_a_rewrite_keeps(path, policy).map(drop)
@@ -1269,9 +1525,6 @@ fn refuse_dropped_special_bits(entry: &Path, wanted: u32, kept: u32) -> Result<(
 /// `std` type, so these hang off a private extension trait rather than an inherent
 /// impl; every method is defined and used only within this module.
 trait PathExt {
-    /// Stream `self` through SHA-256, returning its content digest without ever
-    /// holding the whole file in memory.
-    fn hash_file(&self) -> Result<Digest, Error>;
     /// Ensure `self` exists as a directory, creating it (and parents) if missing.
     fn ensure_root(&self) -> Result<(), Error>;
     /// Create a single directory, tolerating one that already exists.
@@ -1302,13 +1555,6 @@ fn means_no_xattrs(error: &io::Error) -> bool {
 }
 
 impl PathExt for Path {
-    fn hash_file(&self) -> Result<Digest, Error> {
-        let mut file = fs::File::open(self).map_err(|e| Error::read(self, e))?;
-        let mut hasher = Sha256::new();
-        io::copy(&mut file, &mut hasher).map_err(|e| Error::read(self, e))?;
-        Ok(hasher.finalize().into())
-    }
-
     fn ensure_root(&self) -> Result<(), Error> {
         match fs::metadata(self) {
             Ok(m) if m.is_dir() => Ok(()),
@@ -1403,7 +1649,7 @@ fn remove_node(path: &Path, node: &FsTree) -> Result<bool, Error> {
             fs::remove_dir(path).map_err(|e| Error::write(path, e))?;
             access.dismiss();
         }
-        FsTree::File { .. } | FsTree::Symlink { .. } => path.remove_leaf()?,
+        FsTree::File(_) | FsTree::Symlink { .. } => path.remove_leaf()?,
     }
     Ok(true)
 }
@@ -1426,17 +1672,10 @@ mod tests {
             .collect()
     }
 
-    /// A synthetic file leaf (no file on disk) for the pure render/equality tests.
+    /// A synthetic file leaf (no file on disk) for the render tests.
     fn leaf(source: &str, contents: &str, attrs: FsAttrs) -> FsLeaf {
-        let mut hasher = Sha256::new();
-        hasher.update(contents.as_bytes());
-        let digest = Some(hasher.finalize().into());
-        FsLeaf::File {
-            source: PathBuf::from(source),
-            len: contents.len() as u64,
-            digest,
-            attrs,
-        }
+        let len = contents.len() as u64;
+        FsLeaf::File(FsFile::new(PathBuf::from(source), len, attrs))
     }
 
     /// Materialize a tree on disk from `(relative path, contents, mode)` specs and
@@ -1451,16 +1690,43 @@ mod tests {
         read_tree(dir, false, POLICY).unwrap().unwrap()
     }
 
+    /// A run that finds `cur` and wants `want`.
+    struct Run<'a> {
+        cur: &'a Node<FsLeaf>,
+        want: &'a Node<FsLeaf>,
+    }
+
+    impl Run<'_> {
+        /// `cur`, its files compared with those of `want`.
+        fn compared(&self) -> Node<FsLeaf> {
+            let counterparts = Counterparts {
+                desired: Some(self.want),
+                base: None,
+            };
+            let compared = compare(self.cur.clone(), counterparts, POLICY);
+            compared.unwrap().target
+        }
+
+        fn is_settled(&self) -> bool {
+            self.compared() == *self.want
+        }
+
+        fn apply(&self, root: &Path) -> Result<bool, Error> {
+            apply_tree(root, Some(&self.compared()), self.want, POLICY)
+        }
+    }
+
+    fn holds(root: &Path, want: &Node<FsLeaf>) -> bool {
+        let cur = &read_tree(root, false, POLICY).unwrap().unwrap();
+        Run { cur, want }.is_settled()
+    }
+
     #[test]
     fn render_never_dumps_contents() {
         let owner = || attrs(&[("mode", "755"), ("uid", "501"), ("gid", "20")]);
         assert_eq!(
             leaf("/x", "hello world", owner()).to_string(),
             "file(11 bytes, 0755, 501:20)"
-        );
-        assert_eq!(
-            format!("{:#}", leaf("/x", "hello world", owner())),
-            "file(11 bytes, sha256:b94d27b9, 0755, 501:20)"
         );
         assert_eq!(
             FsLeaf::Symlink {
@@ -1562,10 +1828,10 @@ mod tests {
         let Node::Map(entries) = &mut want else {
             unreachable!("a tree's root is a map")
         };
-        let Some(Node::Leaf(FsLeaf::File { attrs: on_disk, .. })) = entries.get_mut("f") else {
+        let Some(Node::Leaf(FsLeaf::File(file))) = entries.get_mut("f") else {
             unreachable!("`f` was written as a file")
         };
-        *on_disk = attrs;
+        file.attrs = attrs;
         want
     }
 
@@ -1709,28 +1975,18 @@ mod tests {
     }
 
     #[test]
-    fn a_target_read_opens_only_the_files_desired_or_base_names() {
-        let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    fn the_managed_entries_are_named_from_the_root() {
+        let src = tempfile::tempdir().unwrap();
         let desired = tree(src.path(), &[("d/managed", "m", 0o644)]);
-        let root = dst.path().join("out");
-        tree(&root, &[("d/managed", "m", 0o644), ("d/app", "a", 0o644)]);
         let managed = entry_paths(&desired).unwrap();
-        assert_eq!(
-            managed,
-            HashSet::from([PathBuf::from("d"), PathBuf::from("d/managed")])
-        );
-
-        let spelled_with_a_slash = dst.path().join("out/");
-        for target in [&root, &spelled_with_a_slash] {
-            let read = read_target_tree(target, false, POLICY, &managed)
-                .unwrap()
-                .unwrap();
-            let digest = |name: &str| match &read.as_map().unwrap()["d"].as_map().unwrap()[name] {
-                Node::Leaf(FsLeaf::File { digest, .. }) => *digest,
-                other => panic!("expected a file, got {other:?}"),
-            };
-            assert!(digest("managed").is_some(), "{target:?}");
-            assert_eq!(digest("app"), None, "{target:?}");
+        let expected = ["d", "d/managed"].map(PathBuf::from);
+        assert_eq!(managed, HashSet::from(expected));
+        for root in ["/t", "/t/"].map(Path::new) {
+            let entries = &managed;
+            let managed = Managed::Only { root, entries };
+            assert!(managed.holds(Path::new("/t")));
+            assert!(managed.holds(Path::new("/t/d/managed")));
+            assert!(!managed.holds(Path::new("/t/d/app")));
         }
     }
 
@@ -2154,12 +2410,17 @@ mod tests {
         // An app adds an in-scope xattr the DESIRED tree doesn't have.
         xattr::set(root.join("d"), "user.b", b"2").unwrap();
         let cur = read_tree(&root, false, POLICY).unwrap().unwrap();
-        assert_ne!(cur, want); // drift detected
+        assert!(!holds(&root, &want)); // drift detected
 
-        apply_tree(&root, Some(&cur), &want, POLICY).unwrap();
+        Run {
+            cur: &cur,
+            want: &want,
+        }
+        .apply(&root)
+        .unwrap();
         // The unmanaged xattr is removed, so the tree converges (re-apply no-op).
         assert!(xattr::get(root.join("d"), "user.b").unwrap().is_none());
-        assert_eq!(read_tree(&root, false, POLICY).unwrap().unwrap(), want);
+        assert!(holds(&root, &want));
     }
 
     #[test]
@@ -2206,36 +2467,338 @@ mod tests {
         }
     }
 
+    /// A file holding `contents` in a directory of its own, with the attributes `attrs`.
+    fn file_on_disk(contents: &[u8], attrs: FsAttrs) -> (tempfile::TempDir, FsFile) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f");
+        fs::write(&path, contents).unwrap();
+        let file = FsFile::new(path, contents.len() as u64, attrs);
+        (dir, file)
+    }
+
+    fn compared_files(file: &FsFile, other: &FsFile) -> FsFile {
+        let file = file.clone();
+        let compared = Some(file.compare_with(other).unwrap());
+        FsFile { compared, ..file }
+    }
+
     #[test]
-    fn equality_is_content_and_attrs_but_not_path() {
+    fn equality_is_contents_and_attrs_but_not_path() {
         let base = || attrs(&[("mode", "644"), ("uid", "501"), ("gid", "20")]);
-        // Same contents + attributes at different paths are equal (re-apply no-op).
-        assert_eq!(leaf("/a", "x", base()), leaf("/b", "x", base()));
-        // Mode-only difference is a change.
-        assert_ne!(
-            leaf("/a", "x", base()),
-            leaf(
-                "/a",
-                "x",
-                attrs(&[("mode", "755"), ("uid", "501"), ("gid", "20")])
-            )
-        );
-        // Content difference (same length) is a change.
-        assert_ne!(leaf("/a", "x", base()), leaf("/a", "y", base()));
-        // An extra extended attribute is a change.
-        assert_ne!(
-            leaf("/a", "x", base()),
-            leaf(
-                "/a",
-                "x",
-                attrs(&[
-                    ("mode", "644"),
-                    ("uid", "501"),
-                    ("gid", "20"),
-                    ("xattr:user.k", "v")
-                ]),
-            )
-        );
+        let other_mode = attrs(&[("mode", "755"), ("uid", "501"), ("gid", "20")]);
+        let mut with_xattr = base();
+        with_xattr.insert("xattr:user.k".to_string(), b"v".to_vec());
+
+        let (_dir, file) = file_on_disk(b"x", base());
+        for (contents, attrs, expected) in [
+            (b"x", base(), true),
+            (b"y", base(), false),
+            (b"x", other_mode, false),
+            (b"x", with_xattr, false),
+        ] {
+            let (_dir, other) = file_on_disk(contents, attrs);
+            let compared = compared_files(&file, &other);
+            assert_eq!(compared == other, expected, "{other:?}");
+            assert_eq!(other == compared, expected, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn a_difference_is_found_anywhere() {
+        let chunk = usize::try_from(CHUNK).unwrap();
+        for len in [1, chunk - 1, chunk, chunk + 1, 2 * chunk, 2 * chunk + 1] {
+            let contents = vec![b'x'; len];
+            let (_dir, file) = file_on_disk(&contents, attrs(&[]));
+            let (_dir, same) = file_on_disk(&contents, attrs(&[]));
+            assert_eq!(compared_files(&file, &same), same, "{len}");
+
+            for changed_at in [0, len / 2, len - 1] {
+                let mut changed = contents.clone();
+                changed[changed_at] = b'y';
+                let (_dir, changed) = file_on_disk(&changed, attrs(&[]));
+                let compared = compared_files(&file, &changed);
+                assert_ne!(compared, changed, "{len}, {changed_at}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_short_file_is_digested() {
+        let chunk = usize::try_from(CHUNK).unwrap();
+        for (len, expected) in [(1, true), (chunk, true), (chunk + 1, false)] {
+            let (_dir, file) = file_on_disk(&vec![b'x'; len], attrs(&[]));
+            let (_dir, other) = file_on_disk(&vec![b'y'; len], attrs(&[]));
+            let compared = compared_files(&file, &other);
+            let digested = matches!(
+                compared.found_beside(&other),
+                Some(Comparison::Differ(Some(_)))
+            );
+            assert_eq!(digested, expected, "{len}");
+        }
+    }
+
+    #[test]
+    fn a_file_resized_since_it_was_listed_differs() {
+        let grown = "x".repeat(2 * usize::try_from(CHUNK).unwrap());
+        for now in ["", "xx", &grown] {
+            let (_dir, file) = file_on_disk(b"x", attrs(&[]));
+            let (_dir, other) = file_on_disk(b"x", attrs(&[]));
+            fs::write(&file.source, now).unwrap();
+            let compared = compared_files(&file, &other);
+            assert!(matches!(
+                compared.found_beside(&other),
+                Some(Comparison::Differ(None))
+            ));
+        }
+    }
+
+    #[test]
+    fn a_finding_holds_for_one_reading() {
+        let (_dir, file) = file_on_disk(b"x", attrs(&[]));
+        let (_dir, other) = file_on_disk(b"x", attrs(&[]));
+        let compared = compared_files(&file, &other);
+        assert!(compared.found_beside(&other).is_some());
+
+        let read_again = |file: &FsFile| FsFile::new(file.source.clone(), 1, attrs(&[]));
+        assert!(compared.found_beside(&read_again(&other)).is_none());
+        assert!(read_again(&file).found_beside(&other).is_none());
+    }
+
+    /// Of files that hold the same bytes at two paths: only comparing them says so.
+    #[test]
+    #[cfg_attr(debug_assertions, should_panic(expected = "never compared"))]
+    fn two_files_never_compared_are_not_equal() {
+        let (_dir, file) = file_on_disk(b"x", attrs(&[]));
+        let (_dir, other) = file_on_disk(b"x", attrs(&[]));
+        assert_ne!(file, other);
+    }
+
+    #[test]
+    fn files_known_to_differ_are_not_read() {
+        let (_dir, file) = file_on_disk(b"x", attrs(&[("mode", "644")]));
+        for (contents, mode) in [("xx", "644"), ("x", "755")] {
+            let (dir, other) = file_on_disk(contents.as_bytes(), attrs(&[("mode", mode)]));
+            drop(dir);
+            let compared = compared_files(&file, &other);
+            assert_ne!(compared, other, "{contents}, {mode}");
+            assert!(matches!(
+                compared.found_beside(&other),
+                Some(Comparison::DifferUnread)
+            ));
+        }
+    }
+
+    /// Comparing whole trees, some of whose files can no longer be opened by then.
+    mod comparing_trees {
+        use super::*;
+
+        /// A file of each kind a run meets, by what DESIRED and BASE have at its path.
+        struct Trees {
+            target: tempfile::TempDir,
+            desired: tempfile::TempDir,
+            base: tempfile::TempDir,
+        }
+
+        impl Trees {
+            fn new() -> Self {
+                let [target, desired, base] = [(); 3].map(|()| tempfile::tempdir().unwrap());
+                let write = |dir: &tempfile::TempDir, files: &[(&str, &str)]| {
+                    for (name, contents) in files {
+                        fs::write(dir.path().join(name), contents).unwrap();
+                    }
+                };
+                write(
+                    &target,
+                    &[("same", "x"), ("resized", "xx"), ("linked", "x")],
+                );
+                write(&target, &[("dropped", "x"), ("app", "x")]);
+                write(&desired, &[("same", "x"), ("resized", "x"), ("new", "x")]);
+                symlink("x", desired.path().join("linked")).unwrap();
+                write(&base, &[("same", "x"), ("dropped", "x")]);
+                Trees {
+                    target,
+                    desired,
+                    base,
+                }
+            }
+
+            /// What comparing them gives if `change` happens after they are listed.
+            fn compare_after(
+                &self,
+                change: impl FnOnce(),
+            ) -> Result<ComparedTarget<FsLeaf>, Error> {
+                let [target, desired, base] = [&self.target, &self.desired, &self.base]
+                    .map(|dir| read_tree(dir.path(), false, POLICY).unwrap().unwrap());
+                change();
+                let counterparts = Counterparts {
+                    desired: Some(&desired),
+                    base: Some(&base),
+                };
+                let compared = compare(target, counterparts, POLICY)?;
+                check_readable(&desired, Some(&compared.target))?;
+                Ok(compared)
+            }
+
+            fn compare_without(&self, lost: &Path) -> Result<ComparedTarget<FsLeaf>, Error> {
+                self.compare_after(|| fs::remove_file(lost).unwrap())
+            }
+        }
+
+        fn outcome<'a>(target: &'a Node<FsLeaf>, name: &str) -> Option<&'a Comparison> {
+            match &target.as_map().unwrap()[name] {
+                Node::Leaf(FsLeaf::File(file)) => file.compared.as_ref().map(|c| &c.outcome),
+                other => panic!("expected a file, got {other:?}"),
+            }
+        }
+
+        #[test]
+        fn base_stands_in_for_a_missing_desired() {
+            let compared = Trees::new().compare_after(|| ()).unwrap();
+            assert!(compared.unusable_base.is_none());
+            for name in ["same", "dropped"] {
+                let outcome = outcome(&compared.target, name);
+                assert!(matches!(outcome, Some(Comparison::Equal)), "{name}");
+            }
+            assert!(outcome(&compared.target, "app").is_none());
+        }
+
+        #[test]
+        fn base_is_not_read_beside_desired() {
+            let trees = Trees::new();
+            let compared = trees.compare_without(&trees.base.path().join("same"));
+            assert!(compared.unwrap().unusable_base.is_none());
+        }
+
+        #[test]
+        fn a_dropped_file_the_app_touches_is_kept() {
+            let touches: [fn(&Path); 3] = [
+                |file| fs::set_permissions(file, fs::Permissions::from_mode(0o600)).unwrap(),
+                |file| {
+                    if let Err(e) = xattr::set(file, "user.app", b"v") {
+                        eprintln!("without an xattr: {e}");
+                        fs::write(file, "y").unwrap();
+                    }
+                },
+                |file| {
+                    let moved = file.with_file_name("moved");
+                    fs::rename(file, &moved).unwrap();
+                    symlink(moved, file).unwrap();
+                },
+            ];
+            for (index, touch) in touches.into_iter().enumerate() {
+                let trees = Trees::new();
+                let dropped = trees.target.path().join("dropped");
+                let compared = trees.compare_after(|| touch(&dropped)).unwrap();
+                let outcome = outcome(&compared.target, "dropped");
+                assert!(matches!(outcome, Some(Comparison::Differ(_))), "{index}");
+            }
+        }
+
+        fn replace_with_fifo(file: &Path) {
+            fs::remove_file(file).unwrap();
+            let made = std::process::Command::new("mkfifo").arg(file).status();
+            assert!(made.unwrap().success());
+        }
+
+        #[test]
+        fn a_file_that_becomes_a_fifo_is_refused() {
+            for name in ["same", "resized", "dropped"] {
+                let trees = Trees::new();
+                let fifo = trees.target.path().join(name);
+                let refused = trees.compare_after(|| replace_with_fifo(&fifo)).err();
+                assert!(matches!(refused, Some(Error::UnsupportedFileType(path)) if path == fifo));
+            }
+        }
+
+        fn replace_with_link(file: &Path) {
+            fs::remove_file(file).unwrap();
+            symlink("app", file).unwrap();
+        }
+
+        #[test]
+        fn a_desired_file_that_becomes_a_link_is_refused() {
+            for name in ["same", "resized", "new"] {
+                let trees = Trees::new();
+                let link = trees.desired.path().join(name);
+                let refused = trees.compare_after(|| replace_with_link(&link)).err();
+                assert!(matches!(refused, Some(Error::Read { path, .. }) if path == link));
+            }
+        }
+
+        #[test]
+        fn a_base_file_that_becomes_a_link_sets_base_aside() {
+            let trees = Trees::new();
+            let link = trees.base.path().join("dropped");
+            let compared = trees.compare_after(|| replace_with_link(&link)).unwrap();
+            assert!(matches!(
+                compared.unusable_base,
+                Some(Error::Read { path, .. }) if path == link
+            ));
+        }
+
+        #[test]
+        fn a_target_file_that_becomes_a_link_is_rewritten() {
+            for name in ["same", "resized"] {
+                let trees = Trees::new();
+                let link = trees.target.path().join(name);
+                let compared = trees.compare_after(|| replace_with_link(&link)).unwrap();
+                assert!(matches!(
+                    outcome(&compared.target, name),
+                    Some(Comparison::Differ(_) | Comparison::DifferUnread)
+                ));
+            }
+        }
+
+        #[test]
+        fn a_base_file_that_becomes_a_fifo_sets_base_aside() {
+            let trees = Trees::new();
+            let fifo = trees.base.path().join("dropped");
+            let compared = trees.compare_after(|| replace_with_fifo(&fifo)).unwrap();
+            assert!(matches!(
+                compared.unusable_base,
+                Some(Error::UnsupportedFileType(path)) if path == fifo
+            ));
+        }
+
+        #[test]
+        fn a_lost_managed_file_is_refused() {
+            let lost_files: [fn(&Trees) -> PathBuf; 7] = [
+                |trees| trees.target.path().join("same"),
+                |trees| trees.target.path().join("resized"),
+                |trees| trees.target.path().join("linked"),
+                |trees| trees.target.path().join("dropped"),
+                |trees| trees.desired.path().join("same"),
+                |trees| trees.desired.path().join("resized"),
+                |trees| trees.desired.path().join("new"),
+            ];
+            for lost_file in lost_files {
+                let trees = Trees::new();
+                let lost = lost_file(&trees);
+                match trees.compare_without(&lost) {
+                    Err(Error::Read { path, .. }) => assert_eq!(path, lost),
+                    Err(other) => panic!("{lost:?}: {other}"),
+                    Ok(_) => panic!("{lost:?}: not refused"),
+                }
+            }
+        }
+
+        #[test]
+        fn a_lost_app_file_is_ignored() {
+            let trees = Trees::new();
+            let lost = trees.target.path().join("app");
+            assert!(trees.compare_without(&lost).is_ok());
+        }
+
+        #[test]
+        fn a_lost_base_file_sets_base_aside() {
+            let trees = Trees::new();
+            let lost = trees.base.path().join("dropped");
+            let compared = trees.compare_without(&lost).unwrap();
+            assert!(matches!(
+                compared.unusable_base,
+                Some(Error::Read { path, .. }) if path == lost
+            ));
+        }
     }
 
     #[test]
@@ -2271,7 +2834,7 @@ mod tests {
         assert!(changed);
 
         // Re-reading the applied tree yields the same Node (round-trip).
-        assert_eq!(read_tree(&root, false, POLICY).unwrap().unwrap(), want);
+        assert!(holds(&root, &want));
         // Executable bit preserved.
         assert_eq!(
             fs::metadata(root.join("run.sh")).unwrap().mode() & 0o777,
@@ -2299,7 +2862,12 @@ mod tests {
         // want drops sub/only.txt entirely; keep.txt stays.
         let src2 = tempfile::tempdir().unwrap();
         let after = tree(src2.path(), &[("keep.txt", "k", 0o644)]);
-        let changed = apply_tree(&root, Some(&cur), &after, POLICY).unwrap();
+        let changed = Run {
+            cur: &cur,
+            want: &after,
+        }
+        .apply(&root)
+        .unwrap();
         assert!(changed);
 
         assert!(!root.join("sub").exists());
@@ -2405,11 +2973,16 @@ mod tests {
 
         apply_tree(&root, None, &before, POLICY).unwrap();
         let cur = read_tree(&root, false, POLICY).unwrap().unwrap();
-        assert!(apply_tree(&root, Some(&cur), &after, POLICY).unwrap());
+        assert!(Run {
+            cur: &cur,
+            want: &after
+        }
+        .apply(&root)
+        .unwrap());
 
         assert_eq!(fs::read_to_string(root.join("sub/f")).unwrap(), "two");
         assert_eq!(dir_mode(&root.join("sub")), 0o555);
-        assert_eq!(read_tree(&root, false, POLICY).unwrap().unwrap(), after);
+        assert!(holds(&root, &after));
     }
 
     #[test]
@@ -2436,9 +3009,14 @@ mod tests {
 
         apply_tree(&root, None, &before, POLICY).unwrap();
         let cur = read_tree(&root, false, POLICY).unwrap().unwrap();
-        assert!(apply_tree(&root, Some(&cur), &after, POLICY).unwrap());
+        assert!(Run {
+            cur: &cur,
+            want: &after
+        }
+        .apply(&root)
+        .unwrap());
 
-        assert_eq!(read_tree(&root, false, POLICY).unwrap().unwrap(), after);
+        assert!(holds(&root, &after));
     }
 
     #[test]
@@ -2460,9 +3038,14 @@ mod tests {
 
         apply_tree(&root, None, &before, POLICY).unwrap();
         let cur = read_tree(&root, false, POLICY).unwrap().unwrap();
-        assert!(apply_tree(&root, Some(&cur), &after, POLICY).unwrap());
+        assert!(Run {
+            cur: &cur,
+            want: &after
+        }
+        .apply(&root)
+        .unwrap());
 
-        assert_eq!(read_tree(&root, false, POLICY).unwrap().unwrap(), after);
+        assert!(holds(&root, &after));
     }
 
     #[test]
@@ -2489,7 +3072,12 @@ mod tests {
         }
         keep_attrs_of_staying_dirs(&cur, &mut want);
 
-        assert!(apply_tree(&root, Some(&cur), &want, POLICY).unwrap());
+        assert!(Run {
+            cur: &cur,
+            want: &want
+        }
+        .apply(&root)
+        .unwrap());
 
         assert!(!root.join("x/f").exists());
         assert_eq!(fs::read_to_string(root.join("x/app")).unwrap(), "app");
@@ -2512,7 +3100,12 @@ mod tests {
 
         apply_tree(&root, None, &before, POLICY).unwrap();
         let cur = read_tree(&root, false, POLICY).unwrap().unwrap();
-        assert!(apply_tree(&root, Some(&cur), &after, POLICY).unwrap());
+        assert!(Run {
+            cur: &cur,
+            want: &after
+        }
+        .apply(&root)
+        .unwrap());
 
         assert_eq!(fs::read_to_string(root.join("p")).unwrap(), "now a file");
         assert_eq!(
@@ -2535,7 +3128,12 @@ mod tests {
 
         apply_tree(&root, None, &before, POLICY).unwrap();
         let cur = read_tree(&root, false, POLICY).unwrap().unwrap();
-        assert!(apply_tree(&root, Some(&cur), &after, POLICY).unwrap());
+        assert!(Run {
+            cur: &cur,
+            want: &after
+        }
+        .apply(&root)
+        .unwrap());
 
         assert_eq!(dir_mode(&root.join("d")), 0o500);
     }
@@ -2559,7 +3157,12 @@ mod tests {
         apply_tree(&root, None, &before, POLICY).unwrap();
         let cur = read_tree(&root, false, POLICY).unwrap().unwrap();
         let still_ctime = ctime(&root.join("still"));
-        assert!(apply_tree(&root, Some(&cur), &after, POLICY).unwrap());
+        assert!(Run {
+            cur: &cur,
+            want: &after
+        }
+        .apply(&root)
+        .unwrap());
 
         assert_eq!(ctime(&root.join("still")), still_ctime);
     }
@@ -2576,7 +3179,12 @@ mod tests {
         let want = tree(src.path(), &[("f", "x", 0o644)]);
         let cur = read_tree(&root, false, POLICY).unwrap().unwrap();
 
-        assert!(apply_tree(&root, Some(&cur), &want, POLICY).is_err());
+        assert!(Run {
+            cur: &cur,
+            want: &want
+        }
+        .apply(&root)
+        .is_err());
 
         assert_eq!(dir_mode(&root), 0o555);
         assert!(!root.join("f").exists());
@@ -2590,7 +3198,7 @@ mod tests {
         let (dst, src1, src2) = (ScratchDir::new(), ScratchDir::new(), ScratchDir::new());
         let root = dst.path().join("out");
         let before = readonly_tree(src1.path(), &[("sub/f", "one", 0o444)]);
-        let after = readonly_tree(src2.path(), &[("sub/f", "two", 0o444)]);
+        let after = readonly_tree(src2.path(), &[("sub/f", "longer", 0o444)]);
         // The new contents can no longer be read, so the write into `sub` fails
         // after owner-write was lifted for it.
         let unreadable = src2.path().join("sub/f");
@@ -2598,7 +3206,11 @@ mod tests {
 
         apply_tree(&root, None, &before, POLICY).unwrap();
         let cur = read_tree(&root, false, POLICY).unwrap().unwrap();
-        match apply_tree(&root, Some(&cur), &after, POLICY) {
+        let run = Run {
+            cur: &cur,
+            want: &after,
+        };
+        match run.apply(&root) {
             Err(Error::Read { path, .. }) => assert_eq!(path, unreadable),
             other => panic!("expected the read of {unreadable:?} to fail, got {other:?}"),
         }
@@ -2625,7 +3237,12 @@ mod tests {
         // Reconcile to an empty tree: `d` is pruned and must be removed cleanly.
         let src2 = tempfile::tempdir().unwrap();
         let after = tree(src2.path(), &[]);
-        apply_tree(&root, Some(&cur), &after, POLICY).unwrap();
+        Run {
+            cur: &cur,
+            want: &after,
+        }
+        .apply(&root)
+        .unwrap();
         assert!(!root.join("d").exists());
     }
 
@@ -2639,7 +3256,12 @@ mod tests {
         let cur = read_tree(&root, false, POLICY).unwrap().unwrap();
         // Nothing changed on a second apply: `cur` (source under `root`) equals
         // `want` (source under `src`) by content+mode despite different paths.
-        assert!(!apply_tree(&root, Some(&cur), &want, POLICY).unwrap());
+        assert!(!Run {
+            cur: &cur,
+            want: &want
+        }
+        .apply(&root)
+        .unwrap());
     }
 
     #[test]
@@ -2653,7 +3275,12 @@ mod tests {
 
         let src2 = tempfile::tempdir().unwrap();
         let after = tree(src2.path(), &[("p/inner.txt", "x", 0o644)]);
-        apply_tree(&root, Some(&cur), &after, POLICY).unwrap();
+        Run {
+            cur: &cur,
+            want: &after,
+        }
+        .apply(&root)
+        .unwrap();
 
         assert!(root.join("p").is_dir());
         assert_eq!(fs::read_to_string(root.join("p/inner.txt")).unwrap(), "x");
@@ -2682,7 +3309,12 @@ mod tests {
         );
         // Idempotent: the reapplied tree carries the same attribute, so no rewrite.
         let cur = read_tree(&root, false, POLICY).unwrap().unwrap();
-        assert!(!apply_tree(&root, Some(&cur), &want, POLICY).unwrap());
+        assert!(!Run {
+            cur: &cur,
+            want: &want
+        }
+        .apply(&root)
+        .unwrap());
     }
 
     fn dir_mode(path: &Path) -> u32 {
@@ -2705,8 +3337,13 @@ mod tests {
         // Drift the applied directory's mode; reconcile must detect and fix it.
         fs::set_permissions(root.join("d"), fs::Permissions::from_mode(0o755)).unwrap();
         let cur = read_tree(&root, false, POLICY).unwrap().unwrap();
-        assert_ne!(cur, want); // directory-mode drift is part of the identity
-        assert!(apply_tree(&root, Some(&cur), &want, POLICY).unwrap());
+        assert!(!holds(&root, &want)); // directory-mode drift is part of the identity
+        assert!(Run {
+            cur: &cur,
+            want: &want
+        }
+        .apply(&root)
+        .unwrap());
         assert_eq!(dir_mode(&root.join("d")), 0o700);
     }
 
