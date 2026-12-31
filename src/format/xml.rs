@@ -2442,7 +2442,7 @@ mod tests {
     fn an_empty_document_is_the_empty_mapping() {
         assert_eq!(parse(""), Node::empty_map());
         assert_eq!(parse(" \n\t"), Node::empty_map());
-        assert_eq!(parse(BYTE_ORDER_MARK), Node::empty_map());
+        assert_eq!(parse(&BYTE_ORDER_MARK.to_string()), Node::empty_map());
     }
 
     #[test]

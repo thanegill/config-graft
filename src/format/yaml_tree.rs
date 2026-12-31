@@ -2,10 +2,10 @@
 //!
 //! The tree is built from the parser's events, which say what each node is and
 //! which anchor and tag it has. They do not say where all of it is: a span
-//! leaves out the `-`, `?` and `:` before a node and its anchor and tag, runs
-//! past the end of a quoted scalar, and starts a block scalar below its header.
-//! So the text between two nodes, which can hold only those, commas, comments
-//! and white space, is read here as well, and every node gets its exact range.
+//! leaves out the `-`, `?` and `:` before a node, does not tell its anchor and tag
+//! from the node itself, and runs past the end of a quoted scalar. So the text
+//! between two nodes, which can hold only those, commas, comments and white
+//! space, is read here as well, and every node gets its exact range.
 //!
 //! A repeated key keeps each of its entries, in the order of the text, and an
 //! alias is a node of its own that names the node it stands for.
@@ -17,6 +17,7 @@ use std::ops::Range;
 use saphyr_parser::{Event, Marker, ScalarStyle, Tag};
 
 use super::yaml::events;
+use super::BYTE_ORDER_MARK;
 
 /// A YAML text and its nodes, held in one list so that no walk or drop of the
 /// tree recurses unless its caller does.
@@ -56,6 +57,7 @@ pub(super) struct Placed {
 #[derive(Debug)]
 pub(super) struct PlacedTag {
     pub(super) start: usize,
+    pub(super) end: usize,
     pub(super) tag: Tag,
 }
 
@@ -83,6 +85,7 @@ pub(super) enum Content {
 #[derive(Clone, Debug)]
 pub(super) struct BlockScalar {
     pub(super) header_end: usize,
+    /// From the line below the header.
     pub(super) lines: Range<usize>,
 }
 
@@ -289,30 +292,42 @@ impl Placed {
 
 /// The byte offsets of a text's chars (plus its length) and of its line breaks.
 ///
-/// saphyr's `Marker::index` counts chars, though its doc says bytes, so every
-/// marker is translated here before it is used to slice the text. The line
-/// breaks (a line feed, a carriage return or both) find a line's bounds without
-/// scanning the line: every entry of a flow mapping written on one line asks for
-/// the bounds of that same line.
+/// saphyr's `Marker::index` counts chars, so every marker is translated here
+/// before it is used to slice the text. The line breaks (a line feed, a carriage
+/// return or both) find a line's bounds without scanning the line: every entry of
+/// a flow mapping written on one line asks for the bounds of that same line.
 pub(super) struct ByteOffsets {
     chars: Vec<usize>,
     /// The last byte of each line break.
     line_breaks: Vec<usize>,
+    /// Where each line starts, past any byte-order marks that open it. The parser
+    /// takes those before a document, and gives them no width.
+    line_starts: Vec<usize>,
 }
 
 impl ByteOffsets {
     pub(super) fn new(text: &str) -> Self {
+        let line_breaks: Vec<usize> = text
+            .match_indices(['\r', '\n'])
+            .map(|(byte, _)| byte)
+            .filter(|&byte| !text[byte..].starts_with("\r\n"))
+            .collect();
+        let past_marks = |start: usize| {
+            let line = &text[start..];
+            start + line.len() - line.trim_start_matches(BYTE_ORDER_MARK).len()
+        };
         Self {
             chars: text
                 .char_indices()
                 .map(|(byte, _)| byte)
                 .chain([text.len()])
                 .collect(),
-            line_breaks: text
-                .match_indices(['\r', '\n'])
-                .map(|(byte, _)| byte)
-                .filter(|&byte| !text[byte..].starts_with("\r\n"))
+            line_starts: [0]
+                .into_iter()
+                .chain(line_breaks.iter().map(|&at| at + 1))
+                .map(past_marks)
                 .collect(),
+            line_breaks,
         }
     }
 
@@ -322,10 +337,8 @@ impl ByteOffsets {
 
     /// Byte index of the start of the line containing `idx`.
     pub(super) fn line_start(&self, idx: usize) -> usize {
-        let breaks_before = self.line_breaks.partition_point(|&at| at < idx);
-        breaks_before
-            .checked_sub(1)
-            .map_or(0, |last| self.line_breaks[last] + 1)
+        let line = self.line_breaks.partition_point(|&at| at < idx);
+        self.line_starts[line].min(idx)
     }
 
     /// Byte index past the line break ending the line containing `idx` (or EOF).
@@ -380,18 +393,7 @@ impl<'t> Builder<'t> {
 
     /// Moves past white space, line breaks and comments.
     fn skip_blanks(&mut self) {
-        loop {
-            let rest = self.rest();
-            let after = rest.trim_start_matches([' ', '\t', '\r', '\n']);
-            let after = match after.strip_prefix('#') {
-                Some(comment) => comment.trim_start_matches(|c| c != '\r' && c != '\n'),
-                None => after,
-            };
-            if after.len() == rest.len() {
-                return;
-            }
-            self.at += rest.len() - after.len();
-        }
+        self.at = self.tree.src.len() - self.rest().after_blanks().len();
     }
 
     /// Moves past each `...` before a document that starts without a `---`.
@@ -495,20 +497,11 @@ impl<'t> Builder<'t> {
             self.skip_blanks();
             let start = self.at;
             outer.get_or_insert(start);
-            let rest = self.rest();
-            let ends = |c: char| {
-                matches!(c, ' ' | '\t' | '\r' | '\n' | '\u{feff}') || FLOW_INDICATORS.contains(&c)
-            };
-            let length = if rest.starts_with("!<") {
-                rest.find('>')? + 1
-            } else if rest.starts_with(['&', '!']) {
-                rest.find(ends).unwrap_or(rest.len())
-            } else {
-                return None;
-            };
-            if rest.starts_with('!') {
+            let length = self.rest().property_len()?;
+            if self.rest().starts_with('!') {
                 placed_tag = Some(PlacedTag {
                     start,
+                    end: start + length,
                     tag: tag?.clone(),
                 });
             }
@@ -577,10 +570,9 @@ impl<'t> Builder<'t> {
         tag: Option<&Tag>,
         span: Range<usize>,
     ) -> Option<()> {
-        // The parser gives a missing node the text `~`, and one that has only an
-        // anchor or tag an empty text; the span is then another token's.
-        let is_empty = style == ScalarStyle::Plain
-            && (text.is_empty() || (text == "~" && self.tree.src.get(span.clone()) != Some("~")));
+        // Only a missing node is a plain scalar without text; the span of one with no
+        // anchor or tag is another token's.
+        let is_empty = style == ScalarStyle::Plain && text.is_empty();
         let role = self.enter(!is_empty || anchor != 0 || tag.is_some())?;
         if is_empty {
             let node = self.node(anchor, tag, false, Content::Empty)?;
@@ -588,24 +580,24 @@ impl<'t> Builder<'t> {
             return Some(());
         }
         let mut node = self.node(anchor, tag, true, Content::Empty)?;
+        if node.outer != span.start {
+            return None;
+        }
         let mut block = None;
         node.end = match style {
-            ScalarStyle::Plain if node.start == span.start => span.end,
-            ScalarStyle::SingleQuoted | ScalarStyle::DoubleQuoted if node.start == span.start => {
+            ScalarStyle::Plain => span.end,
+            ScalarStyle::SingleQuoted | ScalarStyle::DoubleQuoted => {
                 node.start + quoted_len(self.rest())?
             }
-            ScalarStyle::Literal | ScalarStyle::Folded
-                if self.rest().starts_with(['|', '>']) && node.start <= span.start =>
-            {
+            ScalarStyle::Literal | ScalarStyle::Folded if self.rest().starts_with(['|', '>']) => {
                 let header = self.rest();
                 let length = header.find([' ', '\t', '\r', '\n']).unwrap_or(header.len());
                 self.tree.has_keeping_scalar |= header[..length].contains('+');
-                // One the text ends in before any line of content is spanned from
-                // its header.
                 let header_end = node.start + length;
+                let first_line = self.tree.offsets.line_end(header_end);
                 block = Some(BlockScalar {
                     header_end,
-                    lines: span.start.max(header_end)..span.end.max(header_end),
+                    lines: first_line..span.end.max(first_line),
                 });
                 span.end
             }
@@ -648,24 +640,20 @@ impl<'t> Builder<'t> {
                 }
             )
         });
-        // A flow collection's event spans its bracket; a pair's spans its `?`, or
-        // nothing.
-        let spanned = self.tree.src.get(span.clone())?;
-        let layout = if spanned.starts_with(bracket) {
+        let role = self.enter(true)?;
+        let mut node = self.node(anchor, tag, true, Content::Empty)?;
+        // A flow collection's event runs past its bracket. Any other ends where the
+        // node starts, though its first key may open with a bracket too, or spans the
+        // `?` of a pair.
+        let layout = if span.end > node.start && self.rest().starts_with(bracket) {
+            self.at += 1;
             Layout::Flow
         } else if in_flow_sequence {
             Layout::Pair
         } else {
             Layout::Block
         };
-        let role = self.enter(true)?;
-        let node = self.node(anchor, tag, true, content(layout))?;
-        if layout == Layout::Flow {
-            if !self.rest().starts_with(bracket) {
-                return None;
-            }
-            self.at += 1;
-        }
+        node.content = content(layout);
         let id = self.add(role, node, anchor)?;
         self.open.push((id, None));
         Some(())
@@ -695,6 +683,40 @@ impl<'t> Builder<'t> {
         }
         self.tree.nodes[id.0].end = self.at;
         Some(())
+    }
+}
+
+/// A piece of a YAML text, read by hand.
+pub(super) trait YamlStr {
+    /// The text from its first character that is not white space, a line break, a
+    /// byte-order mark or in a comment.
+    fn after_blanks(&self) -> &str;
+
+    /// The length of the anchor or tag the text opens with, if it opens with one.
+    fn property_len(&self) -> Option<usize>;
+}
+
+impl YamlStr for str {
+    fn after_blanks(&self) -> &str {
+        let mut rest = self;
+        loop {
+            rest = rest.trim_start_matches([' ', '\t', '\r', '\n', BYTE_ORDER_MARK]);
+            let Some(comment) = rest.strip_prefix('#') else {
+                return rest;
+            };
+            rest = comment.trim_start_matches(|c| c != '\r' && c != '\n');
+        }
+    }
+
+    fn property_len(&self) -> Option<usize> {
+        let ends = |c: char| {
+            matches!(c, ' ' | '\t' | '\r' | '\n' | BYTE_ORDER_MARK) || FLOW_INDICATORS.contains(&c)
+        };
+        if self.starts_with("!<") {
+            return Some(self.find('>')? + 1);
+        }
+        self.starts_with(['&', '!'])
+            .then(|| self.find(ends).unwrap_or(self.len()))
     }
 }
 
@@ -788,7 +810,7 @@ mod tests {
         let Ok(read) = Yaml::parse(text.as_bytes()) else {
             return false;
         };
-        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let text = text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(text);
         let tree = Tree::read(text).unwrap_or_else(|| panic!("no tree of {text:?}"));
         let Some(root) = tree
             .root()
@@ -898,6 +920,8 @@ mod tests {
             "--- {a: 1}\n...\n# c\n",
             "\u{feff}a: 1\n",
             "\u{feff}\u{feff}a: 1\n",
+            "# c\n\u{feff}a: 1\n",
+            "# c\n\u{feff}\n# d\n\u{feff}--- # e\na: 1\n",
             "a: 1\nb: 2\n\"a\": 3\n",
             "{\"b\":1,\"a\":1,\"b\":2}\n",
             "{a: 1, !!str }\n",
@@ -910,6 +934,8 @@ mod tests {
             "? a\n:b: 1\n",
             "? a\n:,b: 1\n",
             "a: [? b : c, d: e, 'f':g, ? k]\n",
+            "a: [p: {x: 1, y}, [b, &q c: {d, e: [f: {}]}], ]\n",
+            "a: [b -, {c: d -}]\ne:\t-1\n",
             "a: \"x\\\" # y\"  # c\nb: 'x'' # y'  # c\n",
             "a: |2-\n   x\n\n\nb: >+ # c\n  y\n\n",
             "a:\n- - b\n  - |\n   x\n  -\n- ? c\n  : - d\n",
@@ -1038,11 +1064,9 @@ mod tests {
                     for _ in 0..count {
                         out.push_str(gap);
                         match self.below(4) {
-                            // Not a mapping here: saphyr takes a comma in one for
-                            // the end of the pair.
                             0 => {
                                 out.push_str(self.pick(&["p: ", "'p' : "]));
-                                out.push_str(self.scalar());
+                                self.flow(depth - 1, out);
                             }
                             1 => {
                                 out.push_str("? ");

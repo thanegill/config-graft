@@ -359,6 +359,6 @@ pub(super) fn written_plain<'a>(tree: &'a Tree<'_>, id: NodeId, form: Form) -> O
         && !text.starts_with("---")
         && !text.starts_with("...")
         && text.chars().count() <= MAX_IMPLICIT_KEY_CHARS
-        && (form == Form::Block || !(text.contains(FLOW_INDICATORS) || text.ends_with(" -")));
+        && (form == Form::Block || !text.contains(FLOW_INDICATORS));
     reads_the_same.then_some(text)
 }

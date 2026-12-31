@@ -1087,14 +1087,20 @@ fn a_null_key_is_refused_however_it_is_written() {
 }
 
 #[test]
-fn a_string_that_ends_in_a_dash_is_quoted_in_a_flow_mapping() {
+fn a_string_ending_in_a_dash_stays_plain() {
     yaml_golden_settles(
         "{a: 1}\n",
         "cmd: tar xf -\nl: [\"x -\", y-]\n",
         None,
-        "{a: 1, cmd: \"tar xf -\", l: [\"x -\", y-]}\n",
+        "{a: 1, cmd: tar xf -, l: [x -, y-]}\n",
     );
     yaml_golden_settles("a: 1\n", "cmd: tar xf -\n", None, "a: 1\ncmd: tar xf -\n");
+    yaml_golden_settles(
+        "l: [ tar xf -, 1 ]\n",
+        "l: [2]\n",
+        Some("l: [1]\n"),
+        "l: [ tar xf -, 2 ]\n",
+    );
 }
 
 // ----- lists edited in place -----
@@ -1866,14 +1872,6 @@ fn an_element_that_moves_past_a_reused_anchor_name_leaves_the_aliases_right() {
     );
 }
 
-/// saphyr reads `{p: {x: 1}, y: null}` here, so a write would change the app's
-/// value.
-#[test]
-fn a_change_to_a_file_the_parser_misreads_is_refused() {
-    let err = yaml_refuses("a: [p: {x: 1, y}]\nb: 1\n", "b: 2\n");
-    assert!(err.contains("the parser and the text disagree"), "{err}");
-}
-
 #[test]
 fn an_explicit_key_with_no_colon_is_set_before_another() {
     yaml_golden_settles("? k0\n? k1\n", "k0: 1\n", None, "? k0\n: 1\n? k1\n");
@@ -1980,37 +1978,15 @@ fn a_target_of_only_a_byte_order_mark_is_a_first_apply() {
     }
 }
 
-/// The reader takes a second byte-order mark for the start of the first key, and
-/// the read-back would strip it as if it were the first.
-#[test]
-fn a_change_to_a_file_with_two_byte_order_marks_is_refused() {
-    let fx = Fixture::new("yaml");
-    let (target, desired) = (fx.target(), fx.desired());
-    let text = "\u{feff}\u{feff}a: 1\n";
-    fs::write(&target, text).unwrap();
-    for desired_text in ["a: 2\n", "a: 1\n"] {
-        fs::write(&desired, desired_text).unwrap();
-        let err = stderr_of(&["yaml", target.to_str().unwrap(), desired.to_str().unwrap()]);
-        assert_eq!(
-            err,
-            "config-graft: cannot safely edit this YAML: it opens with two byte-order marks; \
-             aborting rather than risk corrupting the file\n",
-            "{desired_text:?}"
-        );
-        assert_eq!(fs::read_to_string(&target).unwrap(), text);
-    }
-}
-
-/// The editor refuses this file whatever it is asked to change
-/// (`a_change_to_a_file_with_two_byte_order_marks_is_refused`), but a DESIRED it
-/// already matches asks for nothing.
+/// The editor refuses any change inside `c`, but a DESIRED it already matches asks
+/// for none.
 #[test]
 fn a_run_that_changes_nothing_is_not_refused_by_the_editor() {
     let fx = Fixture::new("yaml");
     let (target, desired) = (fx.target(), fx.desired());
-    let text = "\u{feff}\u{feff}a: 1\n";
+    let text = "a: &x {b: 1}\nc: *x\n";
     fs::write(&target, text).unwrap();
-    fs::write(&desired, text).unwrap();
+    fs::write(&desired, "c: {b: 1}\n").unwrap();
     for flags in [&[][..], &["--check"], &["--diff"], &["--stdout"]] {
         let out = run(&[
             &["yaml"][..],
@@ -3321,7 +3297,7 @@ fn comment_only_target_is_unchanged_by_an_empty_desired() {
 
 #[test]
 fn null_root_target_is_still_not_a_mapping() {
-    for text in ["null\n", "--- ~\n", "---\n...\n"] {
+    for text in ["null\n", "--- ~\n", "--- &a\n", "---\n...\n"] {
         let err = yaml_refuses(text, "a: 1\n");
         assert!(err.contains("its root is not a mapping"), "{text:?}: {err}");
     }

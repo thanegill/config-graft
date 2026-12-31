@@ -27,7 +27,7 @@ use super::yaml_spell::{
     key_of, key_tag, written_plain, Form, KeySpellings, KeyTag, Origin, Source,
 };
 use super::yaml_tree::{ByteOffsets, Content, Layout, NodeId, Placed, Tree};
-use super::{mostly_crlf, EditsInPlace, Format, Written, Yaml as YamlCodec};
+use super::{mostly_crlf, EditsInPlace, Format, Written, Yaml as YamlCodec, BYTE_ORDER_MARK};
 use crate::error::{Error, Refusal};
 use crate::reconcile::{origins, Pairing};
 use crate::value::Node;
@@ -264,7 +264,8 @@ fn with_empty_mapping(out: &str, newline: &str) -> String {
     let mut line_start = 0;
     while line_start < out.len() {
         let line_end = offsets.line_end(line_start);
-        let after_marker = out[line_start..line_end].strip_prefix("...");
+        let line = out[line_start..line_end].trim_start_matches(BYTE_ORDER_MARK);
+        let after_marker = line.strip_prefix("...");
         if after_marker.is_some_and(|rest| rest.trim().is_empty() || rest.starts_with([' ', '\t']))
         {
             return format!(
@@ -275,7 +276,7 @@ fn with_empty_mapping(out: &str, newline: &str) -> String {
         }
         line_start = line_end;
     }
-    let separator = if out.ends_with(['\r', '\n']) {
+    let separator = if out.ends_with(['\r', '\n', BYTE_ORDER_MARK]) {
         ""
     } else {
         newline
@@ -318,7 +319,7 @@ fn append_to_empty(text: &str, rmap: &IndexMap<String, Node<YamlLeaf>>) -> Optio
     if rmap.is_empty() {
         return None;
     }
-    let mut insert = if text.ends_with('\n') {
+    let mut insert = if text.ends_with(['\n', BYTE_ORDER_MARK]) {
         String::new()
     } else {
         String::from("\n")
@@ -463,6 +464,10 @@ struct KeptComments {
 }
 
 impl KeptComments {
+    fn is_empty(&self) -> bool {
+        self.beside.is_empty() && self.below.is_empty()
+    }
+
     /// Adds the comments between `from`, which is on a line of the entry, and `to`.
     fn add(&mut self, tree: &Tree, from: usize, to: usize) {
         let mut at = from;
@@ -497,10 +502,10 @@ impl KeptComments {
     /// Those of an element that is a collection go on its `-`'s line, with the
     /// collection below, since beside its first child they would be that child's.
     fn written_into(&self, text: &str, indent: usize, is_collection_element: bool) -> String {
-        let Self { beside, below } = self;
-        if beside.is_empty() && below.is_empty() {
+        if self.is_empty() {
             return text.to_string();
         }
+        let Self { beside, below } = self;
         if is_collection_element {
             let children = &text["-".len()..];
             return format!("-{beside}\n{below}{} {children}", " ".repeat(indent));
@@ -545,7 +550,8 @@ impl<'a> ValueSlot<'a> {
     ///   may follow it. One before a flow collection goes, comment and all.
     /// - A value with no text of its own (`k:`, `k: # c`, `k: &a`, `k: !!str`,
     ///   and `k: |` with only blank lines below it) is written after the `:`,
-    ///   over any anchor, tag or header there. With no `:` either, an explicit
+    ///   over any anchor, tag or header there, unless a comment stands before the
+    ///   header: only that and the tag go then. With no `:` either, an explicit
     ///   `? k` gets a `: value` line of its own below the key, and a key in a
     ///   flow mapping (`{k, ...}`) gets `: value` right after it.
     /// - A block scalar's slot runs from its header to the end of its last line
@@ -587,7 +593,18 @@ impl<'a> ValueSlot<'a> {
             } => {
                 let content = src[block.lines.clone()].trim_end_matches([' ', '\t', '\r', '\n']);
                 if content.is_empty() {
-                    return without_text(block.header_end);
+                    let mut above = KeptComments::default();
+                    above.add(tree, child.lead.unwrap_or(child.start), value.start);
+                    if above.is_empty() {
+                        return without_text(block.header_end);
+                    }
+                    let (start, below_the_tag) = Self::start_without_the_tag(src, value);
+                    return ValueSlot {
+                        start,
+                        end: block.header_end,
+                        before: below_the_tag.to_string(),
+                        after: "",
+                    };
                 }
                 let after_header = &src[block.header_end..];
                 let line_end = after_header.find(['\r', '\n']).unwrap_or(0);
@@ -605,6 +622,30 @@ impl<'a> ValueSlot<'a> {
                 after: "",
             },
         }
+    }
+
+    /// Where `value` starts with any tag before it, and what stands between the two
+    /// and stays: a comment, an anchor.
+    fn start_without_the_tag(src: &'a str, value: &Placed) -> (usize, &'a str) {
+        let Some(tag) = &value.tag else {
+            return (value.start, "");
+        };
+        let between = src[tag.end..value.start].trim_start_matches([' ', '\t']);
+        if between.trim().is_empty() {
+            return (tag.start, "");
+        }
+        let Some(below) = between
+            .strip_prefix("\r\n")
+            .or_else(|| between.strip_prefix(['\r', '\n']))
+        else {
+            return (tag.start, between);
+        };
+        let before = src[..tag.start].trim_end_matches([' ', '\t']);
+        let is_alone_on_its_line = before.ends_with(['\r', '\n']);
+        (
+            before.len(),
+            if is_alone_on_its_line { below } else { between },
+        )
     }
 
     /// The slot for the value of an explicit `? key` written with no `:`: a
@@ -1789,13 +1830,12 @@ impl<'a> FlowStyle<'a> {
         }
     }
 
-    /// `s` as a scalar, double-quoted in a JSON-style mapping, and when it ends in
-    /// a dash on its own (`tar xf -`), which saphyr refuses to read before a comma
-    /// or bracket. saphyr leaves a string plain only when it holds no `"`, `\` or
-    /// line break, so quoting its plain form needs no escapes.
+    /// `s` as a scalar, double-quoted in a JSON-style mapping. saphyr leaves a
+    /// string plain only when it holds no `"`, `\` or line break, so quoting its
+    /// plain form needs no escapes.
     fn string(&self, s: &str) -> String {
         let emitted = emit_fragment(&yaml_string(s.to_string()));
-        if (self.json || emitted.ends_with(" -")) && !emitted.starts_with('"') {
+        if self.json && !emitted.starts_with('"') {
             format!("\"{emitted}\"")
         } else {
             emitted
@@ -1884,6 +1924,7 @@ mod tests {
     use super::*;
     use crate::format::{EditsInPlace, FormatKind, Written};
     use crate::test_support::within_a_minute;
+    use rstest::rstest;
 
     /// Parse YAML text into a `Node` by the same rules as reading a file.
     fn parse_node(text: &str) -> Option<Node<YamlLeaf>> {
@@ -1907,6 +1948,82 @@ mod tests {
             }
         })?;
         Ok(out)
+    }
+
+    #[rstest]
+    #[case::changed("a: 1\n", "a: 2\nb: 3\n")]
+    #[case::pruned("a: 1  # a\nb: 2\n", "b: 2\n")]
+    #[case::filled("{}\n", "a: 1\nb: 2\n")]
+    #[case::of_another_kind("a: [1]\n", "a: {b: 1}\n")]
+    #[case::emptied("a: 1\n", "{}\n")]
+    fn a_byte_order_mark_before_the_document_stays(
+        #[values("\u{feff}", "# c\n\u{feff}", "# c\n\u{feff}\u{feff}")] before: &str,
+        #[case] text: &str,
+        #[case] edited: &str,
+    ) {
+        let out = apply(&format!("{before}{text}"), &result(edited)).unwrap();
+        assert_eq!(out, format!("{before}{edited}"));
+    }
+
+    #[rstest]
+    #[case::changed("a: 1\n", "a: 2\nb: 3\n")]
+    #[case::grown("a:\n  - 1\n", "a:\n  - 1\n  - 2\n")]
+    fn a_byte_order_mark_after_the_document_stays(
+        #[values("\u{feff}", "\u{feff}\n", "\u{feff}# c\n", "\u{feff}...\n")] after: &str,
+        #[case] text: &str,
+        #[case] edited: &str,
+    ) {
+        let out = apply(&format!("{text}{after}"), &result(edited)).unwrap();
+        assert_eq!(out, format!("{edited}{after}"));
+    }
+
+    #[test]
+    fn an_empty_mapping_goes_above_a_marked_document_end() {
+        let out = apply("a: 1\n\u{feff}...\n", &result("{}\n")).unwrap();
+        assert_eq!(out, "{}\n\u{feff}...\n");
+    }
+
+    #[test]
+    fn a_key_goes_right_after_a_last_byte_order_mark() {
+        let out = apply("# c\n\u{feff}", &result("b: 2\n")).unwrap();
+        assert_eq!(out, "# c\n\u{feff}b: 2\n");
+    }
+
+    #[rstest]
+    #[case::anchor("k: &a |\n")]
+    #[case::tag_above("k: !!str\n  |\n")]
+    fn what_precedes_an_empty_block_scalar_goes(#[case] text: &str) {
+        assert_eq!(apply(text, &result("k: 1\n")).unwrap(), "k: 1\n");
+    }
+
+    #[rstest]
+    #[case::at_the_end("k: &a # keep\n  | # c\n", "k: &a # keep\n  1 # c\n")]
+    #[case::before_a_key("k: # keep\n  |+\n\nz: 1\n", "k: # keep\n  1\n\nz: 1\n")]
+    #[case::with_blank_lines("k: # keep\n  # own\n  >-\n\n", "k: # keep\n  # own\n  1\n\n")]
+    #[case::after_a_tag("k: !!str # keep\n  |\nb: 1\n", "k: # keep\n  1\nb: 1\n")]
+    #[case::between_tag_and_anchor("k: !!null # keep\n  &a |\n", "k: # keep\n  &a 1\n")]
+    #[case::after_anchor_and_tag("k: &a !!str # keep\n  |2+\n", "k: &a # keep\n  1\n")]
+    #[case::below_a_tag("k: !!str\n  # keep\n  |\n", "k:\n  # keep\n  1\n")]
+    #[case::around_a_tag("k: # a\n  !!str\n  # b\n  |\n", "k: # a\n  # b\n  1\n")]
+    #[case::around_a_tag_in_crlf("k: # a\r\n  !!str\r\n  &a |\r\n", "k: # a\r\n  &a 1\r\n")]
+    #[case::above_a_tag("k: # keep\n  !!str\n  |\n", "k: # keep\n  1\n")]
+    #[case::beside_a_tag("k: # keep\n  !!str |\n", "k: # keep\n  1\n")]
+    fn a_comment_before_an_empty_block_scalar_stays(#[case] text: &str, #[case] edited: &str) {
+        assert_eq!(apply(text, &result(edited)).unwrap(), edited);
+    }
+
+    #[rstest]
+    #[case::as_another_key_changes("a: [p: {x: 1, y}]\nb: 1\n", "a: [p: {x: 1, y}]\nb: 2\n")]
+    #[case::as_its_list_changes("a: [p: {x: 0440, y}, q]\n", "a: [p: {x: 0440, y}, r]\n")]
+    fn a_flow_mapping_in_a_pair_stays(#[case] text: &str, #[case] edited: &str) {
+        assert_eq!(apply(text, &result(edited)).unwrap(), edited);
+    }
+
+    #[test]
+    fn a_tab_after_a_colon_stays() {
+        let edited = "a:\td  # a\nc:\t-1\n";
+        let out = apply("a:\tb  # a\nc:\t-1\n", &result(edited)).unwrap();
+        assert_eq!(out, edited);
     }
 
     #[test]
