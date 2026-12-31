@@ -10,6 +10,7 @@ nix develop --command cargo clippy --workspace --all-targets -- -D warnings   # 
 nix develop --command cargo fmt --all -- --check
 nix develop --command cargo mutants --in-diff <(git diff origin/master)   # mutation-test only the code the diff touches
 nix build                            # hermetic; runs the test suite in checkPhase
+nix build .#release                  # the archive a release offers (release.nix); fails if its program needs the Nix store
 nix flake check                      # the reconciler's checks (reconciler, reconciler-phases), the modules' (modules, config-graft-activate, module-snapshot, inline-shell), lib/'s (lib-tests), and the corpus check
 nix build .#checks.<system>.lib-tests   # lib/'s cases and the examples in its doc comments; --no-build runs only the cases
 nix build .#checks.<system>.corpus   # tests/corpus.rs over pinned conformance suites + real-world configs; #[ignore]d in plain cargo test

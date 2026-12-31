@@ -28,12 +28,9 @@ jobs:
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
 
       - name: Build
-        run: nix build .#default
-
-      - name: Package
         run: |
-          tar -czf "config-graft-${GITHUB_REF_NAME}-${{ matrix.target }}.tar.gz" \
-            -C result/bin config-graft
+          nix build .#release
+          cp result/*.tar.gz .
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

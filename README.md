@@ -18,6 +18,18 @@ RESULT  {"b":5,"appOnly":true,"c":3}
 
 `c` is added and `appOnly`, which you never managed, is left alone. `a` and `b` were dropped from DESIRED: `a` still holds its BASE value, so it is pruned, while `b` was edited since, so the edit survives.
 
+## Install
+
+With Nix, use the [modules](#nix-modules), or run the program from the flake: `nix run github:thanegill/config-graft -- --help`.
+
+Without Nix, download the archive for your system from a [release](https://github.com/thanegill/config-graft/releases) after 0.1.1 (Linux on x86_64 or aarch64, macOS on Apple silicon) and unpack the program and its man pages into a prefix:
+
+```sh
+mkdir -p ~/.local && tar -xzf config-graft-v*.tar.gz -C ~/.local   # ~/.local/bin/config-graft
+```
+
+The macOS program needs macOS 14 or later. It isn't signed with an Apple certificate, so macOS blocks it after a download in a browser, until you run `xattr -d com.apple.quarantine ~/.local/bin/config-graft`.
+
 ## Usage
 
 ```sh

@@ -15,8 +15,10 @@
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
     in
     {
-      packages = forAllSystems (pkgs: {
+      packages = forAllSystems (pkgs: rec {
         default = pkgs.callPackage ./package.nix { };
+        # What a release ships.
+        release = pkgs.callPackage ./release.nix { package = default; };
       });
 
       # Optional: adds `config-graft` to a consumer's package set, e.g. to get the
