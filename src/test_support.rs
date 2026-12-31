@@ -1,3 +1,31 @@
+use crate::reconcile::collapse::{reconcile_and_judge, NormalizedInput, Rewrites};
+use crate::reconcile::{MergeKeys, Options, Pairing};
+use crate::value::{Leaf, Node};
+
+/// What a run given each of `merge_keys` as a `--merge-key` merges `target` and
+/// `desired` to, and which records it paired. `sep` is the format's key-path separator.
+pub(crate) fn merged<L: Leaf>(
+    target: &Node<L>,
+    desired: &Node<L>,
+    base: Option<&Node<L>>,
+    merge_keys: &[&str],
+    sep: &str,
+) -> (Node<L>, Pairing) {
+    let merge_keys: Vec<String> = merge_keys.iter().map(|key| (*key).to_owned()).collect();
+    let options = Options {
+        merge_keys: MergeKeys::parse(&merge_keys, sep).unwrap(),
+        ..Options::default()
+    };
+    let rewritten = Rewrites::new();
+    let [target, desired] = [target, desired].map(|seen| NormalizedInput {
+        seen,
+        original: None,
+        rewritten: &rewritten,
+    });
+    let (result, _, pairing) = reconcile_and_judge(target, desired, base, &options);
+    (result, pairing)
+}
+
 /// Run `work` on its own thread and return what it returns, exiting the test
 /// binary once it has taken a minute rather than waiting out a quadratic step:
 /// a thread cannot be stopped, and left running it would take a core (and

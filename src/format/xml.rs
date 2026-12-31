@@ -16,6 +16,8 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
+use std::mem;
+use std::rc::Rc;
 
 use indexmap::IndexMap;
 
@@ -27,7 +29,7 @@ use crate::reconcile::merged::for_each_merged;
 use crate::reconcile::{ManagedPath, MergeKeys, Options, Pairing};
 use crate::render::quote;
 use crate::value::{Leaf, Node};
-use crate::warning::{DiagnosticPath, Step, Warning, WarningKind};
+use crate::warning::{DiagnosticPath, Step, Warning, WarningKind, NAMED};
 
 /// XML codec.
 pub struct Xml;
@@ -88,12 +90,6 @@ impl Format for Xml {
         let text =
             std::str::from_utf8(bytes).map_err(|error| ParseFailure::not_utf8(bytes, error))?;
         let text = text.strip_prefix(super::BYTE_ORDER_MARK).unwrap_or(text);
-        // An empty document is the empty mapping, as TOML's is: XML has no
-        // document without a root element, and a DESIRED that manages nothing
-        // needs one.
-        if text.chars().all(is_xml_space) {
-            return Ok(Node::empty_map());
-        }
         let source = Source::of(text)?;
         let document = source.document()?;
         let root = document.root_element();
@@ -186,10 +182,8 @@ impl Format for Xml {
         Ok(warnings)
     }
 
-    /// A result the prune emptied of TARGET's root element keeps it, emptied, as
-    /// the write does: a document needs one. An element the merge left holding
-    /// text or an `xsi:nil` beside child elements takes DESIRED's side (see
-    /// [`settle_content`]).
+    /// An element the merge left holding text or an `xsi:nil` beside child elements
+    /// takes DESIRED's side (see [`settle_content`]).
     fn settle_result(
         options: &Options,
         target: &Node<XmlLeaf>,
@@ -197,9 +191,7 @@ impl Format for Xml {
         pairing: &Pairing,
         result: &mut Node<XmlLeaf>,
     ) -> Vec<Warning<XmlLeaf>> {
-        let warnings = settle_content(options, target, desired, pairing, result);
-        *result = with_root_kept(target, result);
-        warnings
+        settle_content(options, target, desired, pairing, result)
     }
 
     fn serialize(
@@ -215,9 +207,7 @@ impl Format for Xml {
 
 impl EditsInPlace for Xml {
     fn write_canonical(result: &Node<XmlLeaf>) -> Result<String, Refusal> {
-        let Some((name, element)) = only_root(result)? else {
-            return Ok(String::new());
-        };
+        let (name, element) = only_root(result)?;
         let mut out = String::from(if needs_1_1(element) {
             DECLARATION_1_1
         } else {
@@ -245,15 +235,13 @@ impl EditsInPlace for Xml {
         body: &str,
         target: &Node<XmlLeaf>,
         result: &Node<XmlLeaf>,
-        _pairing: &Pairing,
+        pairing: &Pairing,
     ) -> Result<String, Error> {
-        super::xml_edit::apply(body, target, result)
+        super::xml_edit::apply(body, target, result, pairing)
     }
 
-    /// A result that pruned away TARGET's root element reads back as that root,
-    /// emptied: a document needs one, so the write keeps it. The written
-    /// document and the result are compared as [`Xml::unify`] would read them
-    /// together, so an element the editor left written empty across lines, which
+    /// The written document and the result are compared as [`Xml::unify`] would read
+    /// them together, so an element the editor left written empty across lines, which
     /// the result holds as empty, reads back as it.
     fn reads_back(text: &str, result: &Node<XmlLeaf>, _how: Written) -> Result<(), Refusal> {
         if scan_prolog(text).is_ok_and(|prolog| prolog.version == Version::V1_0)
@@ -271,7 +259,7 @@ impl EditsInPlace for Xml {
             ),
             _ => Refusal::because("the written document would not parse"),
         })?;
-        let mut expected = with_root_kept(&written, result);
+        let mut expected = result.clone();
         let mut document = Shape::default();
         document.observe(&written, None, Input::Target);
         document.observe(&expected, None, Input::Desired);
@@ -286,20 +274,20 @@ impl EditsInPlace for Xml {
     }
 }
 
-/// `result`'s root element, or `None` when it has none.
-fn only_root(result: &Node<XmlLeaf>) -> Result<Option<(&String, &Node<XmlLeaf>)>, Refusal> {
+/// `result`'s root element.
+fn only_root(result: &Node<XmlLeaf>) -> Result<(&String, &Node<XmlLeaf>), Refusal> {
     let mut roots = result
         .as_map()
         .into_iter()
         .flatten()
         .filter(|(key, _)| !is_value_key(key));
-    let root = roots.next();
-    if roots.next().is_some() {
-        return Err(Refusal::because(
+    match (roots.next(), roots.next()) {
+        (Some(root), None) => Ok(root),
+        (None, _) => Err(Refusal::because("the result has no root element")),
+        (Some(_), Some(_)) => Err(Refusal::because(
             "the result has more than one root element",
-        ));
+        )),
     }
-    Ok(root)
 }
 
 /// Settles each element the merge made of TARGET's and DESIRED's, a record the
@@ -336,7 +324,21 @@ fn settle_content(
     fn says_nil(value: &Node<XmlLeaf>) -> bool {
         matches!(value, Node::Leaf(XmlLeaf(text)) if matches!(text.trim_matches(is_xml_space), "true" | "1"))
     }
+    /// What to say of the elements past the first [`NAMED`] a warning of `kind`
+    /// would name.
+    fn further(kind: &WarningKind<XmlLeaf>) -> &'static str {
+        match kind {
+            WarningKind::XmlNilCleared => {
+                "elements were xsi:nil in TARGET and lost it to the content DESIRED gives them"
+            }
+            WarningKind::XmlNilDropsContent { .. } => {
+                "elements lost the content TARGET gave them because DESIRED makes them xsi:nil"
+            }
+            _ => "elements hold both xsi:nil and content, because --no-prune keeps TARGET's",
+        }
+    }
     let mut warnings = Vec::new();
+    let mut more: IndexMap<&'static str, usize> = IndexMap::new();
     for_each_merged(
         target,
         desired,
@@ -353,6 +355,13 @@ fn settle_content(
             let desired_scope = desired_scope.within(merged.desired);
             let result_scope = result_scope.within(element);
             let mut warn = |kind| {
+                let mut alike = warnings.iter().filter(|warning: &&Warning<_>| {
+                    mem::discriminant(&warning.kind) == mem::discriminant(&kind)
+                });
+                if alike.nth(NAMED - 1).is_some() {
+                    *more.entry(further(&kind)).or_default() += 1;
+                    return;
+                }
                 warnings.push(Warning {
                     path: merged.path.clone(),
                     kind,
@@ -423,20 +432,11 @@ fn settle_content(
             (target_scope, desired_scope, result_scope)
         },
     );
+    warnings.extend(more.into_iter().map(|(what, more)| Warning {
+        path: DiagnosticPath::new(),
+        kind: WarningKind::MoreAlike { more, what },
+    }));
     warnings
-}
-
-/// `result`, or, when it holds no root element and `document` does, that root
-/// emptied: a document needs one, so a write keeps it.
-fn with_root_kept(document: &Node<XmlLeaf>, result: &Node<XmlLeaf>) -> Node<XmlLeaf> {
-    match (result.as_map(), root_name(document)) {
-        (Some(map), Some(name)) if root_name(result).is_none() => {
-            let mut kept = map.clone();
-            kept.insert(name.to_owned(), Node::Leaf(XmlLeaf(String::new())));
-            Node::Map(kept)
-        }
-        _ => result.clone(),
-    }
 }
 
 /// The declaration a document config-graft writes from nothing opens with.
@@ -1896,36 +1896,50 @@ const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 /// The namespace prefixes in scope at an element, as its own and its
 /// ancestors' `@xmlns:` keys in one input declare them, nearest first.
 #[derive(Clone, Default)]
-struct Prefixes(Vec<(String, String)>);
+struct Prefixes(Option<Rc<Declaration>>);
+
+/// A namespace prefix an element declares, inside the scope `outer`. Each element
+/// has a scope of its own, so they share the one they are in: a copy each would take
+/// time and memory in the product of the declarations and the elements.
+struct Declaration {
+    prefix: String,
+    is_xsi: bool,
+    outer: Prefixes,
+}
 
 impl Prefixes {
     /// These, with what `element` declares itself.
     fn within(&self, element: &Node<XmlLeaf>) -> Prefixes {
         let mut prefixes = self.clone();
-        if let Node::Map(map) = element {
-            for (key, value) in map {
-                if let (Some(prefix), Node::Leaf(XmlLeaf(uri))) =
-                    (key.strip_prefix("@xmlns:"), value)
-                {
-                    prefixes.0.insert(0, (prefix.to_owned(), uri.clone()));
-                }
+        for (key, value) in element.as_map().into_iter().flatten() {
+            if let (Some(prefix), Node::Leaf(XmlLeaf(uri))) = (key.strip_prefix("@xmlns:"), value) {
+                prefixes = Prefixes(Some(Rc::new(Declaration {
+                    prefix: prefix.to_owned(),
+                    is_xsi: uri == XSI,
+                    outer: prefixes,
+                })));
             }
         }
         prefixes
     }
 
-    fn uri(&self, prefix: &str) -> Option<&str> {
-        self.0
-            .iter()
-            .find(|(bound, _)| bound == prefix)
-            .map(|(_, uri)| uri.as_str())
+    /// Whether the innermost declaration of `prefix` binds it to [`XSI`].
+    fn binds_xsi(&self, prefix: &str) -> bool {
+        let mut scope = self;
+        while let Some(declaration) = &scope.0 {
+            if declaration.prefix == prefix {
+                return declaration.is_xsi;
+            }
+            scope = &declaration.outer;
+        }
+        false
     }
 
     /// Whether `key` is `xsi:nil` under some prefix these bind to [`XSI`].
     fn binds_nil(&self, key: &str) -> bool {
         key.strip_prefix(ATTRIBUTE_PREFIX)
             .and_then(|name| name.split_once(':'))
-            .is_some_and(|(prefix, local)| local == "nil" && self.uri(prefix) == Some(XSI))
+            .is_some_and(|(prefix, local)| local == "nil" && self.binds_xsi(prefix))
     }
 
     /// `element`'s `xsi:nil` attribute, by whatever prefix these bind to
@@ -1937,7 +1951,7 @@ impl Prefixes {
         };
         map.iter().find_map(|(key, value)| {
             let (prefix, local) = key.strip_prefix(ATTRIBUTE_PREFIX)?.split_once(':')?;
-            (local == "nil" && self.uri(prefix) == Some(XSI)).then(|| {
+            (local == "nil" && self.binds_xsi(prefix)).then(|| {
                 let nil = matches!(value, Node::Leaf(XmlLeaf(text))
                     if matches!(text.trim_matches(is_xml_space), "true" | "1"));
                 (key.as_str(), value, nil)
@@ -2095,7 +2109,7 @@ pub(super) struct Parts<'r> {
     pub(super) attributes: Vec<(&'r str, &'r str)>,
     pub(super) text: &'r str,
     /// Child elements by name, in the result's order, an empty list left out.
-    pub(super) children: Vec<(&'r str, Vec<&'r Node<XmlLeaf>>)>,
+    pub(super) children: Vec<(&'r str, &'r Node<XmlLeaf>)>,
 }
 
 impl<'r> Parts<'r> {
@@ -2141,11 +2155,7 @@ impl<'r> Parts<'r> {
                 };
                 parts.text = text;
             } else if is_child(key, value) {
-                let elements = match value {
-                    Node::Array(elements) => elements.iter().collect(),
-                    element => vec![element],
-                };
-                parts.children.push((key, elements));
+                parts.children.push((key, value));
             }
         }
         if !parts.children.is_empty() && !parts.text.chars().all(is_xml_space) {
@@ -2162,6 +2172,14 @@ impl<'r> Parts<'r> {
     }
 }
 
+/// The elements `node`, one of [`Parts::children`], stands for: a list's, or itself.
+pub(super) fn elements_of(node: &Node<XmlLeaf>) -> &[Node<XmlLeaf>] {
+    match node {
+        Node::Array(elements) => elements,
+        element => std::slice::from_ref(element),
+    }
+}
+
 /// Writes `node` as the element `name`, or as one element per item of a list,
 /// each line opening with `indent` and a child a level deeper, as `style` says.
 pub(super) fn write_element(
@@ -2172,59 +2190,56 @@ pub(super) fn write_element(
     style: &Style,
     path: &mut DiagnosticPath,
 ) -> Result<(), Refusal> {
-    let elements: Vec<&Node<XmlLeaf>> = match node {
-        Node::Array(elements) => elements.iter().collect(),
-        element => vec![element],
-    };
-    write_elements(out, name, &elements, indent, style, path)
+    path.push(Step::Key(name.to_owned()));
+    for element in elements_of(node) {
+        write_lone_element(out, name, element, indent, style, path)?;
+    }
+    path.pop();
+    Ok(())
 }
 
-/// Writes each of `elements` as the element `name`, as [`write_element`] does.
-fn write_elements(
+/// [`write_element`] for one element, at `path`.
+pub(super) fn write_lone_element(
     out: &mut String,
     name: &str,
-    elements: &[&Node<XmlLeaf>],
+    element: &Node<XmlLeaf>,
     indent: &str,
     style: &Style,
     path: &mut DiagnosticPath,
 ) -> Result<(), Refusal> {
-    path.push(Step::Key(name.to_owned()));
-    for element in elements {
-        let parts = Parts::of(element, path)?;
-        out.push_str(indent);
-        out.push('<');
-        out.push_str(name);
-        for (attribute, value) in &parts.attributes {
-            out.push(' ');
-            out.push_str(attribute);
-            out.push('=');
-            out.push(style.quote);
-            escape_attribute(out, value, style.quote);
-            out.push(style.quote);
-        }
-        if !parts.children.is_empty() {
-            out.push('>');
-            out.push_str(style.newline);
-            let child_indent = format!("{indent}{}", style.unit);
-            for (key, children) in &parts.children {
-                write_elements(out, key, children, &child_indent, style, path)?;
-            }
-            out.push_str(indent);
-            out.push_str("</");
-            out.push_str(name);
-            out.push('>');
-        } else if parts.text.is_empty() {
-            out.push_str(&style.empty_tail(name));
-        } else {
-            out.push('>');
-            escape_text(out, parts.text);
-            out.push_str("</");
-            out.push_str(name);
-            out.push('>');
-        }
-        out.push_str(style.newline);
+    let parts = Parts::of(element, path)?;
+    out.push_str(indent);
+    out.push('<');
+    out.push_str(name);
+    for (attribute, value) in &parts.attributes {
+        out.push(' ');
+        out.push_str(attribute);
+        out.push('=');
+        out.push(style.quote);
+        escape_attribute(out, value, style.quote);
+        out.push(style.quote);
     }
-    path.pop();
+    if !parts.children.is_empty() {
+        out.push('>');
+        out.push_str(style.newline);
+        let child_indent = format!("{indent}{}", style.unit);
+        for (key, children) in &parts.children {
+            write_element(out, key, children, &child_indent, style, path)?;
+        }
+        out.push_str(indent);
+        out.push_str("</");
+        out.push_str(name);
+        out.push('>');
+    } else if parts.text.is_empty() {
+        out.push_str(&style.empty_tail(name));
+    } else {
+        out.push('>');
+        escape_text(out, parts.text);
+        out.push_str("</");
+        out.push_str(name);
+        out.push('>');
+    }
+    out.push_str(style.newline);
     Ok(())
 }
 
@@ -2279,7 +2294,7 @@ fn needs_reference(c: char) -> bool {
     )
 }
 
-fn push_reference(out: &mut String, c: char) {
+pub(super) fn push_reference(out: &mut String, c: char) {
     use std::fmt::Write as _;
     let _ = write!(out, "&#x{:X};", u32::from(c));
 }
@@ -2293,6 +2308,21 @@ mod tests {
 
     fn parse(text: &str) -> Node<XmlLeaf> {
         Xml::parse(text.as_bytes()).unwrap_or_else(|failure| panic!("{text}: {failure:?}"))
+    }
+
+    // A copy for each element would take the declarations times the elements.
+    #[test]
+    fn an_element_shares_the_declarations_it_is_under() {
+        let outer = Prefixes::default().within(&map([("@xmlns:a", leaf(XSI))]));
+        let declaration = |scope: &Prefixes| scope.0.clone().expect("a declaration in scope");
+        let inside = outer.within(&map([("@b", leaf("1"))]));
+        assert!(Rc::ptr_eq(&declaration(&inside), &declaration(&outer)));
+        let rebound = outer.within(&map([("@xmlns:a", leaf("u"))]));
+        assert!(Rc::ptr_eq(
+            &declaration(&declaration(&rebound).outer),
+            &declaration(&outer)
+        ));
+        assert!(outer.binds_xsi("a") && !rebound.binds_xsi("a"));
     }
 
     fn paths() -> InputPaths<'static> {
@@ -2320,7 +2350,10 @@ mod tests {
     }
 
     fn written(node: &Node<XmlLeaf>, current: &str) -> String {
-        let target = Xml::parse(current.as_bytes()).unwrap();
+        let target = match current {
+            "" => Node::empty_map(),
+            text => parse(text),
+        };
         let pairing = Pairing::default();
         let bytes = Xml::serialize(node, &target, current.as_bytes(), &(), &pairing).unwrap();
         String::from_utf8(bytes).unwrap()
@@ -2436,13 +2469,6 @@ mod tests {
                 "{raw:?}"
             );
         }
-    }
-
-    #[test]
-    fn an_empty_document_is_the_empty_mapping() {
-        assert_eq!(parse(""), Node::empty_map());
-        assert_eq!(parse(" \n\t"), Node::empty_map());
-        assert_eq!(parse(BYTE_ORDER_MARK), Node::empty_map());
     }
 
     #[test]
@@ -2758,7 +2784,7 @@ mod tests {
             &Vec::new(),
             &paths(),
             &mut parse("<a/>"),
-            &mut parse(""),
+            &mut parse("<a/>"),
             Some(&mut parse("<b/>")),
         )
         .is_ok());
@@ -2799,18 +2825,6 @@ mod tests {
     }
 
     #[test]
-    fn a_result_with_no_root_keeps_targets_root_emptied() {
-        assert_eq!(
-            written(
-                &Node::empty_map(),
-                "<?xml version=\"1.0\"?>\n<cfg><a>1</a></cfg>\n"
-            ),
-            "<?xml version=\"1.0\"?>\n<cfg/>\n"
-        );
-        assert_eq!(written(&Node::empty_map(), ""), "");
-    }
-
-    #[test]
     fn a_result_xml_cannot_hold_is_refused() {
         let (target, pairing) = (Node::empty_map(), Pairing::default());
         let refusal = |node: &Node<XmlLeaf>| match Xml::serialize(node, &target, b"", &(), &pairing)
@@ -2826,6 +2840,10 @@ mod tests {
         assert_eq!(
             refusal(&map([("a", leaf("")), ("b", leaf(""))])),
             "the result has more than one root element"
+        );
+        assert_eq!(
+            refusal(&Node::empty_map()),
+            "the result has no root element"
         );
         assert_eq!(
             refusal(&map([("r", map([("@a", map([]))]))])),
@@ -3152,6 +3170,10 @@ mod tests {
         assert_eq!(
             parse("<?xml version='1.1'?><r>\u{85}  <!--c-->\u{2028}t</r>"),
             map([("r", leaf("t"))])
+        );
+        assert_eq!(
+            parse("<?xml version='1.1'?><r> <!--c--> </r>"),
+            map([("r", leaf("  "))])
         );
     }
 

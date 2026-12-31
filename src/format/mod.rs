@@ -86,6 +86,10 @@ pub(crate) struct InputPaths<'p> {
 /// issue #48).
 pub(crate) const MAX_DEPTH: usize = 512;
 
+/// How many containers a plist may nest: the `plist` crate's own limit, which its
+/// reader enforces before it builds anything deeper.
+pub(crate) const PLIST_MAX_DEPTH: usize = 128;
+
 /// How much a document may grow by the copies its parser makes of the values it
 /// shares (a YAML anchor and its aliases, a binary plist object referenced
 /// again), in estimated bytes. A copied container costs [`EXPANDED_VALUE_COST`]
@@ -127,7 +131,7 @@ impl FormatKind {
                 path_sep_words: "a colon",
                 quotes_keys: true,
                 merge_key_note: "",
-                depth: (MAX_DEPTH, "levels"),
+                depth: (PLIST_MAX_DEPTH, "levels"),
             },
             FormatKind::Yaml => FormatInfo {
                 name: "YAML",
@@ -322,9 +326,9 @@ pub trait Format {
     /// Serialize `result` to bytes, so plist can write binary. `current` is the
     /// target's existing on-disk bytes and `target` what they parsed to: YAML,
     /// TOML and XML edit them in place through [`write_in_place`] to keep
-    /// comments, and JSON and plist ignore them. `pairing` says which
-    /// record of `target` the reconcile made each one of `result` from, for an editor
-    /// that has to tell what a changed one was.
+    /// comments, JSON keeps their byte-order mark, and plist ignores them. `pairing`
+    /// says which record of `target` the reconcile made each one of `result` from, for
+    /// an editor that has to tell what a changed one was.
     fn serialize(
         result: &Node<Self::Leaf>,
         target: &Node<Self::Leaf>,
@@ -407,7 +411,7 @@ pub enum ParseFailure {
     /// where the parser gives a position. Built through [`ParseFailure::syntax`]
     /// and its siblings, which escape control and invisible formatting chars.
     Syntax(String),
-    /// Nested deeper than [`MAX_DEPTH`] containers.
+    /// Nested deeper than [`FormatKind::depth`] allows.
     TooDeep,
     /// Would grow past [`MAX_EXPANDED_BYTES`] once its shared values are copied out.
     TooLarge,
@@ -571,7 +575,8 @@ pub fn read_file<F: Format>(role: Role, path: &Path) -> Result<Option<Node<F::Le
     parse_file::<F>(role, path, bytes.as_deref())
 }
 
-/// Whether `bytes` are only whitespace, as in a file staged for a first apply.
+/// Whether `bytes` are only whitespace, as in a file staged for a first apply, after a
+/// byte-order mark or not.
 ///
 /// Whitespace is space, tab, line feed and carriage return: what JSON and XML
 /// call whitespace, and YAML's white space and line breaks. A form feed is none of
@@ -580,6 +585,8 @@ pub fn read_file<F: Format>(role: Role, path: &Path) -> Result<Option<Node<F::Le
 /// over it as a first apply.
 pub fn is_blank(bytes: &[u8]) -> bool {
     bytes
+        .strip_prefix(BYTE_ORDER_MARK.as_bytes())
+        .unwrap_or(bytes)
         .iter()
         .all(|byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r'))
 }

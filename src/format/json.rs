@@ -6,7 +6,7 @@ use json_syntax::{Parse, Print};
 use std::fmt;
 use std::hash::{Hash, Hasher};
 
-use super::{Format, FormatKind, Indent, ParseFailure, MAX_DEPTH};
+use super::{Format, FormatKind, Indent, ParseFailure, BYTE_ORDER_MARK, MAX_DEPTH};
 use crate::error::Error;
 use crate::number::NumberValue;
 use crate::reconcile::Pairing;
@@ -190,6 +190,7 @@ impl Format for Json {
     fn parse(bytes: &[u8]) -> Result<Node<JsonLeaf>, ParseFailure> {
         let text =
             std::str::from_utf8(bytes).map_err(|error| ParseFailure::not_utf8(bytes, error))?;
+        let text = text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(text);
         if !nests_within_limit(text) {
             return Err(ParseFailure::TooDeep);
         }
@@ -205,7 +206,7 @@ impl Format for Json {
     fn serialize(
         node: &Node<JsonLeaf>,
         _target: &Node<JsonLeaf>,
-        _current: &[u8],
+        current: &[u8],
         &indent: &Indent,
         _pairing: &Pairing,
     ) -> Result<Vec<u8>, Error> {
@@ -218,9 +219,12 @@ impl Format for Json {
         // make the output shape depend on content rather than on `--indent`.
         print.array_limit = Some(json_syntax::print::Limit::Item(0));
         print.object_limit = Some(json_syntax::print::Limit::Item(0));
-        let mut out = Json::encode(node).print_with(print).to_string();
-        out.push('\n');
-        Ok(out.into_bytes())
+        let bom = if current.starts_with(BYTE_ORDER_MARK.as_bytes()) {
+            BYTE_ORDER_MARK
+        } else {
+            ""
+        };
+        Ok(format!("{bom}{}\n", Json::encode(node).print_with(print)).into_bytes())
     }
 }
 

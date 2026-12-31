@@ -389,15 +389,15 @@ in
       actual = xmlLists { settings.r.a = pkgs.writeText "probe" ""; };
     }
     {
-      # Nothing to derive: a `source` is built elsewhere, and `null` is empty.
-      name = "an XML entry with `source` or `settings = null`, and a JSON entry, pass no `--list`";
+      # Nothing to derive: a `source` is built elsewhere, and a null root is empty.
+      name = "an XML entry with `source` or a null root, and a JSON entry, pass no `--list`";
       expected = [ ];
       actual =
         xmlLists {
           source = pkgs.emptyFile;
           settings = { };
         }
-        ++ xmlLists { settings = null; }
+        ++ xmlLists { settings.r = null; }
         ++
           builtins.filter (lib.hasPrefix "--list")
             (resolvedEntryOf "json" "home" { settings.a = [ 1 ]; }).args;
@@ -491,10 +491,10 @@ in
       };
     }
     {
-      name = "an XML entry with `settings = null` passes its `lists`";
+      name = "an XML entry with a null root passes its `lists`";
       expected = [ "r/a" ];
       actual = xmlLists {
-        settings = null;
+        settings.r = null;
         lists = [ "r/a" ];
       };
     }
@@ -819,11 +819,33 @@ in
         ];
     }
     {
-      name = "XML settings config-graft can take, and `settings = null`, pass the XML assertion";
+      name = "XML settings config-graft can take, a null root among them, pass the XML assertion";
       expected = [ ];
       actual = xmlFailures {
         good.settings = xmlSettings;
+        removed.settings.r = null;
+      };
+    }
+    {
+      name = "an XML entry with `settings = null` is refused, saying what to write instead";
+      expected = [ true ];
+      actual = map (lib.hasInfix "`settings.<root> = null;`") (xmlFailures {
         removed.settings = null;
+      });
+    }
+    {
+      name = "an XML root whose namespace prefix is not declared is refused";
+      expected = {
+        null = [ true ];
+        declared = [ ];
+      };
+      actual = {
+        null = map (lib.hasInfix "`settings.\"x:r\".\"@xmlns:x\" = ") (xmlFailures {
+          removed.settings."x:r" = null;
+        });
+        declared = xmlFailures {
+          removed.settings."x:r"."@xmlns:x" = "u";
+        };
       };
     }
     {

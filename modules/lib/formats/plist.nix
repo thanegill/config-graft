@@ -121,6 +121,7 @@ let
         storeName,
         entry,
         generated,
+        ...
       }:
       if entry.binary then
         pkgs.runCommand storeName { nativeBuildInputs = [ pkgs.libplist ]; } ''

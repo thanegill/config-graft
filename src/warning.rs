@@ -95,6 +95,11 @@ pub struct Warning<L: Leaf> {
     pub kind: WarningKind<L>,
 }
 
+/// How many warnings that can come once per value are named before the rest are
+/// [`WarningKind::MoreAlike`]: each names a whole key path, so naming every one
+/// would bury the others and could outgrow the file many times over.
+pub(crate) const NAMED: usize = 5;
+
 /// What a [`Warning`] reports.
 pub enum WarningKind<L: Leaf> {
     /// An array where TARGET's and DESIRED's reorders admit no single order. The
@@ -150,6 +155,9 @@ pub enum WarningKind<L: Leaf> {
         character: char,
         because: &'static str,
     },
+    /// The warnings past the first [`NAMED`] of one kind, counted rather than named:
+    /// `what` says of them what the named ones said of theirs.
+    MoreAlike { more: usize, what: &'static str },
     /// Normalization made array elements (or, under a merge key, their keys) equal
     /// that an input distinguished, and the merge kept fewer of them.
     ArrayCollapsed {
@@ -338,6 +346,7 @@ impl<L: Leaf> Warning<L> {
                  it will not load in a conforming parser -- {because}",
                 *character as u32
             ),
+            WarningKind::MoreAlike { more, what } => format!("{more} further {what}"),
             WarningKind::ArrayCollapsed {
                 key: None,
                 distinct,

@@ -187,9 +187,9 @@ pub(crate) struct ByteArgs {
     /// the app wraps in something this format's parser can't read (compression, a
     /// banner, a version header). It gets the bytes on stdin and prints the document
     /// on stdout. It is not run for a TARGET that is missing or holds only
-    /// whitespace, which is a first apply. A run is refused, and TARGET left
-    /// untouched, when it exits non-zero or prints nothing. Run directly, not through
-    /// a shell, with no arguments and config-graft's environment and working
+    /// whitespace, after a byte-order mark or not, which is a first apply. A run is
+    /// refused, and TARGET left untouched, when it exits non-zero or prints nothing.
+    /// Run directly, not through a shell, with no arguments and config-graft's environment and working
     /// directory, plus CONFIG_GRAFT_HOOK (decode or encode), CONFIG_GRAFT_FORMAT (the
     /// subcommand), CONFIG_GRAFT_TARGET (TARGET as given), CONFIG_GRAFT_TARGET_RESOLVED
     /// (the file the write lands on under --follow-symlinks, else TARGET),

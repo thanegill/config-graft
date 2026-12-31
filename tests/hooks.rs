@@ -314,6 +314,11 @@ fn a_decode_that_prints_nothing_for_a_file_that_holds_something_is_refused() {
     assert!(stderr.contains("printed nothing"), "{stderr}");
     assert!(stderr.contains("exit status: 0"), "{stderr}");
     assert_eq!(h.target(), BANNERED);
+
+    fs::write(h.fx.desired(), "<r/>").unwrap();
+    let stderr = refused(&h.run_format("xml", &[]));
+    assert!(stderr.contains("printed nothing"), "{stderr}");
+    assert_eq!(h.target(), BANNERED);
 }
 
 #[test]

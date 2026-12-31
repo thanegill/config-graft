@@ -1,7 +1,8 @@
 //! Apple plist codec, leaf type, and I/O. Reads accept XML or binary; writes keep
 //! the target's own encoding by default, or whichever `--plist-format` names.
 
-use std::collections::HashSet;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::hash::Hash;
 use std::io::Cursor;
@@ -11,13 +12,13 @@ use indexmap::IndexMap;
 
 use super::{
     is_blank, Format, FormatKind, Normalization, Normalized, ParseFailure, PlistFormat, Rewrites,
-    EXPANDED_VALUE_COST, MAX_DEPTH, MAX_EXPANDED_BYTES,
+    BYTE_ORDER_MARK, EXPANDED_VALUE_COST, MAX_EXPANDED_BYTES,
 };
 use crate::error::Error;
-use crate::reconcile::{ManagedPath, Pairing};
+use crate::reconcile::Pairing;
 use crate::render::{quote, render_f64};
 use crate::value::{CanonicalF64, Leaf, Node};
-use crate::warning::{DiagnosticPath, Step, Warning, WarningKind};
+use crate::warning::{DiagnosticPath, Step, Warning, WarningKind, NAMED};
 
 /// Apple plist codec.
 pub struct Plist;
@@ -71,7 +72,7 @@ impl fmt::Display for PlistLeaf {
 impl Leaf for PlistLeaf {}
 
 impl Plist {
-    /// Refuses only a `plist::Value` variant added after plist 1.10.1.
+    /// Refuses only a `plist::Value` variant added after plist 1.11.0.
     fn decode(value: &plist::Value) -> Result<Node<PlistLeaf>, ParseFailure> {
         Ok(match value {
             plist::Value::Dictionary(d) => {
@@ -117,95 +118,232 @@ impl Plist {
     }
 }
 
-/// Whether `value` nests no deeper than `MAX_DEPTH`, walked with an explicit
-/// stack. plist's readers are event-driven and its builder iterative, so the tree
-/// arrives intact however deep it is; everything downstream recurses over it --
-/// `decode` first, and `plist::Value`'s own derived `Drop` last. Both are walks
-/// this check has to make without, or it aborts on the depth it is measuring.
-/// A byte scan like JSON's cannot serve here: binary carries its nesting in the
-/// object table rather than in delimiters, so the depth is only visible once the
-/// reader has resolved it.
-fn nests_within_limit(value: &plist::Value) -> bool {
-    let mut pending = vec![(value, 1usize)];
-    while let Some((value, depth)) = pending.pop() {
-        // Only a container spends depth, so a leaf at the bottom of a document
-        // sitting exactly on the cap is still within it.
-        match value {
-            plist::Value::Dictionary(d) if depth <= MAX_DEPTH => {
-                pending.extend(d.values().map(|v| (v, depth + 1)));
-            }
-            plist::Value::Array(a) if depth <= MAX_DEPTH => {
-                pending.extend(a.iter().map(|v| (v, depth + 1)));
-            }
-            plist::Value::Dictionary(_) | plist::Value::Array(_) => return false,
-            _ => {}
-        }
-    }
-    true
-}
-
-/// Whether a document that opens a `<plist>` element closes it too. Called
-/// only on a document plist's reader accepted. The reader skips that element's
-/// tags at both ends, so a file cut off after its root value, as an app caught
-/// mid-save leaves it, reads as complete; macOS's own parser refuses it as an
-/// unexpected end of file. Text that does not open with `<plist>` (binary,
-/// OpenStep, a bare `<dict>`) has none to close. The reader allows nothing
-/// after the root value but whitespace, comments, processing instructions and
-/// CDATA, so a `</plist>` anywhere is taken as the close: only a hand-written
-/// file hides one in a comment or CDATA section.
-fn closes_its_plist_element(bytes: &[u8]) -> bool {
-    if !opens_with_plist_element(bytes) {
-        return true;
-    }
-    let tag = b"</plist";
-    bytes.windows(tag.len()).enumerate().any(|(at, window)| {
-        window == tag && bytes[at + tag.len()..].trim_ascii_start().starts_with(b">")
+/// `text` from each `<` and `&` on that is markup: outside comments, processing
+/// instructions and CDATA sections, and up to the first of those that never ends.
+fn markup(text: &str) -> impl Iterator<Item = &str> {
+    let mut rest = text;
+    std::iter::from_fn(move || loop {
+        let found = &rest[rest.find(['<', '&'])?..];
+        let aside = [("<!--", "-->"), ("<?", "?>"), ("<![CDATA[", "]]>")]
+            .into_iter()
+            .find_map(|(open, close)| Some((found.strip_prefix(open)?, close)));
+        let Some((aside, close)) = aside else {
+            rest = &found[1..];
+            return Some(found);
+        };
+        rest = &aside[aside.find(close)? + close.len()..];
     })
 }
 
-/// Whether the first element in `bytes`, past a byte-order mark, the XML
-/// declaration, a DOCTYPE, comments and processing instructions, is `<plist>`.
-fn opens_with_plist_element(bytes: &[u8]) -> bool {
-    let mut rest = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
-    loop {
-        rest = rest.trim_ascii_start();
-        let (opener, closer): (&[u8], &[u8]) = if rest.starts_with(b"<!--") {
-            (b"<!--", b"-->")
-        } else if rest.starts_with(b"<?") {
-            (b"<?", b"?>")
-        } else if rest.starts_with(b"<!DOCTYPE") {
-            (b"<!DOCTYPE", b">")
-        } else {
-            break;
-        };
-        let body = &rest[opener.len()..];
-        match body.windows(closer.len()).position(|w| w == closer) {
-            Some(end) => rest = &body[end + closer.len()..],
-            None => return false,
-        }
-    }
-    rest.strip_prefix(b"<plist")
-        .and_then(<[u8]>::first)
-        .is_some_and(|&next| next == b'>' || next == b'/' || next.is_ascii_whitespace())
+/// What is unsupported about an OpenStep plist holding a `<...>` value: data, or a
+/// number, boolean or date as GNUstep writes one.
+const OPENSTEP_DATA: &str = "binary data (or another `<...>` value) in an old-style \
+     (OpenStep) plist, which a rewrite would turn into text; convert the file to XML or \
+     binary first, on macOS with `plutil -convert xml1 FILE`";
+
+/// What an OpenStep plist may hold next.
+#[derive(Clone, Copy, PartialEq)]
+enum Expected {
+    Key,
+    KeyEnd,
+    Value,
+    /// A value, or the end of the array.
+    Element,
+    ValueEnd,
+    Nothing,
 }
 
-/// Take a rejected document apart iteratively. Letting it fall out of scope would
-/// run the recursive `Drop` that the depth check just refused to run itself.
-fn dismantle(value: plist::Value) {
-    let mut pending = vec![value];
-    while let Some(value) = pending.pop() {
-        match value {
-            plist::Value::Dictionary(d) => pending.extend(d.into_iter().map(|(_, v)| v)),
-            plist::Value::Array(a) => pending.extend(a),
-            _ => {}
+impl Expected {
+    /// What comes after `token`, a separator, a bracket or the quote of a word, in the
+    /// innermost of the `open` brackets, which it updates. `None` where the format has no
+    /// such token. The last value of a dictionary may lack its `;`.
+    fn after(self, token: u8, open: &mut Vec<u8>) -> Option<Expected> {
+        use Expected::{Element, Key, KeyEnd, Nothing, Value, ValueEnd};
+        let innermost = open.last().copied();
+        Some(match (self, token) {
+            (Value | Element, b'{' | b'(') => {
+                open.push(token);
+                if token == b'{' {
+                    Key
+                } else {
+                    Element
+                }
+            }
+            (Key | ValueEnd, b'}') | (Element | ValueEnd, b')') => {
+                let opening = if token == b'}' { b'{' } else { b'(' };
+                open.pop().filter(|open| *open == opening)?;
+                if open.is_empty() {
+                    Nothing
+                } else {
+                    ValueEnd
+                }
+            }
+            (Key, b'"') => KeyEnd,
+            (KeyEnd, b'=') => Value,
+            (Value | Element, b'"') => ValueEnd,
+            (KeyEnd, b';') => Key,
+            (ValueEnd, b';') if innermost == Some(b'{') => Key,
+            (ValueEnd, b',') if innermost == Some(b'(') => Element,
+            _ => return None,
+        })
+    }
+}
+
+/// `bytes`, an OpenStep plist, written so that the `plist` reader takes it as macOS
+/// does. That reader can miss the end of a comment, at a second `*` beside either end
+/// (`/** a **/`) or a carriage return alone, and then drops what follows without an
+/// error, so each comment becomes a space. It makes an integer of a bare word that
+/// looks like one (755 of `0755`), where the format has only strings, so each bare word
+/// is quoted. A key without a value (`{ a; }`) is its own value, where the reader takes
+/// the next key for it, so it is written out. It also fails on text of fewer than 8
+/// bytes (`{}`), so what is shorter ends in spaces. What does not open with a dictionary
+/// is left to be refused.
+///
+/// The reader passes over separators without a look at them, and so reads other values
+/// than are there from a file that lacks one, or from JSON (`{"a":1}` holds `:1`), so
+/// text the format does not allow is refused. So is a `<...>` value, which the reader
+/// takes for text.
+fn openstep_as_macos_reads_it(bytes: &[u8]) -> Result<Cow<'_, [u8]>, ParseFailure> {
+    let mut text = Vec::with_capacity(bytes.len());
+    let mut open = Vec::new();
+    let mut expected = Expected::Value;
+    let mut key: Cow<'_, [u8]> = Cow::Borrowed(b"");
+    let mut at = 0;
+    while let Some(&byte) = bytes.get(at) {
+        let rest = &bytes[at..];
+        let as_it_is = |len: usize| (len, Cow::Borrowed(&rest[..len]));
+        let (len, written) = match byte {
+            b' ' | b'\t' | b'\r' | b'\n' => as_it_is(1),
+            b'/' if rest.starts_with(b"//") => (line_len(rest), Cow::Borrowed(&b" "[..])),
+            b'/' if rest.starts_with(b"/*") => {
+                let end = rest[2..].windows(2).position(|end| end == b"*/");
+                let end = end.ok_or_else(|| ParseFailure::syntax("a comment does not end"))?;
+                (end + 4, Cow::Borrowed(&b" "[..]))
+            }
+            b'{' => as_it_is(1),
+            _ if open.is_empty() && expected == Expected::Value => {
+                return Ok(Cow::Borrowed(bytes));
+            }
+            b'}' | b'(' | b')' | b',' | b'=' | b';' => as_it_is(1),
+            b'"' | b'\'' => as_it_is(quoted_len(rest)),
+            b'<' => return Err(ParseFailure::Unsupported(OPENSTEP_DATA)),
+            _ => {
+                let ends = |byte: &u8| b" \t\r\n{}(),;=".contains(byte);
+                let word = &rest[..rest.iter().position(ends).unwrap_or(rest.len())];
+                let mut quoted = vec![b'"'];
+                for &byte in word {
+                    if matches!(byte, b'"' | b'\\') {
+                        quoted.push(b'\\');
+                    }
+                    quoted.push(byte);
+                }
+                quoted.push(b'"');
+                (word.len(), Cow::Owned(quoted))
+            }
+        };
+        let token = match written[0] {
+            b'\'' => b'"',
+            token => token,
+        };
+        if !token.is_ascii_whitespace() {
+            if (expected, token) == (Expected::KeyEnd, b';') {
+                text.push(b'=');
+                text.extend_from_slice(&key);
+            }
+            let next = expected.after(token, &mut open).ok_or_else(|| {
+                let before = String::from_utf8_lossy(&bytes[..at]);
+                let message = "not expected here in an old-style (OpenStep) plist";
+                ParseFailure::syntax_at(&before, before.len(), message)
+            })?;
+            if expected == Expected::Key {
+                key = written.clone();
+            }
+            expected = next;
+        }
+        text.extend_from_slice(&written);
+        at += len;
+    }
+    text.resize(text.len().max(8), b' ');
+    Ok(Cow::Owned(text))
+}
+
+/// How long the line is that `text` opens with, without its end.
+fn line_len(text: &[u8]) -> usize {
+    text.iter()
+        .position(|byte| b"\r\n".contains(byte))
+        .unwrap_or(text.len())
+}
+
+/// How long the OpenStep string is that `text` opens with, its quotes included, or
+/// all of `text` where it does not end.
+fn quoted_len(text: &[u8]) -> usize {
+    let mut at = 1;
+    while let Some(&byte) = text.get(at) {
+        at += if byte == b'\\' { 2 } else { 1 };
+        if byte == text[0] {
+            return at;
         }
     }
+    text.len()
+}
+
+/// Where in an XML document an element first holds a reference to an entity other than
+/// XML's five. The `plist` reader drops one from a string without an error, and only a
+/// DTD could say what it stands for. A DOCTYPE, ahead of the first element, can hold an
+/// `&` in its DTD's URL.
+fn undefined_entity(text: &str) -> Option<usize> {
+    markup(text)
+        .skip_while(|markup| markup.starts_with('&') || markup.starts_with("<!"))
+        .find(|markup| {
+            let Some(reference) = markup.strip_prefix('&') else {
+                return false;
+            };
+            let end = reference.find([';', '&', '<']).unwrap_or(reference.len());
+            let (name, after) = reference.split_at(end);
+            let defined =
+                name.starts_with('#') || ["amp", "lt", "gt", "quot", "apos"].contains(&name);
+            !defined && after.starts_with(';')
+        })
+        .map(|markup| text.len() - markup.len())
+}
+
+/// Whether an XML document that opens a `<plist>` element closes it too. Called
+/// only on a document plist's reader accepted. The reader skips that element's
+/// tags at both ends, so a file cut off after its root value, as an app caught
+/// mid-save leaves it, reads as complete; macOS's own parser refuses it as an
+/// unexpected end of file. A document that opens with another element (a bare
+/// `<dict>`) has none to close. The reader allows no element after the root value,
+/// so a `</plist>` anywhere is the close.
+fn closes_its_plist_element(text: &str) -> bool {
+    let mut tags = markup(text).filter(|tag| tag.starts_with('<') && !tag.starts_with("<!"));
+    let opens = tags
+        .next()
+        .and_then(|tag| tag.strip_prefix("<plist"))
+        .is_some_and(|rest| {
+            rest.starts_with(|c: char| c == '>' || c == '/' || c.is_ascii_whitespace())
+        });
+    !opens
+        || tags.any(|tag| {
+            tag.strip_prefix("</plist")
+                .is_some_and(|rest| rest.trim_ascii_start().starts_with('>'))
+        })
+}
+
+/// Whether the `plist` reader takes `bytes` for XML: neither binary nor, as
+/// OpenStep text is, opening with anything but whitespace ahead of its first `<`.
+fn reads_as_xml(bytes: &[u8]) -> bool {
+    let first_tag = bytes.iter().position(|&byte| byte == b'<');
+    let before = String::from_utf8_lossy(&bytes[..first_tag.unwrap_or(0)]);
+    let before = before.trim_start_matches(BYTE_ORDER_MARK);
+    !bytes.starts_with(b"bplist00") && first_tag.is_some() && before.trim().is_empty()
 }
 
 /// The parts of a binary plist the expansion check reads: the trailer's fields,
-/// and the object table they locate, cut off where the trailer starts.
+/// and the object table they locate, which ends at `body_len`, where the trailer
+/// starts.
 struct ObjectTable<'a> {
-    body: &'a [u8],
+    bytes: &'a [u8],
+    body_len: usize,
     offset_size: usize,
     ref_size: usize,
     objects: usize,
@@ -240,7 +378,8 @@ impl ObjectTable<'_> {
         let widths = [1, 2, 3, 4, 8];
         let (offset_size, ref_size) = (usize::from(trailer[6]), usize::from(trailer[7]));
         let table = ObjectTable {
-            body: &bytes[..body_len],
+            bytes,
+            body_len,
             offset_size,
             ref_size,
             objects: field(8)?,
@@ -260,20 +399,21 @@ impl ObjectTable<'_> {
     /// Object `index`, or `None` where the reader refuses it when it gets there.
     fn object(&self, index: usize) -> Option<Object> {
         let at = self.offsets_at + index * self.offset_size;
-        let at = usize::try_from(big_endian(self.body, at, self.offset_size)?).ok()?;
-        let token = *self.body.get(at)?;
+        let at = usize::try_from(big_endian(self.bytes, at, self.offset_size)?).ok()?;
+        let token = *self.bytes[..self.body_len].get(at)?;
         let (kind, short_len) = (token >> 4, token & 0x0f);
         let (len, after) = if short_len == 0x0f && matches!(kind, 0x4 | 0x5 | 0x6 | 0xa | 0xd) {
-            let width = 1 << (self.body.get(at + 1)? & 0x03);
-            (big_endian(self.body, at + 2, width)?, at + 2 + width)
+            let width = 1 << (self.bytes.get(at + 1)? & 0x03);
+            (big_endian(self.bytes, at + 2, width)?, at + 2 + width)
         } else {
             (u64::from(short_len), at + 1)
         };
         let len = usize::try_from(len).ok()?;
+        // The reader measures from the start of the object, so what it takes can run
+        // into the trailer by the bytes of the token and the length.
         let fits = |bytes: usize| {
-            after
-                .checked_add(bytes)
-                .is_some_and(|end| end <= self.body.len())
+            at.checked_add(bytes)
+                .is_some_and(|end| end <= self.body_len)
         };
         let object = match kind {
             0xa | 0xd => {
@@ -311,7 +451,7 @@ impl ObjectTable<'_> {
     /// The object the reference `n` of the container at `refs_at` names, if the
     /// table holds one.
     fn reference(&self, refs_at: usize, n: usize) -> Option<usize> {
-        let object = big_endian(self.body, refs_at + n * self.ref_size, self.ref_size)?;
+        let object = big_endian(self.bytes, refs_at + n * self.ref_size, self.ref_size)?;
         usize::try_from(object)
             .ok()
             .filter(|&object| object < self.objects)
@@ -320,9 +460,9 @@ impl ObjectTable<'_> {
 
 /// How much a binary plist grows, in estimated bytes, from the copies the `plist`
 /// reader makes of its shared objects: it copies an object into every place that
-/// refers to it while it builds the tree, before the depth check can look at it, so
-/// an object table that refers to one array ten times per level grows tenfold per
-/// level, and a file of 134 bytes reaches gigabytes. The walk stops once the copies
+/// refers to it while it builds the tree, so an object table that refers to one array
+/// ten times per level grows tenfold per level, and a file of 134 bytes reaches
+/// gigabytes well within the depth the reader allows. The walk stops once the copies
 /// pass the limit, and returns what they came to by then; `None` when the reader
 /// refuses the trailer before reading any object.
 ///
@@ -364,7 +504,7 @@ fn shared_copies(bytes: &[u8]) -> Option<u64> {
     let mut seen = vec![Seen::Not; table.objects];
     let mut open: Vec<Open> = Vec::new();
     let mut copies = 0u64;
-    let mut unshared_left = table.body.len() as u64;
+    let mut unshared_left = table.body_len as u64;
     let mut first_use = |encoded: u64| {
         let overlaps = encoded > unshared_left;
         unshared_left = unshared_left.saturating_sub(encoded);
@@ -463,18 +603,29 @@ impl Format for Plist {
         {
             return Err(ParseFailure::TooLarge);
         }
+        let is_xml = reads_as_xml(bytes);
+        let bytes = &*if is_xml || bytes.starts_with(b"bplist00") {
+            Cow::Borrowed(bytes)
+        } else {
+            openstep_as_macos_reads_it(bytes)?
+        };
+        // The reader refuses XML that is not UTF-8, in its own words.
+        let xml = std::str::from_utf8(bytes).ok().filter(|_| is_xml);
+        if let Some((text, at)) = xml.and_then(|text| Some((text, undefined_entity(text)?))) {
+            let message = "a reference to an entity other than XML's own five";
+            return Err(ParseFailure::syntax_at(text, at, message));
+        }
         let value = plist::Value::from_reader(Cursor::new(bytes)).map_err(|error| {
+            let message = error.to_string();
             if error.is_io() || error.is_eof() {
                 ParseFailure::syntax("ends early or is malformed")
+            } else if message.starts_with("DepthLimit") {
+                ParseFailure::TooDeep
             } else {
-                ParseFailure::syntax(error)
+                ParseFailure::syntax(message)
             }
         })?;
-        if !nests_within_limit(&value) {
-            dismantle(value);
-            return Err(ParseFailure::TooDeep);
-        }
-        if !closes_its_plist_element(bytes) {
+        if xml.is_some_and(|text| !closes_its_plist_element(text)) {
             return Err(ParseFailure::syntax(
                 "ends before the `</plist>` that closes its `<plist>`",
             ));
@@ -519,13 +670,9 @@ impl Format for Plist {
         let current = session.current;
         let mut carried = Carried::default();
         if current == CurrentBytes::Xml || !emits {
-            let mut in_target = Represented::default();
-            let mut in_result = Represented::default();
-            collect_represented(target, &mut ManagedPath::new(), &mut in_target);
-            collect_represented(result, &mut ManagedPath::new(), &mut in_result);
-            carried = carried_over(&in_target, &in_result);
+            carry_over(vec![target], vec![result], &mut carried);
         }
-        let mut kept = Vec::new();
+        let mut kept = Kept::default();
         check_xml_representable(
             result,
             &carried,
@@ -533,7 +680,7 @@ impl Format for Plist {
             &mut DiagnosticPath::new(),
             &mut kept,
         )?;
-        Ok(kept)
+        Ok(kept.into_warnings())
     }
 
     fn normalize_for_run(
@@ -590,6 +737,11 @@ impl Format for Plist {
 /// Completes the pass-through report for a byte XML cannot carry.
 const XML_UNREPRESENTABLE_REMEDY: &str =
     "pass --plist-format binary (or set `binary = true`) to store it properly";
+
+/// What a run says of the characters it keeps past the first [`NAMED`].
+const MORE_KEPT: &str = "keys and strings hold a character XML 1.0 cannot represent, and \
+     are kept as they are because the file already holds them; pass --plist-format binary \
+     (or set `binary = true`) to store them properly";
 
 /// Why an XML run cannot keep a date as it stands -- the tail of the normalization
 /// warning and of the collapse warning.
@@ -679,12 +831,14 @@ impl CurrentBytes {
         if bytes.starts_with(b"bplist0") {
             return CurrentBytes::Binary;
         }
-        let mut rest = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
         // Settled before anything is skipped: a file holding only a comment holds
         // something, and blaming an absent target for its contents would be wrong.
-        if is_blank(rest) {
+        if is_blank(bytes) {
             return CurrentBytes::Absent;
         }
+        let mut rest = bytes
+            .strip_prefix(BYTE_ORDER_MARK.as_bytes())
+            .unwrap_or(bytes);
         loop {
             rest = match rest.iter().position(|b| !b.is_ascii_whitespace()) {
                 Some(i) => &rest[i..],
@@ -718,44 +872,40 @@ impl CurrentBytes {
     }
 }
 
-/// Where each unrepresentable string and dictionary key of a document sits, keys
-/// and values kept apart: a byte the file holds as a key says nothing about writing
-/// it as a value. Paired with the path so pre-existence can be judged by *position*
-/// -- a value still at the place the file had it is one this run is not responsible
-/// for, while the same text somewhere new is. The path stops at an array, as a
-/// managed one does, so an element that only moved within its array is still where
-/// the file had it.
+/// What the nodes at one managed path hold: the unrepresentable strings among them,
+/// and the nodes a key further down. The path stops at an array, as a managed one
+/// does, so an array stands for its elements, and one that only moved within its
+/// array is still where the file had it.
 #[derive(Default)]
-struct Represented {
-    keys: HashSet<(ManagedPath, String)>,
-    values: HashSet<(ManagedPath, String)>,
+struct Level<'n> {
+    values: HashSet<&'n str>,
+    below: HashMap<&'n str, Vec<&'n Node<PlistLeaf>>>,
 }
 
-fn collect_represented(node: &Node<PlistLeaf>, path: &mut ManagedPath, into: &mut Represented) {
-    match node {
-        Node::Map(m) => {
-            for (key, value) in m {
-                path.push(key.clone());
-                if xml_unrepresentable(key).is_some() {
-                    into.keys.insert((path.clone(), key.clone()));
+impl<'n> Level<'n> {
+    fn of(mut nodes: Vec<&'n Node<PlistLeaf>>) -> Level<'n> {
+        let mut level = Level::default();
+        while let Some(node) = nodes.pop() {
+            match node {
+                Node::Map(m) => {
+                    for (key, value) in m {
+                        level.below.entry(key).or_default().push(value);
+                    }
                 }
-                collect_represented(value, path, into);
-                path.pop();
+                Node::Array(a) => nodes.extend(a),
+                Node::Leaf(PlistLeaf::String(text)) if xml_unrepresentable(text).is_some() => {
+                    level.values.insert(text);
+                }
+                Node::Leaf(_) => {}
             }
         }
-        Node::Array(a) => {
-            for element in a {
-                collect_represented(element, path, into);
-            }
-        }
-        Node::Leaf(PlistLeaf::String(text)) if xml_unrepresentable(text).is_some() => {
-            into.values.insert((path.clone(), text.clone()));
-        }
-        Node::Leaf(_) => {}
+        level
     }
 }
 
-/// The texts that are in the output for a reason other than this run.
+/// The texts that are in the output for a reason other than this run, keys and
+/// values kept apart: a byte the file holds as a key says nothing about writing it
+/// as a value.
 ///
 /// Position decides *pre-existence* -- a text still at the place the file had it is
 /// one the run did not put there -- but licensing is by text: once such an
@@ -763,18 +913,54 @@ fn collect_represented(node: &Node<PlistLeaf>, path: &mut ManagedPath, into: &mu
 /// another key introduces nothing. When the target's own copy is pruned instead,
 /// nothing carries over and the byte becomes this run's alone.
 #[derive(Default)]
-struct Carried {
-    keys: HashSet<String>,
-    values: HashSet<String>,
+struct Carried<'n> {
+    keys: HashSet<&'n str>,
+    values: HashSet<&'n str>,
 }
 
-fn carried_over(target: &Represented, result: &Represented) -> Carried {
-    let texts = |a: &HashSet<(ManagedPath, String)>, b: &HashSet<(ManagedPath, String)>| {
-        a.intersection(b).map(|(_, text)| text.clone()).collect()
-    };
-    Carried {
-        keys: texts(&target.keys, &result.keys),
-        values: texts(&target.values, &result.values),
+/// Collects into `carried` what `target` and `result`, the nodes each document
+/// holds at one managed path, both hold there or below.
+fn carry_over<'n>(
+    target: Vec<&'n Node<PlistLeaf>>,
+    result: Vec<&'n Node<PlistLeaf>>,
+    carried: &mut Carried<'n>,
+) {
+    let (target, mut result) = (Level::of(target), Level::of(result));
+    carried
+        .values
+        .extend(target.values.intersection(&result.values));
+    for (key, target_below) in target.below {
+        let Some(result_below) = result.below.remove(key) else {
+            continue;
+        };
+        if xml_unrepresentable(key).is_some() {
+            carried.keys.insert(key);
+        }
+        carry_over(target_below, result_below, carried);
+    }
+}
+
+/// The characters XML cannot carry that a run keeps: a warning for each of the
+/// first [`NAMED`], and how many more there are.
+#[derive(Default)]
+struct Kept {
+    named: Vec<Warning<PlistLeaf>>,
+    more: usize,
+}
+
+impl Kept {
+    fn into_warnings(self) -> Vec<Warning<PlistLeaf>> {
+        let mut warnings = self.named;
+        if self.more > 0 {
+            warnings.push(Warning {
+                path: DiagnosticPath::new(),
+                kind: WarningKind::MoreAlike {
+                    more: self.more,
+                    what: MORE_KEPT,
+                },
+            });
+        }
+        warnings
     }
 }
 
@@ -788,40 +974,41 @@ fn carried_over(target: &Represented, result: &Represented) -> Carried {
 /// it counts as already written, and dropping that gate reopens issue #33.
 fn check_xml_representable(
     node: &Node<PlistLeaf>,
-    carried: &Carried,
+    carried: &Carried<'_>,
     current: CurrentBytes,
     path: &mut DiagnosticPath,
-    kept: &mut Vec<Warning<PlistLeaf>>,
+    kept: &mut Kept,
 ) -> Result<(), Error> {
-    let judge = |text: &str,
-                 as_key: bool,
-                 path: &DiagnosticPath,
-                 kept: &mut Vec<Warning<PlistLeaf>>|
-     -> Result<(), Error> {
-        let Some(character) = xml_unrepresentable(text) else {
-            return Ok(());
+    let judge =
+        |text: &str, as_key: bool, path: &DiagnosticPath, kept: &mut Kept| -> Result<(), Error> {
+            let Some(character) = xml_unrepresentable(text) else {
+                return Ok(());
+            };
+            let side = if as_key {
+                &carried.keys
+            } else {
+                &carried.values
+            };
+            if side.contains(text) {
+                if kept.named.len() == NAMED {
+                    kept.more += 1;
+                    return Ok(());
+                }
+                kept.named.push(Warning {
+                    path: path.clone(),
+                    kind: WarningKind::NonConformingByteKept {
+                        character,
+                        because: XML_UNREPRESENTABLE_REMEDY,
+                    },
+                });
+                return Ok(());
+            }
+            Err(Error::PlistXmlUnrepresentable {
+                path: path.render(Plist::KIND.path_sep()),
+                character,
+                current,
+            })
         };
-        let side = if as_key {
-            &carried.keys
-        } else {
-            &carried.values
-        };
-        if side.contains(text) {
-            kept.push(Warning {
-                path: path.clone(),
-                kind: WarningKind::NonConformingByteKept {
-                    character,
-                    because: XML_UNREPRESENTABLE_REMEDY,
-                },
-            });
-            return Ok(());
-        }
-        Err(Error::PlistXmlUnrepresentable {
-            path: path.render(Plist::KIND.path_sep()),
-            character,
-            current,
-        })
-    };
     match node {
         Node::Map(m) => {
             for (key, value) in m {
@@ -980,6 +1167,7 @@ impl From<&PlistLeaf> for plist::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::format::PLIST_MAX_DEPTH;
     use crate::reconcile::{reconcile, Options};
     use std::collections::HashMap;
 
@@ -1183,6 +1371,99 @@ mod tests {
         assert!(started.elapsed().as_secs() < 5);
     }
 
+    /// How many values `value` holds, and the bytes of its strings and data.
+    fn size_of(value: &plist::Value) -> (u64, u64) {
+        let of_all = |values: &mut dyn Iterator<Item = &plist::Value>| {
+            values
+                .map(size_of)
+                .fold((1, 0), |sum, size| (sum.0 + size.0, sum.1 + size.1))
+        };
+        match value {
+            plist::Value::Array(a) => of_all(&mut a.iter()),
+            plist::Value::Dictionary(d) => {
+                let (values, payload) = of_all(&mut d.values());
+                (
+                    values,
+                    payload + d.keys().map(|key| key.len() as u64).sum::<u64>(),
+                )
+            }
+            plist::Value::String(s) => (1, s.len() as u64),
+            plist::Value::Data(d) => (1, d.len() as u64),
+            _ => (1, 0),
+        }
+    }
+
+    // Whatever one byte is changed to, a file the reader takes holds no more than the
+    // walk counted, beside what the file itself has room for.
+    #[test]
+    fn the_expansion_walk_counts_every_object_the_reader_accepts() {
+        let level = |fan: u8, next: u8| [vec![0xa0 | fan], vec![next; fan.into()]].concat();
+        let levels = [
+            level(9, 2),
+            level(9, 3),
+            level(9, 4),
+            b"\x5f\x10\x03abc".to_vec(),
+        ];
+        // The offsets stand before the last object, so that it ends at the trailer, whose
+        // first bytes the reader does not look at.
+        let ending_with = |last: &[u8], unread: [u8; 6]| {
+            let mut bytes = b"bplist00".to_vec();
+            let mut offsets = Vec::new();
+            for object in &levels {
+                offsets.push(bytes.len() as u8);
+                bytes.extend(object);
+            }
+            let table_at = bytes.len();
+            offsets.insert(0, (table_at + levels.len() + 1) as u8);
+            bytes.extend(&offsets);
+            bytes.extend(last);
+            bytes.extend(unread);
+            bytes.extend([1, 1]);
+            for field in [offsets.len(), 0, table_at] {
+                bytes.extend((field as u64).to_be_bytes());
+            }
+            bytes
+        };
+        let (mut read, mut expanded) = (0, 0);
+        for file in [
+            ending_with(&[0xa2, 1, 4], [4; 6]),
+            ending_with(&[0xaf, 0x10, 2, 1, 4], [4; 6]),
+            ending_with(&[0xd1, 4, 1], [4; 6]),
+            ending_with(&[0xdf, 0x11, 0, 1, 4, 1], [4; 6]),
+            ending_with(&[0xaf], [0x10, 1, 1, 4, 4, 4]),
+        ] {
+            for at in 8..file.len() {
+                let was = file[at];
+                let changes = [was, was ^ 1, was ^ 0x10, was ^ 0x20, was.wrapping_add(1)];
+                for byte in changes
+                    .into_iter()
+                    .chain(0..=9)
+                    .chain([0x0f, 0x5f, 0xaf, 0xff])
+                {
+                    let mut bytes = file.clone();
+                    bytes[at] = byte;
+                    let Ok(value) = plist::Value::from_reader(Cursor::new(&bytes)) else {
+                        continue;
+                    };
+                    let (values, payload) = size_of(&value);
+                    let copies = shared_copies(&bytes).expect("a table the reader reads");
+                    let own = bytes.len() as u64;
+                    assert!(
+                        values * EXPANDED_VALUE_COST + payload
+                            <= copies + own * (EXPANDED_VALUE_COST + 3),
+                        "{values} values, {payload} bytes, {copies} counted: byte {at} is {byte:#x}"
+                    );
+                    read += 1;
+                    expanded += usize::from(values > own);
+                }
+            }
+        }
+        assert!(
+            read > 500 && expanded > 200,
+            "{read} read, {expanded} expanded"
+        );
+    }
+
     #[test]
     fn a_trailer_the_reader_refuses_is_left_to_it() {
         let valid = binary(&pdict_of(vec![("a", pint(1))]));
@@ -1277,11 +1558,324 @@ mod tests {
         }
     }
 
+    /// An XML plist whose dictionary holds `body`.
+    fn xml_dict(body: &str) -> String {
+        format!("<?xml version=\"1.0\"?>\n<plist version=\"1.0\"><dict>{body}</dict></plist>\n")
+    }
+
+    #[test]
+    fn cdata_in_a_string_or_a_key_is_read_as_the_text_it_holds() {
+        for (cdata, plain) in [
+            (
+                "<key>k</key><string><![CDATA[a && b > \"<c>\"]]></string>",
+                "<key>k</key><string>a &amp;&amp; b &gt; \"&lt;c&gt;\"</string>",
+            ),
+            (
+                "<key>k</key><string>a&amp;<![CDATA[&lt;]]>b<![CDATA[]]><![CDATA[\u{e9}\u{1f600}]]> </string>",
+                "<key>k</key><string>a&amp;&amp;lt;b\u{e9}\u{1f600} </string>",
+            ),
+            (
+                "<key>k</key><string><![CDATA[]]]]><![CDATA[>]]></string>",
+                "<key>k</key><string>]]&gt;</string>",
+            ),
+            (
+                "<key>a<![CDATA[<b>]]></key><true/>",
+                "<key>a&lt;b&gt;</key><true/>",
+            ),
+            (
+                "<key>k</key><string><![CDATA[<!-- c --><?p?></plist>]]></string>",
+                "<key>k</key><string>&lt;!-- c --&gt;&lt;?p?&gt;&lt;/plist&gt;</string>",
+            ),
+            (
+                "<!-- <![CDATA[ --><?p <![CDATA[ ?><key>k</key><string>v<!-- <![CDATA[x]]> --></string>",
+                "<key>k</key><string>v</string>",
+            ),
+        ] {
+            let read = |body: &str| Plist::parse(xml_dict(body).as_bytes()).unwrap();
+            assert_eq!(read(cdata), read(plain), "{cdata}");
+        }
+        let marked = format!(
+            "\u{feff}{}",
+            xml_dict("<key>k</key><string><![CDATA[v]]></string>")
+        );
+        assert_eq!(
+            Plist::parse(marked.as_bytes()).unwrap(),
+            Plist::parse(xml_dict("<key>k</key><string>v</string>").as_bytes()).unwrap()
+        );
+    }
+
+    #[test]
+    fn cdata_anywhere_else_is_refused() {
+        for body in [
+            "<![CDATA[junk]]><key>k</key><string>v</string>",
+            "<key>k</key><true><![CDATA[junk]]></true>",
+            "<key>k</key><data><![CDATA[aGVs]]>bG8=</data>",
+            "<key>k</key><date><![CDATA[2020-01-02T03:04:05Z]]></date>",
+            "<key>k</key><integer>4<![CDATA[2]]></integer>",
+            "<key>k</key><real>1<![CDATA[.5]]></real>",
+            "<key>k</key><string><![CDATA[v</string>",
+        ] {
+            assert!(
+                matches!(
+                    Plist::parse(xml_dict(body).as_bytes()),
+                    Err(ParseFailure::Syntax(_))
+                ),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_reference_to_an_entity_xml_does_not_define_is_refused() {
+        let detail = |document: &str| match Plist::parse(document.as_bytes()) {
+            Err(ParseFailure::Syntax(detail)) => detail,
+            other => panic!("{document}: {other:?}"),
+        };
+        for body in [
+            "<key>k</key><string>a&nbsp;b</string>",
+            "<key>a&b;</key><string>v</string>",
+            "<key>k</key><integer>1&x;</integer>",
+        ] {
+            let message = detail(&xml_dict(body));
+            assert!(message.contains("other than XML's own five"), "{message}");
+        }
+        let declared = xml_dict("<key>k</key><string>a&x;b</string>").replacen(
+            "?>\n",
+            "?>\n<!DOCTYPE plist [<!ENTITY x \"y\">]>\n",
+            1,
+        );
+        let message = detail(&declared);
+        assert!(message.starts_with("line 3, column 49: "), "{message}");
+        for body in [
+            "<key>k</key><string>a & b;</string>",
+            "<key>k&</key><true/>",
+        ] {
+            detail(&xml_dict(body));
+        }
+    }
+
+    #[test]
+    fn references_xml_defines_are_read_and_others_ignored_where_they_are_no_text() {
+        for body in [
+            "<key>k</key><string>&amp;&lt;&gt;&quot;&apos;&#65;&#x42;</string>",
+            "<!-- &x; --><?p &x; ?><key>k</key><string><![CDATA[&<>\"']]>AB</string>",
+            "<key>k</key><string>&amp;&lt;&gt;&quot;&apos;<![CDATA[]]>AB<!-- &x; --></string>",
+        ] {
+            let node = Plist::parse(xml_dict(body).as_bytes()).unwrap();
+            assert_eq!(
+                node.as_map().unwrap()["k"],
+                Node::Leaf(PlistLeaf::String("&<>\"'AB".to_string())),
+                "{body}"
+            );
+        }
+        let url = xml_dict("<key>k</key><true/>").replacen(
+            "?>\n",
+            "?>\n<!DOCTYPE plist SYSTEM \"http://x/a.dtd?a=1&b;\">\n",
+            1,
+        );
+        assert!(Plist::parse(url.as_bytes()).is_ok());
+    }
+
+    // The reader does not see these comments end, and dropped `a` with them.
+    #[test]
+    fn a_comment_in_an_openstep_plist_ends_where_it_ends() {
+        let whole = Plist::parse(b"{ a = \"1\"; b = \"2\"; }").unwrap();
+        for text in [
+            "{ /** x **/ a = 1; /* y */ b = \"2\"; }",
+            "/**/ { a = 1; /***/ b = \"2\"; /* z */ }",
+            "/* a = 3; */{/*/ c = 1; */ a = 1;/*x*/b = \"2\"; }",
+            "// one\r{ a = 1; // two **/\r\n b = \"2\"; } // three",
+        ] {
+            assert_eq!(Plist::parse(text.as_bytes()).unwrap(), whole, "{text:?}");
+        }
+        let latin1 = [b"/* \xe9 */ ".as_slice(), b"{ a = 1; b = \"2\"; }"].concat();
+        assert_eq!(Plist::parse(&latin1).unwrap(), whole);
+        for text in ["{ a = 1; /* b = 2; }", "{ a = 1; /*/ b = 2; }", "/* {}"] {
+            assert!(
+                matches!(Plist::parse(text.as_bytes()), Err(ParseFailure::Syntax(_))),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_value_in_angle_brackets_in_an_openstep_plist_is_refused() {
+        for text in [
+            "{ a = <0fbd77>; }",
+            "{ a = <0f bd 77>; }",
+            "{ a = <>; }",
+            "{ a = (1, <0f>); }",
+            "{ a = { b = (\"x\"<0f>); }; }",
+            "{ <0f> = 1; }",
+            "{ a = <*I5>; }",
+            "{ a = <[D713]>; }",
+            "/* c */ { a = /* d */<0f>; }",
+        ] {
+            assert!(
+                matches!(
+                    Plist::parse(text.as_bytes()),
+                    Err(ParseFailure::Unsupported(OPENSTEP_DATA))
+                ),
+                "{text}"
+            );
+        }
+        for text in [
+            "{ a = \"<0f>\"; b = '<0f>'; \"<c>\" = \"\\\"<0f>\"; }",
+            "/* <0f> */ { a = 1; // <0f>\n }",
+            "{ a = x<0f>; }",
+        ] {
+            assert!(Plist::parse(text.as_bytes()).is_ok(), "{text}");
+        }
+        let holding = pdict_of(vec![(
+            "a",
+            plist::Value::String("{ b = <0f>; }".to_owned()),
+        )]);
+        let xml = xml_dict("<key>a</key><string>{ b = &lt;0f&gt;; }</string>");
+        for bytes in [&binary(&holding), xml.as_bytes()] {
+            assert_eq!(
+                Plist::parse(bytes).unwrap(),
+                Plist::decode(&holding).unwrap()
+            );
+        }
+    }
+
+    // The reader makes 755 of `0755`, and refuses a number for a key.
+    #[test]
+    fn a_bare_word_in_an_openstep_plist_is_a_string() {
+        let text = r#"{ 80 = 0755; a=/*c*/-1.5; b = (0x1F,+1,YES); c = x"\y'z; ü = /usr/é; }"#;
+        let quoted = r#"{ "80" = "0755"; "a" = "-1.5"; "b" = ("0x1F", "+1", "YES");
+            "c" = "x\"\\y'z"; "ü" = "/usr/é"; }"#;
+        let parse = |text: &str| Plist::parse(text.as_bytes()).unwrap();
+        assert_eq!(parse(text), parse(quoted));
+        let mode = &parse(text).as_map().unwrap()["80"].clone();
+        assert_eq!(*mode, Node::Leaf(PlistLeaf::String("0755".to_owned())));
+    }
+
+    #[test]
+    fn an_openstep_key_without_a_value_is_its_own_value() {
+        let parse = |text: &str| Plist::parse(text.as_bytes()).unwrap();
+        for (short, whole) in [
+            ("{ a; b; }", "{ a = a; b = b; }"),
+            (
+                "{ a; b = c; 'd e' /* f */; }",
+                "{ a = a; b = c; 'd e' = 'd e'; }",
+            ),
+            (
+                "{ a = { b; }; c; d = (x, y); }",
+                "{ a = { b = b; }; c = c; d = (x, y); }",
+            ),
+        ] {
+            assert_eq!(parse(short), parse(whole), "{short}");
+        }
+    }
+
+    #[test]
+    fn text_no_openstep_plist_holds_is_refused() {
+        for text in [
+            r#"{"theme":"dark","size":12}"#,
+            r#"{"a": "b", "c": "d"}"#,
+            r#"{"a":{"b":[1,2]}}"#,
+            r#"{ "a" : 1 }"#,
+            "{ a = ; b = \"c\"; d = ; }",
+            "{ a = 1/* c */; }",
+            "{ a = b c = d }",
+            "{ a = b = c; }",
+            "{ a, b; }",
+            "{ = b; }",
+            "{ ; }",
+            "{ a }",
+            "{ a = (x;y); }",
+            "{ a = (x; y = z); }",
+            "{ a = b, c; }",
+            "{ a = (,x); }",
+            "{ a = {b = c;} d = e; }",
+            "{ a = b; } c",
+            "{ a b; c d; }",
+            "{ a \"b\"; }",
+            "{ a = b /* c */ d; }",
+            "{ a = (x y); }",
+            "{ a = (x, y}; }",
+            "{ a = { b = c; ); }",
+            "{ a = b; } }",
+        ] {
+            assert!(
+                matches!(
+                    Plist::parse(text.as_bytes()),
+                    Err(ParseFailure::Syntax(detail)) if detail.contains("not expected here")
+                ),
+                "{text}"
+            );
+        }
+        for text in ["{ a = (x, y,); b = z }", "{ a = (x, y); b = z; }"] {
+            let node = Plist::parse(text.as_bytes()).unwrap();
+            assert_eq!(node.as_map().unwrap().len(), 2, "{text}");
+        }
+    }
+
+    #[test]
+    fn an_empty_openstep_plist_is_read_however_short() {
+        for text in ["{}", "{ }\n", "/* c */ {}", "{} // c"] {
+            let node = Plist::parse(text.as_bytes()).unwrap();
+            assert!(node.as_map().unwrap().is_empty(), "{text}");
+        }
+    }
+
+    #[test]
+    fn an_openstep_string_that_looks_like_a_comment_is_kept() {
+        let text = r#"{ a = "/* \" */"; 'b' = '// "'; c = http://x/*y; "d\\" = z; }"#;
+        let node = Plist::parse(text.as_bytes()).unwrap();
+        let strings: Vec<(&str, &Node<PlistLeaf>)> = node
+            .as_map()
+            .unwrap()
+            .iter()
+            .map(|(key, value)| (key.as_str(), value))
+            .collect();
+        let string = |text: &str| Node::Leaf(PlistLeaf::String(text.to_owned()));
+        assert_eq!(
+            strings,
+            [
+                ("a", &string("/* \" */")),
+                ("b", &string("// \"")),
+                ("c", &string("http://x/*y")),
+                ("d\\", &string("z")),
+            ]
+        );
+    }
+
+    // A string of an OpenStep plist is no XML text.
+    #[test]
+    fn an_openstep_string_spelling_markup_is_left_alone() {
+        let node = Plist::parse(b"{ a = \"<![CDATA[x]]>&b;\"; }").unwrap();
+        assert_eq!(
+            node.as_map().unwrap()["a"],
+            Node::Leaf(PlistLeaf::String("<![CDATA[x]]>&b;".to_string()))
+        );
+    }
+
+    #[test]
+    fn a_closing_tag_in_cdata_or_a_comment_closes_nothing() {
+        for rest in [
+            "<string><![CDATA[</plist>]]></string></dict>",
+            "<string>v</string></dict><!-- </plist> -->",
+            "<string>v</string></dict><?p </plist>?>",
+        ] {
+            let cut = format!("<plist><dict><key>a</key>{rest}");
+            assert!(
+                matches!(
+                    Plist::parse(cut.as_bytes()),
+                    Err(ParseFailure::Syntax(detail)) if detail.contains("`</plist>`")
+                ),
+                "{cut}"
+            );
+            assert!(Plist::parse(format!("{cut}</plist>").as_bytes()).is_ok());
+        }
+    }
+
     #[test]
     fn nesting_is_capped_at_the_container_count() {
-        assert!(Plist::parse(deep_xml(MAX_DEPTH).as_bytes()).is_ok());
+        assert!(Plist::parse(deep_xml(PLIST_MAX_DEPTH).as_bytes()).is_ok());
         assert!(matches!(
-            Plist::parse(deep_xml(MAX_DEPTH + 1).as_bytes()),
+            Plist::parse(deep_xml(PLIST_MAX_DEPTH + 1).as_bytes()),
             Err(ParseFailure::TooDeep)
         ));
         // Deep enough that walking or dropping the tree would abort the process,
@@ -1301,9 +1895,9 @@ mod tests {
                 "</array>".repeat(depth)
             )
         };
-        assert!(Plist::parse(deep_arrays(MAX_DEPTH - 1).as_bytes()).is_ok());
+        assert!(Plist::parse(deep_arrays(PLIST_MAX_DEPTH - 1).as_bytes()).is_ok());
         assert!(matches!(
-            Plist::parse(deep_arrays(MAX_DEPTH).as_bytes()),
+            Plist::parse(deep_arrays(PLIST_MAX_DEPTH).as_bytes()),
             Err(ParseFailure::TooDeep)
         ));
     }

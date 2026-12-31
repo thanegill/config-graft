@@ -144,6 +144,7 @@ Removing an entry forgets it: what it applied stays where it is. To take it out,
 - The empty document is then the entry's BASE, so the next activation has nothing left to remove, and the entry can be deleted.
 - An entry declared for the first time has no BASE, so `settings = null` there removes nothing.
 - If the entry is skipped or fails, it keeps its BASE and the next activation tries again, so delete the entry only once an activation has reconciled it.
+- `managedXml` refuses `settings = null` at evaluation, since an XML document needs a root element. Set the root to `null` instead, such as `settings.configuration = null;`, which writes `<configuration/>` and removes what the entry applied. A root with a namespace prefix keeps its declaration: `settings."x:r"."@xmlns:x" = "<namespace>";`. Unlike `null` for another format, that creates a file that doesn't exist, holding only the root element, unless `createIfMissing` is off (NixOS).
 - `settings = {}`, the default, is different: it makes the entry inactive, so nothing is merged or removed. Unlike removing the entry, it keeps BASE: settings you add back later prune what the entry applied before.
 
 ## File entries
@@ -199,7 +200,9 @@ environment.managedJson."/var/lib/music-assistant/settings.json" = {
 - In XML, an attribute (`gui."@theme"`), a list of elements and the `"!DOCTYPE"` are marked like any key. The build also fails for these, saying what to mark instead:
   - a `#text` handed to the app as its element's only key: mark the element, whose value the text is;
   - a prefix handed to the app inside `"@xmlns"`: mark `"@xmlns:x"`, beside it;
-  - settings left with no root element once the marked keys are taken out, as `"!DOCTYPE"` beside a root element whose keys are all marked: mark the `"!DOCTYPE"` too.
+  - settings left with no root element once the marked keys are taken out, as `"!DOCTYPE"` beside a root element whose keys are all marked: mark the `"!DOCTYPE"` too;
+  - the root element itself, or the text that is its value: remove the entry, and what it applied stays.
+- In XML, an entry that only hands keys to the app declares the root element with nothing in it. So if the app has reduced the document to a root that holds only text, that text goes.
 - A key of the app's that is really named `_keep` can't be set in `settings`. Use a `source`.
 - A `source` is a finished file and holds no markers, a runtime one (a sops template) included. Pass `args = [ "--keep" "ui.theme" ]` instead: while it is there, that key is never pruned, whether `source` still holds it or not.
 
@@ -375,7 +378,7 @@ home.managedXml.".local/state/syncthing/config.xml" = {
 - a list as the root element's value: one item is the root element itself, and more than one fails the build;
 - a list whose path holds an empty name or a `/`, which `--list` cannot name. Neither is an XML name, so evaluation fails on it.
 
-**`lists`** names more paths for `--list`, written the same way (`lists = [ "configuration/folder" ];`). A `source` entry has no `settings` to read lists from, so `lists` is how it declares them. Without it, a list there is a list only where some input repeats it, or where every TARGET and DESIRED element there carries the field of a `mergeKeys` spec that applies to it. Beside `settings`, `lists` adds to the paths `settings` gives, for an element `settings` writes once as an attribute set that the app may repeat. A path that is the root element alone, that holds an empty name, or that starts with a name other than the root element `settings` declares, fails evaluation: config-graft would ignore the first and the last and refuse the second only at activation. A path naming an element none of TARGET, DESIRED and BASE holds yet, such as one the app has not written, is harmless but warns at each activation until one does. `lists` is passed with `settings = null` too, while the lists in `settings` are not.
+**`lists`** names more paths for `--list`, written the same way (`lists = [ "configuration/folder" ];`). A `source` entry has no `settings` to read lists from, so `lists` is how it declares them. Without it, a list there is a list only where some input repeats it, or where every TARGET and DESIRED element there carries the field of a `mergeKeys` spec that applies to it. Beside `settings`, `lists` adds to the paths `settings` gives, for an element `settings` writes once as an attribute set that the app may repeat. A path that is the root element alone, that holds an empty name, or that starts with a name other than the root element `settings` declares, fails evaluation: config-graft would ignore the first and the last and refuse the second only at activation. A path naming an element none of TARGET, DESIRED and BASE holds yet, such as one the app has not written, is harmless but warns at each activation until one does. `lists` is passed with the root set to `null` too ([Removing an entry](#removing-an-entry)), while the lists `settings` held before are not.
 
 **Fails evaluation.** `pkgs.formats.xml` writes these rather than failing, so the build stops with the attribute path of each in `settings`:
 
@@ -383,6 +386,7 @@ home.managedXml.".local/state/syncthing/config.xml" = {
 - a list, or an attribute set, as an attribute's value or as `#text`, also written as a repr. The one exception is `"@xmlns"` holding an attribute set of namespace prefixes, each mapped to a plain value, which `pkgs.formats.xml` writes as `xmlns:` attributes;
 - a carriage return in text or in an attribute's value, which `pkgs.formats.xml` writes as itself and XML reads back as a line feed (in an attribute, as a space), so the file would never hold it;
 - a namespace prefix that is `null` or empty (`"@xmlns".x = null`), which XML 1.0 cannot undeclare, so config-graft refuses it. The default namespace, under the empty prefix (`"@xmlns"."" = ""`), may be empty;
+- a root element whose namespace prefix `settings` don't declare (`"x:r"` without `"@xmlns:x"`), which config-graft refuses at activation;
 - `#text` beside a child element: mixed content, which config-graft refuses at activation. A bool or a number is text once written, and an empty attribute set is an empty child element. Text that is empty, `null` or only whitespace passes, since config-graft reads whitespace beside children as layout, and so does `#text` beside only attributes or an empty list.
 
 A character XML 1.0 forbids, such as ESC (`0x1B`), an element or attribute name that isn't an XML name, and more than one root element fail the build inside `pkgs.formats.xml`, in xmltodict's own checks or its `xmllint` run.

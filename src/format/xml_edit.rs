@@ -7,36 +7,44 @@
 //! siblings) stays as the app wrote it. The caller re-reads what this writes and
 //! refuses a write that would not read back as the result.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
 use indexmap::IndexMap;
 
 use super::xml::{
-    canonical, escape_attribute, escape_text, is_space, is_xml_space, line_end, start_tag,
-    write_element, written_name, Doctype, Empty, Parts, Source, StartTag, Style, Version, XmlLeaf,
-    DOCTYPE_KEY, TEXT_KEY,
+    canonical, elements_of, escape_attribute, escape_text, is_space, is_xml_space, line_end,
+    push_reference, start_tag, write_element, write_lone_element, written_name, Doctype, Empty,
+    Parts, Source, StartTag, Style, Version, XmlLeaf, DOCTYPE_KEY, TEXT_KEY,
 };
 use super::{Format, Xml};
 use crate::error::{Error, Refusal};
+use crate::reconcile::{origins, Pairing};
 use crate::value::Node;
 use crate::warning::{DiagnosticPath, Step};
 
 /// `text`, TARGET without its byte-order mark, edited to hold `result`.
 /// `target` is what TARGET was read as, which `text` is parsed again only for
-/// where each element sits.
+/// where each element sits. `pairing` says which of TARGET's records the
+/// merge made each of the result's from.
 pub(super) fn apply(
     text: &str,
     target: &Node<XmlLeaf>,
     result: &Node<XmlLeaf>,
+    pairing: &Pairing,
 ) -> Result<String, Error> {
-    edit(text, target, result).map_err(|refusal| Error::UnsafeEdit {
+    edit(text, target, result, pairing).map_err(|refusal| Error::UnsafeEdit {
         kind: Xml::KIND,
         refusal,
     })
 }
 
-fn edit(text: &str, target: &Node<XmlLeaf>, result: &Node<XmlLeaf>) -> Result<String, Refusal> {
+fn edit(
+    text: &str,
+    target: &Node<XmlLeaf>,
+    result: &Node<XmlLeaf>,
+    pairing: &Pairing,
+) -> Result<String, Refusal> {
     let source = Source::of(text).map_err(|_| refuse("TARGET would not read again"))?;
     let document = source
         .document()
@@ -47,16 +55,13 @@ fn edit(text: &str, target: &Node<XmlLeaf>, result: &Node<XmlLeaf>) -> Result<St
         .as_map()
         .and_then(|map| map.get(name))
         .ok_or_else(|| refuse("TARGET's root element is not the one it was read with"))?;
-    // A document needs a root element, so a result that pruned away TARGET's
-    // keeps it, emptied.
-    let emptied = Node::Leaf(XmlLeaf(String::new()));
     let mut roots = result
         .as_map()
         .into_iter()
         .flatten()
         .filter(|(key, _)| *key != DOCTYPE_KEY);
     let result_root = match (roots.next(), roots.next()) {
-        (None, _) => &emptied,
+        (None, _) => return Err(refuse("the result has no root element")),
         (Some((root, element)), None) if root == name => element,
         (Some(_), None) => return Err(refuse("the result's root element is not TARGET's")),
         _ => return Err(refuse("the result has more than one root element")),
@@ -70,6 +75,7 @@ fn edit(text: &str, target: &Node<XmlLeaf>, result: &Node<XmlLeaf>) -> Result<St
         edits: Vec::new(),
         removed: HashSet::new(),
         removals: Vec::new(),
+        pairing: pairing.key(name),
     };
     editor.doctype(
         source.doctype.as_ref(),
@@ -113,6 +119,8 @@ struct Editor<'t> {
     /// The ranges of the elements removed, taken out of the text by
     /// [`Editor::finish`] once all of them are known.
     removals: Vec<Range<usize>>,
+    /// The merge's pairing of what is being edited, when it paired any record there.
+    pairing: Option<&'t Pairing>,
 }
 
 impl<'t> Editor<'t> {
@@ -190,11 +198,16 @@ impl<'t> Editor<'t> {
     /// `text` with every edit made. Edits at one offset are made in the order
     /// they were asked for, an insertion before a replacement starting there.
     fn finish(mut self) -> Result<String, Refusal> {
+        self.edited(0..self.text.len())
+    }
+
+    /// `span` of `text` with the edits made so far, all of them in it.
+    fn edited(&mut self, span: Range<usize>) -> Result<String, Refusal> {
         self.take_out_removals();
         self.edits
             .sort_by_key(|(range, _)| (range.start, range.end));
-        let mut out = String::with_capacity(self.text.len());
-        let mut cursor = 0;
+        let mut out = String::with_capacity(span.len());
+        let mut cursor = span.start;
         for (range, with) in &self.edits {
             if range.start < cursor {
                 return Err(refuse("two edits would overlap"));
@@ -203,8 +216,25 @@ impl<'t> Editor<'t> {
             out.push_str(with);
             cursor = range.end;
         }
-        out.push_str(&self.text[cursor..]);
+        out.push_str(&self.text[cursor..span.end]);
         Ok(out)
+    }
+
+    /// `element`'s own text, edited to hold `result`, for writing it elsewhere.
+    fn moved(
+        &mut self,
+        element: roxmltree::Node<'_, 't>,
+        original: &Node<XmlLeaf>,
+        result: &Node<XmlLeaf>,
+        path: &mut DiagnosticPath,
+    ) -> Result<String, Refusal> {
+        let edits = std::mem::take(&mut self.edits);
+        let removals = std::mem::take(&mut self.removals);
+        self.element(element, original, result, path)?;
+        let moved = self.edited(element.range());
+        self.edits = edits;
+        self.removals = removals;
+        moved
     }
 
     /// Edits `element`, which TARGET read as `original`, to hold `result`,
@@ -239,31 +269,55 @@ impl<'t> Editor<'t> {
             .rfind("</")
             .filter(|&at| at >= tag.end)
             .ok_or_else(|| refuse_at("an element of TARGET has no end tag", path))?;
-        if !parts.has_content() {
-            // What it holds already reads as empty: comments, kept as written.
-            if text_of(original).is_empty() && !element.children().any(|c| c.is_element()) {
-                return Ok(());
-            }
-            let empty = self.style.empty_tail(tag.name);
-            self.replace(tag.attributes_end..element.range().end, empty);
-            return Ok(());
-        }
         let children: Vec<roxmltree::Node<'_, 't>> = element
             .children()
             .filter(roxmltree::Node::is_element)
             .collect();
+        let asides: Vec<Range<usize>> = element
+            .children()
+            .filter(|child| child.is_comment() || child.is_pi())
+            .map(|child| child.range())
+            .collect();
+        let was = text_of(original);
         if parts.children.is_empty() {
-            if children.is_empty() && text_of(original) == parts.text {
+            if children.is_empty() && was == parts.text {
                 return Ok(());
             }
-            let mut escaped = String::new();
-            escape_text(&mut escaped, parts.text);
-            self.replace(tag.end..end_tag, escaped);
+            if !parts.text.is_empty() {
+                let target = children.is_empty().then_some(was);
+                self.text(tag.end..end_tag, &asides, target, parts.text);
+            } else if asides.is_empty() {
+                let empty = self.style.empty_tail(tag.name);
+                self.replace(tag.attributes_end..element.range().end, empty);
+            } else if was.is_empty() && self.lines.starts_line(end_tag) {
+                for child in children {
+                    self.remove(child);
+                }
+            } else {
+                self.replace(tag.end..end_tag, self.joined(&asides));
+            }
             return Ok(());
         }
         if children.is_empty() {
-            let content = self.content(&parts, &indent, path)?;
-            self.replace(tag.end..end_tag, content);
+            let child_indent = match asides.first() {
+                Some(aside) if self.lines.starts_line(aside.start) => {
+                    self.lines.indent(aside.start)
+                }
+                _ => format!("{indent}{}", self.style.unit),
+            };
+            let added = self.child_lines(&parts, &child_indent, path)?;
+            let newline = self.style.newline;
+            if asides.is_empty() || !was.is_empty() {
+                let mut content = newline.to_owned();
+                for aside in asides {
+                    content += &format!("{child_indent}{}{newline}", &text[aside]);
+                }
+                self.replace(tag.end..end_tag, content + &added + &indent);
+            } else if self.lines.starts_line(end_tag) {
+                self.insert(self.lines.start_of(end_tag), added);
+            } else {
+                self.insert(end_tag, format!("{newline}{added}{indent}"));
+            }
             return Ok(());
         }
         let originals = Parts::of(original, path)?;
@@ -307,6 +361,81 @@ impl<'t> Editor<'t> {
         }
     }
 
+    /// Writes `new` as the text of an element whose content is at `content`, keeping
+    /// the comments and processing instructions in it, `asides`. `was` is the text it
+    /// held, or `None` where it held elements. The new text takes the old one's place
+    /// where that is one run between them, and otherwise stands beside them all.
+    ///
+    /// Whitespace after the text is layout beside a comment, so text that ends in
+    /// some ends in a character reference there.
+    fn text(
+        &mut self,
+        content: Range<usize>,
+        asides: &[Range<usize>],
+        was: Option<&str>,
+        new: &str,
+    ) {
+        let is_space = |c| is_space(c, self.version);
+        let mut written = String::new();
+        escape_text(&mut written, new);
+        if asides.is_empty() {
+            self.replace(content, written);
+            return;
+        }
+        if let Some(last) = written.chars().next_back().filter(|c| is_space(*c)) {
+            written.pop();
+            push_reference(&mut written, last);
+        }
+        let starts = std::iter::once(content.start).chain(asides.iter().map(|aside| aside.end));
+        let ends = asides.iter().map(|aside| aside.start).chain([content.end]);
+        let runs: Vec<Range<usize>> = starts
+            .zip(ends)
+            .map(|(start, end)| {
+                let run = &self.text[start..end];
+                let end = start + run.trim_end_matches(is_space).len();
+                (end - self.text[start..end].trim_start_matches(is_space).len())..end
+            })
+            .filter(|run| !run.is_empty())
+            .collect();
+        let leads = |text: &str| text.starts_with(is_space);
+        match (runs.as_slice(), was) {
+            ([run], Some(was)) if !leads(was) && !leads(new) => self.replace(run.clone(), written),
+            (runs, _) => {
+                let asides_first =
+                    was.is_none() || runs.first().is_none_or(|run| asides[0].start < run.start);
+                let asides = self.joined(asides);
+                let content_now = if asides_first && !leads(new) {
+                    asides + &written
+                } else {
+                    written + &asides
+                };
+                self.replace(content, content_now);
+            }
+        }
+    }
+
+    /// The text of `ranges`, one after the other.
+    fn joined(&self, ranges: &[Range<usize>]) -> String {
+        ranges
+            .iter()
+            .map(|range| &self.text[range.clone()])
+            .collect()
+    }
+
+    /// `parts`' child elements at `indent`, one per line, with their line ends.
+    fn child_lines(
+        &self,
+        parts: &Parts<'_>,
+        indent: &str,
+        path: &mut DiagnosticPath,
+    ) -> Result<String, Refusal> {
+        let mut lines = String::new();
+        for (name, elements) in &parts.children {
+            write_element(&mut lines, name, elements, indent, &self.style, path)?;
+        }
+        Ok(lines)
+    }
+
     /// `parts`' content as it goes between a start and an end tag indented by
     /// `indent`: its text, or its child elements a level deeper, one per line.
     fn content(
@@ -315,32 +444,19 @@ impl<'t> Editor<'t> {
         indent: &str,
         path: &mut DiagnosticPath,
     ) -> Result<String, Refusal> {
-        let mut content = String::new();
         if parts.children.is_empty() {
+            let mut content = String::new();
             escape_text(&mut content, parts.text);
             return Ok(content);
         }
         let child_indent = format!("{indent}{}", self.style.unit);
-        content.push_str(self.style.newline);
-        for (name, elements) in &parts.children {
-            for element in elements {
-                write_element(
-                    &mut content,
-                    name,
-                    element,
-                    &child_indent,
-                    &self.style,
-                    path,
-                )?;
-            }
-        }
-        content.push_str(indent);
-        Ok(content)
+        let lines = self.child_lines(parts, &child_indent, path)?;
+        Ok(format!("{}{lines}{indent}", self.style.newline))
     }
 
     /// Edits the child elements of an element that keeps some, name by name.
-    /// `originals` is what TARGET read the element as. A name new to TARGET goes after the last child that stays, or before
-    /// `end_tag` when none does.
+    /// `originals` is what TARGET read the element as. A name new to TARGET goes after
+    /// the last child that stays, or before `end_tag` when none does.
     fn children(
         &mut self,
         children: &[roxmltree::Node<'_, 't>],
@@ -372,15 +488,14 @@ impl<'t> Editor<'t> {
                 .push(*child);
         }
         let kept: HashSet<&str> = parts.children.iter().map(|(name, _)| *name).collect();
+        let read: HashMap<&str, &Node<XmlLeaf>> = originals.children.iter().copied().collect();
         for (name, results) in &parts.children {
             if let Some(elements) = groups.get(name) {
                 path.push(Step::Key((*name).to_owned()));
-                let read = originals
-                    .children
-                    .iter()
-                    .find(|(original, _)| original == name)
-                    .map(|(_, read)| read.as_slice())
-                    .filter(|read| read.len() == elements.len())
+                let read = read
+                    .get(name)
+                    .copied()
+                    .filter(|read| elements_of(read).len() == elements.len())
                     .ok_or_else(|| {
                         refuse_at("TARGET's elements are not the ones it was read with", path)
                     })?;
@@ -389,7 +504,10 @@ impl<'t> Editor<'t> {
                     read,
                     results,
                 };
+                let outer = self.pairing;
+                self.pairing = outer.and_then(|pairing| pairing.key(name));
                 self.group(name, &group, &child_indent, &separator, path)?;
+                self.pairing = outer;
                 path.pop();
             }
         }
@@ -410,7 +528,7 @@ impl<'t> Editor<'t> {
                 continue;
             }
             path.push(Step::Key((*name).to_owned()));
-            for result in results {
+            for result in elements_of(results) {
                 let written = self.render(name, result, &child_indent, path)?;
                 match last_kept {
                     Some(at) => self.insert(at, format!("{separator}{written}")),
@@ -429,12 +547,13 @@ impl<'t> Editor<'t> {
         Ok(())
     }
 
-    /// Edits the elements TARGET holds of one name to the result's. An equal
-    /// one stays where it is. One left over is paired with a result element
-    /// left over between the same neighbours, and edited in place; one that
-    /// finds no pair is removed, and a result element that finds none goes
-    /// after the one before it in the result. A result that orders the ones it
-    /// keeps otherwise than TARGET is written as a whole, in place of the first.
+    /// Edits the elements TARGET holds of one name to the result's. An equal one
+    /// stays where it is. One that changed is edited in place, where the reconcile
+    /// merged it by its key, or where it is no list and so the only one: nothing says
+    /// which element of a list matched by value one was. One left over is removed, and
+    /// a new one takes the place of one removed there, or goes after the one before it
+    /// in the result. A result that orders the ones it keeps otherwise than TARGET is
+    /// written as a whole, in place of the first.
     fn group(
         &mut self,
         name: &str,
@@ -443,76 +562,29 @@ impl<'t> Editor<'t> {
         separator: &str,
         path: &mut DiagnosticPath,
     ) -> Result<(), Refusal> {
-        let Group {
-            elements: originals,
-            read,
-            results,
-        } = *group;
+        let originals = group.elements;
+        let (read, results) = (elements_of(group.read), elements_of(group.results));
         let original_forms = Forms::of(read);
         let result_forms = Forms::of(results);
-        let mut equal: HashMap<&Node<XmlLeaf>, VecDeque<usize>> = HashMap::new();
-        for (i, form) in original_forms.0.iter().enumerate() {
-            equal.entry(form).or_default().push_back(i);
+        let pairing = self.pairing;
+        let is_list = matches!(group.read, Node::Array(_));
+        let mut paired = origins(pairing, &original_forms.0, &result_forms.0);
+        if let (false, [_], [original]) = (is_list, read, paired.as_mut_slice()) {
+            *original = Some(0);
         }
-        // Of equal originals, the first after the last one paired, so TARGET's
-        // repeats keep their order.
-        let mut last = None;
-        let mut paired: Vec<Option<usize>> = result_forms
-            .0
-            .iter()
-            .map(|form| {
-                let equals = equal.get_mut(form)?;
-                let next = equals
-                    .iter()
-                    .position(|&i| last.is_none_or(|last| i > last))
-                    .unwrap_or(0);
-                let found = equals.remove(next);
-                if found.is_some() {
-                    last = found;
-                }
-                found
-            })
-            .collect();
-        let mut taken = vec![false; originals.len()];
-        for &i in paired.iter().flatten() {
-            taken[i] = true;
+        // What is below a lone element is in the same pairing as it.
+        let below = |result: usize| {
+            if is_list {
+                pairing.and_then(|pairing| pairing.below(result))
+            } else {
+                pairing
+            }
+        };
+        let mut left: BTreeSet<usize> = (0..originals.len()).collect();
+        for original in paired.iter().flatten() {
+            left.remove(original);
         }
-        for i in 0..results.len() {
-            if paired[i].is_some() {
-                continue;
-            }
-            let after = paired[..i]
-                .iter()
-                .rev()
-                .flatten()
-                .next()
-                .map_or(0, |&j| j + 1);
-            let before = paired[i + 1..]
-                .iter()
-                .flatten()
-                .next()
-                .copied()
-                .unwrap_or(originals.len());
-            if let Some(j) = (after..before).find(|&j| !taken[j]) {
-                taken[j] = true;
-                paired[i] = Some(j);
-            }
-        }
-        let order: Vec<usize> = paired.iter().flatten().copied().collect();
-        if !order.is_sorted() {
-            let mut written = String::new();
-            for (i, result) in results.iter().enumerate() {
-                if i > 0 {
-                    written.push_str(separator);
-                }
-                written.push_str(&self.render(name, result, child_indent, path)?);
-            }
-            self.replace(originals[0].range(), written);
-            for original in &originals[1..] {
-                self.remove(*original);
-            }
-            return Ok(());
-        }
+        let places = places_between(&paired, &mut left);
         let changed: Vec<bool> = paired
             .iter()
             .zip(&result_forms.0)
@@ -520,45 +592,63 @@ impl<'t> Editor<'t> {
             .collect();
         // Each level of the recursion below would otherwise hold these copies of
         // the whole subtree under it: a file 256 elements deep took gigabytes.
-        drop(equal);
         drop((original_forms, result_forms));
-        // A refusal names a lone element without an index.
-        let repeated = results.len() > 1 || originals.len() > 1;
-        for (i, result) in results.iter().enumerate() {
-            match paired[i] {
-                Some(original) => {
-                    if changed[i] {
-                        if repeated {
-                            path.push(Step::Index(i));
-                        }
-                        self.element(originals[original], read[original], result, path)?;
-                        if repeated {
-                            path.pop();
-                        }
-                    }
+        if !paired.iter().flatten().is_sorted() {
+            let mut written = String::new();
+            for (i, result) in results.iter().enumerate() {
+                if i > 0 {
+                    written.push_str(separator);
                 }
-                None => {
-                    let written = self.render(name, result, child_indent, path)?;
-                    match paired[..i].iter().rev().flatten().next() {
-                        Some(&before) => {
-                            let at = self.after(originals[before].range().end);
-                            self.insert(at, format!("{separator}{written}"));
-                        }
-                        None => {
-                            let after = paired[i..].iter().flatten().next().copied().unwrap_or(0);
-                            self.insert(
-                                originals[after].range().start,
-                                format!("{written}{separator}"),
-                            );
-                        }
+                path.push(Step::Index(i));
+                let element = match paired[i] {
+                    Some(original) => {
+                        self.pairing = below(i);
+                        self.moved(originals[original], &read[original], result, path)?
                     }
-                }
+                    None => self.render(name, result, child_indent, path)?,
+                };
+                path.pop();
+                written.push_str(&element);
             }
-        }
-        for (i, original) in originals.iter().enumerate() {
-            if !taken[i] {
+            self.replace(originals[0].range(), written);
+            for original in &originals[1..] {
                 self.remove(*original);
             }
+            return Ok(());
+        }
+        // A refusal names a lone element without an index.
+        let repeated = results.len() > 1 || originals.len() > 1;
+        let first = paired.iter().flatten().next().copied().unwrap_or(0);
+        let mut last = None;
+        for (i, result) in results.iter().enumerate() {
+            if repeated {
+                path.push(Step::Index(i));
+            }
+            if let Some(original) = paired[i] {
+                last = Some(original);
+                if changed[i] {
+                    self.pairing = below(i);
+                    self.element(originals[original], &read[original], result, path)?;
+                }
+            } else {
+                let written = self.render(name, result, child_indent, path)?;
+                if let Some(&place) = places.get(&i) {
+                    last = Some(place);
+                    self.replace(originals[place].range(), written);
+                } else if let Some(before) = last {
+                    let at = self.after(originals[before].range().end);
+                    self.insert(at, format!("{separator}{written}"));
+                } else {
+                    let at = originals[first].range().start;
+                    self.insert(at, format!("{written}{separator}"));
+                }
+            }
+            if repeated {
+                path.pop();
+            }
+        }
+        for original in left {
+            self.remove(originals[original]);
         }
         Ok(())
     }
@@ -574,7 +664,7 @@ impl<'t> Editor<'t> {
         path: &mut DiagnosticPath,
     ) -> Result<String, Refusal> {
         let mut written = String::new();
-        write_element(&mut written, name, node, indent, &self.style, path)?;
+        write_lone_element(&mut written, name, node, indent, &self.style, path)?;
         let written = written.strip_prefix(indent).unwrap_or(&written);
         Ok(written
             .strip_suffix(self.style.newline)
@@ -670,16 +760,44 @@ impl<'t> Editor<'t> {
     }
 }
 
+/// For each result that has no original in `paired`, the first of `left` that stands
+/// between those of its neighbours, taken out of `left`: the place of one that went
+/// where it came.
+fn places_between(paired: &[Option<usize>], left: &mut BTreeSet<usize>) -> HashMap<usize, usize> {
+    // For each result, the original of the next one paired.
+    let mut before = vec![usize::MAX; paired.len()];
+    for i in (1..paired.len()).rev() {
+        before[i - 1] = paired[i].unwrap_or(before[i]);
+    }
+    let mut places = HashMap::new();
+    let mut after = 0;
+    for (i, (original, before)) in paired.iter().zip(before).enumerate() {
+        let place = match original {
+            Some(original) => Some(*original),
+            None if after < before => left.range(after..before).next().copied(),
+            None => None,
+        };
+        let Some(place) = place else {
+            continue;
+        };
+        if left.remove(&place) {
+            places.insert(i, place);
+        }
+        after = place + 1;
+    }
+    places
+}
+
 /// The canonical forms of a group's elements, which [`Editor::group`] pairs
 /// them by. Each copies the whole subtree under its element, so they must not
 /// live across the recursion into it; tests count how many are alive.
 struct Forms(Vec<Node<XmlLeaf>>);
 
 impl Forms {
-    fn of(nodes: &[&Node<XmlLeaf>]) -> Forms {
+    fn of(nodes: &[Node<XmlLeaf>]) -> Forms {
         #[cfg(test)]
         forms_alive::add(nodes.len());
-        Forms(nodes.iter().map(|node| canonical(node)).collect())
+        Forms(nodes.iter().map(canonical).collect())
     }
 }
 
@@ -724,12 +842,12 @@ mod forms_alive {
 }
 
 /// The elements of one name an element holds in TARGET, as [`Editor::group`]
-/// edits them: where each sits, what TARGET read each as, in the same order,
-/// and the result's.
+/// edits them: where each sits, what TARGET read them as, a list in the same order
+/// or a lone element, and the result's.
 struct Group<'g, 'r, 't> {
     elements: &'g [roxmltree::Node<'g, 't>],
-    read: &'g [&'r Node<XmlLeaf>],
-    results: &'g [&'r Node<XmlLeaf>],
+    read: &'r Node<XmlLeaf>,
+    results: &'r Node<XmlLeaf>,
 }
 
 /// The text an element as TARGET was read holds: a leaf's, or a
@@ -885,15 +1003,37 @@ impl Style {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::format::{Format, Xml};
+    use std::path::Path;
+
+    use crate::format::{Format, InputPaths, Xml};
+    use crate::reconcile::MergeKeys;
+    use crate::test_support::{merged, within_a_minute};
 
     fn read(text: &str) -> Node<XmlLeaf> {
         Xml::parse(text.as_bytes()).unwrap()
     }
 
-    /// `target` edited to hold what `result` reads as.
+    /// `target` edited to hold what `result` reads as, its records matched by an
+    /// attribute `id` or `n`.
     fn edited(target: &str, result: &str) -> String {
-        apply(target, &read(target), &read(result)).unwrap_or_else(|error| panic!("{error}"))
+        edited_by(&["@id,@n"], target, result)
+    }
+
+    /// [`edited`] with each of `merge_keys` a `--merge-key`. The result is what a run
+    /// comes to whose BASE is TARGET.
+    fn edited_by(merge_keys: &[&str], text: &str, result: &str) -> String {
+        let keys: Vec<String> = merge_keys.iter().map(|key| (*key).to_owned()).collect();
+        let (mut target, mut desired) = (read(text), read(result));
+        let paths = InputPaths {
+            target: Path::new("TARGET"),
+            desired: Path::new("DESIRED"),
+        };
+        let keys = MergeKeys::parse(&keys, "/").unwrap();
+        Xml::unify(&keys, &Vec::new(), &paths, &mut target, &mut desired, None)
+            .unwrap_or_else(|error| panic!("{error}"));
+        let (merged, pairing) = merged(&target, &desired, Some(&target), merge_keys, "/");
+        assert_eq!(canonical(&merged), canonical(&desired));
+        apply(text, &target, &merged, &pairing).unwrap_or_else(|error| panic!("{error}"))
     }
 
     const SYNCTHING: &str = "<configuration version=\"37\">\n    \
@@ -1008,19 +1148,6 @@ mod tests {
     }
 
     #[test]
-    fn a_result_with_no_root_empties_targets() {
-        assert_eq!(
-            apply(
-                "<!-- k -->\n<r>\n  <a>1</a>\n</r>\n",
-                &read("<r><a>1</a></r>"),
-                &Node::empty_map()
-            )
-            .unwrap(),
-            "<!-- k -->\n<r/>\n"
-        );
-    }
-
-    #[test]
     fn what_the_result_leaves_alone_keeps_its_spelling() {
         let target = "<r>\n  <a x=\"&#65;\" y=\"1\"><![CDATA[<v>]]></a>\n</r>";
         assert_eq!(
@@ -1105,10 +1232,10 @@ mod tests {
     fn a_repeated_original_is_paired_in_order() {
         assert_eq!(
             edited(
-                "<r>\n  <x>1</x>\n  <x>2</x>\n  <x>1<!--k--></x>\n</r>",
+                "<r>\n  <x>1<!--1--></x>\n  <x>2</x>\n  <x>1<!--3--></x>\n</r>",
                 "<r><x>2</x><x>1</x></r>"
             ),
-            "<r>\n  <x>2</x>\n  <x>1<!--k--></x>\n</r>"
+            "<r>\n  <x>2</x>\n  <x>1<!--1--></x>\n</r>"
         );
     }
 
@@ -1172,7 +1299,7 @@ mod tests {
     }
 
     #[test]
-    fn a_result_with_two_roots_is_refused() {
+    fn a_result_with_no_root_or_two_is_refused() {
         let two_roots = Node::Map(
             [
                 ("r".to_owned(), Node::Leaf(XmlLeaf(String::new()))),
@@ -1181,12 +1308,14 @@ mod tests {
             .into_iter()
             .collect(),
         );
-        assert!(apply("<r/>", &read("<r/>"), &two_roots).is_err());
+        for result in [&two_roots, &Node::empty_map()] {
+            assert!(apply("<r/>", &read("<r/>"), result, &Pairing::default()).is_err());
+        }
     }
 
     #[test]
     fn a_result_with_another_root_is_refused_by_name() {
-        let refusal = apply("<r/>", &read("<r/>"), &read("<s/>")).unwrap_err();
+        let refusal = apply("<r/>", &read("<r/>"), &read("<s/>"), &Pairing::default()).unwrap_err();
         assert!(
             refusal
                 .to_string()
@@ -1211,7 +1340,7 @@ mod tests {
             node.as_map_mut()
                 .unwrap()
                 .insert("c".to_owned(), Node::Leaf(XmlLeaf(String::new())));
-            apply(target, &read(target), &result)
+            apply(target, &read(target), &result, &Pairing::default())
                 .unwrap_err()
                 .to_string()
         };
@@ -1263,6 +1392,201 @@ mod tests {
         assert_eq!(
             edited("<r>\n  <p a=\"1\">t</p>\n</r>\n", "<r><p a=\"1\"/></r>"),
             "<r>\n  <p a=\"1\"/>\n</r>\n"
+        );
+    }
+
+    // ----- scaling -----
+
+    // Each size is large enough that a step quadratic in it outlasts
+    // [`within_a_minute`] in a debug build, and otherwise as small as it can be.
+
+    fn edit_scales(target: String, result: &str) -> String {
+        let (read_target, result) = (read(&target), read(result));
+        within_a_minute(move || apply(&target, &read_target, &result, &Pairing::default())).unwrap()
+    }
+
+    #[test]
+    fn an_element_with_many_differently_named_children_scales() {
+        let children: String = (0..150_000).map(|i| format!("<e{i}/>")).collect();
+        let result = format!("<r>{children}<new/></r>");
+        assert_eq!(edit_scales(format!("<r>{children}</r>"), &result), result);
+    }
+
+    #[test]
+    fn adding_many_elements_of_one_name_scales() {
+        let new: String = (0..120_000).map(|i| format!("<e>{i}</e>")).collect();
+        for kept in ["<e>a</e>", ""] {
+            let result = format!("<r>{kept}{new}</r>");
+            assert_eq!(edit_scales("<r><e>a</e></r>".to_owned(), &result), result);
+        }
+    }
+
+    #[test]
+    fn a_comment_in_an_element_outlives_a_change_to_what_it_holds() {
+        let users =
+            "<u>\n    <!-- how to -->\n    <!--\n    <user/>\n    -->\n    <?pi x?>\n</u>\n";
+        let with_role = users.replace("</u>", "    <role n=\"a\"/>\n    <role n=\"b\"/>\n</u>");
+        assert_eq!(
+            edited(users, "<u><role n=\"a\"/><role n=\"b\"/></u>"),
+            with_role
+        );
+        assert_eq!(edited(&with_role, "<u/>"), users);
+        for (target, result, expected) in [
+            (
+                "<r><!--c--></r>\n",
+                "<r><a/></r>",
+                "<r><!--c-->\n  <a/>\n</r>\n",
+            ),
+            ("<r><!--c--><a/> </r>", "<r/>", "<r><!--c--></r>"),
+            (
+                "<r>\n  <p>1<!--c--><?d?></p>\n</r>",
+                "<r><p><a/></p></r>",
+                "<r>\n  <p>\n    <!--c-->\n    <?d?>\n    <a/>\n  </p>\n</r>",
+            ),
+            (
+                "<r>\n  <!--c-->\n  <a/>\n</r>",
+                "<r>1</r>",
+                "<r><!--c-->1</r>",
+            ),
+            ("<r>1<!--c--></r>", "<r/>", "<r><!--c--></r>"),
+            ("<r>\n  1\n  <!--c-->\n</r>", "<r/>", "<r><!--c--></r>"),
+            ("<r>1<!--c--></r>", "<r>2</r>", "<r>2<!--c--></r>"),
+            ("<r><!--c-->1</r>", "<r>2</r>", "<r><!--c-->2</r>"),
+            (
+                "<r>\n  <!--c-->\n  1\n  <?d?>\n</r>",
+                "<r>&lt;2</r>",
+                "<r>\n  <!--c-->\n  &lt;2\n  <?d?>\n</r>",
+            ),
+            (
+                "<r>1<!--c-->1<!--d--></r>",
+                "<r>2</r>",
+                "<r>2<!--c--><!--d--></r>",
+            ),
+            (
+                "<r><!--c-->1<!--d-->1</r>",
+                "<r>2</r>",
+                "<r><!--c--><!--d-->2</r>",
+            ),
+            ("<r><!--c--></r>", "<r>2</r>", "<r><!--c-->2</r>"),
+            (
+                "<r>\r\n\t<!--é-->\r\n\tü<![CDATA[😀]]> \r\n</r>",
+                "<r>ß</r>",
+                "<r>\r\n\t<!--é-->\r\n\tß \r\n</r>",
+            ),
+            // One-line whitespace is text before a comment's own text, never after it.
+            ("<r><!--c-->1</r>", "<r> 2</r>", "<r> 2<!--c--></r>"),
+            ("<r><!--c--> 1</r>", "<r>2</r>", "<r><!--c-->2</r>"),
+            ("<r>1<!--c--></r>", "<r>2  </r>", "<r>2 &#x20;<!--c--></r>"),
+            ("<r>1<!--c--></r>", "<r> </r>", "<r>&#x20;<!--c--></r>"),
+        ] {
+            let written = edited(target, result);
+            assert_eq!(written, expected, "{target} to {result}");
+            assert_eq!(read(&written), read(result), "{written}");
+        }
+    }
+
+    #[test]
+    fn a_changed_element_keeps_its_own_comments_when_others_come_or_go() {
+        let server = |id: &str, comment: &str, port: usize| {
+            format!("  <s id='{id}'>\n    <!--{comment}-->\n    <p>{port}</p>\n  </s>\n")
+        };
+        let list = |servers: &[String]| format!("<r>\n{}</r>\n", servers.concat());
+        let (a, b, c) = (
+            server("a", "A", 1),
+            server("b", "B", 2),
+            server("c", "C", 1),
+        );
+        let new = "  <s id='n'>\n    <p>9</p>\n  </s>\n".to_owned();
+        let all = list(&[a.clone(), b.clone(), c.clone()]);
+        for expected in [
+            [server("b", "B", 3), c.clone()].as_slice(),
+            &[new.clone(), server("a", "A", 7), b.clone(), c.clone()],
+            &[a.clone(), new.clone(), server("c", "C", 7)],
+            // Every value but the id is another's too.
+            &[server("b", "B", 1), server("c", "C", 2)],
+            &[server("c", "C", 2), a.clone(), server("b", "B", 1)],
+        ] {
+            let expected = list(expected);
+            assert_eq!(edited(&all, &expected), expected);
+        }
+        let text = |id: &str, text: &str| format!("<u n='{id}'>{text}<!--about {id}--></u>");
+        assert_eq!(
+            edited(
+                &format!("<r>{}{}</r>", text("a", "x"), text("b", "y")),
+                "<r><u n='b'>z</u></r>"
+            ),
+            format!("<r>{}</r>", text("b", "z"))
+        );
+    }
+
+    #[test]
+    fn a_changed_element_is_told_by_its_merge_key_alone() {
+        // Of two values that change places, one is an element's name.
+        let text =
+            "<r>\n  <s image='x' n='a'><!--A--></s>\n  <s image='y' n='b'><!--B--></s>\n</r>\n";
+        let swapped =
+            "<r>\n  <s image='y' n='a'><!--A--></s>\n  <s image='x' n='b'><!--B--></s>\n</r>\n";
+        assert_eq!(edited(text, swapped), swapped);
+        let one = swapped.replace("  <s image='x' n='b'><!--B--></s>\n", "");
+        assert_eq!(edited_by(&["r/s=@n"], text, &one), one);
+        // Without a key, or with one two of the result's share, nothing says which.
+        let anew = "<r>\n  <s image='y' n='a'/>\n  <s image='x' n='b'/>\n</r>\n";
+        assert_eq!(edited_by(&[], text, swapped), anew);
+        assert_eq!(edited_by(&["r/t=@n"], text, swapped), anew);
+        assert_eq!(
+            edited(
+                "<r><s n='a'>1<!--x--></s><s n='a'>2<!--y--></s><t>1<!--z--></t></r>",
+                "<r><s n='a'>1</s><s n='a'>3</s><t>2</t></r>"
+            ),
+            "<r><s n='a'>1<!--x--></s><s n='a'>3</s><t>2<!--z--></t></r>"
+        );
+        // The merge makes one element under a key of the first TARGET holds.
+        let twice = "<r><s n='a'>1<!--x--></s><s n='a'>2<!--y--></s></r>";
+        for text in ["2", "3"] {
+            assert_eq!(
+                edited(twice, &format!("<r><s n='a'>{text}</s></r>")),
+                format!("<r><s n='a'>{text}<!--x--></s></r>")
+            );
+        }
+        // Repeats stay in order, each with its own.
+        let repeats = "<r><e>1<!--x--></e><e>2<!--y--></e><e>1<!--z--></e></r>";
+        for (from, to) in [
+            ("<e>2<!--y--></e>", "<e>3</e>"),
+            ("<e>2<!--y--></e>", ""),
+            ("<e>1<!--z--></e>", ""),
+        ] {
+            let changed = repeats.replace(from, to);
+            assert_eq!(edited(repeats, &changed), changed);
+        }
+        // A path in a record starts at the record.
+        let nested = "<r><s n='a'><t><u k='1'>1<!--x--></u></t></s></r>";
+        let changed = nested.replace(">1<", ">2<");
+        assert_eq!(edited_by(&["@n,@k"], nested, &changed), changed);
+    }
+
+    #[test]
+    fn elements_in_another_order_keep_their_own_text() {
+        assert_eq!(
+            edited(
+                "<r>\n  <a id='1'><!--1--></a>\n  <!--between-->\n  \
+                 <a  id='2'>\n    <v>2</v> <!--2-->\n  </a>\n  <a id='3'/>\n</r>\n",
+                "<r><a id='2'><v>2</v></a><a id='4'/><a id='1'/><a id='3'/></r>"
+            ),
+            "<r>\n  <a  id='2'>\n    <v>2</v> <!--2-->\n  </a>\n  <a id='4'/>\n  \
+             <a id='1'><!--1--></a>\n  <a id='3'/>\n  <!--between-->\n</r>\n"
+        );
+        // A new one ahead of the one that stays is not the one removed after it.
+        assert_eq!(
+            edited("<r><a>1</a><a>2<!--2--></a></r>", "<r><a>9</a><a>1</a></r>"),
+            "<r><a>9</a><a>1</a></r>"
+        );
+        // The new one is between the two that change places.
+        assert_eq!(
+            edited(
+                "<r><a>1<!--1--></a><a>2<!--2--></a><a>3<!--3--></a><a>4</a></r>",
+                "<r><a>1</a><a>9</a><a>4</a><a>3</a></r>"
+            ),
+            "<r><a>1<!--1--></a><a>9</a><a>4</a><a>3<!--3--></a></r>"
         );
     }
 
