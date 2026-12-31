@@ -59,7 +59,7 @@ These are deliberate. [SPEC §10](../SPEC.md#10-known-trade-offs) has the full l
 
 - **Not one transaction.** A crash mid-apply, or a refusal partway through it, leaves a partial tree in which every file is consistent; re-running completes it.
 - **Hardlinks are not preserved.** A rewritten file gets a new inode, and other names linked to the old one keep the old content.
-- **Not safe against concurrent writers.** The tree is read, reconciled, then applied, so a change made between the read and the write can be lost. Point config-graft at a tree no other process is changing.
+- **Not safe against concurrent writers.** The tree is read, reconciled, then applied, so a change made between the read and the write can be lost. A directory that is no longer a directory when the run comes to write into it or remove from it is refused, and entries written before it stay written. Point config-graft at a tree no other process is changing.
 - **Which name pairs are refused depends on TARGET's filesystem.** A tree holding `Foo` and `foo` is fine on a case-sensitive Linux filesystem and refused on a default macOS one.
 - **Parent directories are trusted.** Symlinks inside the tree are never followed, but the path you give and its parents are used as given.
 - **An empty declared directory can be pruned**, unlike an empty JSON object: a directory carries its own attributes, so even an empty one is a managed entry. For the same reason a directory the app emptied is removed once DESIRED drops it and its attributes still match BASE, where an object the app emptied inside a file is kept.

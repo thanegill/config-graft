@@ -23,7 +23,7 @@ use std::fmt;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::io::{self, Read as _};
-use std::os::unix::fs::{chown, symlink, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{chown, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -38,6 +38,10 @@ use crate::mode::{mode_of, SPECIAL_BITS};
 use crate::render::write_separated;
 use crate::value::{Leaf, Node};
 use crate::write::TEMP_PREFIX;
+
+mod checked_dir;
+
+use checked_dir::CheckedDir;
 
 /// The SHA-256 of a file's contents or of an extended attribute's value.
 type Digest = [u8; 32];
@@ -1062,7 +1066,19 @@ pub fn apply_tree(
     // attributes with an entry.
     let want = parse(want)?;
     let cur = cur.map(parse).transpose()?;
-    apply_dir(root, cur.as_ref(), &want, policy, &mut Created::default())
+    let mut walk = Walk {
+        root,
+        policy,
+        created: Created::default(),
+    };
+    apply_dir(root, cur.as_ref(), &want, &mut walk)
+}
+
+/// What one apply carries along its walk of TARGET.
+struct Walk<'a> {
+    root: &'a Path,
+    policy: AttrPolicy,
+    created: Created,
 }
 
 /// Write access to one directory's entries for the length of its walk.
@@ -1077,9 +1093,10 @@ pub fn apply_tree(
 /// access dropped with owner-write still lifted (an error mid-walk) puts the mode
 /// back best-effort. An unmanaged directory (the root without `--manage-root`) is
 /// never chmodded. Every create, replace or unlink of an entry, and every change
-/// to a directory's own attributes, goes through that directory's `lift` first.
+/// to a directory's own attributes, goes through the [`CheckedDir`] of a `lift`.
 struct EntryAccess<'a> {
     dir: &'a Path,
+    root: &'a Path,
     state: AccessState,
 }
 
@@ -1094,28 +1111,36 @@ enum AccessState {
 
 impl<'a> EntryAccess<'a> {
     /// Access to a managed directory, whose mode may be lifted.
-    fn managed(dir: &'a Path) -> Self {
+    fn managed(dir: &'a Path, root: &'a Path) -> Self {
         EntryAccess {
             dir,
+            root,
             state: AccessState::Unchecked,
         }
     }
 
     /// Access to a directory config-graft must never chmod.
-    fn unmanaged(dir: &'a Path) -> Self {
+    fn unmanaged(dir: &'a Path, root: &'a Path) -> Self {
         EntryAccess {
             dir,
+            root,
             state: AccessState::NothingToRestore,
         }
     }
 
-    /// Make the directory's entries writable, lifting owner-write if its mode
-    /// lacks it. Only the first call looks at the directory. A directory the
-    /// caller may not chmod (another user's) is left as it is, so its group or
-    /// other bits still decide, as they did before any lift.
-    fn lift(&mut self) -> Result<(), Error> {
+    /// Check that the directory still is one.
+    fn check(&self) -> Result<CheckedDir<'a>, Error> {
+        CheckedDir::new(self.dir, self.root)
+    }
+
+    /// Check that the directory still is one, for one change, and make its entries
+    /// writable, lifting owner-write if its mode lacks it. Only the first call looks
+    /// at the mode. A directory the caller may not chmod (another user's) is left as
+    /// it is, so its group or other bits still decide, as they did before any lift.
+    fn lift(&mut self) -> Result<CheckedDir<'a>, Error> {
+        let checked = self.check()?;
         let AccessState::Unchecked = self.state else {
-            return Ok(());
+            return Ok(checked);
         };
         self.state = AccessState::NothingToRestore;
         let mode = fs::metadata(self.dir)
@@ -1124,14 +1149,14 @@ impl<'a> EntryAccess<'a> {
             .mode()
             & 0o7777;
         if mode & 0o200 != 0 {
-            return Ok(());
+            return Ok(checked);
         }
         match fs::set_permissions(self.dir, fs::Permissions::from_mode(mode | 0o200)) {
             Ok(()) => self.state = AccessState::Lifted(mode),
             Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {}
             Err(e) => return Err(Error::write(self.dir, e)),
         }
-        Ok(())
+        Ok(checked)
     }
 
     /// Put back the mode [`EntryAccess::lift`] lifted owner-write from, if it did,
@@ -1150,6 +1175,7 @@ impl<'a> EntryAccess<'a> {
         if let AccessState::Lifted(mode) =
             std::mem::replace(&mut self.state, AccessState::NothingToRestore)
         {
+            self.check()?;
             let kept = chmod(self.dir, mode).map_err(|e| Error::write(self.dir, e))?;
             refuse_dropped_special_bits(self.dir, mode, kept)?;
         }
@@ -1177,8 +1203,7 @@ fn apply_dir(
     dir: &Path,
     cur: Option<&FsTree>,
     want: &FsTree,
-    policy: AttrPolicy,
-    created: &mut Created,
+    walk: &mut Walk<'_>,
 ) -> Result<bool, Error> {
     let (want_attrs, want_entries) = match want {
         FsTree::Dir { attrs, entries } => (*attrs, entries),
@@ -1190,27 +1215,20 @@ fn apply_dir(
     };
 
     let mut access = match want_attrs {
-        None => EntryAccess::unmanaged(dir),
-        Some(_) => EntryAccess::managed(dir),
+        None => EntryAccess::unmanaged(dir, walk.root),
+        Some(_) => EntryAccess::managed(dir, walk.root),
     };
     let mut changed = false;
     // Create/update this directory's entries, then remove the ones DESIRED dropped.
     for (name, want_child) in want_entries {
         let cur_child = cur_dir.and_then(|(_, e)| e.get(name));
-        changed |= apply_node(
-            &dir.join(name),
-            cur_child,
-            want_child,
-            policy,
-            &mut access,
-            created,
-        )?;
+        changed |= apply_node(name, cur_child, want_child, &mut access, walk)?;
     }
     if let Some((_, cur_entries)) = cur_dir {
         for (name, cur_child) in cur_entries {
             if !want_entries.contains_key(name) {
-                access.lift()?;
-                changed |= remove_node(&dir.join(name), cur_child)?;
+                remove_node(name, cur_child, &mut access)?;
+                changed = true;
             }
         }
     }
@@ -1220,8 +1238,7 @@ fn apply_dir(
     // EACCES if applied first. Absent attrs (the unmanaged root) are not applied.
     match want_attrs {
         Some(want_attrs) if cur_dir.and_then(|(a, _)| a) != Some(want_attrs) => {
-            access.lift()?;
-            want_attrs.apply(dir, dir, policy, &[])?;
+            access.lift()?.apply_attrs(want_attrs, walk.policy)?;
             access.dismiss();
             changed = true;
         }
@@ -1237,33 +1254,33 @@ fn apply_dir(
     Ok(changed)
 }
 
-/// Reconcile a single path against its desired node, handling every
+/// Reconcile the entry `name` against its desired node, handling every
 /// create/update/type-change case. `parent` is the access to the directory holding
-/// `path`, lifted before anything creates, replaces or removes `path`.
+/// it, lifted before anything creates, replaces or removes the entry.
 fn apply_node(
-    path: &Path,
+    name: &str,
     cur: Option<&FsTree>,
     want: &FsTree,
-    policy: AttrPolicy,
     parent: &mut EntryAccess<'_>,
-    created: &mut Created,
+    walk: &mut Walk<'_>,
 ) -> Result<bool, Error> {
     if cur.is_some() {
-        return write_node(path, cur, want, policy, parent, created);
+        return write_node(name, cur, want, parent, walk);
     }
-    created.refuse_alias(path)?;
-    let changed = write_node(path, cur, want, policy, parent, created)?;
-    created.record(path)?;
+    let path = parent.dir.join(name);
+    parent.check()?;
+    walk.created.refuse_alias(&path)?;
+    let changed = write_node(name, cur, want, parent, walk)?;
+    walk.created.record(&path)?;
     Ok(changed)
 }
 
 fn write_node(
-    path: &Path,
+    name: &str,
     cur: Option<&FsTree>,
     want: &FsTree,
-    policy: AttrPolicy,
     parent: &mut EntryAccess<'_>,
-    created: &mut Created,
+    walk: &mut Walk<'_>,
 ) -> Result<bool, Error> {
     match want {
         FsTree::Dir { .. } => {
@@ -1272,89 +1289,39 @@ fn write_node(
             // reconciled by `apply_dir`.
             let cur_dir = match cur {
                 Some(c @ FsTree::Dir { .. }) => Some(c),
-                // Type change (file/symlink -> directory): drop the leaf first.
                 Some(_) => {
-                    parent.lift()?;
-                    path.remove_leaf()?;
-                    path.mkdir()?;
+                    parent.lift()?.replace_leaf_with_dir(name)?;
                     changed = true;
                     None
                 }
                 None => {
-                    parent.lift()?;
-                    path.mkdir()?;
+                    parent.lift()?.mkdir(name)?;
                     changed = true;
                     None
                 }
             };
-            changed |= apply_dir(path, cur_dir, want, policy, created)?;
+            changed |= apply_dir(&parent.dir.join(name), cur_dir, want, walk)?;
             Ok(changed)
         }
-        FsTree::File(file) => match cur {
-            Some(FsTree::File(on_disk)) if on_disk == file => Ok(false),
-            Some(cur @ FsTree::Dir { .. }) => {
-                clear_dir_for_leaf(path, cur, parent)?;
-                write_file(path, file, policy)?;
-                Ok(true)
+        FsTree::File(file) => {
+            match cur {
+                Some(FsTree::File(on_disk)) if on_disk == file => return Ok(false),
+                Some(cur @ FsTree::Dir { .. }) => remove_node(name, cur, parent)?,
+                _ => {}
             }
-            _ => {
-                parent.lift()?;
-                write_file(path, file, policy)?;
-                Ok(true)
+            parent.lift()?.write_file(name, file, walk.policy)?;
+            Ok(true)
+        }
+        FsTree::Symlink { target } => {
+            match cur {
+                Some(FsTree::Symlink { target: ct }) if ct == target => return Ok(false),
+                Some(cur @ FsTree::Dir { .. }) => remove_node(name, cur, parent)?,
+                _ => {}
             }
-        },
-        FsTree::Symlink { target } => match cur {
-            Some(FsTree::Symlink { target: ct }) if ct == target => Ok(false),
-            Some(cur @ FsTree::Dir { .. }) => {
-                clear_dir_for_leaf(path, cur, parent)?;
-                path.atomic_symlink(target)
-                    .map_err(|e| Error::write(path, e))?;
-                Ok(true)
-            }
-            _ => {
-                parent.lift()?;
-                path.atomic_symlink(target)
-                    .map(|()| true)
-                    .map_err(|e| Error::write(path, e))
-            }
-        },
+            parent.lift()?.write_symlink(name, target)?;
+            Ok(true)
+        }
     }
-}
-
-/// For a directory -> file/symlink type change: remove the subtree so the leaf can
-/// take its place. [`refuse_replacing_app_dirs`] has already refused one holding
-/// app-created content.
-fn clear_dir_for_leaf(
-    path: &Path,
-    cur: &FsTree,
-    parent: &mut EntryAccess<'_>,
-) -> Result<(), Error> {
-    parent.lift()?;
-    remove_node(path, cur)?;
-    Ok(())
-}
-
-/// Atomically write `file` at `dest`, streaming its bytes from its source (never
-/// buffering them) and applying its attributes to the temp file **before** the rename,
-/// so a failure to set any attribute leaves nothing on disk.
-fn write_file(dest: &Path, file: &FsFile, policy: AttrPolicy) -> Result<(), Error> {
-    let dir = crate::write::dest_dir(dest);
-    fs::create_dir_all(&dir).map_err(|e| Error::write(&dir, e))?;
-    let mut src = file.open_regular()?;
-    let mut tmp = tempfile::Builder::new()
-        .prefix(TEMP_PREFIX)
-        .tempfile_in(&dir)
-        .map_err(|e| Error::write(dest, e))?;
-    io::copy(&mut src, tmp.as_file_mut()).map_err(|e| Error::write(dest, e))?;
-    tmp.as_file()
-        .sync_all()
-        .map_err(|e| Error::write(dest, e))?;
-    let carried = xattrs_a_rewrite_keeps(dest, policy)?;
-    // Attributes go on the temp file, before the rename, so a failure to set any
-    // of them leaves nothing on disk.
-    file.attrs.apply(tmp.path(), dest, policy, &carried)?;
-    tmp.persist(dest).map_err(|e| Error::write(dest, e.error))?;
-    Ok(())
 }
 
 /// Check that the extended attributes each rewrite of a file has to keep can be read,
@@ -1521,21 +1488,12 @@ fn refuse_dropped_special_bits(entry: &Path, wanted: u32, kept: u32) -> Result<(
 }
 
 /// Filesystem operations local to the directory backend, expressed as methods on
-/// `Path` so call sites read as `path.mkdir()` / `path.remove_leaf()`. `Path` is a
-/// `std` type, so these hang off a private extension trait rather than an inherent
-/// impl; every method is defined and used only within this module.
+/// `Path` so call sites read as `path.xattr_names()`. `Path` is a `std` type, so these
+/// hang off a private extension trait rather than an inherent impl; every method is
+/// defined and used only within this module.
 trait PathExt {
     /// Ensure `self` exists as a directory, creating it (and parents) if missing.
     fn ensure_root(&self) -> Result<(), Error>;
-    /// Create a single directory, tolerating one that already exists.
-    fn mkdir(&self) -> Result<(), Error>;
-    /// Remove a file or symlink (unlinks the link itself, never its target).
-    fn remove_leaf(&self) -> Result<(), Error>;
-    /// Atomically create/replace a symlink: make it under a temp name in the same
-    /// directory, then rename over `self` (rename atomically replaces a
-    /// file/symlink, but not a non-empty directory -- callers handle that type
-    /// change separately).
-    fn atomic_symlink(&self, target: &Path) -> io::Result<()>;
     /// The names of the extended attributes of `self`, a symlink's own included. None on
     /// a filesystem that has no such attributes.
     fn xattr_names(&self) -> io::Result<Vec<OsString>>;
@@ -1564,28 +1522,6 @@ impl PathExt for Path {
             }
             Err(e) => Err(Error::write(self, e)),
         }
-    }
-
-    fn mkdir(&self) -> Result<(), Error> {
-        match fs::create_dir(self) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-            Err(e) => Err(Error::write(self, e)),
-        }
-    }
-
-    fn remove_leaf(&self) -> Result<(), Error> {
-        fs::remove_file(self).map_err(|e| Error::write(self, e))
-    }
-
-    fn atomic_symlink(&self, target: &Path) -> io::Result<()> {
-        let dir = crate::write::dest_dir(self);
-        fs::create_dir_all(&dir)?;
-        tempfile::Builder::new()
-            .prefix(TEMP_PREFIX)
-            .make_in(&dir, |tmp| symlink(target, tmp))?
-            .persist(self)
-            .map_err(|e| e.error)
     }
 
     fn xattr_names(&self) -> io::Result<Vec<OsString>> {
@@ -1618,46 +1554,33 @@ impl PathExt for Path {
     }
 }
 
-/// Remove the pruned node `node` at `path`, bottom-up: a directory's children are
+/// Remove the entry `name`, read as `node`, bottom-up: a directory's children are
 /// removed before the (now-empty) directory itself. Guided by the node as TARGET was
-/// read, so it only deletes what we knew was there.
-fn remove_node(path: &Path, node: &FsTree) -> Result<bool, Error> {
+/// read, so it only deletes what we knew was there. A directory that makes way for a
+/// file or symlink holds nothing app-created: [`refuse_replacing_app_dirs`] refused that.
+fn remove_node(name: &str, node: &FsTree, parent: &mut EntryAccess<'_>) -> Result<(), Error> {
     match node {
         // `entries` holds only real children (the attributes are a separate field),
         // so the recursion builds paths only from actual filenames.
         FsTree::Dir { entries, .. } => {
-            let mut access = EntryAccess::managed(path);
-            access.lift()?;
-            for (name, child) in entries {
-                remove_node(&path.join(name), child)?;
+            let path = parent.dir.join(name);
+            let mut access = EntryAccess::managed(&path, parent.root);
+            for (child_name, child) in entries {
+                remove_node(child_name, child, &mut access)?;
             }
-            // A leftover temp from a crashed write is skipped on read, so it isn't in
-            // `entries`; unlink any of our own temps here so the now-managed-empty
-            // directory can actually be removed (else `remove_dir` fails ENOTEMPTY).
-            // Best-effort -- a real app file would (rightly) still block removal.
-            if let Ok(rd) = fs::read_dir(path) {
-                for entry in rd.flatten() {
-                    if entry
-                        .file_name()
-                        .to_str()
-                        .is_some_and(|n| n.starts_with(TEMP_PREFIX))
-                    {
-                        let _ = fs::remove_file(entry.path());
-                    }
-                }
-            }
-            fs::remove_dir(path).map_err(|e| Error::write(path, e))?;
+            access.lift()?.remove_leftover_temps();
+            parent.lift()?.remove_dir(name)?;
             access.dismiss();
+            Ok(())
         }
-        FsTree::File(_) | FsTree::Symlink { .. } => path.remove_leaf()?,
+        FsTree::File(_) | FsTree::Symlink { .. } => parent.lift()?.remove_leaf(name),
     }
-    Ok(true)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::fs::{symlink, MetadataExt};
 
     /// Default policy for tests: manage everything (matches the CLI default).
     const POLICY: AttrPolicy = AttrPolicy {
@@ -1898,6 +1821,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let lifted_from = |mode| EntryAccess {
             dir: dir.path(),
+            root: dir.path(),
             state: AccessState::Lifted(mode),
         };
 
@@ -2845,6 +2769,267 @@ mod tests {
             fs::read_link(root.join("link")).unwrap(),
             PathBuf::from("/dangling/target")
         );
+    }
+
+    /// Directories of TARGET that no longer are one when the run comes to change them.
+    mod former_directories {
+        use super::*;
+
+        type Files = &'static [(&'static str, &'static str)];
+
+        fn write_tree(dir: &Path, files: Files) -> Node<FsLeaf> {
+            let specs: Vec<_> = files.iter().map(|&(name, x)| (name, x, 0o644)).collect();
+            tree(dir, &specs)
+        }
+
+        /// Puts a link where the directory `former` of `root` was, and returns where that
+        /// directory is now.
+        fn replace_with_link(root: &Path, former: &Path) -> PathBuf {
+            let moved = root.join("moved");
+            fs::rename(former, &moved).unwrap();
+            symlink(&moved, former).unwrap();
+            moved
+        }
+
+        /// `dir` and everything below it, with modes and contents.
+        fn listing(dir: &Path) -> Vec<(PathBuf, u32, Vec<u8>)> {
+            let mode = |path: &Path| fs::symlink_metadata(path).unwrap().mode();
+            let mut found = vec![(dir.to_path_buf(), mode(dir), Vec::new())];
+            let mut paths: Vec<_> = fs::read_dir(dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .collect();
+            paths.sort();
+            for path in paths {
+                if path.is_dir() {
+                    found.extend(listing(&path));
+                } else {
+                    found.push((path.clone(), mode(&path), fs::read(&path).unwrap()));
+                }
+            }
+            found
+        }
+
+        impl Run<'_> {
+            /// Asserts that applying to `root` names `former` and changes nothing in it, once
+            /// a link to where it is now, a link to an empty directory or a file took its
+            /// place.
+            fn assert_refused(&self, root: &Path, former: &str, what: &str) {
+                let compared = self.compared();
+                let (former, moved) = (root.join(former), root.join("moved"));
+                let empty = tempfile::tempdir().unwrap();
+                let replacements: [&dyn Fn() -> io::Result<()>; 3] = [
+                    &|| symlink(&moved, &former),
+                    &|| symlink(empty.path(), &former),
+                    &|| fs::write(&former, ""),
+                ];
+                for (index, replace) in replacements.into_iter().enumerate() {
+                    fs::rename(&former, &moved).unwrap();
+                    replace().unwrap();
+                    let held = listing(&moved);
+                    match apply_tree(root, Some(&compared), self.want, POLICY) {
+                        Err(Error::NotDirectory(path)) => assert_eq!(path, former, "{what}"),
+                        other => panic!("{what}, replacement {index}: got {other:?}"),
+                    }
+                    assert_eq!(listing(&moved), held, "{what}, replacement {index}");
+                    fs::remove_file(&former).unwrap();
+                    fs::rename(&moved, &former).unwrap();
+                }
+                assert_eq!(listing(empty.path()).len(), 1, "{what}");
+            }
+        }
+
+        #[derive(Debug)]
+        struct Case {
+            on_disk: Files,
+            desired: Files,
+            former: &'static str,
+        }
+
+        impl Case {
+            fn assert_refused(&self) {
+                let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+                let want = &write_tree(src.path(), self.desired);
+                let cur = &write_tree(dst.path(), self.on_disk);
+                Run { cur, want }.assert_refused(dst.path(), self.former, &format!("{self:?}"));
+            }
+        }
+
+        #[test]
+        fn are_refused_for_a_removal() {
+            let cases = [
+                Case {
+                    on_disk: &[("s/m", ""), ("s/n", "")],
+                    desired: &[],
+                    former: "s",
+                },
+                Case {
+                    on_disk: &[("s/u/m", "")],
+                    desired: &[],
+                    former: "s",
+                },
+                Case {
+                    on_disk: &[("s/u/m", "")],
+                    desired: &[],
+                    former: "s/u",
+                },
+                Case {
+                    on_disk: &[("s/app", ""), ("s/m", "")],
+                    desired: &[("s/app", "")],
+                    former: "s",
+                },
+                Case {
+                    on_disk: &[("s/u/app", ""), ("s/u/m", "")],
+                    desired: &[("s/u/app", "")],
+                    former: "s",
+                },
+            ];
+            cases.iter().for_each(Case::assert_refused);
+        }
+
+        #[test]
+        fn are_refused_for_a_new_entry() {
+            let cases = [
+                Case {
+                    on_disk: &[("s/a", "")],
+                    desired: &[("s/a", ""), ("s/new", "")],
+                    former: "s",
+                },
+                Case {
+                    on_disk: &[("s/u/a", "")],
+                    desired: &[("s/u/a", ""), ("s/u/new", "")],
+                    former: "s",
+                },
+                Case {
+                    on_disk: &[("s/a", "")],
+                    desired: &[("s/a", ""), ("s/new/f", "")],
+                    former: "s",
+                },
+                Case {
+                    on_disk: &[("s/u/a", "")],
+                    desired: &[("s/u/a", ""), ("s/u/new/f", "")],
+                    former: "s",
+                },
+            ];
+            cases.iter().for_each(Case::assert_refused);
+        }
+
+        #[test]
+        fn are_refused_for_a_changed_entry() {
+            let cases = [
+                Case {
+                    on_disk: &[("s/a", "old")],
+                    desired: &[("s/a", "newer")],
+                    former: "s",
+                },
+                Case {
+                    on_disk: &[("s/u/a", "old")],
+                    desired: &[("s/u/a", "newer")],
+                    former: "s",
+                },
+                Case {
+                    on_disk: &[("s/u/m", "")],
+                    desired: &[("s/u", "")],
+                    former: "s",
+                },
+                Case {
+                    on_disk: &[("s/m", "")],
+                    desired: &[("s/m/x", "")],
+                    former: "s",
+                },
+            ];
+            cases.iter().for_each(Case::assert_refused);
+        }
+
+        #[test]
+        fn are_refused_for_a_new_symlink() {
+            let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            write_tree(src.path(), &[("s/a", "")]);
+            symlink("a", src.path().join("s/link")).unwrap();
+            let want = &read_tree(src.path(), false, POLICY).unwrap().unwrap();
+            let cur = &write_tree(dst.path(), &[("s/a", "")]);
+            Run { cur, want }.assert_refused(dst.path(), "s", "a new symlink");
+        }
+
+        #[test]
+        fn are_refused_for_a_new_mode() {
+            for changed in ["s", "s/u"] {
+                let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+                write_tree(src.path(), &[("s/u/a", "")]);
+                let mode = fs::Permissions::from_mode(0o700);
+                fs::set_permissions(src.path().join(changed), mode).unwrap();
+                let want = &read_tree(src.path(), false, POLICY).unwrap().unwrap();
+                let cur = &write_tree(dst.path(), &[("s/u/a", "")]);
+                Run { cur, want }.assert_refused(dst.path(), "s", changed);
+            }
+        }
+
+        #[test]
+        fn are_not_looked_at_when_nothing_in_them_changes() {
+            let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let want = write_tree(src.path(), &[("s/a", ""), ("new", "")]);
+            let cur = write_tree(dst.path(), &[("s/a", "")]);
+            replace_with_link(dst.path(), &dst.path().join("s"));
+            let run = Run {
+                cur: &cur,
+                want: &want,
+            };
+            assert!(run.apply(dst.path()).unwrap());
+        }
+
+        #[test]
+        fn are_refused_between_two_changes() {
+            let dst = tempfile::tempdir().unwrap();
+            write_tree(dst.path(), &[("s/u/m", ""), ("s/u/n", "")]);
+            let (former, dir) = (dst.path().join("s"), dst.path().join("s/u"));
+            let mut access = EntryAccess::managed(&dir, dst.path());
+            access.lift().unwrap().remove_leaf("m").unwrap();
+            replace_with_link(dst.path(), &former);
+            assert!(matches!(access.lift(), Err(Error::NotDirectory(path)) if path == former));
+        }
+
+        #[test]
+        fn are_refused_after_a_copy() {
+            let dst = tempfile::tempdir().unwrap();
+            write_tree(dst.path(), &[("s/a", "")]);
+            let (_src, file) = file_on_disk(b"x", attrs(&[]));
+            let former = dst.path().join("s");
+            let checked = CheckedDir::new(&former, dst.path()).unwrap();
+            let copy = checked.stage_file("new", &file).unwrap();
+            let moved = replace_with_link(dst.path(), &former);
+            let refused = copy.land(POLICY);
+            assert!(matches!(refused, Err(Error::NotDirectory(path)) if path == former));
+            assert!(!moved.join("new").exists());
+        }
+
+        #[test]
+        fn are_refused_before_a_mode_is_put_back() {
+            let dst = ScratchDir::new();
+            write_tree(dst.path(), &[("s/a", "")]);
+            let former = dst.path().join("s");
+            fs::set_permissions(&former, fs::Permissions::from_mode(0o555)).unwrap();
+            let mut access = EntryAccess::managed(&former, dst.path());
+            access.lift().unwrap();
+            let moved = replace_with_link(dst.path(), &former);
+            assert!(matches!(access.restore(), Err(Error::NotDirectory(path)) if path == former));
+            assert_eq!(dir_mode(&moved), 0o755);
+        }
+
+        #[test]
+        fn exclude_a_root_that_is_a_link() {
+            let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let want = write_tree(src.path(), &[("s/a", "newer"), ("s/new", "")]);
+            let cur = write_tree(dst.path(), &[("s/a", "old"), ("s/m", "")]);
+            let links = tempfile::tempdir().unwrap();
+            let root = links.path().join("root");
+            symlink(dst.path(), &root).unwrap();
+            let run = Run {
+                cur: &cur,
+                want: &want,
+            };
+            assert!(run.apply(&root).unwrap());
+            assert!(holds(dst.path(), &want));
+        }
     }
 
     #[test]

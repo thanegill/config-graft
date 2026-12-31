@@ -109,7 +109,8 @@ pub enum Error {
     /// A directory-mode entry's filename is not valid UTF-8 (so it can't be a
     /// `String` key and wouldn't round-trip).
     NonUtf8Name(PathBuf),
-    /// A `directory` target path exists but is not a directory.
+    /// A `directory` target path exists but is not a directory, or one inside it that was
+    /// read as a directory no longer is one when something in it is to be changed.
     NotDirectory(PathBuf),
     /// A directory-mode file attribute (mode/uid/gid) held a value that could not
     /// be parsed back to a number.
