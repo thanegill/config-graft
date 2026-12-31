@@ -71,6 +71,35 @@ fn a_duplicate_is_reported_only_while_more_were_held_than_kept() {
     assert_eq!(left, [(2, 1)]);
 }
 
+#[test]
+fn repeats_and_collapses_past_five_are_counted() {
+    let repeated = |from: i64, count: i64| -> Vec<plist::Value> {
+        (from..from + count)
+            .flat_map(|i| [pint(i), pint(i)])
+            .collect()
+    };
+    let list = |elements| pdict(vec![("l", plist::Value::Array(elements))]);
+    let floored = |second| instant(1_000_000 + second, 500_000_000);
+    let mut target = repeated(0, 7);
+    target.extend((0..6).flat_map(|second| [floored(second), instant(1_000_000 + second, 0)]));
+    let err = xml_pass_warnings("many", list(target), list(repeated(100, 5)), None, &[]);
+    let lines: Vec<&str> = err.lines().collect();
+    assert_eq!(repeats(&err).len(), 5 + 5, "{err}");
+    assert!(
+        lines[5].ends_with("2 further elements TARGET repeats lose copies in the same way"),
+        "{err}"
+    );
+    assert!(!err.contains("elements DESIRED repeats"), "{err}");
+    assert_eq!(collapses(&err).len(), 5, "{err}");
+    assert!(
+        err.ends_with(
+            "normalizing made 1 further groups of values or keys identical, and the merge kept \
+             fewer of them in the same way\n"
+        ),
+        "{err}"
+    );
+}
+
 fn pint(i: i64) -> plist::Value {
     plist::Value::Integer(i.into())
 }

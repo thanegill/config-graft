@@ -123,6 +123,10 @@ pub enum WarningKind<L: Leaf> {
     /// while one the app wrote something in matches none of DESIRED's: the two may be one
     /// record. `key` is the key's value and `field` its path from the record.
     UnmatchedRecords { key: Node<L>, field: Vec<String> },
+    /// The `UnmatchedRecords` past the first few, counted.
+    MoreUnmatchedRecords { more: usize },
+    /// The `DuplicateCollapsed`s for `source` past the first few, counted.
+    MoreDuplicatesCollapsed { source: Source, more: usize },
     /// The tail of a run of `ValueNormalized`s, summarised rather than printed one
     /// by one -- a `defaults export` domain stores every date as an `f64`, so
     /// listing each would bury every other diagnostic.
@@ -157,6 +161,8 @@ pub enum WarningKind<L: Leaf> {
         kept: usize,
         because: &'static str,
     },
+    /// The `ArrayCollapsed`s past the first few, counted.
+    MoreArraysCollapsed { more: usize },
     /// A scoped `--merge-key` whose path named no array in any input, so it applied
     /// to nothing. `scope` is the `PATH` as the user wrote it.
     UnusedMergeKeyScope { scope: String },
@@ -276,6 +282,17 @@ impl<L: Leaf> Warning<L> {
                  holds under that key, so it is kept, and DESIRED's is added beside it; \
                  remove one if they are the same record",
                 render_selector(field, key, sep)
+            ),
+            WarningKind::MoreUnmatchedRecords { more } => {
+                format!("records under {more} further keys were kept and added in the same way")
+            }
+            WarningKind::MoreDuplicatesCollapsed { source, more } => format!(
+                "{more} further elements {} repeats lose copies in the same way",
+                source.label()
+            ),
+            WarningKind::MoreArraysCollapsed { more } => format!(
+                "normalizing made {more} further groups of values or keys identical, and \
+                 the merge kept fewer of them in the same way"
             ),
             WarningKind::NonConformingByteKept { character, because } => format!(
                 "`{at}` holds U+{:04X}, which XML 1.0 cannot represent; the file \

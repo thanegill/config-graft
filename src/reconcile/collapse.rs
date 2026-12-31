@@ -33,7 +33,8 @@ pub(crate) struct Normalized<L: Leaf> {
     pub(crate) because: &'static str,
 }
 
-/// How many of the values normalization rewrote in one input a run names.
+/// How many warnings of a kind there can be one of for each value a run prints before
+/// it counts the rest.
 const SHOWN: usize = 5;
 
 /// What normalization rewrote in one input: the values a run names, with the one after
@@ -95,7 +96,57 @@ pub(crate) fn reconcile_and_judge<L: Leaf>(
     unmatched.extend(uncarried_keys(target.seen, desired.seen, &pairing, opts));
     warnings.splice(0..0, unmatched);
     judge([target, desired], &result, &pairing, opts, &mut warnings);
+    for source in [Source::Target, Source::Desired] {
+        count_past_shown(
+            &mut warnings,
+            |kind| matches!(kind, WarningKind::DuplicateCollapsed { source: of, .. } if *of == source),
+            |more| WarningKind::MoreDuplicatesCollapsed { source, more },
+        );
+    }
+    count_past_shown(
+        &mut warnings,
+        |kind| matches!(kind, WarningKind::UnmatchedRecords { .. }),
+        |more| WarningKind::MoreUnmatchedRecords { more },
+    );
+    count_past_shown(
+        &mut warnings,
+        |kind| matches!(kind, WarningKind::ArrayCollapsed { .. }),
+        |more| WarningKind::MoreArraysCollapsed { more },
+    );
     (result, warnings, pairing)
+}
+
+/// Put what `rest` says of their number in place of all but the first [`SHOWN`]
+/// warnings `one_of` picks, a kind there can be one of for each value in the file.
+fn count_past_shown<L: Leaf>(
+    warnings: &mut Vec<Warning<L>>,
+    one_of: impl Fn(&WarningKind<L>) -> bool,
+    rest: impl FnOnce(usize) -> WarningKind<L>,
+) {
+    let picked = warnings.iter().filter(|w| one_of(&w.kind)).count();
+    let Some(more) = picked.checked_sub(SHOWN).filter(|more| *more > 0) else {
+        return;
+    };
+    let mut seen = 0;
+    let mut after_shown = 0;
+    let mut index = 0;
+    warnings.retain(|warning| {
+        let picked = one_of(&warning.kind);
+        seen += usize::from(picked);
+        let keep = !picked || seen <= SHOWN;
+        index += usize::from(keep);
+        if picked && keep {
+            after_shown = index;
+        }
+        keep
+    });
+    warnings.insert(
+        after_shown,
+        Warning {
+            path: DiagnosticPath::new(),
+            kind: rest(more),
+        },
+    );
 }
 
 /// Judge what normalizing `target` and `desired` cost the merge that produced
