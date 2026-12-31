@@ -48,7 +48,7 @@ jobs:
           done
 
   # The macOS-only paths (setgid on write, `com.apple.*` xattrs) are otherwise
-  # exercised only by release.yml at tag time.
+  # exercised only when the download is built.
   test-macos:
     runs-on: macos-latest
     steps:
@@ -60,3 +60,8 @@ jobs:
 
       - name: Test
         run: nix develop --command cargo test
+
+  # Not for pull requests, which it would slow down by minutes.
+  download:
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/download.yml
