@@ -176,8 +176,10 @@ fn a_symlink_loop_fails_at_read() {
 
     let out = scratch.run(&["--follow-symlinks"], &a, "change.json");
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
-    let err = stderr(&out).to_lowercase();
-    assert!(err.contains("too many levels of symbolic links"), "{err}");
+    let err = stderr(&out);
+    // The C library words the error, and musl not as glibc does.
+    let loop_error = fs::read(&a).unwrap_err().to_string();
+    assert!(err.contains(&loop_error), "{err}");
     assert!(is_link(&a));
 }
 

@@ -1,0 +1,70 @@
+name: Download
+
+# The archives a release offers: built, then started on a machine without Nix.
+# release.yml publishes them, and ci.yml runs this for every push to master.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-linux
+          - os: ubuntu-24.04-arm
+            target: aarch64-linux
+          - os: macos-15
+            target: aarch64-darwin
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+
+      - name: Build
+        run: |
+          nix build .#release
+          cp result/*.tar.gz .
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.target }}
+          path: config-graft-*.tar.gz
+          if-no-files-found: error
+
+  # A machine without Nix, as most users have.
+  try:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-linux
+          - os: ubuntu-24.04-arm
+            target: aarch64-linux
+          - os: macos-15
+            target: aarch64-darwin
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ matrix.target }}
+
+      - name: Unpack and start it
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          test ! -e /nix/store
+          archive=$(echo config-graft-v*-"$TARGET".tar.gz)
+          version=${archive#config-graft-v}
+          version=${version%-"$TARGET".tar.gz}
+          tar -xzf "$archive"
+          test "$(bin/config-graft --version)" = "config-graft $version"
