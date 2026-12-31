@@ -86,6 +86,10 @@ pub(crate) struct InputPaths<'p> {
 /// issue #48).
 pub(crate) const MAX_DEPTH: usize = 512;
 
+/// How many containers a plist may nest: the `plist` crate's own limit, which its
+/// reader enforces before it builds anything deeper.
+pub(crate) const PLIST_MAX_DEPTH: usize = 128;
+
 /// How much a document may grow by the copies its parser makes of the values it
 /// shares (a YAML anchor and its aliases, a binary plist object referenced
 /// again), in estimated bytes. A copied container costs [`EXPANDED_VALUE_COST`]
@@ -127,7 +131,7 @@ impl FormatKind {
                 path_sep_words: "a colon",
                 quotes_keys: true,
                 merge_key_note: "",
-                depth: (MAX_DEPTH, "levels"),
+                depth: (PLIST_MAX_DEPTH, "levels"),
             },
             FormatKind::Yaml => FormatInfo {
                 name: "YAML",
@@ -407,7 +411,7 @@ pub enum ParseFailure {
     /// where the parser gives a position. Built through [`ParseFailure::syntax`]
     /// and its siblings, which escape control and invisible formatting chars.
     Syntax(String),
-    /// Nested deeper than [`MAX_DEPTH`] containers.
+    /// Nested deeper than [`FormatKind::depth`] allows.
     TooDeep,
     /// Would grow past [`MAX_EXPANDED_BYTES`] once its shared values are copied out.
     TooLarge,

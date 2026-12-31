@@ -1712,7 +1712,7 @@ fn a_deeply_nested_xml_target_is_refused_not_aborted() {
     );
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
-        err.contains("nests deeper than the 512 levels config-graft reads"),
+        err.contains("nests deeper than the 128 levels config-graft reads"),
         "got: {err}"
     );
     assert!(!err.contains("not valid plist"), "got: {err}");
@@ -1737,7 +1737,7 @@ fn a_deeply_nested_binary_target_is_refused_not_aborted() {
     );
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
-        err.contains("nests deeper than the 512 levels config-graft reads"),
+        err.contains("nests deeper than the 128 levels config-graft reads"),
         "got: {err}"
     );
     assert_eq!(fs::read(&target).unwrap(), binary);
@@ -1752,7 +1752,7 @@ fn a_document_at_the_depth_cap_reconciles_end_to_end() {
     for (path, leaf) in paths.iter().zip([1, 2, 1]) {
         fs::write(
             path,
-            deep_xml(512).replace("<integer>1", &format!("<integer>{leaf}")),
+            deep_xml(128).replace("<integer>1", &format!("<integer>{leaf}")),
         )
         .unwrap();
     }
@@ -2197,6 +2197,69 @@ fn a_target_already_holding_the_result_is_left_in_its_own_layout() {
     }
 }
 
+// The `plist` crate before 1.10.5 read `/usr/bin` as `uusr/bin`, took quoted UTF-8 for
+// Latin-1, kept the newline after `y` and did not end a bare word at `=`, all without an
+// error.
+#[test]
+fn an_openstep_plist_is_read_as_macos_reads_it() {
+    let fx = Fixture::new("plist");
+    let (target, desired) = (fx.target(), fx.desired());
+    pdict(vec![("new", pint(1))]).to_file_xml(&desired).unwrap();
+    let string = |text: &str| plist::Value::String(text.to_owned());
+    for (text, key, value) in [
+        ("{ path = /usr/bin; }", "path", string("/usr/bin")),
+        (
+            "{ a = \"Jos\u{e9} \u{1f600}\"; }",
+            "a",
+            string("Jos\u{e9} \u{1f600}"),
+        ),
+        ("{ a = 'it\\'s'; }", "a", string("it's")),
+        (
+            "{ a = (\n  x,\n  y\n); }",
+            "a",
+            plist::Value::Array(vec![string("x"), string("y")]),
+        ),
+        (
+            "{a={b=x;c=y;};}",
+            "a",
+            pdict(vec![("b", string("x")), ("c", string("y"))]),
+        ),
+    ] {
+        fs::write(&target, text).unwrap();
+        let out = run(&["plist", target.to_str().unwrap(), desired.to_str().unwrap()]);
+        assert!(out.status.success(), "{text}: {out:?}");
+        assert_eq!(
+            read_plist(&target),
+            pdict(vec![(key, value), ("new", pint(1))]),
+            "{text}"
+        );
+    }
+}
+
+// macOS reads no binary plist whose references are too narrow to count its values.
+#[test]
+fn a_binary_plist_of_256_values_has_references_macos_can_read() {
+    let fx = Fixture::new("plist");
+    // The root, two keys, `new`'s value, the array and what is in it.
+    let numbers = (0..256 - 5).map(|i| pint(1000 + i)).collect();
+    let app = pdict(vec![("a", plist::Value::Array(numbers))]);
+    app.to_writer_binary(fs::File::create(fx.target()).unwrap())
+        .unwrap();
+    pdict(vec![("new", pint(1))])
+        .to_file_xml(fx.desired())
+        .unwrap();
+    let out = run(&[
+        "plist",
+        fx.target().to_str().unwrap(),
+        fx.desired().to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    let written = fs::read(fx.target()).unwrap();
+    let trailer = &written[written.len() - 32..];
+    assert_eq!(trailer[8..16], 256u64.to_be_bytes());
+    assert_eq!(trailer[7], 2, "bytes in a reference");
+}
+
 #[test]
 fn a_target_in_neither_encoding_is_rewritten_only_when_its_value_changes() {
     // The `plist` reader parses OpenStep text, which is neither XML nor binary.
@@ -2486,5 +2549,43 @@ fn an_unusable_base_is_reported_before_what_normalization_rewrote() {
     assert!(
         lines[1].starts_with("config-graft: warning: `SULastCheckTime` in TARGET was read"),
         "{err}"
+    );
+}
+
+// The `plist` crate before 1.11 skipped CDATA without an error, so the app's text was
+// written back as nothing.
+#[test]
+fn text_in_cdata_is_kept_managed_and_pruned() {
+    let document = |body: &str| format!("<plist version=\"1.0\"><dict>{body}</dict></plist>");
+    let script = "<key>Script</key><string><![CDATA[test -f /a && echo \"<ok>\"]]></string>";
+    let managed = "<key>Managed</key><string><![CDATA[a & b]]></string>";
+    let fx = Fixture::new("plist");
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
+    let paths = [&target, &desired, &base].map(|path| path.to_str().unwrap().to_owned());
+    let string = |text: &str| plist::Value::String(text.to_owned());
+
+    fs::write(&target, document(script)).unwrap();
+    fs::write(&desired, document(managed)).unwrap();
+    let out = run(&["plist", "--diff", &paths[0], &paths[1]]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "+ Managed = \"a & b\"\n"
+    );
+    assert_eq!(
+        read_plist(&target),
+        pdict(vec![
+            ("Script", string("test -f /a && echo \"<ok>\"")),
+            ("Managed", string("a & b")),
+        ])
+    );
+
+    fs::write(&base, document(managed)).unwrap();
+    fs::write(&desired, document("")).unwrap();
+    let out = run(&["plist", &paths[0], &paths[1], &paths[2]]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        read_plist(&target),
+        pdict(vec![("Script", string("test -f /a && echo \"<ok>\""))])
     );
 }

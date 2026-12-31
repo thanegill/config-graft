@@ -11,7 +11,7 @@ use indexmap::IndexMap;
 
 use super::{
     is_blank, Format, FormatKind, Normalization, Normalized, ParseFailure, PlistFormat, Rewrites,
-    EXPANDED_VALUE_COST, MAX_DEPTH, MAX_EXPANDED_BYTES,
+    BYTE_ORDER_MARK, EXPANDED_VALUE_COST, MAX_EXPANDED_BYTES,
 };
 use crate::error::Error;
 use crate::reconcile::{ManagedPath, Pairing};
@@ -71,7 +71,7 @@ impl fmt::Display for PlistLeaf {
 impl Leaf for PlistLeaf {}
 
 impl Plist {
-    /// Refuses only a `plist::Value` variant added after plist 1.10.1.
+    /// Refuses only a `plist::Value` variant added after plist 1.11.0.
     fn decode(value: &plist::Value) -> Result<Node<PlistLeaf>, ParseFailure> {
         Ok(match value {
             plist::Value::Dictionary(d) => {
@@ -117,89 +117,52 @@ impl Plist {
     }
 }
 
-/// Whether `value` nests no deeper than `MAX_DEPTH`, walked with an explicit
-/// stack. plist's readers are event-driven and its builder iterative, so the tree
-/// arrives intact however deep it is; everything downstream recurses over it --
-/// `decode` first, and `plist::Value`'s own derived `Drop` last. Both are walks
-/// this check has to make without, or it aborts on the depth it is measuring.
-/// A byte scan like JSON's cannot serve here: binary carries its nesting in the
-/// object table rather than in delimiters, so the depth is only visible once the
-/// reader has resolved it.
-fn nests_within_limit(value: &plist::Value) -> bool {
-    let mut pending = vec![(value, 1usize)];
-    while let Some((value, depth)) = pending.pop() {
-        // Only a container spends depth, so a leaf at the bottom of a document
-        // sitting exactly on the cap is still within it.
-        match value {
-            plist::Value::Dictionary(d) if depth <= MAX_DEPTH => {
-                pending.extend(d.values().map(|v| (v, depth + 1)));
-            }
-            plist::Value::Array(a) if depth <= MAX_DEPTH => {
-                pending.extend(a.iter().map(|v| (v, depth + 1)));
-            }
-            plist::Value::Dictionary(_) | plist::Value::Array(_) => return false,
-            _ => {}
-        }
-    }
-    true
-}
-
-/// Whether a document that opens a `<plist>` element closes it too. Called
-/// only on a document plist's reader accepted. The reader skips that element's
-/// tags at both ends, so a file cut off after its root value, as an app caught
-/// mid-save leaves it, reads as complete; macOS's own parser refuses it as an
-/// unexpected end of file. Text that does not open with `<plist>` (binary,
-/// OpenStep, a bare `<dict>`) has none to close. The reader allows nothing
-/// after the root value but whitespace, comments, processing instructions and
-/// CDATA, so a `</plist>` anywhere is taken as the close: only a hand-written
-/// file hides one in a comment or CDATA section.
-fn closes_its_plist_element(bytes: &[u8]) -> bool {
-    if !opens_with_plist_element(bytes) {
-        return true;
-    }
-    let tag = b"</plist";
-    bytes.windows(tag.len()).enumerate().any(|(at, window)| {
-        window == tag && bytes[at + tag.len()..].trim_ascii_start().starts_with(b">")
+/// `text` from each `<` and `&` on that is markup: outside comments, processing
+/// instructions and CDATA sections, and up to the first of those that never ends.
+fn markup(text: &str) -> impl Iterator<Item = &str> {
+    let mut rest = text;
+    std::iter::from_fn(move || loop {
+        let found = &rest[rest.find(['<', '&'])?..];
+        let aside = [("<!--", "-->"), ("<?", "?>"), ("<![CDATA[", "]]>")]
+            .into_iter()
+            .find_map(|(open, close)| Some((found.strip_prefix(open)?, close)));
+        let Some((aside, close)) = aside else {
+            rest = &found[1..];
+            return Some(found);
+        };
+        rest = &aside[aside.find(close)? + close.len()..];
     })
 }
 
-/// Whether the first element in `bytes`, past a byte-order mark, the XML
-/// declaration, a DOCTYPE, comments and processing instructions, is `<plist>`.
-fn opens_with_plist_element(bytes: &[u8]) -> bool {
-    let mut rest = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
-    loop {
-        rest = rest.trim_ascii_start();
-        let (opener, closer): (&[u8], &[u8]) = if rest.starts_with(b"<!--") {
-            (b"<!--", b"-->")
-        } else if rest.starts_with(b"<?") {
-            (b"<?", b"?>")
-        } else if rest.starts_with(b"<!DOCTYPE") {
-            (b"<!DOCTYPE", b">")
-        } else {
-            break;
-        };
-        let body = &rest[opener.len()..];
-        match body.windows(closer.len()).position(|w| w == closer) {
-            Some(end) => rest = &body[end + closer.len()..],
-            None => return false,
-        }
-    }
-    rest.strip_prefix(b"<plist")
-        .and_then(<[u8]>::first)
-        .is_some_and(|&next| next == b'>' || next == b'/' || next.is_ascii_whitespace())
+/// Whether an XML document that opens a `<plist>` element closes it too. Called
+/// only on a document plist's reader accepted. The reader skips that element's
+/// tags at both ends, so a file cut off after its root value, as an app caught
+/// mid-save leaves it, reads as complete; macOS's own parser refuses it as an
+/// unexpected end of file. A document that opens with another element (a bare
+/// `<dict>`) has none to close. The reader allows no element after the root value,
+/// so a `</plist>` anywhere is the close.
+fn closes_its_plist_element(text: &str) -> bool {
+    let mut tags = markup(text).filter(|tag| tag.starts_with('<') && !tag.starts_with("<!"));
+    let opens = tags
+        .next()
+        .and_then(|tag| tag.strip_prefix("<plist"))
+        .is_some_and(|rest| {
+            rest.starts_with(|c: char| c == '>' || c == '/' || c.is_ascii_whitespace())
+        });
+    !opens
+        || tags.any(|tag| {
+            tag.strip_prefix("</plist")
+                .is_some_and(|rest| rest.trim_ascii_start().starts_with('>'))
+        })
 }
 
-/// Take a rejected document apart iteratively. Letting it fall out of scope would
-/// run the recursive `Drop` that the depth check just refused to run itself.
-fn dismantle(value: plist::Value) {
-    let mut pending = vec![value];
-    while let Some(value) = pending.pop() {
-        match value {
-            plist::Value::Dictionary(d) => pending.extend(d.into_iter().map(|(_, v)| v)),
-            plist::Value::Array(a) => pending.extend(a),
-            _ => {}
-        }
-    }
+/// Whether the `plist` reader takes `bytes` for XML: neither binary nor, as
+/// OpenStep text is, opening with anything but whitespace ahead of its first `<`.
+fn reads_as_xml(bytes: &[u8]) -> bool {
+    let first_tag = bytes.iter().position(|&byte| byte == b'<');
+    let before = String::from_utf8_lossy(&bytes[..first_tag.unwrap_or(0)]);
+    let before = before.trim_start_matches(BYTE_ORDER_MARK);
+    !bytes.starts_with(b"bplist00") && first_tag.is_some() && before.trim().is_empty()
 }
 
 /// The parts of a binary plist the expansion check reads: the trailer's fields,
@@ -463,18 +426,21 @@ impl Format for Plist {
         {
             return Err(ParseFailure::TooLarge);
         }
+        // The reader refuses XML that is not UTF-8, in its own words.
+        let xml = std::str::from_utf8(bytes)
+            .ok()
+            .filter(|_| reads_as_xml(bytes));
         let value = plist::Value::from_reader(Cursor::new(bytes)).map_err(|error| {
+            let message = error.to_string();
             if error.is_io() || error.is_eof() {
                 ParseFailure::syntax("ends early or is malformed")
+            } else if message.starts_with("DepthLimit") {
+                ParseFailure::TooDeep
             } else {
-                ParseFailure::syntax(error)
+                ParseFailure::syntax(message)
             }
         })?;
-        if !nests_within_limit(&value) {
-            dismantle(value);
-            return Err(ParseFailure::TooDeep);
-        }
-        if !closes_its_plist_element(bytes) {
+        if xml.is_some_and(|text| !closes_its_plist_element(text)) {
             return Err(ParseFailure::syntax(
                 "ends before the `</plist>` that closes its `<plist>`",
             ));
@@ -980,6 +946,7 @@ impl From<&PlistLeaf> for plist::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::format::PLIST_MAX_DEPTH;
     use crate::reconcile::{reconcile, Options};
     use std::collections::HashMap;
 
@@ -1277,11 +1244,97 @@ mod tests {
         }
     }
 
+    /// An XML plist whose dictionary holds `body`.
+    fn xml_dict(body: &str) -> String {
+        format!("<?xml version=\"1.0\"?>\n<plist version=\"1.0\"><dict>{body}</dict></plist>\n")
+    }
+
+    #[test]
+    fn cdata_in_a_string_or_a_key_is_read_as_the_text_it_holds() {
+        for (cdata, plain) in [
+            (
+                "<key>k</key><string><![CDATA[a && b > \"<c>\"]]></string>",
+                "<key>k</key><string>a &amp;&amp; b &gt; \"&lt;c&gt;\"</string>",
+            ),
+            (
+                "<key>k</key><string>a&amp;<![CDATA[&lt;]]>b<![CDATA[]]><![CDATA[\u{e9}\u{1f600}]]> </string>",
+                "<key>k</key><string>a&amp;&amp;lt;b\u{e9}\u{1f600} </string>",
+            ),
+            (
+                "<key>k</key><string><![CDATA[]]]]><![CDATA[>]]></string>",
+                "<key>k</key><string>]]&gt;</string>",
+            ),
+            (
+                "<key>a<![CDATA[<b>]]></key><true/>",
+                "<key>a&lt;b&gt;</key><true/>",
+            ),
+            (
+                "<key>k</key><string><![CDATA[<!-- c --><?p?></plist>]]></string>",
+                "<key>k</key><string>&lt;!-- c --&gt;&lt;?p?&gt;&lt;/plist&gt;</string>",
+            ),
+            (
+                "<!-- <![CDATA[ --><?p <![CDATA[ ?><key>k</key><string>v<!-- <![CDATA[x]]> --></string>",
+                "<key>k</key><string>v</string>",
+            ),
+        ] {
+            let read = |body: &str| Plist::parse(xml_dict(body).as_bytes()).unwrap();
+            assert_eq!(read(cdata), read(plain), "{cdata}");
+        }
+        let marked = format!(
+            "\u{feff}{}",
+            xml_dict("<key>k</key><string><![CDATA[v]]></string>")
+        );
+        assert_eq!(
+            Plist::parse(marked.as_bytes()).unwrap(),
+            Plist::parse(xml_dict("<key>k</key><string>v</string>").as_bytes()).unwrap()
+        );
+    }
+
+    #[test]
+    fn cdata_anywhere_else_is_refused() {
+        for body in [
+            "<![CDATA[junk]]><key>k</key><string>v</string>",
+            "<key>k</key><true><![CDATA[junk]]></true>",
+            "<key>k</key><data><![CDATA[aGVs]]>bG8=</data>",
+            "<key>k</key><date><![CDATA[2020-01-02T03:04:05Z]]></date>",
+            "<key>k</key><integer>4<![CDATA[2]]></integer>",
+            "<key>k</key><real>1<![CDATA[.5]]></real>",
+            "<key>k</key><string><![CDATA[v</string>",
+        ] {
+            assert!(
+                matches!(
+                    Plist::parse(xml_dict(body).as_bytes()),
+                    Err(ParseFailure::Syntax(_))
+                ),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_closing_tag_in_cdata_or_a_comment_closes_nothing() {
+        for rest in [
+            "<string><![CDATA[</plist>]]></string></dict>",
+            "<string>v</string></dict><!-- </plist> -->",
+            "<string>v</string></dict><?p </plist>?>",
+        ] {
+            let cut = format!("<plist><dict><key>a</key>{rest}");
+            assert!(
+                matches!(
+                    Plist::parse(cut.as_bytes()),
+                    Err(ParseFailure::Syntax(detail)) if detail.contains("`</plist>`")
+                ),
+                "{cut}"
+            );
+            assert!(Plist::parse(format!("{cut}</plist>").as_bytes()).is_ok());
+        }
+    }
+
     #[test]
     fn nesting_is_capped_at_the_container_count() {
-        assert!(Plist::parse(deep_xml(MAX_DEPTH).as_bytes()).is_ok());
+        assert!(Plist::parse(deep_xml(PLIST_MAX_DEPTH).as_bytes()).is_ok());
         assert!(matches!(
-            Plist::parse(deep_xml(MAX_DEPTH + 1).as_bytes()),
+            Plist::parse(deep_xml(PLIST_MAX_DEPTH + 1).as_bytes()),
             Err(ParseFailure::TooDeep)
         ));
         // Deep enough that walking or dropping the tree would abort the process,
@@ -1301,9 +1354,9 @@ mod tests {
                 "</array>".repeat(depth)
             )
         };
-        assert!(Plist::parse(deep_arrays(MAX_DEPTH - 1).as_bytes()).is_ok());
+        assert!(Plist::parse(deep_arrays(PLIST_MAX_DEPTH - 1).as_bytes()).is_ok());
         assert!(matches!(
-            Plist::parse(deep_arrays(MAX_DEPTH).as_bytes()),
+            Plist::parse(deep_arrays(PLIST_MAX_DEPTH).as_bytes()),
             Err(ParseFailure::TooDeep)
         ));
     }

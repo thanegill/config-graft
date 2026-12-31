@@ -52,6 +52,9 @@ const RUN_TIMEOUT: Duration = Duration::from_secs(60);
 /// The crate's `format::MAX_DEPTH`, which it does not export.
 const MAX_DEPTH: usize = 512;
 
+/// The crate's `format::PLIST_MAX_DEPTH`, which it does not export.
+const PLIST_MAX_DEPTH: usize = 128;
+
 /// A format's subcommand and two DESIRED documents: `empty`, the no-op, and
 /// `probe`, one key, given to a malformed TARGET so that reading it as empty
 /// would write the key over it. `with_probe`, for invariant 4, is a file with
@@ -976,7 +979,7 @@ fn plist_corpus() {
             Expect::Valid,
         ),
     ];
-    for containers in [MAX_DEPTH, MAX_DEPTH + 1, 50_000] {
+    for containers in [PLIST_MAX_DEPTH, PLIST_MAX_DEPTH + 1, 50_000] {
         cases.push(built(
             &format!("deep-{containers}.xml"),
             deep_xml(containers),
@@ -1024,8 +1027,8 @@ fn plist_corpus() {
     assert_eq!(
         files(&outcomes, "built", "target", "refused: TooDeep"),
         [
-            "deep-513.xml",
-            "deep-513.binary",
+            "deep-129.xml",
+            "deep-129.binary",
             "deep-50000.xml",
             "deep-50000.binary"
         ]
