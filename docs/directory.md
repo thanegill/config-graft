@@ -36,6 +36,7 @@ These stop the run with exit 1 and write nothing:
 
 - a FIFO, socket or device file;
 - a filename that isn't valid UTF-8;
+- a tree with more than 100 directories nested in one another;
 - a TARGET that exists but isn't a directory, or is a symlink to something that doesn't exist;
 - replacing a directory with a file or symlink when the directory holds entries config-graft never managed, or, under `--no-prune`, any directory at all, even an empty one (remove it by hand to proceed); `--check` refuses too;
 - a directory that can't be read partway through the walk, since a partial view would look like deleted files;
@@ -47,7 +48,7 @@ Only managed files are read. Any other TARGET file is the app's and is never ope
 
 ## Flags
 
-`directory` takes `--manage-root`, `--no-owner` and `--xattrs`, plus the shared `--base`, `--no-prune`, `--diff` and `--check`. The byte-format flags (`--stdout`, `--follow-symlinks`, `--indent`, `--plist-format`, `--merge-key`, `--keep`) don't exist on it, so passing one is a usage error (exit 2).
+`directory` takes `--manage-root`, `--no-owner` and `--xattrs`, plus the shared `--base`, `--no-prune`, `--diff` and `--check`. The byte-format flags (`--stdout`, `--follow-symlinks`, `--indent`, `--plist-format`, `--list`, `--merge-key`, `--keep`, `--decode`, `--encode`, `--no-encode-check`) don't exist on it, so passing one is a usage error (exit 2).
 
 ## Trade-offs
 

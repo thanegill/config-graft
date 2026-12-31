@@ -2,7 +2,7 @@
 
 Objects merge key by key. A scalar in DESIRED replaces TARGET's, unless the two are already equal, in which case TARGET's spelling is kept. `null` is an ordinary value, not a delete marker: only the BASE-to-DESIRED diff removes keys. An object left empty by a prune is removed, but one DESIRED declares, or one the app had already emptied, is kept.
 
-Arrays are always merged three-way against BASE, on the `json`, `yaml`, `toml` and `plist` subcommands alike. The merge keeps what either side added, prunes what DESIRED dropped, and preserves reordering on either side.
+Arrays are always merged three-way against BASE, in every file format alike. The merge keeps what either side added, prunes what DESIRED dropped, and preserves reordering on either side.
 
 There is no way to own a list wholesale: an element the app adds is kept, and a managed element the app deletes stays deleted.
 

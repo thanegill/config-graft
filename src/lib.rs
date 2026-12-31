@@ -148,7 +148,7 @@ pub(crate) struct CommonArgs {
     pub(crate) check: bool,
 }
 
-/// Flags shared by the byte formats (JSON/YAML/TOML/plist): single-file output
+/// Flags shared by the byte formats (JSON/YAML/TOML/plist/XML): single-file output
 /// shaping that has no meaning for a directory tree.
 #[derive(Args)]
 pub(crate) struct ByteArgs {
@@ -297,7 +297,7 @@ pub(crate) struct JsonArgs {
     #[command(flatten)]
     byte: ByteArgs,
 
-    /// Output indentation: a number of spaces, or tab.
+    /// Output indentation: a number of spaces, at most 255, or tab.
     #[arg(long, value_name = "N|tab", default_value_t)]
     indent: Indent,
 }

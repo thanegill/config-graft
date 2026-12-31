@@ -56,7 +56,7 @@ Before config-graft writes or prints what encode printed, it runs decode on thos
 
 For this decode, `CONFIG_GRAFT_ORIGINAL` names the encoded bytes, which are also on its stdin, and `CONFIG_GRAFT_FIRST_APPLY` is `0`, as on the next run. The file at `CONFIG_GRAFT_TARGET` still holds the old bytes, so a decode must read its input, never TARGET itself.
 
-`--no-encode-check` (which needs `--decode`) skips the check, for a pair that is not meant to undo each other, such as `--encode cat` to unwrap the file for good. Drop `--decode` after such a run: the next one would decode the bare document.
+`--no-encode-check` (which needs `--decode`) skips the check, for a pair that is not meant to undo each other, such as `--encode cat` to unwrap the file for good. That happens once a run writes the file: one with nothing to change leaves it wrapped. Drop `--decode` after the run that wrote it, since the next would decode the bare document.
 
 A gzipped JSON file, with two scripts holding `gzip -dc` and `gzip -cn`:
 
@@ -69,7 +69,7 @@ config-graft json --decode ./gunzip.sh --encode ./gzip.sh config.json.gz desired
 - Numbers keep their spelling: `1e1`, `1E2`, `2.50` and `1e400` reach disk exactly as the file wrote them. A high-precision decimal, an integer larger than `u64`, or an exponent past `f64`'s range round-trips unchanged instead of being shortened, turned into `1.2345e29`, or making the file unreadable.
 - Numbers compare by value: `10`, `10.0` and `1e1` are the same number. A value the app rewrote in another spelling still prunes, and a DESIRED spelled differently from TARGET leaves the file alone.
 - The cost of comparing by value: a DESIRED of `8080` cannot rewrite a TARGET's `8080.0`. That matters when the consumer is strict about integers, such as a Go `json.Unmarshal` into an `int` or a `"type": "integer"` schema.
-- Output is pretty-printed with `--indent` (a number of spaces, or `tab`; default 2 spaces). A file whose value doesn't change is left in its own layout, so changing `--indent` alone reformats nothing.
+- Output is pretty-printed with `--indent` (a number of spaces up to 255, or `tab`; default 2 spaces). A file whose value doesn't change is left in its own layout, so changing `--indent` alone reformats nothing.
 - JSONC and JSON5 are not supported.
 - A document nested deeper than 512 containers is refused.
 
