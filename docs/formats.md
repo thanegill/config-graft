@@ -35,7 +35,7 @@ config-graft json --keep ui.theme config.json desired.json base.json
 
 Some apps wrap a document that is otherwise plain JSON, plist, YAML, TOML or XML in something the format's parser can't read: compression, a comment banner, a version header. `--decode` and `--encode` name two programs that unwrap and rewrap it, so the reconcile works on the document inside. Both are optional, but `--decode` needs `--encode` (a usage error otherwise, with `--check` or `--stdout` too): without it, a write would replace the wrapped file with the bare document. If that is what you want, pass `--encode cat --no-encode-check`. Each is run directly, not through a shell, with no arguments, with config-graft's environment and working directory, and with no timeout.
 
-- `--decode PROG` gets TARGET's bytes on stdin and prints the document on stdout. It runs right after TARGET is read, and not at all when TARGET is missing or holds only whitespace, which is a first apply. Everything else in the run works on what it printed: parsing, the reconcile, `--diff`, the change check, and the in-place edit of YAML, TOML and XML, which edits the decoded text.
+- `--decode PROG` gets TARGET's bytes on stdin and prints the document on stdout. It runs right after TARGET is read, and not at all when TARGET is missing or holds only whitespace (after a UTF-8 byte-order mark or not), which is a first apply. Everything else in the run works on what it printed: parsing, the reconcile, `--diff`, the change check, and the in-place edit of YAML, TOML and XML, which edits the decoded text.
 - `--encode PROG` gets the reconciled document on stdin and prints the bytes to write. It runs only for bytes that are written, or printed by `--stdout`: never under `--check` alone, and never for a run with nothing to change, so a run that changes nothing calls decode alone.
 - Decode then runs once more, on what encode printed, to [check it](#the-encode-check).
 
@@ -70,6 +70,7 @@ config-graft json --decode ./gunzip.sh --encode ./gzip.sh config.json.gz desired
 - Numbers compare by value: `10`, `10.0` and `1e1` are the same number. A value the app rewrote in another spelling still prunes, and a DESIRED spelled differently from TARGET leaves the file alone.
 - The cost of comparing by value: a DESIRED of `8080` cannot rewrite a TARGET's `8080.0`. That matters when the consumer is strict about integers, such as a Go `json.Unmarshal` into an `int` or a `"type": "integer"` schema.
 - Output is pretty-printed with `--indent` (a number of spaces up to 255, or `tab`; default 2 spaces). A file whose value doesn't change is left in its own layout, so changing `--indent` alone reformats nothing.
+- A file that opens with a UTF-8 byte-order mark, as .NET programs write one, is read and keeps the mark.
 - JSONC and JSON5 are not supported.
 - A document nested deeper than 512 containers is refused.
 

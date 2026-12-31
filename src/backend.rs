@@ -794,7 +794,10 @@ mod tests {
         assert!(vacant(None));
         assert!(vacant(Some(b"")));
         assert!(vacant(Some(b" \n\t")));
+        assert!(vacant(Some(b"\xef\xbb\xbf")));
+        assert!(vacant(Some(b"\xef\xbb\xbf\r\n")));
         assert!(!vacant(Some(b"{}")));
         assert!(!vacant(Some(b" {")));
+        assert!(!vacant(Some(b"\xef\xbb\xbf{")));
     }
 }

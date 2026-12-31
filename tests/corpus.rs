@@ -13,9 +13,9 @@
 //! 2. A file that does not parse is never treated as empty: as TARGET, with a
 //!    one-key DESIRED that such a reading would write over it, the run exits 1
 //!    with the file untouched; as DESIRED it writes nothing. The exception is a
-//!    file of only whitespace: as TARGET, SPEC 7 treats it as absent, a first
-//!    apply, and as DESIRED, where the empty document is blank, it manages
-//!    nothing.
+//!    file of only whitespace, a byte-order mark ahead of it or not: as TARGET,
+//!    SPEC 7 treats it as absent, a first apply, and as DESIRED, where the empty
+//!    document is blank, it manages nothing.
 //! 3. A run that changes nothing writes nothing. A mapping reconciled with an
 //!    empty DESIRED, and with itself as DESIRED (no BASE either time), is left
 //!    byte-identical, or the run refuses or warns, which is counted.
@@ -450,6 +450,8 @@ fn check(codec: &Codec, case: &Case) -> Checked {
     // absent, so a first apply.
     let blank = case
         .bytes
+        .strip_prefix(b"\xef\xbb\xbf")
+        .unwrap_or(&case.bytes)
         .iter()
         .all(|byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r'));
     let read = if blank {
@@ -729,15 +731,18 @@ fn json_corpus() {
         ],
         &[
             ("JSONTestSuite i_", "desired", "refused: NotMapping", 11),
-            ("JSONTestSuite i_", "desired", "refused: Syntax", 24),
+            ("JSONTestSuite i_", "desired", "refused: Syntax", 23),
+            ("JSONTestSuite i_", "desired", "wrote", 1),
+            ("JSONTestSuite i_", "self", "unchanged", 1),
             ("JSONTestSuite i_", "target", "refused: NotMapping", 11),
-            ("JSONTestSuite i_", "target", "refused: Syntax", 24),
-            ("JSONTestSuite n_", "desired", "refused: Absent", 2),
-            ("JSONTestSuite n_", "desired", "refused: Syntax", 184),
+            ("JSONTestSuite i_", "target", "refused: Syntax", 23),
+            ("JSONTestSuite i_", "target", "unchanged", 1),
+            ("JSONTestSuite n_", "desired", "refused: Absent", 3),
+            ("JSONTestSuite n_", "desired", "refused: Syntax", 183),
             ("JSONTestSuite n_", "desired", "refused: TooDeep", 2),
-            ("JSONTestSuite n_", "target", "refused: Syntax", 184),
+            ("JSONTestSuite n_", "target", "refused: Syntax", 183),
             ("JSONTestSuite n_", "target", "refused: TooDeep", 2),
-            ("JSONTestSuite n_", "target", "wrote", 2),
+            ("JSONTestSuite n_", "target", "wrote", 3),
             ("JSONTestSuite y_", "self", "unchanged", 12),
             ("JSONTestSuite y_", "target", "refused: NotMapping", 83),
             ("JSONTestSuite y_", "target", "unchanged", 12),

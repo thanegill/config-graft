@@ -670,12 +670,14 @@ impl CurrentBytes {
         if bytes.starts_with(b"bplist0") {
             return CurrentBytes::Binary;
         }
-        let mut rest = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
         // Settled before anything is skipped: a file holding only a comment holds
         // something, and blaming an absent target for its contents would be wrong.
-        if is_blank(rest) {
+        if is_blank(bytes) {
             return CurrentBytes::Absent;
         }
+        let mut rest = bytes
+            .strip_prefix(BYTE_ORDER_MARK.as_bytes())
+            .unwrap_or(bytes);
         loop {
             rest = match rest.iter().position(|b| !b.is_ascii_whitespace()) {
                 Some(i) => &rest[i..],

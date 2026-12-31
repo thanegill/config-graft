@@ -1079,6 +1079,53 @@ fn a_warning_names_an_empty_key_as_diff_does() {
 }
 
 #[test]
+fn a_byte_order_mark_is_read_past_and_kept() {
+    let written = applies_then_settles(
+        "json",
+        "\u{feff}{\"app\":1}".as_bytes(),
+        "\u{feff}{\"new\": 2}\n".as_bytes(),
+        &[],
+        "+ new = 2\n",
+    );
+    assert_eq!(
+        String::from_utf8(written).unwrap(),
+        "\u{feff}{\n  \"app\": 1,\n  \"new\": 2\n}\n"
+    );
+
+    let marked = applies_then_settles(
+        "json",
+        "\u{feff}\n".as_bytes(),
+        b"{\"new\": 2}",
+        &[],
+        "+ new = 2\n",
+    );
+    assert_eq!(
+        String::from_utf8(marked).unwrap(),
+        "\u{feff}{\n  \"new\": 2\n}\n"
+    );
+
+    let first = applies_then_settles(
+        "json",
+        b"{}",
+        "\u{feff}{\"new\": 2}\n".as_bytes(),
+        &[],
+        "+ new = 2\n",
+    );
+    assert_eq!(String::from_utf8(first).unwrap(), "{\n  \"new\": 2\n}\n");
+}
+
+// Read as an empty object, it would prune every managed key.
+#[test]
+fn a_desired_of_only_a_byte_order_mark_is_refused_as_empty() {
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
+    fs::write(&target, "{\"a\": 1}\n").unwrap();
+    fs::write(&desired, "\u{feff}").unwrap();
+    let stderr = stderr_of(&["json", target.to_str().unwrap(), desired.to_str().unwrap()]);
+    assert!(stderr.contains("is empty"), "{stderr}");
+}
+
+#[test]
 fn a_target_already_holding_the_result_is_left_in_its_own_layout() {
     // Compact, with the app's own key order and spelling: nothing about it is the
     // layout config-graft writes, but its value is already the result.

@@ -326,9 +326,9 @@ pub trait Format {
     /// Serialize `result` to bytes, so plist can write binary. `current` is the
     /// target's existing on-disk bytes and `target` what they parsed to: YAML,
     /// TOML and XML edit them in place through [`write_in_place`] to keep
-    /// comments, and JSON and plist ignore them. `pairing` says which
-    /// record of `target` the reconcile made each one of `result` from, for an editor
-    /// that has to tell what a changed one was.
+    /// comments, JSON keeps their byte-order mark, and plist ignores them. `pairing`
+    /// says which record of `target` the reconcile made each one of `result` from, for
+    /// an editor that has to tell what a changed one was.
     fn serialize(
         result: &Node<Self::Leaf>,
         target: &Node<Self::Leaf>,
@@ -575,7 +575,8 @@ pub fn read_file<F: Format>(role: Role, path: &Path) -> Result<Option<Node<F::Le
     parse_file::<F>(role, path, bytes.as_deref())
 }
 
-/// Whether `bytes` are only whitespace, as in a file staged for a first apply.
+/// Whether `bytes` are only whitespace, as in a file staged for a first apply, after a
+/// byte-order mark or not.
 ///
 /// Whitespace is space, tab, line feed and carriage return: what JSON and XML
 /// call whitespace, and YAML's white space and line breaks. A form feed is none of
@@ -584,6 +585,8 @@ pub fn read_file<F: Format>(role: Role, path: &Path) -> Result<Option<Node<F::Le
 /// over it as a first apply.
 pub fn is_blank(bytes: &[u8]) -> bool {
     bytes
+        .strip_prefix(BYTE_ORDER_MARK.as_bytes())
+        .unwrap_or(bytes)
         .iter()
         .all(|byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r'))
 }
