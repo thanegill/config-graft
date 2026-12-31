@@ -1,26 +1,13 @@
 # An entry's reconciler as the modules build it (`entryReconciler`), and the
-# activation lines that run it (`activationLine`) and forget the undeclared ones
-# (`sweepCommand`): where the modules meet the reconciler (`reconciler/`), whose
-# attributes are its API. `entryArgs` maps the entry's options to its builder's
-# arguments; the reconciler reads no option.
-{
-  lib,
-  pkgs,
-  config-graft-base,
-}:
-let
-  # `--dry-run` for a command of an activation, on a dry run: home-manager's
-  # `DRY_RUN` (`honourDryRun`), or the system script's `_dryRun` (`systemDryRun`,
-  # NixOS's dry-activate).
-  dryRunFlag =
-    { honourDryRun, systemDryRun }:
-    lib.optionalString honourDryRun " \${DRY_RUN+--dry-run}"
-    + lib.optionalString systemDryRun " \${_dryRun:+--dry-run}";
-in
+# program every activation runs them with (`activate`, `entryTree`): where the
+# modules meet the reconciler (`reconciler/`), whose attributes are its API.
+# `entryArgs` maps the entry's options to its builder's arguments; the reconciler
+# reads no option.
+{ lib, pkgs }:
 {
   # An entry's reconciler: one call of its builder, the platform's
   # (`platform.builder`) over its format record's (`builder`: a byte format's,
-  # plist's `domain`, or `directoryFormat`'s), with the entry's `package` as its
+  # plist's `domain`, or a tree's), with the entry's `package` as its
   # config-graft (`.override`), given `entryArgs` and the platform's arguments
   # (`platform.args`), and the entry's own `reconciler` option on top (null
   # keeps it, a function is applied with `overrideAttrs`). `option` and `name` say
@@ -87,34 +74,23 @@ in
         format.assertions context ++ (import ./options.nix { inherit lib pkgs; }).entryAssertions context;
     } reconciler;
 
-  # The activation snippet of an entry's reconciler: its `bin/reconcile`, given
-  # its BASE link, `baseLink` a word of shell, and `dryRunFlag`.
-  activationLine =
-    {
-      reconciler,
-      baseLink,
-      honourDryRun ? false,
-      systemDryRun ? false,
-    }:
-    ''
-      ${reconciler}/bin/reconcile ${baseLink}${dryRunFlag { inherit honourDryRun systemDryRun; }}
-    '';
+  # `config-graft-activate <entries> <BASE root> [--dry-run]`, whose first line says
+  # what it does with them.
+  activate = pkgs.writeShellApplication {
+    name = "config-graft-activate";
+    runtimeInputs = [ pkgs.coreutils ];
+    text = builtins.readFile ./config-graft-activate.sh;
+  };
 
-  # The command that forgets the entries no longer declared: it removes every link
-  # under the BASE root `root`, a word of shell, but those at `baseLinkPaths`, or
-  # under the same dry runs as `activationLine`'s names each it would remove. It
-  # runs before the entries: where file names ignore case, the old link of an entry
-  # renamed only in case is the file the entry records at.
-  sweepCommand =
-    {
-      root,
-      baseLinkPaths,
-      honourDryRun ? false,
-      systemDryRun ? false,
-    }:
-    lib.concatStringsSep " " (
-      [ "${lib.getExe config-graft-base} sweep --root ${root}" ]
-      ++ map (path: "--keep ${lib.escapeShellArg path}") baseLinkPaths
-    )
-    + dryRunFlag { inherit honourDryRun systemDryRun; };
+  # Its `<entries>`, from the reconciler of every declared entry, by the path of its
+  # BASE link: the ones activation runs, and an empty file for one that has nothing
+  # to apply, or that its unit's start runs.
+  entryTree =
+    reconcilers:
+    pkgs.linkFarm "config-graft-entries" (
+      map (drv: {
+        name = drv.baseLinkPath;
+        path = if drv.active && !(drv ? systemdUnitDropIn) then drv else pkgs.emptyFile;
+      }) reconcilers
+    );
 }

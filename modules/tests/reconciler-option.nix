@@ -21,7 +21,6 @@ let
     lib
     package
     pkgs
-    scenario
     unitConfig
     ;
 
@@ -91,7 +90,6 @@ let
                 format = pkgs.formats.json { };
                 settings.a = 1;
               };
-              honourDryRun = true;
             }
             + ''
               [ ! -e dry.json ] || fail "home-manager's dry run wrote: $(cat dry.json)"
@@ -161,7 +159,7 @@ let
           echo "$format" >>changes
         '';
       };
-      scripts = lib.mapAttrs (name: scenario "reload-${name}") {
+      scripts = lib.mapAttrs (name: pkgs.writeShellScript "reload-${name}") {
         json = fileReconcile {
           inherit lib pkgs;
           format.name = "json";
@@ -172,7 +170,6 @@ let
             reconciler = reload "jq -e .a app.json >/dev/null";
           };
           target = "app.json";
-          honourDryRun = true;
         };
         plist = domainScript (domainEntry // { reconciler = reload "[[ -e $STUB_DIR/imported.plist ]]"; });
         directory = directoryReconcile {
@@ -202,7 +199,7 @@ let
         ];
       }
       ''
-        export STRICT=1 STUB_DIR=$PWD STUB_LOG=$PWD/log STUB_EXPORT=existing
+        export STUB_DIR=$PWD STUB_LOG=$PWD/log STUB_EXPORT=existing
         fail() { echo "$1"; cat out; exit 1; }
         # Runs the `$1` entry, whose reload must have run (`$2` is its name) or not.
         expect() {

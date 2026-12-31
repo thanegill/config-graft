@@ -3,40 +3,35 @@
 { t }:
 let
   inherit (t)
-    configGraftLib
+    darwinConfig
     directoryReconciler
     entry
+    entryNames
     fileReconciler
     formatsByName
     hmConfig
     lib
     package
     pkgs
-    scenario
+    runReconciler
     setBase
-    systemConfig
-    testBaseLink
     ;
 
   removalScript =
     name: reconciler:
-    scenario "removal-${name}" ''
+    pkgs.writeShellScript "removal-${name}" ''
       _base=
       ${setBase}
       if [[ -n $PREV ]]; then
         set_base "$PREV" ${lib.escapeShellArg reconciler.target}
       fi
-      ${configGraftLib.activationLine {
-        inherit reconciler;
-        baseLink = testBaseLink;
-      }}
+      ${runReconciler reconciler}
     '';
 
   # An entry with `settings = null` (or a directory entry with `source = null`),
   # through the live reconcile script, against files the builder makes. BASE is
-  # `PREV`, what was applied last; each case runs under both shells, then again
-  # with BASE set to the empty DESIRED the first run records, which must change
-  # nothing.
+  # `PREV`, what was applied last; each case then runs again with BASE set to the
+  # empty DESIRED the first run records, which must change nothing.
   removal =
     name: formatName: overrides:
     let
@@ -107,7 +102,7 @@ let
         plist() { printf '<plist version="1.0"><dict>%s</dict></plist>' "$2" > "$1.xml"; plistutil -f bin -i "$1.xml" -o "$1"; }
         plist empty.plist ""
         plist existing.plist '<key>managed</key><integer>1</integer><key>appOwned</key><string>x</string>'
-        fail() { echo "$1 (strict=$STRICT)"; cat out; exit 1; }
+        fail() { echo "$1"; cat out; exit 1; }
         json() { jq -cS . "$1"; }
         # Run one case: its script, BASE, and the status it must exit with.
         apply() {
@@ -116,106 +111,98 @@ let
           [ "$status" = "$3" ] || fail "$1 exited $status, expected $3"
         }
 
-        for STRICT in 1 0; do
-          export STRICT
-          rm -rf work && mkdir work && cd work
-          mkdir -p prev dotfiles tree/sub
-          echo '{"managed":1,"edited":5}' > prev/removed.json
-          echo '{"managed":1,"edited":9,"app":2}' > removed.json
-          printf 'managed: 1\n' > prev/removed.yaml
-          printf 'managed: 1\n' > removed.yaml
-          printf 'managed = 1\n' > prev/removed.toml
-          printf 'managed = 1\n# app\napp = 2\n' > removed.toml
-          printf '<r><managed>1</managed></r>' > prev/pruned.xml
-          printf '<!-- app -->\n<r><managed>1</managed><app>2</app></r>' > pruned.xml
-          plist prev/removed.plist '<key>managed</key><integer>1</integer>'
-          plist removed.plist '<key>managed</key><integer>1</integer><key>app</key><integer>2</integer>'
-          printf '<plist version="1.0"><dict><key>managed</key><integer>1</integer><key>app</key><integer>2</integer></dict></plist>' > binary.plist
-          echo '{"managed":1}' > prev/linked.json
-          echo '{"managed":1,"app":6}' > dotfiles/linked.json
-          ln -s dotfiles/linked.json linked.json
-          echo '{"managed":1,"app":5}' > dotfiles/followed.json
-          ln -s dotfiles/followed.json followed.json
-          mkdir -p prev/tree/sub
-          echo v1 > prev/tree/managed.txt
-          echo v2 > prev/tree/sub/nested.txt
-          cp -r prev/tree/. tree/
-          echo app > tree/app.txt
-          chmod 700 tree
+        rm -rf work && mkdir work && cd work
+        mkdir -p prev dotfiles tree/sub
+        echo '{"managed":1,"edited":5}' > prev/removed.json
+        echo '{"managed":1,"edited":9,"app":2}' > removed.json
+        printf 'managed: 1\n' > prev/removed.yaml
+        printf 'managed: 1\n' > removed.yaml
+        printf 'managed = 1\n' > prev/removed.toml
+        printf 'managed = 1\n# app\napp = 2\n' > removed.toml
+        printf '<r><managed>1</managed></r>' > prev/pruned.xml
+        printf '<!-- app -->\n<r><managed>1</managed><app>2</app></r>' > pruned.xml
+        plist prev/removed.plist '<key>managed</key><integer>1</integer>'
+        plist removed.plist '<key>managed</key><integer>1</integer><key>app</key><integer>2</integer>'
+        printf '<plist version="1.0"><dict><key>managed</key><integer>1</integer><key>app</key><integer>2</integer></dict></plist>' > binary.plist
+        echo '{"managed":1}' > prev/linked.json
+        echo '{"managed":1,"app":6}' > dotfiles/linked.json
+        ln -s dotfiles/linked.json linked.json
+        echo '{"managed":1,"app":5}' > dotfiles/followed.json
+        ln -s dotfiles/followed.json followed.json
+        mkdir -p prev/tree/sub
+        echo v1 > prev/tree/managed.txt
+        echo v2 > prev/tree/sub/nested.txt
+        cp -r prev/tree/. tree/
+        echo app > tree/app.txt
+        chmod 700 tree
 
-          apply ${removals.json.script} "" 0
-          [ "$(json removed.json)" = '{"app":2,"edited":9,"managed":1}' ] \
-            || fail "a run with no BASE removed something"
+        apply ${removals.json.script} "" 0
+        [ "$(json removed.json)" = '{"app":2,"edited":9,"managed":1}' ] \
+          || fail "a run with no BASE removed something"
 
-          apply ${removals.json.script} prev/removed.json 0
-          grep -q "reached the next entry" out || fail "the json removal stopped short"
-          [ "$(json removed.json)" = '{"app":2,"edited":9}' ] || fail "json: not reduced to the app's keys: $(cat removed.json)"
-          apply ${removals.missing.script} prev/removed.json 0
-          [ ! -e missing.json ] || fail "a missing target was created"
-          : > empty.json
-          apply ${removals.empty.script} prev/removed.json 0
-          [ ! -s empty.json ] || fail "an empty target was written"
-          apply ${removals.yaml.script} prev/removed.yaml 0
-          [ "$(cat removed.yaml)" = '{}' ] || fail "yaml: an all-managed file did not become {}"
-          apply ${removals.toml.script} prev/removed.toml 0
-          [ "$(cat removed.toml)" = "$(printf '# app\napp = 2')" ] || fail "toml: not pruned"
-          apply ${removals.xml.script} prev/pruned.xml 0
-          grep -q '<!-- app -->' pruned.xml && grep -q '<app>2</app>' pruned.xml \
-            && ! grep -q managed pruned.xml || fail "xml: not pruned: $(cat pruned.xml)"
-          apply ${removals.plist.script} prev/removed.plist 0
-          apply ${removals.binary.script} prev/removed.plist 0
-          for f in removed binary; do
-            [ "$(head -c 7 $f.plist)" = bplist0 ] || fail "$f.plist did not stay binary"
-            plistutil -f xml -i $f.plist -o $f.xml
-            ! grep -q '<key>managed</key>' $f.xml && grep -q '<key>app</key>' $f.xml || fail "$f.plist was not pruned"
-          done
-
-          if [ "$STRICT" = 1 ]; then
-            apply ${removals.linked.script} prev/linked.json 1
-          else
-            apply ${removals.linked.script} prev/linked.json 0
-          fi
-          grep -q -- --follow-symlinks out || fail "a symlinked target was not refused"
-          [ -L linked.json ] && [ "$(json dotfiles/linked.json)" = '{"app":6,"managed":1}' ] \
-            || fail "a symlinked target was written without followSymlinks"
-          apply ${removals.followed.script} prev/linked.json 0
-          [ -L followed.json ] && [ "$(json dotfiles/followed.json)" = '{"app":5}' ] \
-            || fail "followSymlinks did not prune through the link"
-
-          # A domain that does not exist is the domain phases' spec's.
-          export STUB_EXPORT=existing
-          rm -f "$STUB_DIR/imported.plist" "$STUB_LOG"
-          apply ${removals.domain.script} prev/removed.plist 0
-          plistutil -f xml -i "$STUB_DIR/imported.plist" -o imported.xml || fail "the domain was not imported"
-          ! grep -q '<key>managed</key>' imported.xml && grep -q '<key>appOwned</key>' imported.xml \
-            || fail "the domain was not reduced to its own keys"
-
-          apply ${removals.tree.script} prev/tree 0
-          [ ! -e tree/managed.txt ] && [ ! -e tree/sub ] || fail "the tree's managed files were not pruned"
-          [ "$(cat tree/app.txt)" = app ] || fail "the tree's app file was not kept"
-          [ "$(stat -c %a tree 2>/dev/null || stat -f %Lp tree)" = 700 ] || fail "the tree root took the empty tree's mode"
-          rm -rf tree
-          apply ${removals.tree.script} prev/tree 0
-          [ ! -e tree ] || fail "a missing tree was created"
-          echo 'a file now' > tree
-          apply ${removals.tree.script} prev/tree 0
-          [ "$(cat tree)" = 'a file now' ] || fail "a file where the tree was is not left alone"
-          rm tree && mkdir tree && echo app > tree/app.txt
-
-          checksums() { find . \( -path ./prev -o -path ./applied -o -path ./base \) -prune -o \( -type f -o -type l \) ! -name out ! -name '*.sums' -print | sort | xargs sha256sum > "$1"; }
-          checksums before.sums
-          apply ${removals.json.script} ${removals.json.desired} 0
-          apply ${removals.yaml.script} ${removals.yaml.desired} 0
-          apply ${removals.toml.script} ${removals.toml.desired} 0
-          apply ${removals.xml.script} ${removals.xml.desired} 0
-          apply ${removals.plist.script} ${removals.plist.desired} 0
-          apply ${removals.binary.script} ${removals.binary.desired} 0
-          apply ${removals.followed.script} ${removals.followed.desired} 0
-          apply ${removals.tree.script} ${removals.tree.desired} 0
-          checksums after.sums
-          diff before.sums after.sums || fail "the next run changed something"
-          cd ..
+        apply ${removals.json.script} prev/removed.json 0
+        [ "$(json removed.json)" = '{"app":2,"edited":9}' ] || fail "json: not reduced to the app's keys: $(cat removed.json)"
+        apply ${removals.missing.script} prev/removed.json 0
+        [ ! -e missing.json ] || fail "a missing target was created"
+        : > empty.json
+        apply ${removals.empty.script} prev/removed.json 0
+        [ ! -s empty.json ] || fail "an empty target was written"
+        apply ${removals.yaml.script} prev/removed.yaml 0
+        [ "$(cat removed.yaml)" = '{}' ] || fail "yaml: an all-managed file did not become {}"
+        apply ${removals.toml.script} prev/removed.toml 0
+        [ "$(cat removed.toml)" = "$(printf '# app\napp = 2')" ] || fail "toml: not pruned"
+        apply ${removals.xml.script} prev/pruned.xml 0
+        grep -q '<!-- app -->' pruned.xml && grep -q '<app>2</app>' pruned.xml \
+          && ! grep -q managed pruned.xml || fail "xml: not pruned: $(cat pruned.xml)"
+        apply ${removals.plist.script} prev/removed.plist 0
+        apply ${removals.binary.script} prev/removed.plist 0
+        for f in removed binary; do
+          [ "$(head -c 7 $f.plist)" = bplist0 ] || fail "$f.plist did not stay binary"
+          plistutil -f xml -i $f.plist -o $f.xml
+          ! grep -q '<key>managed</key>' $f.xml && grep -q '<key>app</key>' $f.xml || fail "$f.plist was not pruned"
         done
+
+        apply ${removals.linked.script} prev/linked.json 1
+        grep -q -- --follow-symlinks out || fail "a symlinked target was not refused"
+        [ -L linked.json ] && [ "$(json dotfiles/linked.json)" = '{"app":6,"managed":1}' ] \
+          || fail "a symlinked target was written without followSymlinks"
+        apply ${removals.followed.script} prev/linked.json 0
+        [ -L followed.json ] && [ "$(json dotfiles/followed.json)" = '{"app":5}' ] \
+          || fail "followSymlinks did not prune through the link"
+
+        # A domain that does not exist is the domain phases' spec's.
+        export STUB_EXPORT=existing
+        rm -f "$STUB_DIR/imported.plist" "$STUB_LOG"
+        apply ${removals.domain.script} prev/removed.plist 0
+        plistutil -f xml -i "$STUB_DIR/imported.plist" -o imported.xml || fail "the domain was not imported"
+        ! grep -q '<key>managed</key>' imported.xml && grep -q '<key>appOwned</key>' imported.xml \
+          || fail "the domain was not reduced to its own keys"
+
+        apply ${removals.tree.script} prev/tree 0
+        [ ! -e tree/managed.txt ] && [ ! -e tree/sub ] || fail "the tree's managed files were not pruned"
+        [ "$(cat tree/app.txt)" = app ] || fail "the tree's app file was not kept"
+        [ "$(stat -c %a tree 2>/dev/null || stat -f %Lp tree)" = 700 ] || fail "the tree root took the empty tree's mode"
+        rm -rf tree
+        apply ${removals.tree.script} prev/tree 0
+        [ ! -e tree ] || fail "a missing tree was created"
+        echo 'a file now' > tree
+        apply ${removals.tree.script} prev/tree 0
+        [ "$(cat tree)" = 'a file now' ] || fail "a file where the tree was is not left alone"
+        rm tree && mkdir tree && echo app > tree/app.txt
+
+        checksums() { find . \( -path ./prev -o -path ./applied -o -path ./base \) -prune -o \( -type f -o -type l \) ! -name out ! -name '*.sums' -print | sort | xargs sha256sum > "$1"; }
+        checksums before.sums
+        apply ${removals.json.script} ${removals.json.desired} 0
+        apply ${removals.yaml.script} ${removals.yaml.desired} 0
+        apply ${removals.toml.script} ${removals.toml.desired} 0
+        apply ${removals.xml.script} ${removals.xml.desired} 0
+        apply ${removals.plist.script} ${removals.plist.desired} 0
+        apply ${removals.binary.script} ${removals.binary.desired} 0
+        apply ${removals.followed.script} ${removals.followed.desired} 0
+        apply ${removals.tree.script} ${removals.tree.desired} 0
+        checksums after.sums
+        diff before.sums after.sums || fail "the next run changed something"
+        cd ..
         echo "settings = null ok" > $out
       '';
 in
@@ -233,7 +220,6 @@ in
       expected = {
         json = "{}";
         tree = "empty-directory";
-        active = true;
         system = true;
         systemJson = true;
       };
@@ -243,7 +229,7 @@ in
             managedJson."gone.json".settings = null;
             managedDirectory.tree.source = null;
           };
-          system = systemConfig {
+          system = darwinConfig {
             managedDirectory."/srv/tree".source = null;
             managedJson."/etc/gone.json".settings = null;
           };
@@ -254,7 +240,6 @@ in
         {
           json = homeReconcilers.managedJson."gone.json".desired.text;
           tree = homeReconcilers.managedDirectory.tree.desired.name;
-          active = home.home.activation ? managedJson;
           system =
             systemReconcilers.managedDirectory."/srv/tree".desired == pkgs.emptyDirectory
             && records systemReconcilers.managedDirectory."/srv/tree";
@@ -266,24 +251,13 @@ in
     {
       name = "an entry with empty settings and no source does nothing but keep its BASE, on both platforms";
       expected = {
-        activation = false;
-        homeKeeps = true;
-        systemReconciles = false;
-        systemKeeps = true;
+        home."json/idle.json" = "empty-file";
+        system."json/etc-idle.json" = "empty-file";
       };
-      actual =
-        let
-          home = hmConfig { managedJson."idle.json".settings = { }; };
-          script =
-            (systemConfig { managedJson."/etc/idle.json".settings = { }; })
-            .environment.managed.activationScript.text;
-        in
-        {
-          activation = home.home.activation ? managedJson;
-          homeKeeps = lib.hasInfix "--keep json/idle.json" home.home.activation.managedBaseSweep.data;
-          systemReconciles = lib.hasInfix "/bin/reconcile" script;
-          systemKeeps = lib.hasInfix "--keep json/etc-idle.json" script;
-        };
+      actual = {
+        home = entryNames (hmConfig { managedJson."idle.json".settings = { }; }).home;
+        system = entryNames (darwinConfig { managedJson."/etc/idle.json".settings = { }; }).environment;
+      };
     }
   ];
 }

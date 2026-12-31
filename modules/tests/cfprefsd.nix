@@ -5,7 +5,7 @@
 let
   inherit (t)
     assertionFailures
-    configGraftLib
+    darwinConfig
     entry
     failedAssertions
     fileReconcile
@@ -15,18 +15,12 @@ let
     pkgs
     reconcilerOf
     resolvedBinary
-    scenario
-    testBaseLink
-    systemConfig
     ;
 
   # The cfprefsd path, run with the real binary against a stub `defaults` (never
-  # the real one) under both of the shells it runs in: home-manager's
-  # `set -euo pipefail`, and the system module's script, which sets none. A good
-  # export is grafted and imported with the domain's own keys kept; a failed
-  # export is a skip that the next entry follows; an export config-graft cannot
-  # read is never imported, and fails the activation under home-manager while the
-  # system script goes on (its ERR trap counts it; see `failingSystemRun`).
+  # the real one). A good export is grafted and imported
+  # with the domain's own keys kept; a failed export is a skip; an export
+  # config-graft cannot read is never imported, and fails.
   domainEntry = entry {
     package = package;
     settings.a = 1;
@@ -44,7 +38,7 @@ let
       entry = domainEntry;
     };
 
-  domainScenario = scenario "cfprefsd-scenario" (domainScript domainEntry);
+  domainScenario = pkgs.writeShellScript "cfprefsd-scenario" (domainScript domainEntry);
 
   domainRuns =
     pkgs.runCommand "config-graft-module-cfprefsd"
@@ -58,33 +52,30 @@ let
         plistutil -f bin -i empty.xml -o empty.plist
         plistutil -f bin -i existing.xml -o existing.plist
 
-        fail() { echo "$1 (export=$STUB_EXPORT strict=$STRICT)"; cat out; exit 1; }
-        for STRICT in 1 0; do
-          for STUB_EXPORT in fail existing corrupt; do
-            export STRICT STUB_EXPORT
-            rm -f imported.plist imported.xml log
-            status=0
-            ${domainScenario} > out 2>&1 || status=$?
-            if [ "$STUB_EXPORT:$STRICT" = corrupt:1 ]; then
-              [ "$status" != 0 ] || fail "a failed graft did not fail the activation"
-            else
-              [ "$status" = 0 ] || fail "the scenario exited $status"
-              grep -q "reached the next entry" out || fail "the script stopped short"
-            fi
-            case $STUB_EXPORT in
-              fail|corrupt)
-                [ ! -e imported.plist ] || fail "imported over the domain after a bad export"
-                grep -q "warning: Skipping plist domain com.example.app" out \
-                  || fail "skipped without a warning"
-                ;;
-              existing)
-                [ -e imported.plist ] || fail "a good export was not imported"
-                plistutil -f xml -i imported.plist -o imported.xml
-                grep -q '<key>a</key>' imported.xml || fail "the managed key was not grafted"
-                grep -q '<key>appOwned</key>' imported.xml || fail "the domain's own key was dropped"
-                ;;
-            esac
-          done
+        fail() { echo "$1 (export=$STUB_EXPORT)"; cat out; exit 1; }
+        for STUB_EXPORT in fail existing corrupt; do
+          export STUB_EXPORT
+          rm -f imported.plist imported.xml log
+          status=0
+          ${domainScenario} > out 2>&1 || status=$?
+          if [ "$STUB_EXPORT" = corrupt ]; then
+            [ "$status" != 0 ] || fail "a failed graft went unreported"
+          else
+            [ "$status" = 0 ] || fail "the scenario exited $status"
+          fi
+          case $STUB_EXPORT in
+            fail|corrupt)
+              [ ! -e imported.plist ] || fail "imported over the domain after a bad export"
+              grep -q "warning: Skipping plist domain com.example.app" out \
+                || fail "skipped without a warning"
+              ;;
+            existing)
+              [ -e imported.plist ] || fail "a good export was not imported"
+              plistutil -f xml -i imported.plist -o imported.xml
+              grep -q '<key>a</key>' imported.xml || fail "the managed key was not grafted"
+              grep -q '<key>appOwned</key>' imported.xml || fail "the domain's own key was dropped"
+              ;;
+          esac
         done
         echo "cfprefsd wiring ok" > $out
       '';
@@ -103,7 +94,7 @@ in
       expected = 1;
       actual = builtins.length (
         builtins.filter (lib.hasInfix ".cfprefsdDomain is `") (
-          failedAssertions (systemConfig {
+          failedAssertions (darwinConfig {
             managedPlist = {
               "/Library/Preferences/relative.plist" = {
                 cfprefsdDomain = "Custom/com.example.relative";
@@ -207,29 +198,6 @@ in
             "/Library/Preferences/Custom/com.example.app"
             "relative/com.example.app"
           ];
-    }
-    {
-      # The reconciler cannot see home-manager's `run`, so home-manager hands it
-      # `DRY_RUN`; the system script never honours it.
-      name = "a home-manager domain hands DRY_RUN to its reconciler, a system one never";
-      expected = {
-        home = true;
-        system = false;
-      };
-      actual =
-        let
-          domainCall =
-            honourDryRun:
-            fileReconcile {
-              inherit lib pkgs honourDryRun;
-              format.name = "plist";
-              entry = entry { cfprefsdDomain = "com.example.app"; };
-            };
-        in
-        {
-          home = lib.hasSuffix "/bin/reconcile ${testBaseLink} \${DRY_RUN+--dry-run}\n" (domainCall true);
-          system = lib.hasInfix "DRY_RUN" (domainCall false);
-        };
     }
     {
       # home-manager runs as the user, whose own domain a bare id already is.

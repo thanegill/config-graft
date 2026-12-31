@@ -607,14 +607,14 @@ in
                 settings.a = 1;
                 lists = [ "a" ];
               };
-            }).home.activation.managedJson.data
+            }).home.activation.configGraft.data
           ).success;
         # The same entry without `lists` evaluates, so `json` fails for `lists`.
         jsonWithout =
           (builtins.tryEval
             (hmConfig {
               managedJson."app.json".settings.a = 1;
-            }).home.activation.managedJson.data
+            }).home.activation.configGraft.data
           ).success;
       };
     }

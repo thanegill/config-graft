@@ -19,7 +19,7 @@
 # the DESIRED the module generates. A `systemdService` entry inside systemd is
 # vm-units.nix's, a VM test. `hmActivation` evaluates the home-manager module
 # itself, with home-manager's own pieces stubbed, `homeBaseRun` runs its
-# activation, `failingSystemRun` the system module itself, `systemBaseRun` and
+# activation, `failingSystemRun` nix-darwin's activation, `systemBaseRun` and
 # `meetingBarRun` the NixOS and nix-darwin modules, and `realNixosConfig` the NixOS
 # module in a real NixOS evaluation.
 #

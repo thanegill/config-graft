@@ -4,8 +4,9 @@
 let
   inherit (t)
     configGraftLib
-    systemdUnitDropInsOf
+    darwinConfig
     entry
+    entryNames
     failedAssertions
     fileReconcile
     fileReconciler
@@ -17,7 +18,8 @@ let
     package
     pkgs
     realNixosConfig
-    systemConfig
+    systemActivation
+    systemdUnitDropInsOf
     ;
 
   # A NixOS configuration holding the service `app` and the given entries.
@@ -27,9 +29,6 @@ let
       systemd.services.app.serviceConfig.ExecStart = "/bin/app";
       environment = { inherit managedJson; };
     });
-
-  # The system activation script's text.
-  activationText = config: config.environment.managed.activationScript.text;
 
   unitEntry = {
     systemdService = "app";
@@ -179,17 +178,6 @@ let
       option = "environment.managedJson";
     }).baseKey;
 
-  # NixOS's `config-graft` activation snippet as a script of its own, a failure
-  # in it recorded as NixOS's activation records it.
-  snippetScript =
-    name: config:
-    pkgs.writeShellScript name ''
-      _status=0
-      trap '_status=1' ERR
-      ${config.system.activationScripts.config-graft.text}
-      exit "$_status"
-    '';
-
   # An entry given a `systemdService`: the activation keeps the link that an earlier
   # one recorded, though it no longer reconciles the entry, and the start takes it
   # as BASE and replaces it.
@@ -208,8 +196,8 @@ let
     pkgs.runCommand "config-graft-module-enter-unit" { nativeBuildInputs = [ pkgs.jq ]; } ''
       ${startUnit}
       fail() { echo "$1"; cat out; exit 1; }
-      ${snippetScript "in-activation" inActivation} > out 2>&1 || fail "the activation failed"
-      ${snippetScript "in-unit" inUnit} > out 2>&1 || fail "the second activation failed"
+      ${systemActivation inActivation} > out 2>&1 || fail "the activation failed"
+      ${systemActivation inUnit} > out 2>&1 || fail "the second activation failed"
       [ "$(jq -cS . app.json)" = '{"gone":1}' ] || fail "activation merged a unit entry: $(cat app.json)"
       [ -L gcroots/json/app.json ] || fail "activation removed a unit entry's BASE"
       start ${lib.escapeShellArgs dropIns.preStartLines} || fail "the start failed"
@@ -278,7 +266,7 @@ let
           dropIns = systemdUnitDropInsOf config "app";
         in
         pkgs.writeText "switch.sh" ''
-          ${snippetScript "activate" config} > activation.log 2>&1 || return
+          ${systemActivation config} > activation.log 2>&1 || return
           start ${lib.escapeShellArgs dropIns.preStartLines}
         '';
     in
@@ -353,7 +341,7 @@ let
   # phase prints is the phases' spec's.
   dryActivateRun =
     let
-      dryActivate = snippetScript "dry-activate" (
+      dryActivate = systemActivation (
         nixosConfig (_: {
           environment.managedJson."app.json" = { inherit (unitEntry) settings; };
           environment.managedJson."unit.json" = unitEntry;
@@ -373,13 +361,13 @@ let
       grep -q '^config-graft: would run config-graft json app.json /nix/store/[^ ]* $' out \
         || fail "the graft was not reported"
       ! grep -q unit.json out || fail "a unit entry was reported"
-      grep -q '^config-graft: would run config-graft-base record --link gcroots/json/app.json --base /nix/store/' out \
+      grep -q '^config-graft: would run ln -sfn -- /nix/store/[^ ]*-base gcroots/json/.app.json.new$' out \
         || fail "the record was not reported"
       grep -qxF 'config-graft: would remove gcroots/json/removed.json, the BASE of an entry no longer declared' out \
         || fail "the removed entry's link was not reported"
       rm gcroots/json/removed.json
       NIXOS_ACTION=dry-activate ${dryActivate} > out 2>&1 || fail "a second dry-activate failed"
-      ! grep -q 'would remove\|sweep' out || fail "a sweep with nothing to remove was reported"
+      ! grep -q 'would remove' out || fail "a sweep with nothing to remove was reported"
       echo "dry-activate ok" > $out
     '';
 
@@ -418,10 +406,8 @@ let
 in
 {
   inherit
-    snippetScript
     runtimeEntryRun
     unitConfig
-    activationText
     unitEntry
     mergeKeyUnitEntry
     quotedName
@@ -443,8 +429,10 @@ in
       # the unit itself.
       name = "a unit entry is merged and recorded at its unit's start, not in activation";
       expected = {
-        inActivation = false;
-        keepsBase = true;
+        inActivation = {
+          "json/srv-a.json" = "empty-file";
+          "json/srv-b.json" = "empty-file";
+        };
         merges = 2;
         triggers = 2;
         serviceUntouched = [ "ExecStart" ];
@@ -462,8 +450,7 @@ in
           systemdUnitDropIns = systemdUnitDropInsOf config "app";
         in
         {
-          inActivation = lib.hasInfix "/bin/reconcile" (activationText config);
-          keepsBase = lib.hasInfix "--keep json/srv-a.json --keep json/srv-b.json" (activationText config);
+          inActivation = entryNames config.environment;
           inherit (systemdUnitDropIns) triggers sortsAfterOverrides;
           merges = builtins.length systemdUnitDropIns.preStartLines;
           serviceUntouched = builtins.attrNames config.systemd.services.app.serviceConfig;
@@ -575,24 +562,6 @@ in
         (unitConfig {
           "/srv/a.json" = mergeKeyUnitEntry;
         }).environment.managed.reconcilers.managedJson."/srv/a.json".configGraftArgs;
-    }
-    {
-      name = "a unit entry beside an activation entry leaves only the latter in activation";
-      expected = {
-        activation = true;
-        unitInActivation = false;
-      };
-      actual =
-        let
-          config = unitConfig {
-            "/srv/a.json" = unitEntry;
-            "/etc/b.json".settings.a = 1;
-          };
-        in
-        {
-          activation = lib.hasInfix "/bin/reconcile gcroots/json/etc-b.json" (activationText config);
-          unitInActivation = lib.hasInfix "/bin/reconcile gcroots/json/srv-a.json" (activationText config);
-        };
     }
     {
       name = "unit entries' assertions";
@@ -794,6 +763,50 @@ in
         };
     }
     {
+      name = "an entry that went inactive keeps its drop-in, without a trigger, so that its unit restarts";
+      expected = {
+        on = 1;
+        off = 0;
+      };
+      actual =
+        lib.mapAttrs
+          (_: entry: (systemdUnitDropInsOf (unitConfig { "/srv/a.json" = entry; }) "app").triggers)
+          {
+            on = unitEntry;
+            off = removeAttrs unitEntry [ "settings" ];
+          };
+    }
+    {
+      # What the module defines in each goes by the declared entries, never by the
+      # active ones, which these `settings` decide.
+      name = "a unit's entries may read systemd.packages and which environment.etc entries are enabled";
+      expected = {
+        packages = 1;
+        enabled = [ "config-graft/start" ];
+      };
+      actual =
+        let
+          settingsOf =
+            read:
+            (nixosConfig (
+              { config, ... }:
+              {
+                systemd.services.app.serviceConfig.ExecStart = "/bin/app";
+                environment.managedJson."/srv/a.json" = {
+                  systemdService = "app";
+                  settings.read = read config;
+                };
+              }
+            )).environment.managedJson."/srv/a.json".settings.read;
+        in
+        {
+          packages = settingsOf (config: builtins.length config.systemd.packages);
+          enabled = settingsOf (
+            config: builtins.attrNames (lib.filterAttrs (_: file: file.enable) config.environment.etc)
+          );
+        };
+    }
+    {
       # The module adds nothing to `systemd.services`, only a drop-in in
       # `systemd.packages`, so an entry may read anything of its own unit:
       # `serviceConfig` and `unitConfig` are `attrsOf`, which force every
@@ -901,13 +914,13 @@ in
           withoutUnit = removeAttrs unitEntry [ "systemdService" ];
         in
         {
-          darwin = evaluates (systemConfig {
+          darwin = evaluates (darwinConfig {
             managedJson."/srv/a.json" = unitEntry;
           });
           home = evaluates (hmConfig {
             managedJson."a.json" = unitEntry;
           });
-          darwinWithoutUnit = evaluates (systemConfig {
+          darwinWithoutUnit = evaluates (darwinConfig {
             managedJson."/srv/a.json" = withoutUnit;
           });
           homeWithoutUnit = evaluates (hmConfig {

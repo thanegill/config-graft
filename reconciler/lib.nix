@@ -1,8 +1,7 @@
 # The reconciler as a library, for the modules: its builders, each made with
 # `lib.extendMkDerivation` over the one below, as nixpkgs' `buildPythonPackage`
 # is over `stdenv.mkDerivation`:
-# - `mkBaseReconciler` (`default.nix`, through `pkgs.callPackage`, given the
-#   packaged script `config-graft-base`);
+# - `mkBaseReconciler` (`default.nix`, through `pkgs.callPackage`);
 # - a format's over it (`formats.nix`): `mkFileReconciler`,
 #   `mkCfprefsdReconciler`, `mkDirectoryReconciler`;
 # - a platform's over a format's (`platforms/`): `withLinux` and `withDarwin`
@@ -19,7 +18,6 @@
   lib,
   pkgs,
   config-graft ? null,
-  config-graft-base,
 }:
 let
   # A builder over `constructDrv`, as `lib.extendMkDerivation` makes one from
@@ -32,7 +30,7 @@ let
     };
 
   mkBaseReconciler = pkgs.callPackage ./. {
-    inherit config-graft config-graft-base;
+    inherit config-graft;
   };
 
   formats = import ./formats.nix {

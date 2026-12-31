@@ -1,12 +1,8 @@
 # Adapted from thanegill/nixos-config's pkgs/build-support/run-shellspec.nix at
-# ef6ebaf9, unchanged apart from this note.
+# ef6ebaf9: `copy` is gone, and the comments are reworded to match.
 #
-# Shell for running a shellspec suite from a package's own `postCheck`, which is
-# where the script packages test themselves (writeShellspecApplication, next to
-# this file, is the usual caller): `writeShellApplication` has no install phase,
-# but its checkPhase ends in `runHook postCheck`, and by then $out holds the
-# built script. Running the suite there rather than as a separate
-# derivation means the package cannot build unless it passes.
+# Shell for running a shellspec suite in a check's build, which fails when an
+# example does.
 #
 # On a Linux build platform the suite runs under kcov, which measures line
 # coverage of `coverageSubject` alone, prints the lines no example reached and
@@ -14,8 +10,8 @@
 # kcov runs there, and kcov is Linux-only in nixpkgs, so a darwin build runs the
 # same suite without it.
 #
-# Returns a string to splice into `derivationArgs.postCheck`; add `shellspec` to
-# `derivationArgs.nativeBuildInputs`.
+# Returns a string to splice into the build's shell; add `shellspec` to its
+# `nativeBuildInputs`.
 {
   lib,
   stdenv,
@@ -29,15 +25,11 @@
   # references relative to that root, so a spec that reads its subject by a
   # repo-relative path wants the repo layout reproduced here.
   specPath,
-  # Extra files the spec needs: destination under the suite root -> a shell
-  # expression for the source, so a caller can pass "$target" (the built script)
-  # as readily as a store path.
-  copy ? { },
   # Setup the suite needs before shellspec runs, e.g. exporting a path to the
   # built binary or neutralising ambient config.
   preRun ? "",
-  # The script the suite exercises, by its absolute path as a shell expression
-  # like `copy`'s sources. Coverage counts this file alone; null, none at all.
+  # The script the suite exercises, by its absolute path as a shell expression.
+  # Coverage counts this file alone; null, none at all.
   # kcov keys lines by file content, so the suite must not also run a copy of
   # it: place a symlink instead.
   coverageSubject ? null,
@@ -69,12 +61,6 @@ assert lib.assertMsg (
   touch "$shellspec_root/.shellspec"
   cp ${spec} "$shellspec_root/"${lib.escapeShellArg specPath}
 ''
-+ lib.concatStrings (
-  lib.mapAttrsToList (dest: src: ''
-    mkdir -p "$shellspec_root/$(dirname ${lib.escapeShellArg dest})"
-    cp ${src} "$shellspec_root/"${lib.escapeShellArg dest}
-  '') copy
-)
 + preRun
 + (
   if !measureCoverage then

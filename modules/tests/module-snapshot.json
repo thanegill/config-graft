@@ -61,8 +61,11 @@
         ""
       ],
       "recordPhase": [
-        "if [[ -n $baseLink && -n $baseRecord ]]; then",
-        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\"",
+        "if [[ -n $baseLink && -n $baseRecord && $(readlink -- \"$baseLink\") != \"$baseRecord\" ]]; then",
+        "  configGraftNewLink=$(dirname -- \"$baseLink\")/.${baseLink##*/}.new",
+        "  (umask 022 && run mkdir -p -- \"$(dirname -- \"$baseLink\")\" &&",
+        "    run ln -sfn -- \"$baseRecord\" \"$configGraftNewLink\")",
+        "  run mv -fT -- \"$configGraftNewLink\" \"$baseLink\"",
         "fi",
         ""
       ]
@@ -137,12 +140,6 @@
             ""
           ],
           [
-            "home.managedJson.\"/etc/outside.json\".target is `/etc/outside.json`, outside the home",
-            "directory `/home/golden`. A home-manager entry's target is",
-            "relative to it; manage a file elsewhere from the NixOS or nix-darwin module.",
-            ""
-          ],
-          [
             "home.managedJson.\"shared.json\" and home.managedYaml.\"shared.json\"",
             "reconcile the same target `shared.json`, each against its own BASE: a key",
             "both set flips on every activation, and a key moved between them is pruned",
@@ -157,6 +154,12 @@
             ""
           ],
           [
+            "home.managedJson.\"/etc/outside.json\".target is `/etc/outside.json`, outside the home",
+            "directory `/home/golden`. A home-manager entry's target is",
+            "relative to it; manage a file elsewhere from the NixOS or nix-darwin module.",
+            ""
+          ],
+          [
             "`home.file.\"overlap.json\"` and a config-graft `managed<Format>`/`managedDirectory`",
             "entry both manage `overlap.json`. `home.file` creates an immutable store symlink,",
             "while config-graft reconciles a mutable path in place; declare it in one.",
@@ -166,6 +169,13 @@
       },
       "linux": {
         "failedAssertions": [
+          [
+            "home.managedDirectory.\".config/app/plugins\".restartIfChanged is set, but",
+            "quitting and relaunching an app uses osascript and open, which",
+            "exist only on Darwin (this configuration targets",
+            "x86_64-linux). Use skipIfRunning instead.",
+            ""
+          ],
           [
             "home.managedPlist.\"com.example.app\".cfprefsdDomain is set,",
             "but cfprefsd and defaults exist only on Darwin (this configuration",
@@ -179,106 +189,43 @@
             "exist only on Darwin (this configuration targets",
             "x86_64-linux). Use skipIfRunning instead.",
             ""
-          ],
-          [
-            "home.managedDirectory.\".config/app/plugins\".restartIfChanged is set, but",
-            "quitting and relaunching an app uses osascript and open, which",
-            "exist only on Darwin (this configuration targets",
-            "x86_64-linux). Use skipIfRunning instead.",
-            ""
           ]
         ]
       }
     },
     "darwin": {
       "activation": {
-        "managedBaseSweep": {
-          "after": [
-            "writeBoundary",
-            "linkGeneration"
-          ],
-          "data": [
-            "/nix/store/<hash>-config-graft-base/bin/config-graft-base sweep --root \"${XDG_STATE_HOME:-$HOME/.local/state}/config-graft/base\" --keep 'json/\\x2econfig-app-config.json' --keep 'json/\\x2econfig-app-forced.json' --keep 'json/\\x2econfig-app-indent.json' --keep 'json/\\x2econfig-app-inert.json' --keep 'json/\\x2econfig-app-literal.json' --keep 'json/\\x2econfig-app-override.json' --keep 'json/\\x2econfig-app-package.json' --keep 'json/\\x2econfig-app-removed.json' --keep 'json/\\x2emozilla-firefox-default-search.json.mozlz4' --keep json/home-golden-.config-app-absolute.json --keep plist/Library-Preferences-com.example.binary.plist --keep plist/Library-Preferences-com.example.format.plist --keep plist/com.example.domain --keep 'xml/\\x2econfig-app-config.xml' --keep 'yaml/\\x2econfig-app-config.yaml' --keep 'directory/\\x2econfig-app-old\\x2dplugins' --keep 'directory/\\x2econfig-app-root' ${DRY_RUN+--dry-run}",
-            ""
-          ]
-        },
-        "managedDirectory": {
+        "configGraft": {
           "after": [
             "writeBoundary",
             "linkGeneration",
-            "managedBaseSweep"
+            "installPackages",
+            "copyApps"
           ],
           "data": [
-            "/nix/store/<hash>-config-graft-reconciler-.config-app-old-plugins/bin/reconcile \"${XDG_STATE_HOME:-$HOME/.local/state}/config-graft/base\"/'directory/\\x2econfig-app-old\\x2dplugins' ${DRY_RUN+--dry-run}",
-            "",
-            "/nix/store/<hash>-config-graft-reconciler-.config-app-root/bin/reconcile \"${XDG_STATE_HOME:-$HOME/.local/state}/config-graft/base\"/'directory/\\x2econfig-app-root' ${DRY_RUN+--dry-run}",
-            ""
-          ]
-        },
-        "managedJson": {
-          "after": [
-            "writeBoundary",
-            "linkGeneration",
-            "managedBaseSweep"
-          ],
-          "data": [
-            "/nix/store/<hash>-config-graft-reconciler-.config-app-config.json/bin/reconcile \"${XDG_STATE_HOME:-$HOME/.local/state}/config-graft/base\"/'json/\\x2econfig-app-config.json' ${DRY_RUN+--dry-run}",
-            "",
-            "/nix/store/<hash>-config-graft-reconciler-.config-app-forced.json/bin/reconcile \"${XDG_STATE_HOME:-$HOME/.local/state}/config-graft/base\"/'json/\\x2econfig-app-forced.json' ${DRY_RUN+--dry-run}",
-            "",
-            "/nix/store/<hash>-config-graft-reconciler-.config-app-indent.json/bin/reconcile \"${XDG_STATE_HOME:-$HOME/.local/state}/config-graft/base\"/'json/\\x2econfig-app-indent.json' ${DRY_RUN+--dry-run}",
-            "",
-            "/nix/store/<hash>-config-graft-reconciler-.config-app-literal.json/bin/reconcile \"${XDG_STATE_HOME:-$HOME/.local/state}/config-graft/base\"/'json/\\x2econfig-app-literal.json' ${DRY_RUN+--dry-run}",
-            "",
-            "/nix/store/<hash>-config-graft-reconciler-.config-app-override.json/bin/reconcile \"${XDG_STATE_HOME:-$HOME/.local/state}/config-graft/base\"/'json/\\x2econfig-app-override.json' ${DRY_RUN+--dry-run}",
-            "",
-            "/nix/store/<hash>-config-graft-reconciler-.config-app-package.json/bin/reconcile \"${XDG_STATE_HOME:-$HOME/.local/state}/config-graft/base\"/'json/\\x2econfig-app-package.json' ${DRY_RUN+--dry-run}",
-            "",
-            "/nix/store/<hash>-config-graft-reconciler-.config-app-removed.json/bin/reconcile \"${XDG_STATE_HOME:-$HOME/.local/state}/config-graft/base\"/'json/\\x2econfig-app-removed.json' ${DRY_RUN+--dry-run}",
-            "",
-            "/nix/store/<hash>-config-graft-reconciler-.mozilla-firefox-default-search.json.mozlz4/bin/reconcile \"${XDG_STATE_HOME:-$HOME/.local/state}/config-graft/base\"/'json/\\x2emozilla-firefox-default-search.json.mozlz4' ${DRY_RUN+--dry-run}",
-            "",
-            "/nix/store/<hash>-config-graft-reconciler--home-golden-.config-app-absolute.json/bin/reconcile \"${XDG_STATE_HOME:-$HOME/.local/state}/config-graft/base\"/json/home-golden-.config-app-absolute.json ${DRY_RUN+--dry-run}",
-            ""
-          ]
-        },
-        "managedPlist": {
-          "after": [
-            "writeBoundary",
-            "linkGeneration",
-            "managedBaseSweep"
-          ],
-          "data": [
-            "/nix/store/<hash>-config-graft-reconciler-Library-Preferences-com.example.binary.plist/bin/reconcile \"${XDG_STATE_HOME:-$HOME/.local/state}/config-graft/base\"/plist/Library-Preferences-com.example.binary.plist ${DRY_RUN+--dry-run}",
-            "",
-            "/nix/store/<hash>-config-graft-reconciler-Library-Preferences-com.example.format.plist/bin/reconcile \"${XDG_STATE_HOME:-$HOME/.local/state}/config-graft/base\"/plist/Library-Preferences-com.example.format.plist ${DRY_RUN+--dry-run}",
-            "",
-            "/nix/store/<hash>-config-graft-reconciler-com.example.domain/bin/reconcile \"${XDG_STATE_HOME:-$HOME/.local/state}/config-graft/base\"/plist/com.example.domain ${DRY_RUN+--dry-run}",
-            ""
-          ]
-        },
-        "managedXml": {
-          "after": [
-            "writeBoundary",
-            "linkGeneration",
-            "managedBaseSweep"
-          ],
-          "data": [
-            "/nix/store/<hash>-config-graft-reconciler-.config-app-config.xml/bin/reconcile \"${XDG_STATE_HOME:-$HOME/.local/state}/config-graft/base\"/'xml/\\x2econfig-app-config.xml' ${DRY_RUN+--dry-run}",
-            ""
-          ]
-        },
-        "managedYaml": {
-          "after": [
-            "writeBoundary",
-            "linkGeneration",
-            "managedBaseSweep"
-          ],
-          "data": [
-            "/nix/store/<hash>-config-graft-reconciler-.config-app-config.yaml/bin/reconcile \"${XDG_STATE_HOME:-$HOME/.local/state}/config-graft/base\"/'yaml/\\x2econfig-app-config.yaml' ${DRY_RUN+--dry-run}",
+            "/nix/store/<hash>-config-graft-activate/bin/config-graft-activate /nix/store/<hash>-config-graft-entries \"${XDG_STATE_HOME:-$HOME/.local/state}/config-graft/base\" ${DRY_RUN+--dry-run}",
             ""
           ]
         }
+      },
+      "entries": {
+        "directory/\\x2econfig-app-old\\x2dplugins": "/nix/store/<hash>-config-graft-reconciler-.config-app-old-plugins",
+        "directory/\\x2econfig-app-root": "/nix/store/<hash>-config-graft-reconciler-.config-app-root",
+        "json/\\x2econfig-app-config.json": "/nix/store/<hash>-config-graft-reconciler-.config-app-config.json",
+        "json/\\x2econfig-app-forced.json": "/nix/store/<hash>-config-graft-reconciler-.config-app-forced.json",
+        "json/\\x2econfig-app-indent.json": "/nix/store/<hash>-config-graft-reconciler-.config-app-indent.json",
+        "json/\\x2econfig-app-inert.json": "/nix/store/<hash>-empty-file",
+        "json/\\x2econfig-app-literal.json": "/nix/store/<hash>-config-graft-reconciler-.config-app-literal.json",
+        "json/\\x2econfig-app-override.json": "/nix/store/<hash>-config-graft-reconciler-.config-app-override.json",
+        "json/\\x2econfig-app-package.json": "/nix/store/<hash>-config-graft-reconciler-.config-app-package.json",
+        "json/\\x2econfig-app-removed.json": "/nix/store/<hash>-config-graft-reconciler-.config-app-removed.json",
+        "json/\\x2emozilla-firefox-default-search.json.mozlz4": "/nix/store/<hash>-config-graft-reconciler-.mozilla-firefox-default-search.json.mozlz4",
+        "json/home-golden-.config-app-absolute.json": "/nix/store/<hash>-config-graft-reconciler--home-golden-.config-app-absolute.json",
+        "plist/Library-Preferences-com.example.binary.plist": "/nix/store/<hash>-config-graft-reconciler-Library-Preferences-com.example.binary.plist",
+        "plist/Library-Preferences-com.example.format.plist": "/nix/store/<hash>-config-graft-reconciler-Library-Preferences-com.example.format.plist",
+        "plist/com.example.domain": "/nix/store/<hash>-config-graft-reconciler-com.example.domain",
+        "xml/\\x2econfig-app-config.xml": "/nix/store/<hash>-config-graft-reconciler-.config-app-config.xml",
+        "yaml/\\x2econfig-app-config.yaml": "/nix/store/<hash>-config-graft-reconciler-.config-app-config.yaml"
       },
       "failedAssertions": [],
       "files": {},
@@ -317,11 +264,10 @@
               ],
               "target": "/home/golden/.config/app/old-plugins"
             },
-            "phases": "c33bbea19181",
+            "phases": "e796b6664f1c",
             "tools": [
               "coreutils",
-              "config-graft",
-              "config-graft-base"
+              "config-graft"
             ]
           },
           ".config/app/root": {
@@ -361,11 +307,10 @@
               ],
               "target": "/home/golden/.config/app/root"
             },
-            "phases": "2782a971c7cf",
+            "phases": "8b4b3189f86d",
             "tools": [
               "coreutils",
-              "config-graft",
-              "config-graft-base"
+              "config-graft"
             ]
           }
         },
@@ -405,11 +350,10 @@
               ],
               "target": "/home/golden/.config/app/config.json"
             },
-            "phases": "f7f34acf6610",
+            "phases": "fd6e8867102a",
             "tools": [
               "coreutils",
-              "config-graft",
-              "config-graft-base"
+              "config-graft"
             ]
           },
           ".config/app/forced.json": {
@@ -447,11 +391,10 @@
               ],
               "target": "/home/golden/.config/app/forced.json"
             },
-            "phases": "f7f34acf6610",
+            "phases": "fd6e8867102a",
             "tools": [
               "coreutils",
-              "config-graft",
-              "config-graft-base"
+              "config-graft"
             ]
           },
           ".config/app/indent.json": {
@@ -490,11 +433,10 @@
               ],
               "target": "/home/golden/.config/app/indent.json"
             },
-            "phases": "f7f34acf6610",
+            "phases": "fd6e8867102a",
             "tools": [
               "coreutils",
-              "config-graft",
-              "config-graft-base"
+              "config-graft"
             ]
           },
           ".config/app/literal.json": {
@@ -528,11 +470,10 @@
               ],
               "target": "/home/golden/.config/app/literal.json"
             },
-            "phases": "f7f34acf6610",
+            "phases": "fd6e8867102a",
             "tools": [
               "coreutils",
-              "config-graft",
-              "config-graft-base"
+              "config-graft"
             ]
           },
           ".config/app/override.json": {
@@ -570,11 +511,10 @@
               ],
               "target": "/home/golden/.config/app/override.json"
             },
-            "phases": "ad70ff2952b7",
+            "phases": "4a207c935343",
             "tools": [
               "coreutils",
-              "config-graft",
-              "config-graft-base"
+              "config-graft"
             ]
           },
           ".config/app/package.json": {
@@ -608,11 +548,10 @@
               ],
               "target": "/home/golden/.config/app/package.json"
             },
-            "phases": "f7f34acf6610",
+            "phases": "fd6e8867102a",
             "tools": [
               "coreutils",
-              "config-graft-entry",
-              "config-graft-base"
+              "config-graft-entry"
             ]
           },
           ".config/app/removed.json": {
@@ -646,11 +585,10 @@
               ],
               "target": "/home/golden/.config/app/removed.json"
             },
-            "phases": "f7f34acf6610",
+            "phases": "fd6e8867102a",
             "tools": [
               "coreutils",
-              "config-graft",
-              "config-graft-base"
+              "config-graft"
             ]
           },
           ".mozilla/firefox/default/search.json.mozlz4": {
@@ -692,11 +630,10 @@
               ],
               "target": "/home/golden/.mozilla/firefox/default/search.json.mozlz4"
             },
-            "phases": "2ac865c4c880",
+            "phases": "7ef0b6da9767",
             "tools": [
               "coreutils",
-              "config-graft",
-              "config-graft-base"
+              "config-graft"
             ]
           },
           "/home/golden/.config/app/absolute.json": {
@@ -730,11 +667,10 @@
               ],
               "target": "/home/golden/.config/app/absolute.json"
             },
-            "phases": "f7f34acf6610",
+            "phases": "fd6e8867102a",
             "tools": [
               "coreutils",
-              "config-graft",
-              "config-graft-base"
+              "config-graft"
             ]
           }
         },
@@ -774,11 +710,10 @@
               ],
               "target": "/home/golden/Library/Preferences/com.example.binary.plist"
             },
-            "phases": "f7f34acf6610",
+            "phases": "fd6e8867102a",
             "tools": [
               "coreutils",
-              "config-graft",
-              "config-graft-base"
+              "config-graft"
             ]
           },
           "Library/Preferences/com.example.format.plist": {
@@ -812,11 +747,10 @@
               ],
               "target": "/home/golden/Library/Preferences/com.example.format.plist"
             },
-            "phases": "f7f34acf6610",
+            "phases": "fd6e8867102a",
             "tools": [
               "coreutils",
-              "config-graft",
-              "config-graft-base"
+              "config-graft"
             ]
           },
           "com.example.domain": {
@@ -856,11 +790,10 @@
               ],
               "target": "com.example.domain"
             },
-            "phases": "63a544b94eda",
+            "phases": "92d9b11275eb",
             "tools": [
               "coreutils",
-              "config-graft",
-              "config-graft-base"
+              "config-graft"
             ]
           }
         },
@@ -902,11 +835,10 @@
               ],
               "target": "/home/golden/.config/app/config.xml"
             },
-            "phases": "f7f34acf6610",
+            "phases": "fd6e8867102a",
             "tools": [
               "coreutils",
-              "config-graft",
-              "config-graft-base"
+              "config-graft"
             ]
           }
         },
@@ -942,11 +874,10 @@
               ],
               "target": "/home/golden/.config/app/config.yaml"
             },
-            "phases": "f7f34acf6610",
+            "phases": "fd6e8867102a",
             "tools": [
               "coreutils",
-              "config-graft",
-              "config-graft-base"
+              "config-graft"
             ]
           }
         }
@@ -954,17 +885,20 @@
     },
     "empty": {
       "activation": {
-        "managedBaseSweep": {
+        "configGraft": {
           "after": [
             "writeBoundary",
-            "linkGeneration"
+            "linkGeneration",
+            "installPackages",
+            "copyApps"
           ],
           "data": [
-            "/nix/store/<hash>-config-graft-base/bin/config-graft-base sweep --root \"${XDG_STATE_HOME:-$HOME/.local/state}/config-graft/base\" ${DRY_RUN+--dry-run}",
+            "/nix/store/<hash>-config-graft-activate/bin/config-graft-activate /nix/store/<hash>-config-graft-entries \"${XDG_STATE_HOME:-$HOME/.local/state}/config-graft/base\" ${DRY_RUN+--dry-run}",
             ""
           ]
         }
       },
+      "entries": {},
       "failedAssertions": [],
       "files": {},
       "reconcilers": {
@@ -1011,27 +945,21 @@
     ],
     "linux": {
       "activation": {
-        "managedBaseSweep": {
-          "after": [
-            "writeBoundary",
-            "linkGeneration"
-          ],
-          "data": [
-            "/nix/store/<hash>-config-graft-base/bin/config-graft-base sweep --root \"${XDG_STATE_HOME:-$HOME/.local/state}/config-graft/base\" --keep 'json/\\x2econfig-app-config.json' ${DRY_RUN+--dry-run}",
-            ""
-          ]
-        },
-        "managedJson": {
+        "configGraft": {
           "after": [
             "writeBoundary",
             "linkGeneration",
-            "managedBaseSweep"
+            "installPackages",
+            "copyApps"
           ],
           "data": [
-            "/nix/store/<hash>-config-graft-reconciler-.config-app-config.json/bin/reconcile \"${XDG_STATE_HOME:-$HOME/.local/state}/config-graft/base\"/'json/\\x2econfig-app-config.json' ${DRY_RUN+--dry-run}",
+            "/nix/store/<hash>-config-graft-activate/bin/config-graft-activate /nix/store/<hash>-config-graft-entries \"${XDG_STATE_HOME:-$HOME/.local/state}/config-graft/base\" ${DRY_RUN+--dry-run}",
             ""
           ]
         }
+      },
+      "entries": {
+        "json/\\x2econfig-app-config.json": "/nix/store/<hash>-config-graft-reconciler-.config-app-config.json"
       },
       "failedAssertions": [],
       "files": {},
@@ -1054,11 +982,10 @@
               ],
               "target": "/home/golden/.config/app/config.json"
             },
-            "phases": "701dc9cb477e",
+            "phases": "2fdfe70aa40d",
             "tools": [
               "coreutils",
-              "config-graft",
-              "config-graft-base"
+              "config-graft"
             ]
           }
         },
@@ -1072,6 +999,13 @@
   "nix-darwin": {
     "bad": {
       "failedAssertions": [
+        [
+          "environment.managedPlist.\"/Library/Preferences/com.example.app.plist\" and environment.managedPlist.\"com.example.app\"",
+          "reconcile the same cfprefsd domain `/Library/Preferences/com.example.app`, each against its own BASE: a key",
+          "both set flips on every activation, and a key moved between them is pruned",
+          "by one and re-added by the other. Set the keys in one entry.",
+          ""
+        ],
         [
           "environment.managedPlist.\"com.example.app\".restartIfChanged is set, but",
           "system.primaryUser is not: a system entry asks about, quits and",
@@ -1088,13 +1022,6 @@
           "that is not absolute. A system domain holding a `/` is used as a path, as",
           "given; start it with `/`, or give a bare id such as `com.example.app`.",
           ""
-        ],
-        [
-          "environment.managedPlist.\"/Library/Preferences/com.example.app.plist\" and environment.managedPlist.\"com.example.app\"",
-          "reconcile the same cfprefsd domain `/Library/Preferences/com.example.app`, each against its own BASE: a key",
-          "both set flips on every activation, and a key moved between them is pruned",
-          "by one and re-added by the other. Set the keys in one entry.",
-          ""
         ]
       ],
       "warnings": []
@@ -1104,11 +1031,12 @@
         "postActivation": {
           "text": {
             "_type": "order",
-            "content": "/nix/store/<hash>-config-graft-activation",
+            "content": "/nix/store/<hash>-config-graft-activate/bin/config-graft-activate /nix/store/<hash>-config-graft-entries /nix/var/nix/gcroots/config-graft",
             "priority": 1500
           }
         }
       },
+      "entries": {},
       "etc": {},
       "failedAssertions": [],
       "reconcilers": {
@@ -1121,30 +1049,20 @@
       }
     },
     "good": {
-      "activationScript": [
-        "#!/nix/store/<hash>-bash-5.3p9/bin/bash",
-        "_failed=0",
-        "trap '_failed=1' ERR",
-        "/nix/store/<hash>-config-graft-base/bin/config-graft-base sweep --root /nix/var/nix/gcroots/config-graft --keep plist/Library-Preferences-com.example.file.plist --keep 'plist/by\\x2dpath' --keep plist/com.example.app --keep plist/removed",
-        "/nix/store/<hash>-config-graft-reconciler--Library-Preferences-com.example.file.plist/bin/reconcile /nix/var/nix/gcroots/config-graft/plist/Library-Preferences-com.example.file.plist",
-        "/nix/store/<hash>-config-graft-reconciler-by-path/bin/reconcile '/nix/var/nix/gcroots/config-graft/plist/by\\x2dpath'",
-        "/nix/store/<hash>-config-graft-reconciler-com.example.app/bin/reconcile /nix/var/nix/gcroots/config-graft/plist/com.example.app",
-        "/nix/store/<hash>-config-graft-reconciler-removed/bin/reconcile /nix/var/nix/gcroots/config-graft/plist/removed",
-        "if (( _failed )); then",
-        "  printf \"config-graft: a managed entry failed (see above); the others still ran\\n\" >&2",
-        "  exit 1",
-        "fi",
-        "",
-        ""
-      ],
       "activationScripts": {
         "postActivation": {
           "text": {
             "_type": "order",
-            "content": "/nix/store/<hash>-config-graft-activation",
+            "content": "/nix/store/<hash>-config-graft-activate/bin/config-graft-activate /nix/store/<hash>-config-graft-entries /nix/var/nix/gcroots/config-graft",
             "priority": 1500
           }
         }
+      },
+      "entries": {
+        "plist/Library-Preferences-com.example.file.plist": "/nix/store/<hash>-config-graft-reconciler--Library-Preferences-com.example.file.plist",
+        "plist/by\\x2dpath": "/nix/store/<hash>-config-graft-reconciler-by-path",
+        "plist/com.example.app": "/nix/store/<hash>-config-graft-reconciler-com.example.app",
+        "plist/removed": "/nix/store/<hash>-config-graft-reconciler-removed"
       },
       "etc": {},
       "failedAssertions": [],
@@ -1187,8 +1105,7 @@
             "phases": "8acd6bed54e7",
             "tools": [
               "coreutils",
-              "config-graft",
-              "config-graft-base"
+              "config-graft"
             ]
           },
           "by-path": {
@@ -1227,8 +1144,7 @@
             "phases": "c587b588c764",
             "tools": [
               "coreutils",
-              "config-graft",
-              "config-graft-base"
+              "config-graft"
             ]
           },
           "com.example.app": {
@@ -1272,8 +1188,7 @@
             "phases": "c32b9fc75bdc",
             "tools": [
               "coreutils",
-              "config-graft",
-              "config-graft-base"
+              "config-graft"
             ]
           },
           "removed": {
@@ -1312,8 +1227,7 @@
             "phases": "c587b588c764",
             "tools": [
               "coreutils",
-              "config-graft",
-              "config-graft-base"
+              "config-graft"
             ]
           }
         },
@@ -1363,15 +1277,15 @@
           ""
         ],
         [
-          "environment.managedJson.\"relative.json\".target is `relative.json`, which is not an",
-          "absolute path. A system entry's target is used as given; start it with `/`.",
-          ""
-        ],
-        [
           "environment.managedJson.\"/etc/app/shared.json\" and environment.managedYaml.\"/etc/app/shared.json\"",
           "reconcile the same target `/etc/app/shared.json`, each against its own BASE: a key",
           "both set flips on every activation, and a key moved between them is pruned",
           "by one and re-added by the other. Set the keys in one entry.",
+          ""
+        ],
+        [
+          "environment.managedJson.\"relative.json\".target is `relative.json`, which is not an",
+          "absolute path. A system entry's target is used as given; start it with `/`.",
           ""
         ],
         [
@@ -1441,22 +1355,6 @@
       ]
     },
     "empty": {
-      "activationScript": [
-        "#!/nix/store/<hash>-bash-5.3p9/bin/bash",
-        "_dryRun=",
-        "if [[ \"${NIXOS_ACTION-}\" == dry-activate ]]; then",
-        "  _dryRun=1",
-        "fi",
-        "_failed=0",
-        "trap '_failed=1' ERR",
-        "/nix/store/<hash>-config-graft-base/bin/config-graft-base sweep --root /nix/var/nix/gcroots/config-graft ${_dryRun:+--dry-run}",
-        "if (( _failed )); then",
-        "  printf \"config-graft: a managed entry failed (see above); the others still ran\\n\" >&2",
-        "  exit 1",
-        "fi",
-        "",
-        ""
-      ],
       "definitions": {
         "environment.etc": [
           {
@@ -1474,7 +1372,11 @@
               ],
               "supportsDryActivation": true,
               "text": [
-                "/nix/store/<hash>-config-graft-activation",
+                "if [[ ${NIXOS_ACTION-} == dry-activate ]]; then",
+                "  /nix/store/<hash>-config-graft-activate/bin/config-graft-activate /nix/store/<hash>-config-graft-entries /nix/var/nix/gcroots/config-graft --dry-run",
+                "else",
+                "  /nix/store/<hash>-config-graft-activate/bin/config-graft-activate /nix/store/<hash>-config-graft-entries /nix/var/nix/gcroots/config-graft",
+                "fi",
                 ""
               ]
             }
@@ -1485,6 +1387,7 @@
         ],
         "systemd.services": []
       },
+      "entries": {},
       "failedAssertions": [],
       "reconcilers": {
         "managedDirectory": {},
@@ -1531,24 +1434,6 @@
       "environment.managedPlist.<name>.target: string"
     ],
     "good": {
-      "activationScript": [
-        "#!/nix/store/<hash>-bash-5.3p9/bin/bash",
-        "_dryRun=",
-        "if [[ \"${NIXOS_ACTION-}\" == dry-activate ]]; then",
-        "  _dryRun=1",
-        "fi",
-        "_failed=0",
-        "trap '_failed=1' ERR",
-        "/nix/store/<hash>-config-graft-base/bin/config-graft-base sweep --root /nix/var/nix/gcroots/config-graft --keep json/etc-app-config.json --keep json/etc-app-packed.json.gz --keep 'json/etc-app-start\\x2dkeep.json' --keep 'json/etc-app-start\\x2dremoved.json' --keep json/etc-app-start.json --keep json/etc-app-unit.json --keep json/var-lib-worker-config.json --keep plist/etc-app-start.plist --keep xml/etc-app-start.xml --keep directory/etc-app-plugins ${_dryRun:+--dry-run}",
-        "/nix/store/<hash>-config-graft-reconciler--etc-app-config.json/bin/reconcile /nix/var/nix/gcroots/config-graft/json/etc-app-config.json ${_dryRun:+--dry-run}",
-        "/nix/store/<hash>-config-graft-reconciler--etc-app-plugins/bin/reconcile /nix/var/nix/gcroots/config-graft/directory/etc-app-plugins ${_dryRun:+--dry-run}",
-        "if (( _failed )); then",
-        "  printf \"config-graft: a managed entry failed (see above); the others still ran\\n\" >&2",
-        "  exit 1",
-        "fi",
-        "",
-        ""
-      ],
       "definitions": {
         "environment.etc": [
           {
@@ -1566,7 +1451,11 @@
               ],
               "supportsDryActivation": true,
               "text": [
-                "/nix/store/<hash>-config-graft-activation",
+                "if [[ ${NIXOS_ACTION-} == dry-activate ]]; then",
+                "  /nix/store/<hash>-config-graft-activate/bin/config-graft-activate /nix/store/<hash>-config-graft-entries /nix/var/nix/gcroots/config-graft --dry-run",
+                "else",
+                "  /nix/store/<hash>-config-graft-activate/bin/config-graft-activate /nix/store/<hash>-config-graft-entries /nix/var/nix/gcroots/config-graft",
+                "fi",
                 ""
               ]
             }
@@ -1585,6 +1474,18 @@
           ]
         ],
         "systemd.services": []
+      },
+      "entries": {
+        "directory/etc-app-plugins": "/nix/store/<hash>-config-graft-reconciler--etc-app-plugins",
+        "json/etc-app-config.json": "/nix/store/<hash>-config-graft-reconciler--etc-app-config.json",
+        "json/etc-app-packed.json.gz": "/nix/store/<hash>-empty-file",
+        "json/etc-app-start.json": "/nix/store/<hash>-empty-file",
+        "json/etc-app-start\\x2dkeep.json": "/nix/store/<hash>-empty-file",
+        "json/etc-app-start\\x2dremoved.json": "/nix/store/<hash>-empty-file",
+        "json/etc-app-unit.json": "/nix/store/<hash>-empty-file",
+        "json/var-lib-worker-config.json": "/nix/store/<hash>-empty-file",
+        "plist/etc-app-start.plist": "/nix/store/<hash>-empty-file",
+        "xml/etc-app-start.xml": "/nix/store/<hash>-empty-file"
       },
       "failedAssertions": [],
       "reconcilers": {
@@ -1612,8 +1513,7 @@
             "phases": "2f43c55c84d3",
             "tools": [
               "coreutils",
-              "config-graft",
-              "config-graft-base"
+              "config-graft"
             ]
           }
         },
@@ -1638,8 +1538,7 @@
             "phases": "9db8b610de4c",
             "tools": [
               "coreutils",
-              "config-graft",
-              "config-graft-base"
+              "config-graft"
             ]
           },
           "/etc/app/packed.json.gz": {
@@ -1670,11 +1569,10 @@
               "target": "/etc/app/packed.json.gz",
               "unit": "app"
             },
-            "phases": "96cf3ecb1fdc",
+            "phases": "1e5e96da3aca",
             "tools": [
               "coreutils",
-              "config-graft",
-              "config-graft-base"
+              "config-graft"
             ]
           },
           "/etc/app/start-keep.json": {
@@ -1703,11 +1601,10 @@
               "target": "/etc/app/start-keep.json",
               "unit": "app"
             },
-            "phases": "66a2d5b3a476",
+            "phases": "e5c81b0c470a",
             "tools": [
               "coreutils",
-              "config-graft",
-              "config-graft-base"
+              "config-graft"
             ]
           },
           "/etc/app/start-removed.json": {
@@ -1733,11 +1630,10 @@
               "target": "/etc/app/start-removed.json",
               "unit": "app"
             },
-            "phases": "66a2d5b3a476",
+            "phases": "e5c81b0c470a",
             "tools": [
               "coreutils",
-              "config-graft",
-              "config-graft-base"
+              "config-graft"
             ]
           },
           "/etc/app/start.json": {
@@ -1767,11 +1663,10 @@
               "target": "/etc/app/start.json",
               "unit": "app"
             },
-            "phases": "66a2d5b3a476",
+            "phases": "e5c81b0c470a",
             "tools": [
               "coreutils",
-              "config-graft",
-              "config-graft-base"
+              "config-graft"
             ]
           },
           "/etc/app/unit.json": {
@@ -1801,11 +1696,10 @@
               "target": "/etc/app/unit.json",
               "unit": "app"
             },
-            "phases": "66a2d5b3a476",
+            "phases": "e5c81b0c470a",
             "tools": [
               "coreutils",
-              "config-graft",
-              "config-graft-base"
+              "config-graft"
             ]
           },
           "/var/lib/worker/config.json": {
@@ -1831,11 +1725,10 @@
               "target": "/var/lib/worker/config.json",
               "unit": "worker"
             },
-            "phases": "66a2d5b3a476",
+            "phases": "e5c81b0c470a",
             "tools": [
               "coreutils",
-              "config-graft",
-              "config-graft-base"
+              "config-graft"
             ]
           }
         },
@@ -1867,11 +1760,10 @@
               "target": "/etc/app/start.plist",
               "unit": "app"
             },
-            "phases": "66a2d5b3a476",
+            "phases": "e5c81b0c470a",
             "tools": [
               "coreutils",
-              "config-graft",
-              "config-graft-base"
+              "config-graft"
             ]
           }
         },
@@ -1903,11 +1795,10 @@
               "target": "/etc/app/start.xml",
               "unit": "app"
             },
-            "phases": "66a2d5b3a476",
+            "phases": "e5c81b0c470a",
             "tools": [
               "coreutils",
-              "config-graft",
-              "config-graft-base"
+              "config-graft"
             ]
           }
         },
@@ -2023,895 +1914,7 @@
     }
   },
   "reconcilerPhases": {
-    "2782a971c7cf": {
-      "checkTargetPhase": [
-        "if [[ -z $removing ]]; then",
-        "  info \"Reconciling managed directory tree $target\"",
-        "else",
-        "  info \"Removing what was last applied to managed directory tree $target\"",
-        "  if [[ ! -d $target ]]; then",
-        "    info \"Nothing to remove from $target: it is not a directory\"",
-        "    exit 0",
-        "  fi",
-        "fi",
-        ""
-      ],
-      "functions": [
-        "merge() {",
-        "  \"${1:-run}\" config-graft directory \"${configGraftArgs[@]}\" \"$target\" \"$desired\" \"$base\"",
-        "}",
-        "quitApps=()",
-        "configGraftSeesApps=",
-        "runAsUser() {",
-        "  if [[ -n $asUser ]]; then",
-        "    launchctl asuser \"$(id -u -- \"$asUser\")\" sudo --user=\"$asUser\" -- \"$@\"",
-        "  else",
-        "    \"$@\"",
-        "  fi",
-        "}",
-        "isRunning() { runAsUser osascript -e \"application id \\\"$1\\\" is running\"; }",
-        "askRunning() {",
-        "  local configGraftErrorsFile configGraftError",
-        "  configGraftErrorsFile=$(mktemp)",
-        "  tempFiles+=(\"$configGraftErrorsFile\")",
-        "  configGraftRunning=$(isRunning \"$1\" 2>\"$configGraftErrorsFile\") || true",
-        "  configGraftError=$(<\"$configGraftErrorsFile\")",
-        "  if [[ $configGraftRunning == true ]]; then",
-        "    return",
-        "  fi",
-        "  if [[ $configGraftRunning != false && $configGraftError != *\"(-1728)\"* ]]; then",
-        "    configGraftRunning=",
-        "    printf '%s\\n' \"$configGraftError\" >&2",
-        "    return",
-        "  fi",
-        "  if [[ -z $configGraftSeesApps && \"$(isRunning com.apple.loginwindow 2>/dev/null)\" != true ]]; then",
-        "    configGraftRunning=",
-        "    warn \"No app can be seen from here; run the activation from a session at the screen, not over ssh\"",
-        "    return",
-        "  fi",
-        "  configGraftSeesApps=1",
-        "  if [[ $configGraftRunning != false ]]; then",
-        "    configGraftRunning=false",
-        "    warn \"$target: macOS knows no app $1, so it counts as not running: it is misspelt, not installed, or a launchd service's label ($2)\"",
-        "  fi",
-        "}",
-        "quitApp() {",
-        "  local configGraftRequest configGraftReply configGraftDeadline",
-        "  local configGraftTries=0 configGraftSeconds=\"$quitTimeout seconds\"",
-        "  ((quitTimeout != 1)) || configGraftSeconds=\"1 second\"",
-        "  configGraftBlocked=",
-        "  askRunning \"$1\" restartIfChanged",
-        "  if [[ -z $configGraftRunning ]]; then",
-        "    configGraftBlocked=\"could not tell whether $1 is running\"",
-        "  elif [[ $configGraftRunning == true && -n $dryRun ]]; then",
-        "    info \"Would quit $1 and relaunch it after the reconcile\"",
-        "  elif [[ $configGraftRunning == true ]]; then",
-        "    configGraftDeadline=$((SECONDS + quitTimeout))",
-        "    quitApps+=(\"$1\")",
-        "    configGraftRequest=(-e \"with timeout of $quitTimeout seconds\" -e \"tell application id \\\"$1\\\" to quit\" -e 'end timeout')",
-        "    if configGraftReply=$(runAsUser osascript \"${configGraftRequest[@]}\" 2>&1 >/dev/null) || [[ $configGraftReply == *-1712* ]]; then",
-        "      until [[ \"$(isRunning \"$1\" 2>/dev/null)\" == false ]]; do",
-        "        if ((++configGraftTries > quitTimeout * 2 || SECONDS > configGraftDeadline)); then",
-        "          configGraftBlocked=\"$1 did not quit within $configGraftSeconds\"",
-        "          break",
-        "        fi",
-        "        sleep 0.5",
-        "      done",
-        "    elif [[ $configGraftReply == *-1743* || $configGraftReply == *-1744* ]]; then",
-        "      unset 'quitApps[-1]'",
-        "      configGraftBlocked=\"not allowed to ask $1 to quit; allow it under Privacy & Security > Automation\"",
-        "    else",
-        "      configGraftBlocked=\"asking $1 to quit failed: $configGraftReply\"",
-        "    fi",
-        "  fi",
-        "}",
-        "skipWhileRunning() {",
-        "  local configGraftApp configGraftRunning",
-        "  for configGraftApp in \"${skipIfRunning[@]}\"; do",
-        "    askRunning \"$configGraftApp\" skipIfRunning",
-        "    if [[ $configGraftRunning == true ]]; then",
-        "      warn \"Skipping $target: $configGraftApp is running (skipIfRunning)\"",
-        "      exit 0",
-        "    elif [[ -z $configGraftRunning ]]; then",
-        "      warn \"Skipping $target: could not tell whether $configGraftApp is running (skipIfRunning)\"",
-        "      exit 0",
-        "    fi",
-        "  done",
-        "}",
-        "quitListedApps() {",
-        "  local configGraftApp configGraftRunning configGraftBlocked",
-        "  checkStatus=0",
-        "  detectChange",
-        "  if ((checkStatus != 0 && checkStatus != 3)); then",
-        "    printf '%s\\n' \"$checkErrors\" >&2",
-        "    warn \"Leaving $target alone, and quitting no app: config-graft cannot merge it\"",
-        "    exit \"$checkStatus\"",
-        "  fi",
-        "  if [[ -n $changed ]]; then",
-        "    for configGraftApp in \"${restartIfChanged[@]}\"; do",
-        "      quitApp \"$configGraftApp\"",
-        "      if [[ -n $configGraftBlocked ]]; then",
-        "        warn \"Skipping $target: $configGraftBlocked (restartIfChanged)\"",
-        "        exit 0",
-        "      fi",
-        "    done",
-        "    readTarget",
-        "  fi",
-        "}",
-        "relaunchApps() {",
-        "  local configGraftApp",
-        "  for configGraftApp in \"${quitApps[@]}\"; do",
-        "    if [[ \"$(isRunning \"$configGraftApp\" 2>/dev/null)\" != true ]]; then",
-        "      runAsUser open -g -b \"$configGraftApp\" || warn \"Could not relaunch $configGraftApp after $target (restartIfChanged)\"",
-        "    fi",
-        "  done",
-        "}",
-        ""
-      ],
-      "guardPhase": [
-        "skipWhileRunning",
-        ""
-      ],
-      "quitPhase": [
-        "quitListedApps",
-        ""
-      ],
-      "recordPhase": [
-        "if [[ -n $baseLink && -n $baseRecord ]]; then",
-        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\" --add-root",
-        "fi",
-        ""
-      ],
-      "releasePhase": [
-        "relaunchApps",
-        ""
-      ]
-    },
-    "2ac865c4c880": {
-      "checkTargetPhase": [
-        "info \"Reconciling managed $format file $target\"",
-        "if [[ -z $createIfMissing && ! -s $target ]]; then",
-        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
-        "  exit 0",
-        "fi",
-        ""
-      ],
-      "decodePhase": [
-        "/nix/store/<hash>-mozlz4a-2022-03-19/bin/mozlz4a -d \"$in\" \"$out\"",
-        ""
-      ],
-      "encodePhase": [
-        "/nix/store/<hash>-mozlz4a-2022-03-19/bin/mozlz4a \"$in\" \"$out\"",
-        ""
-      ],
-      "functions": [
-        "merge() {",
-        "  \"${1:-run}\" config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \\",
-        "    \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
-        "}",
-        "quitApps=()",
-        "configGraftSeesApps=",
-        "runAsUser() {",
-        "  if [[ -n $asUser ]]; then",
-        "    launchctl asuser \"$(id -u -- \"$asUser\")\" sudo --user=\"$asUser\" -- \"$@\"",
-        "  else",
-        "    \"$@\"",
-        "  fi",
-        "}",
-        "isRunning() { runAsUser osascript -e \"application id \\\"$1\\\" is running\"; }",
-        "askRunning() {",
-        "  local configGraftErrorsFile configGraftError",
-        "  configGraftErrorsFile=$(mktemp)",
-        "  tempFiles+=(\"$configGraftErrorsFile\")",
-        "  configGraftRunning=$(isRunning \"$1\" 2>\"$configGraftErrorsFile\") || true",
-        "  configGraftError=$(<\"$configGraftErrorsFile\")",
-        "  if [[ $configGraftRunning == true ]]; then",
-        "    return",
-        "  fi",
-        "  if [[ $configGraftRunning != false && $configGraftError != *\"(-1728)\"* ]]; then",
-        "    configGraftRunning=",
-        "    printf '%s\\n' \"$configGraftError\" >&2",
-        "    return",
-        "  fi",
-        "  if [[ -z $configGraftSeesApps && \"$(isRunning com.apple.loginwindow 2>/dev/null)\" != true ]]; then",
-        "    configGraftRunning=",
-        "    warn \"No app can be seen from here; run the activation from a session at the screen, not over ssh\"",
-        "    return",
-        "  fi",
-        "  configGraftSeesApps=1",
-        "  if [[ $configGraftRunning != false ]]; then",
-        "    configGraftRunning=false",
-        "    warn \"$target: macOS knows no app $1, so it counts as not running: it is misspelt, not installed, or a launchd service's label ($2)\"",
-        "  fi",
-        "}",
-        "quitApp() {",
-        "  local configGraftRequest configGraftReply configGraftDeadline",
-        "  local configGraftTries=0 configGraftSeconds=\"$quitTimeout seconds\"",
-        "  ((quitTimeout != 1)) || configGraftSeconds=\"1 second\"",
-        "  configGraftBlocked=",
-        "  askRunning \"$1\" restartIfChanged",
-        "  if [[ -z $configGraftRunning ]]; then",
-        "    configGraftBlocked=\"could not tell whether $1 is running\"",
-        "  elif [[ $configGraftRunning == true && -n $dryRun ]]; then",
-        "    info \"Would quit $1 and relaunch it after the reconcile\"",
-        "  elif [[ $configGraftRunning == true ]]; then",
-        "    configGraftDeadline=$((SECONDS + quitTimeout))",
-        "    quitApps+=(\"$1\")",
-        "    configGraftRequest=(-e \"with timeout of $quitTimeout seconds\" -e \"tell application id \\\"$1\\\" to quit\" -e 'end timeout')",
-        "    if configGraftReply=$(runAsUser osascript \"${configGraftRequest[@]}\" 2>&1 >/dev/null) || [[ $configGraftReply == *-1712* ]]; then",
-        "      until [[ \"$(isRunning \"$1\" 2>/dev/null)\" == false ]]; do",
-        "        if ((++configGraftTries > quitTimeout * 2 || SECONDS > configGraftDeadline)); then",
-        "          configGraftBlocked=\"$1 did not quit within $configGraftSeconds\"",
-        "          break",
-        "        fi",
-        "        sleep 0.5",
-        "      done",
-        "    elif [[ $configGraftReply == *-1743* || $configGraftReply == *-1744* ]]; then",
-        "      unset 'quitApps[-1]'",
-        "      configGraftBlocked=\"not allowed to ask $1 to quit; allow it under Privacy & Security > Automation\"",
-        "    else",
-        "      configGraftBlocked=\"asking $1 to quit failed: $configGraftReply\"",
-        "    fi",
-        "  fi",
-        "}",
-        "skipWhileRunning() {",
-        "  local configGraftApp configGraftRunning",
-        "  for configGraftApp in \"${skipIfRunning[@]}\"; do",
-        "    askRunning \"$configGraftApp\" skipIfRunning",
-        "    if [[ $configGraftRunning == true ]]; then",
-        "      warn \"Skipping $target: $configGraftApp is running (skipIfRunning)\"",
-        "      exit 0",
-        "    elif [[ -z $configGraftRunning ]]; then",
-        "      warn \"Skipping $target: could not tell whether $configGraftApp is running (skipIfRunning)\"",
-        "      exit 0",
-        "    fi",
-        "  done",
-        "}",
-        "quitListedApps() {",
-        "  local configGraftApp configGraftRunning configGraftBlocked",
-        "  checkStatus=0",
-        "  detectChange",
-        "  if ((checkStatus != 0 && checkStatus != 3)); then",
-        "    printf '%s\\n' \"$checkErrors\" >&2",
-        "    warn \"Leaving $target alone, and quitting no app: config-graft cannot merge it\"",
-        "    exit \"$checkStatus\"",
-        "  fi",
-        "  if [[ -n $changed ]]; then",
-        "    for configGraftApp in \"${restartIfChanged[@]}\"; do",
-        "      quitApp \"$configGraftApp\"",
-        "      if [[ -n $configGraftBlocked ]]; then",
-        "        warn \"Skipping $target: $configGraftBlocked (restartIfChanged)\"",
-        "        exit 0",
-        "      fi",
-        "    done",
-        "    readTarget",
-        "  fi",
-        "}",
-        "relaunchApps() {",
-        "  local configGraftApp",
-        "  for configGraftApp in \"${quitApps[@]}\"; do",
-        "    if [[ \"$(isRunning \"$configGraftApp\" 2>/dev/null)\" != true ]]; then",
-        "      runAsUser open -g -b \"$configGraftApp\" || warn \"Could not relaunch $configGraftApp after $target (restartIfChanged)\"",
-        "    fi",
-        "  done",
-        "}",
-        ""
-      ],
-      "guardPhase": [
-        "skipWhileRunning",
-        ""
-      ],
-      "postDecode": "",
-      "postEncode": "",
-      "postGraft": [
-        "info \"Merged $target\"",
-        ""
-      ],
-      "preDecode": "",
-      "preEncode": "",
-      "preGraft": [
-        "info \"Merging $target\"",
-        ""
-      ],
-      "recordPhase": [
-        "if [[ -n $baseLink && -n $baseRecord ]]; then",
-        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\" --add-root",
-        "fi",
-        ""
-      ],
-      "reloadPhase": [
-        "info \"Changed $target\"",
-        ""
-      ]
-    },
-    "2f43c55c84d3": {
-      "checkTargetPhase": [
-        "if [[ -z $removing ]]; then",
-        "  info \"Reconciling managed directory tree $target\"",
-        "else",
-        "  info \"Removing what was last applied to managed directory tree $target\"",
-        "  if [[ ! -d $target ]]; then",
-        "    info \"Nothing to remove from $target: it is not a directory\"",
-        "    exit 0",
-        "  fi",
-        "fi",
-        ""
-      ],
-      "functions": [
-        "merge() {",
-        "  \"${1:-run}\" config-graft directory \"${configGraftArgs[@]}\" \"$target\" \"$desired\" \"$base\"",
-        "}",
-        "isRunning() {",
-        "  local LC_ALL=C",
-        "  [[ $'\\n'$2$'\\n' == *$'\\n'\"${1:0:15}\"$'\\n'* ]]",
-        "}",
-        "skipWhileRunning() {",
-        "  local configGraftApp configGraftProcesses",
-        "  if ((${#skipIfRunning[@]} == 0)); then",
-        "    return",
-        "  fi",
-        "  # A process that ends meanwhile makes `cat` fail; the other names still count.",
-        "  configGraftProcesses=$(cat -- \"$procDirectory\"/[0-9]*/comm 2>/dev/null) || true",
-        "  if [[ -z $configGraftProcesses ]]; then",
-        "    warn \"Skipping $target: could not tell what is running (skipIfRunning)\"",
-        "    exit 0",
-        "  fi",
-        "  for configGraftApp in \"${skipIfRunning[@]}\"; do",
-        "    if isRunning \"$configGraftApp\" \"$configGraftProcesses\"; then",
-        "      warn \"Skipping $target: $configGraftApp is running (skipIfRunning)\"",
-        "      exit 0",
-        "    fi",
-        "  done",
-        "}",
-        ""
-      ],
-      "guardPhase": [
-        "skipWhileRunning",
-        ""
-      ]
-    },
-    "63a544b94eda": {
-      "checkTargetPhase": [
-        "info \"Reconciling managed plist domain $target\"",
-        "if [[ -z $createIfMissing ]] && ! defaults read \"$target\" >/dev/null 2>&1; then",
-        "  info \"Leaving plist domain $target alone: it does not exist\"",
-        "  exit 0",
-        "fi",
-        "scratch=$(mktemp)",
-        "tempFiles+=(\"$scratch\")",
-        "readTarget",
-        ""
-      ],
-      "functions": [
-        "readTarget() {",
-        "  if ! defaults export \"$target\" \"$scratch\"; then",
-        "    warn \"Skipping plist domain $target: defaults export failed, so it was left untouched\"",
-        "    exit 0",
-        "  fi",
-        "  if [[ ! -s $scratch ]]; then",
-        "    warn \"Skipping plist domain $target: defaults export wrote nothing, so it was left untouched\"",
-        "    exit 0",
-        "  fi",
-        "}",
-        "merge() {",
-        "  \"${1:-run}\" config-graft plist \"$scratch\" \"$desired\" \"$base\" --plist-format binary \\",
-        "    \"${configGraftArgs[@]}\"",
-        "}",
-        "quitApps=()",
-        "configGraftSeesApps=",
-        "runAsUser() {",
-        "  if [[ -n $asUser ]]; then",
-        "    launchctl asuser \"$(id -u -- \"$asUser\")\" sudo --user=\"$asUser\" -- \"$@\"",
-        "  else",
-        "    \"$@\"",
-        "  fi",
-        "}",
-        "isRunning() { runAsUser osascript -e \"application id \\\"$1\\\" is running\"; }",
-        "askRunning() {",
-        "  local configGraftErrorsFile configGraftError",
-        "  configGraftErrorsFile=$(mktemp)",
-        "  tempFiles+=(\"$configGraftErrorsFile\")",
-        "  configGraftRunning=$(isRunning \"$1\" 2>\"$configGraftErrorsFile\") || true",
-        "  configGraftError=$(<\"$configGraftErrorsFile\")",
-        "  if [[ $configGraftRunning == true ]]; then",
-        "    return",
-        "  fi",
-        "  if [[ $configGraftRunning != false && $configGraftError != *\"(-1728)\"* ]]; then",
-        "    configGraftRunning=",
-        "    printf '%s\\n' \"$configGraftError\" >&2",
-        "    return",
-        "  fi",
-        "  if [[ -z $configGraftSeesApps && \"$(isRunning com.apple.loginwindow 2>/dev/null)\" != true ]]; then",
-        "    configGraftRunning=",
-        "    warn \"No app can be seen from here; run the activation from a session at the screen, not over ssh\"",
-        "    return",
-        "  fi",
-        "  configGraftSeesApps=1",
-        "  if [[ $configGraftRunning != false ]]; then",
-        "    configGraftRunning=false",
-        "    warn \"$target: macOS knows no app $1, so it counts as not running: it is misspelt, not installed, or a launchd service's label ($2)\"",
-        "  fi",
-        "}",
-        "quitApp() {",
-        "  local configGraftRequest configGraftReply configGraftDeadline",
-        "  local configGraftTries=0 configGraftSeconds=\"$quitTimeout seconds\"",
-        "  ((quitTimeout != 1)) || configGraftSeconds=\"1 second\"",
-        "  configGraftBlocked=",
-        "  askRunning \"$1\" restartIfChanged",
-        "  if [[ -z $configGraftRunning ]]; then",
-        "    configGraftBlocked=\"could not tell whether $1 is running\"",
-        "  elif [[ $configGraftRunning == true && -n $dryRun ]]; then",
-        "    info \"Would quit $1 and relaunch it after the reconcile\"",
-        "  elif [[ $configGraftRunning == true ]]; then",
-        "    configGraftDeadline=$((SECONDS + quitTimeout))",
-        "    quitApps+=(\"$1\")",
-        "    configGraftRequest=(-e \"with timeout of $quitTimeout seconds\" -e \"tell application id \\\"$1\\\" to quit\" -e 'end timeout')",
-        "    if configGraftReply=$(runAsUser osascript \"${configGraftRequest[@]}\" 2>&1 >/dev/null) || [[ $configGraftReply == *-1712* ]]; then",
-        "      until [[ \"$(isRunning \"$1\" 2>/dev/null)\" == false ]]; do",
-        "        if ((++configGraftTries > quitTimeout * 2 || SECONDS > configGraftDeadline)); then",
-        "          configGraftBlocked=\"$1 did not quit within $configGraftSeconds\"",
-        "          break",
-        "        fi",
-        "        sleep 0.5",
-        "      done",
-        "    elif [[ $configGraftReply == *-1743* || $configGraftReply == *-1744* ]]; then",
-        "      unset 'quitApps[-1]'",
-        "      configGraftBlocked=\"not allowed to ask $1 to quit; allow it under Privacy & Security > Automation\"",
-        "    else",
-        "      configGraftBlocked=\"asking $1 to quit failed: $configGraftReply\"",
-        "    fi",
-        "  fi",
-        "}",
-        "skipWhileRunning() {",
-        "  local configGraftApp configGraftRunning",
-        "  for configGraftApp in \"${skipIfRunning[@]}\"; do",
-        "    askRunning \"$configGraftApp\" skipIfRunning",
-        "    if [[ $configGraftRunning == true ]]; then",
-        "      warn \"Skipping $target: $configGraftApp is running (skipIfRunning)\"",
-        "      exit 0",
-        "    elif [[ -z $configGraftRunning ]]; then",
-        "      warn \"Skipping $target: could not tell whether $configGraftApp is running (skipIfRunning)\"",
-        "      exit 0",
-        "    fi",
-        "  done",
-        "}",
-        "quitListedApps() {",
-        "  local configGraftApp configGraftRunning configGraftBlocked",
-        "  checkStatus=0",
-        "  detectChange",
-        "  if ((checkStatus != 0 && checkStatus != 3)); then",
-        "    printf '%s\\n' \"$checkErrors\" >&2",
-        "    warn \"Leaving $target alone, and quitting no app: config-graft cannot merge it\"",
-        "    exit \"$checkStatus\"",
-        "  fi",
-        "  if [[ -n $changed ]]; then",
-        "    for configGraftApp in \"${restartIfChanged[@]}\"; do",
-        "      quitApp \"$configGraftApp\"",
-        "      if [[ -n $configGraftBlocked ]]; then",
-        "        warn \"Skipping $target: $configGraftBlocked (restartIfChanged)\"",
-        "        exit 0",
-        "      fi",
-        "    done",
-        "    readTarget",
-        "  fi",
-        "}",
-        "relaunchApps() {",
-        "  local configGraftApp",
-        "  for configGraftApp in \"${quitApps[@]}\"; do",
-        "    if [[ \"$(isRunning \"$configGraftApp\" 2>/dev/null)\" != true ]]; then",
-        "      runAsUser open -g -b \"$configGraftApp\" || warn \"Could not relaunch $configGraftApp after $target (restartIfChanged)\"",
-        "    fi",
-        "  done",
-        "}",
-        ""
-      ],
-      "graftPhase": [
-        "if [[ -n $reloads ]]; then",
-        "  detectChange",
-        "fi",
-        "if [[ -n $changed ]] && ! merge; then",
-        "  warn \"Skipping plist domain $target: config-graft failed, so it was left untouched\"",
-        "  exit 1",
-        "fi",
-        ""
-      ],
-      "guardPhase": [
-        "skipWhileRunning",
-        ""
-      ],
-      "importPhase": [
-        "if [[ -n $changed ]]; then",
-        "  run defaults import \"$target\" \"$scratch\"",
-        "  reloadDue=$reloads",
-        "fi",
-        ""
-      ],
-      "quitPhase": [
-        "quitListedApps",
-        ""
-      ],
-      "recordPhase": [
-        "if [[ -n $baseLink && -n $baseRecord ]]; then",
-        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\" --add-root",
-        "fi",
-        ""
-      ],
-      "releasePhase": [
-        "relaunchApps",
-        ""
-      ]
-    },
-    "66a2d5b3a476": {
-      "basePhase": [
-        "if [[ -z $base && -f $basePath ]] && basePathIsBase; then",
-        "  base=$basePath",
-        "fi",
-        "baseFromLink",
-        "if [[ -n $base ]]; then",
-        "  copyForService base \"$privateCopy-base\"",
-        "fi",
-        ""
-      ],
-      "checkTargetPhase": [
-        "info \"Reconciling managed $format file $target\"",
-        "if [[ -z $createIfMissing && ! -s $target ]]; then",
-        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
-        "  exit 0",
-        "fi",
-        ""
-      ],
-      "decodePhase": "",
-      "encodePhase": "",
-      "functions": [
-        "merge() {",
-        "  \"${1:-run}\" config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \\",
-        "    \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
-        "}",
-        "isRunning() {",
-        "  local LC_ALL=C",
-        "  [[ $'\\n'$2$'\\n' == *$'\\n'\"${1:0:15}\"$'\\n'* ]]",
-        "}",
-        "skipWhileRunning() {",
-        "  local configGraftApp configGraftProcesses",
-        "  if ((${#skipIfRunning[@]} == 0)); then",
-        "    return",
-        "  fi",
-        "  # A process that ends meanwhile makes `cat` fail; the other names still count.",
-        "  configGraftProcesses=$(cat -- \"$procDirectory\"/[0-9]*/comm 2>/dev/null) || true",
-        "  if [[ -z $configGraftProcesses ]]; then",
-        "    warn \"Skipping $target: could not tell what is running (skipIfRunning)\"",
-        "    exit 0",
-        "  fi",
-        "  for configGraftApp in \"${skipIfRunning[@]}\"; do",
-        "    if isRunning \"$configGraftApp\" \"$configGraftProcesses\"; then",
-        "      warn \"Skipping $target: $configGraftApp is running (skipIfRunning)\"",
-        "      exit 0",
-        "    fi",
-        "  done",
-        "}",
-        "cannotMerge() {",
-        "  warn \"Cannot merge $target at the start of $unit: $1\"",
-        "  exit 1",
-        "}",
-        "# Whether what was applied last to this target came from outside the store, so",
-        "# that `basePath` holds it.",
-        "basePathIsBase() {",
-        "  [[ -e $baseLink && ! -e $baseLink/base ]] && appliedToTarget",
-        "}",
-        "checkMounts() {",
-        "  local configGraftDirectory",
-        "  local -a configGraftRecordedIn=()",
-        "  if [[ ! -e $hostRoot ]]; then",
-        "    cannotMerge \"a mount of the service hides /proc, which the merge needs\"",
-        "  fi",
-        "  if [[ -n $baseLink ]]; then",
-        "    configGraftDirectory=$(dirname -- \"$baseLink\")",
-        "    (umask 022 && mkdir -p -- \"$configGraftDirectory\") || true",
-        "    configGraftRecordedIn+=(\"$(realpath -m -- \"$configGraftDirectory\")\")",
-        "  fi",
-        "  if [[ -n $baseRecord && ! -e $baseRecord/base ]] || basePathIsBase; then",
-        "    configGraftDirectory=$(dirname -- \"$basePath\")",
-        "    mkdir -p -- \"$configGraftDirectory\" || true",
-        "    configGraftRecordedIn+=(\"$(realpath -m -- \"$configGraftDirectory\")\")",
-        "  fi",
-        "  for configGraftDirectory in \"${configGraftRecordedIn[@]}\"; do",
-        "    if [[ ! -e $configGraftDirectory && ! -e $hostRoot$configGraftDirectory ]]; then",
-        "      cannotMerge \"$configGraftDirectory, where the merge records what it applied, could not be made\"",
-        "    elif [[ ! $configGraftDirectory -ef $hostRoot$configGraftDirectory ]]; then",
-        "      cannotMerge \"a mount of the service hides $configGraftDirectory, where the merge records what it applied\"",
-        "    fi",
-        "  done",
-        "  for configGraftDirectory in \"${configGraftRecordedIn[@]}\" \"$(dirname -- \"$privateCopy\")\"; do",
-        "    if [[ ! -w $configGraftDirectory ]]; then",
-        "      cannotMerge \"a mount of the service keeps the merge from writing in $configGraftDirectory\"",
-        "    fi",
-        "  done",
-        "}",
-        "findServiceUser() {",
-        "  local configGraftShown configGraftProperty configGraftUid configGraftGid",
-        "  local configGraftEntry configGraftUserName configGraftGroups configGraftGroup",
-        "  local configGraftGetentStatus=0",
-        "  local -a configGraftProperties configGraftUserGroups",
-        "  local -A configGraftService=()",
-        "  configGraftShown=$(systemctl show -p User,UID,GID,SupplementaryGroups \"$unit.service\") ||",
-        "    cannotMerge \"systemctl cannot ask systemd for its user, as when a mount of the service hides /run\"",
-        "  mapfile -t configGraftProperties <<<\"$configGraftShown\"",
-        "  for configGraftProperty in \"${configGraftProperties[@]}\"; do",
-        "    if [[ $configGraftProperty == [A-Za-z]*=* ]]; then",
-        "      configGraftService[${configGraftProperty%%=*}]=${configGraftProperty#*=}",
-        "    fi",
-        "  done",
-        "  configGraftUid=${configGraftService[UID]-}",
-        "  configGraftGid=${configGraftService[GID]-}",
-        "  if [[ -z ${configGraftService[User]-unknown} || $configGraftUid == 0 ]]; then",
-        "    configGraftUid=0",
-        "    if [[ ! $configGraftGid =~ ^[0-9]+$ ]]; then",
-        "      configGraftGid=0",
-        "    fi",
-        "  fi",
-        "  if [[ ! $configGraftUid =~ ^[0-9]+$ || ! $configGraftGid =~ ^[0-9]+$ ]]; then",
-        "    cannotMerge \"systemd has no user and group for the service\"",
-        "  fi",
-        "  configGraftGroups=$configGraftGid",
-        "  if [[ -n ${configGraftService[User]-} && $configGraftGid != 0 ]]; then",
-        "    configGraftEntry=$(getent passwd \"$configGraftUid\") || configGraftGetentStatus=$?",
-        "    if ((configGraftGetentStatus != 0 && configGraftGetentStatus != 2)); then",
-        "      cannotMerge \"getent cannot look up the user $configGraftUid\"",
-        "    fi",
-        "    configGraftUserName=${configGraftEntry%%:*}",
-        "    configGraftEntry=$(getent initgroups \"${configGraftUserName:-${configGraftService[User]}}\") ||",
-        "      cannotMerge \"getent cannot look up the groups of the user $configGraftUid\"",
-        "    read -ra configGraftUserGroups <<<\"$configGraftEntry\"",
-        "    for configGraftGroup in \"${configGraftUserGroups[@]:1}\"; do",
-        "      configGraftGroups+=,$configGraftGroup",
-        "    done",
-        "  fi",
-        "  for configGraftGroup in ${configGraftService[SupplementaryGroups]-}; do",
-        "    configGraftGroups+=,$configGraftGroup",
-        "  done",
-        "  if [[ $configGraftUid != 0 ]]; then",
-        "    copyOwner=(-o \"$configGraftUid\" -g \"$configGraftGid\")",
-        "    serviceUser=(setpriv --reuid \"$configGraftUid\" --regid \"$configGraftGid\" --groups \"$configGraftGroups\")",
-        "    serviceUser+=(--inh-caps=-all --ambient-caps=-all --bounding-set=-all --no-new-privs --)",
-        "  elif [[ $configGraftGroups != 0 ]]; then",
-        "    serviceUser=(setpriv --regid \"$configGraftGid\" --groups \"$configGraftGroups\" --)",
-        "  else",
-        "    serviceUser=()",
-        "  fi",
-        "}",
-        "# Copies the file that the variable `$1` names to `$2`, where only the service's",
-        "# user can read it, so that what is merged is what is recorded, and has the",
-        "# variable name the copy. A dry run copies nothing.",
-        "copyForService() {",
-        "  if [[ -z $dryRun ]]; then",
-        "    tempFiles+=(\"$2\")",
-        "    install -T -m 400 \"${copyOwner[@]}\" -- \"${!1}\" \"$2\"",
-        "    printf -v \"$1\" %s \"$2\"",
-        "  fi",
-        "}",
-        "serviceUserUnknown() {",
-        "  warn \"Did not run this for $target, as the start of $unit failed before the service's user was known: $*\"",
-        "  return 1",
-        "}",
-        "asServiceUser() { \"${serviceUser[@]}\" \"$@\"; }",
-        "config-graft() { asServiceUser env config-graft \"$@\"; }",
-        ""
-      ],
-      "guardPhase": [
-        "skipWhileRunning",
-        ""
-      ],
-      "postDecode": "",
-      "postEncode": "",
-      "preDecode": "",
-      "preEncode": "",
-      "recordPhase": [
-        "if [[ -n $baseLink && -n $baseRecord ]]; then",
-        "  if [[ ! -e $baseRecord/base ]]; then",
-        "    run mkdir -p -- \"$(dirname -- \"$basePath\")\"",
-        "    run install -T -m 600 -- \"$desired\" \"$basePath.new\"",
-        "    if [[ -L $baseLink ]] && ! appliedToTarget; then",
-        "      run rm -f -- \"$baseLink\"",
-        "    fi",
-        "    run mv -fT -- \"$basePath.new\" \"$basePath\"",
-        "  fi",
-        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\"",
-        "  if [[ -e $baseRecord/base ]]; then",
-        "    run rm -f -- \"$basePath\"",
-        "  fi",
-        "fi",
-        ""
-      ]
-    },
-    "701dc9cb477e": {
-      "checkTargetPhase": [
-        "info \"Reconciling managed $format file $target\"",
-        "if [[ -z $createIfMissing && ! -s $target ]]; then",
-        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
-        "  exit 0",
-        "fi",
-        ""
-      ],
-      "decodePhase": "",
-      "encodePhase": "",
-      "functions": [
-        "merge() {",
-        "  \"${1:-run}\" config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \\",
-        "    \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
-        "}",
-        "isRunning() {",
-        "  local LC_ALL=C",
-        "  [[ $'\\n'$2$'\\n' == *$'\\n'\"${1:0:15}\"$'\\n'* ]]",
-        "}",
-        "skipWhileRunning() {",
-        "  local configGraftApp configGraftProcesses",
-        "  if ((${#skipIfRunning[@]} == 0)); then",
-        "    return",
-        "  fi",
-        "  # A process that ends meanwhile makes `cat` fail; the other names still count.",
-        "  configGraftProcesses=$(cat -- \"$procDirectory\"/[0-9]*/comm 2>/dev/null) || true",
-        "  if [[ -z $configGraftProcesses ]]; then",
-        "    warn \"Skipping $target: could not tell what is running (skipIfRunning)\"",
-        "    exit 0",
-        "  fi",
-        "  for configGraftApp in \"${skipIfRunning[@]}\"; do",
-        "    if isRunning \"$configGraftApp\" \"$configGraftProcesses\"; then",
-        "      warn \"Skipping $target: $configGraftApp is running (skipIfRunning)\"",
-        "      exit 0",
-        "    fi",
-        "  done",
-        "}",
-        ""
-      ],
-      "guardPhase": [
-        "skipWhileRunning",
-        ""
-      ],
-      "postDecode": "",
-      "postEncode": "",
-      "preDecode": "",
-      "preEncode": "",
-      "recordPhase": [
-        "if [[ -n $baseLink && -n $baseRecord ]]; then",
-        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\" --add-root",
-        "fi",
-        ""
-      ]
-    },
-    "8acd6bed54e7": {
-      "checkTargetPhase": [
-        "info \"Reconciling managed $format file $target\"",
-        "if [[ -z $createIfMissing && ! -s $target ]]; then",
-        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
-        "  exit 0",
-        "fi",
-        ""
-      ],
-      "decodePhase": "",
-      "encodePhase": "",
-      "functions": [
-        "merge() {",
-        "  \"${1:-run}\" config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \\",
-        "    \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
-        "}",
-        "quitApps=()",
-        "configGraftSeesApps=",
-        "runAsUser() {",
-        "  if [[ -n $asUser ]]; then",
-        "    launchctl asuser \"$(id -u -- \"$asUser\")\" sudo --user=\"$asUser\" -- \"$@\"",
-        "  else",
-        "    \"$@\"",
-        "  fi",
-        "}",
-        "isRunning() { runAsUser osascript -e \"application id \\\"$1\\\" is running\"; }",
-        "askRunning() {",
-        "  local configGraftErrorsFile configGraftError",
-        "  configGraftErrorsFile=$(mktemp)",
-        "  tempFiles+=(\"$configGraftErrorsFile\")",
-        "  configGraftRunning=$(isRunning \"$1\" 2>\"$configGraftErrorsFile\") || true",
-        "  configGraftError=$(<\"$configGraftErrorsFile\")",
-        "  if [[ $configGraftRunning == true ]]; then",
-        "    return",
-        "  fi",
-        "  if [[ $configGraftRunning != false && $configGraftError != *\"(-1728)\"* ]]; then",
-        "    configGraftRunning=",
-        "    printf '%s\\n' \"$configGraftError\" >&2",
-        "    return",
-        "  fi",
-        "  if [[ -z $configGraftSeesApps && \"$(isRunning com.apple.loginwindow 2>/dev/null)\" != true ]]; then",
-        "    configGraftRunning=",
-        "    warn \"No app can be seen from here; run the activation from a session at the screen, not over ssh\"",
-        "    return",
-        "  fi",
-        "  configGraftSeesApps=1",
-        "  if [[ $configGraftRunning != false ]]; then",
-        "    configGraftRunning=false",
-        "    warn \"$target: macOS knows no app $1, so it counts as not running: it is misspelt, not installed, or a launchd service's label ($2)\"",
-        "  fi",
-        "}",
-        "quitApp() {",
-        "  local configGraftRequest configGraftReply configGraftDeadline",
-        "  local configGraftTries=0 configGraftSeconds=\"$quitTimeout seconds\"",
-        "  ((quitTimeout != 1)) || configGraftSeconds=\"1 second\"",
-        "  configGraftBlocked=",
-        "  askRunning \"$1\" restartIfChanged",
-        "  if [[ -z $configGraftRunning ]]; then",
-        "    configGraftBlocked=\"could not tell whether $1 is running\"",
-        "  elif [[ $configGraftRunning == true && -n $dryRun ]]; then",
-        "    info \"Would quit $1 and relaunch it after the reconcile\"",
-        "  elif [[ $configGraftRunning == true ]]; then",
-        "    configGraftDeadline=$((SECONDS + quitTimeout))",
-        "    quitApps+=(\"$1\")",
-        "    configGraftRequest=(-e \"with timeout of $quitTimeout seconds\" -e \"tell application id \\\"$1\\\" to quit\" -e 'end timeout')",
-        "    if configGraftReply=$(runAsUser osascript \"${configGraftRequest[@]}\" 2>&1 >/dev/null) || [[ $configGraftReply == *-1712* ]]; then",
-        "      until [[ \"$(isRunning \"$1\" 2>/dev/null)\" == false ]]; do",
-        "        if ((++configGraftTries > quitTimeout * 2 || SECONDS > configGraftDeadline)); then",
-        "          configGraftBlocked=\"$1 did not quit within $configGraftSeconds\"",
-        "          break",
-        "        fi",
-        "        sleep 0.5",
-        "      done",
-        "    elif [[ $configGraftReply == *-1743* || $configGraftReply == *-1744* ]]; then",
-        "      unset 'quitApps[-1]'",
-        "      configGraftBlocked=\"not allowed to ask $1 to quit; allow it under Privacy & Security > Automation\"",
-        "    else",
-        "      configGraftBlocked=\"asking $1 to quit failed: $configGraftReply\"",
-        "    fi",
-        "  fi",
-        "}",
-        "skipWhileRunning() {",
-        "  local configGraftApp configGraftRunning",
-        "  for configGraftApp in \"${skipIfRunning[@]}\"; do",
-        "    askRunning \"$configGraftApp\" skipIfRunning",
-        "    if [[ $configGraftRunning == true ]]; then",
-        "      warn \"Skipping $target: $configGraftApp is running (skipIfRunning)\"",
-        "      exit 0",
-        "    elif [[ -z $configGraftRunning ]]; then",
-        "      warn \"Skipping $target: could not tell whether $configGraftApp is running (skipIfRunning)\"",
-        "      exit 0",
-        "    fi",
-        "  done",
-        "}",
-        "quitListedApps() {",
-        "  local configGraftApp configGraftRunning configGraftBlocked",
-        "  checkStatus=0",
-        "  detectChange",
-        "  if ((checkStatus != 0 && checkStatus != 3)); then",
-        "    printf '%s\\n' \"$checkErrors\" >&2",
-        "    warn \"Leaving $target alone, and quitting no app: config-graft cannot merge it\"",
-        "    exit \"$checkStatus\"",
-        "  fi",
-        "  if [[ -n $changed ]]; then",
-        "    for configGraftApp in \"${restartIfChanged[@]}\"; do",
-        "      quitApp \"$configGraftApp\"",
-        "      if [[ -n $configGraftBlocked ]]; then",
-        "        warn \"Skipping $target: $configGraftBlocked (restartIfChanged)\"",
-        "        exit 0",
-        "      fi",
-        "    done",
-        "    readTarget",
-        "  fi",
-        "}",
-        "relaunchApps() {",
-        "  local configGraftApp",
-        "  for configGraftApp in \"${quitApps[@]}\"; do",
-        "    if [[ \"$(isRunning \"$configGraftApp\" 2>/dev/null)\" != true ]]; then",
-        "      runAsUser open -g -b \"$configGraftApp\" || warn \"Could not relaunch $configGraftApp after $target (restartIfChanged)\"",
-        "    fi",
-        "  done",
-        "}",
-        ""
-      ],
-      "guardPhase": [
-        "skipWhileRunning",
-        ""
-      ],
-      "postDecode": "",
-      "postEncode": "",
-      "preDecode": "",
-      "preEncode": ""
-    },
-    "96cf3ecb1fdc": {
+    "1e5e96da3aca": {
       "basePhase": [
         "if [[ -z $base && -f $basePath ]] && basePathIsBase; then",
         "  base=$basePath",
@@ -3085,7 +2088,11 @@
         "    fi",
         "    run mv -fT -- \"$basePath.new\" \"$basePath\"",
         "  fi",
-        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\"",
+        "  if [[ $(readlink -- \"$baseLink\") != \"$baseRecord\" ]]; then",
+        "    configGraftNewLink=$(dirname -- \"$baseLink\")/.${baseLink##*/}.new",
+        "    run ln -sfn -- \"$baseRecord\" \"$configGraftNewLink\"",
+        "    run mv -fT -- \"$configGraftNewLink\" \"$baseLink\"",
+        "  fi",
         "  if [[ -e $baseRecord/base ]]; then",
         "    run rm -f -- \"$basePath\"",
         "  fi",
@@ -3093,7 +2100,53 @@
         ""
       ]
     },
-    "9db8b610de4c": {
+    "2f43c55c84d3": {
+      "checkTargetPhase": [
+        "if [[ -z $removing ]]; then",
+        "  info \"Reconciling managed directory tree $target\"",
+        "else",
+        "  info \"Removing what was last applied to managed directory tree $target\"",
+        "  if [[ ! -d $target ]]; then",
+        "    info \"Nothing to remove from $target: it is not a directory\"",
+        "    exit 0",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "functions": [
+        "merge() {",
+        "  \"${1:-run}\" config-graft directory \"${configGraftArgs[@]}\" \"$target\" \"$desired\" \"$base\"",
+        "}",
+        "isRunning() {",
+        "  local LC_ALL=C",
+        "  [[ $'\\n'$2$'\\n' == *$'\\n'\"${1:0:15}\"$'\\n'* ]]",
+        "}",
+        "skipWhileRunning() {",
+        "  local configGraftApp configGraftProcesses",
+        "  if ((${#skipIfRunning[@]} == 0)); then",
+        "    return",
+        "  fi",
+        "  # A process that ends meanwhile makes `cat` fail; the other names still count.",
+        "  configGraftProcesses=$(cat -- \"$procDirectory\"/[0-9]*/comm 2>/dev/null) || true",
+        "  if [[ -z $configGraftProcesses ]]; then",
+        "    warn \"Skipping $target: could not tell what is running (skipIfRunning)\"",
+        "    exit 0",
+        "  fi",
+        "  for configGraftApp in \"${skipIfRunning[@]}\"; do",
+        "    if isRunning \"$configGraftApp\" \"$configGraftProcesses\"; then",
+        "      warn \"Skipping $target: $configGraftApp is running (skipIfRunning)\"",
+        "      exit 0",
+        "    fi",
+        "  done",
+        "}",
+        ""
+      ],
+      "guardPhase": [
+        "skipWhileRunning",
+        ""
+      ]
+    },
+    "2fdfe70aa40d": {
       "checkTargetPhase": [
         "info \"Reconciling managed $format file $target\"",
         "if [[ -z $createIfMissing && ! -s $target ]]; then",
@@ -3131,6 +2184,13 @@
         "    fi",
         "  done",
         "}",
+        "baseIsRegistered() {",
+        "  local LC_ALL=C configGraftRoots",
+        "  [[ $(readlink -- \"$baseLink\") == \"$baseRecord\" && $baseLink != *[$'\\n\\001']* ]] || return 1",
+        "  configGraftRoots=$(readlink -z -- \"${NIX_STATE_DIR:-/nix/var/nix}\"/gcroots/auto/* 2>/dev/null | tr '\\0\\n' '\\n\\001')",
+        "  [[ $'\\n'$configGraftRoots$'\\n' == *$'\\n'\"$baseLink\"$'\\n'* ]]",
+        "}",
+        "registerBase() { nix-store --realise \"$2\" --add-root \"$1\" >/dev/null; }",
         ""
       ],
       "guardPhase": [
@@ -3140,9 +2200,329 @@
       "postDecode": "",
       "postEncode": "",
       "preDecode": "",
-      "preEncode": ""
+      "preEncode": "",
+      "recordPhase": [
+        "if [[ -n $baseLink && -n $baseRecord ]] && ! baseIsRegistered; then",
+        "  run registerBase \"$baseLink\" \"$baseRecord\"",
+        "fi",
+        ""
+      ]
     },
-    "ad70ff2952b7": {
+    "4a207c935343": {
+      "checkTargetPhase": [
+        "info \"Reconciling managed $format file $target\"",
+        "if [[ -z $createIfMissing && ! -s $target ]]; then",
+        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
+        "  exit 0",
+        "fi",
+        ""
+      ],
+      "decodePhase": "",
+      "encodePhase": "",
+      "functions": [
+        "merge() {",
+        "  \"${1:-run}\" config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \\",
+        "    \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
+        "}",
+        "quitApps=()",
+        "configGraftSeesApps=",
+        "runAsUser() {",
+        "  if [[ -n $asUser ]]; then",
+        "    launchctl asuser \"$(id -u -- \"$asUser\")\" sudo --user=\"$asUser\" -- \"$@\"",
+        "  else",
+        "    \"$@\"",
+        "  fi",
+        "}",
+        "isRunning() { runAsUser osascript -e \"application id \\\"$1\\\" is running\"; }",
+        "askRunning() {",
+        "  local configGraftErrorsFile configGraftError",
+        "  configGraftErrorsFile=$(mktemp)",
+        "  tempFiles+=(\"$configGraftErrorsFile\")",
+        "  configGraftRunning=$(isRunning \"$1\" 2>\"$configGraftErrorsFile\") || true",
+        "  configGraftError=$(<\"$configGraftErrorsFile\")",
+        "  if [[ $configGraftRunning == true ]]; then",
+        "    return",
+        "  fi",
+        "  if [[ $configGraftRunning != false && $configGraftError != *\"(-1728)\"* ]]; then",
+        "    configGraftRunning=",
+        "    printf '%s\\n' \"$configGraftError\" >&2",
+        "    return",
+        "  fi",
+        "  if [[ -z $configGraftSeesApps && \"$(isRunning com.apple.loginwindow 2>/dev/null)\" != true ]]; then",
+        "    configGraftRunning=",
+        "    warn \"No app can be seen from here; run the activation from a session at the screen, not over ssh\"",
+        "    return",
+        "  fi",
+        "  configGraftSeesApps=1",
+        "  if [[ $configGraftRunning != false ]]; then",
+        "    configGraftRunning=false",
+        "    warn \"$target: macOS knows no app $1, so it counts as not running: it is misspelt, not installed, or a launchd service's label ($2)\"",
+        "  fi",
+        "}",
+        "quitApp() {",
+        "  local configGraftRequest configGraftReply configGraftDeadline",
+        "  local configGraftTries=0 configGraftSeconds=\"$quitTimeout seconds\"",
+        "  ((quitTimeout != 1)) || configGraftSeconds=\"1 second\"",
+        "  configGraftBlocked=",
+        "  askRunning \"$1\" restartIfChanged",
+        "  if [[ -z $configGraftRunning ]]; then",
+        "    configGraftBlocked=\"could not tell whether $1 is running\"",
+        "  elif [[ $configGraftRunning == true && -n $dryRun ]]; then",
+        "    info \"Would quit $1 and relaunch it after the reconcile\"",
+        "  elif [[ $configGraftRunning == true ]]; then",
+        "    configGraftDeadline=$((SECONDS + quitTimeout))",
+        "    quitApps+=(\"$1\")",
+        "    configGraftRequest=(-e \"with timeout of $quitTimeout seconds\" -e \"tell application id \\\"$1\\\" to quit\" -e 'end timeout')",
+        "    if configGraftReply=$(runAsUser osascript \"${configGraftRequest[@]}\" 2>&1 >/dev/null) || [[ $configGraftReply == *-1712* ]]; then",
+        "      until [[ \"$(isRunning \"$1\" 2>/dev/null)\" == false ]]; do",
+        "        if ((++configGraftTries > quitTimeout * 2 || SECONDS > configGraftDeadline)); then",
+        "          configGraftBlocked=\"$1 did not quit within $configGraftSeconds\"",
+        "          break",
+        "        fi",
+        "        sleep 0.5",
+        "      done",
+        "    elif [[ $configGraftReply == *-1743* || $configGraftReply == *-1744* ]]; then",
+        "      unset 'quitApps[-1]'",
+        "      configGraftBlocked=\"not allowed to ask $1 to quit; allow it under Privacy & Security > Automation\"",
+        "    else",
+        "      configGraftBlocked=\"asking $1 to quit failed: $configGraftReply\"",
+        "    fi",
+        "  fi",
+        "}",
+        "skipWhileRunning() {",
+        "  local configGraftApp configGraftRunning",
+        "  for configGraftApp in \"${skipIfRunning[@]}\"; do",
+        "    askRunning \"$configGraftApp\" skipIfRunning",
+        "    if [[ $configGraftRunning == true ]]; then",
+        "      warn \"Skipping $target: $configGraftApp is running (skipIfRunning)\"",
+        "      exit 0",
+        "    elif [[ -z $configGraftRunning ]]; then",
+        "      warn \"Skipping $target: could not tell whether $configGraftApp is running (skipIfRunning)\"",
+        "      exit 0",
+        "    fi",
+        "  done",
+        "}",
+        "quitListedApps() {",
+        "  local configGraftApp configGraftRunning configGraftBlocked",
+        "  checkStatus=0",
+        "  detectChange",
+        "  if ((checkStatus != 0 && checkStatus != 3)); then",
+        "    printf '%s\\n' \"$checkErrors\" >&2",
+        "    warn \"Leaving $target alone, and quitting no app: config-graft cannot merge it\"",
+        "    exit \"$checkStatus\"",
+        "  fi",
+        "  if [[ -n $changed ]]; then",
+        "    for configGraftApp in \"${restartIfChanged[@]}\"; do",
+        "      quitApp \"$configGraftApp\"",
+        "      if [[ -n $configGraftBlocked ]]; then",
+        "        warn \"Skipping $target: $configGraftBlocked (restartIfChanged)\"",
+        "        exit 0",
+        "      fi",
+        "    done",
+        "    readTarget",
+        "  fi",
+        "}",
+        "relaunchApps() {",
+        "  local configGraftApp",
+        "  for configGraftApp in \"${quitApps[@]}\"; do",
+        "    if [[ \"$(isRunning \"$configGraftApp\" 2>/dev/null)\" != true ]]; then",
+        "      runAsUser open -g -b \"$configGraftApp\" || warn \"Could not relaunch $configGraftApp after $target (restartIfChanged)\"",
+        "    fi",
+        "  done",
+        "}",
+        "baseIsRegistered() {",
+        "  local LC_ALL=C configGraftRoots",
+        "  [[ $(readlink -- \"$baseLink\") == \"$baseRecord\" && $baseLink != *[$'\\n\\001']* ]] || return 1",
+        "  configGraftRoots=$(readlink -z -- \"${NIX_STATE_DIR:-/nix/var/nix}\"/gcroots/auto/* 2>/dev/null | tr '\\0\\n' '\\n\\001')",
+        "  [[ $'\\n'$configGraftRoots$'\\n' == *$'\\n'\"$baseLink\"$'\\n'* ]]",
+        "}",
+        "registerBase() { nix-store --realise \"$2\" --add-root \"$1\" >/dev/null; }",
+        ""
+      ],
+      "guardPhase": [
+        "skipWhileRunning",
+        ""
+      ],
+      "postDecode": "",
+      "postEncode": "",
+      "preCheckTarget": [
+        "info \"Checking $target\"",
+        ""
+      ],
+      "preDecode": "",
+      "preEncode": "",
+      "recordPhase": [
+        "if [[ -n $baseLink && -n $baseRecord ]] && ! baseIsRegistered; then",
+        "  run registerBase \"$baseLink\" \"$baseRecord\"",
+        "fi",
+        ""
+      ]
+    },
+    "7ef0b6da9767": {
+      "checkTargetPhase": [
+        "info \"Reconciling managed $format file $target\"",
+        "if [[ -z $createIfMissing && ! -s $target ]]; then",
+        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
+        "  exit 0",
+        "fi",
+        ""
+      ],
+      "decodePhase": [
+        "/nix/store/<hash>-mozlz4a-2022-03-19/bin/mozlz4a -d \"$in\" \"$out\"",
+        ""
+      ],
+      "encodePhase": [
+        "/nix/store/<hash>-mozlz4a-2022-03-19/bin/mozlz4a \"$in\" \"$out\"",
+        ""
+      ],
+      "functions": [
+        "merge() {",
+        "  \"${1:-run}\" config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \\",
+        "    \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
+        "}",
+        "quitApps=()",
+        "configGraftSeesApps=",
+        "runAsUser() {",
+        "  if [[ -n $asUser ]]; then",
+        "    launchctl asuser \"$(id -u -- \"$asUser\")\" sudo --user=\"$asUser\" -- \"$@\"",
+        "  else",
+        "    \"$@\"",
+        "  fi",
+        "}",
+        "isRunning() { runAsUser osascript -e \"application id \\\"$1\\\" is running\"; }",
+        "askRunning() {",
+        "  local configGraftErrorsFile configGraftError",
+        "  configGraftErrorsFile=$(mktemp)",
+        "  tempFiles+=(\"$configGraftErrorsFile\")",
+        "  configGraftRunning=$(isRunning \"$1\" 2>\"$configGraftErrorsFile\") || true",
+        "  configGraftError=$(<\"$configGraftErrorsFile\")",
+        "  if [[ $configGraftRunning == true ]]; then",
+        "    return",
+        "  fi",
+        "  if [[ $configGraftRunning != false && $configGraftError != *\"(-1728)\"* ]]; then",
+        "    configGraftRunning=",
+        "    printf '%s\\n' \"$configGraftError\" >&2",
+        "    return",
+        "  fi",
+        "  if [[ -z $configGraftSeesApps && \"$(isRunning com.apple.loginwindow 2>/dev/null)\" != true ]]; then",
+        "    configGraftRunning=",
+        "    warn \"No app can be seen from here; run the activation from a session at the screen, not over ssh\"",
+        "    return",
+        "  fi",
+        "  configGraftSeesApps=1",
+        "  if [[ $configGraftRunning != false ]]; then",
+        "    configGraftRunning=false",
+        "    warn \"$target: macOS knows no app $1, so it counts as not running: it is misspelt, not installed, or a launchd service's label ($2)\"",
+        "  fi",
+        "}",
+        "quitApp() {",
+        "  local configGraftRequest configGraftReply configGraftDeadline",
+        "  local configGraftTries=0 configGraftSeconds=\"$quitTimeout seconds\"",
+        "  ((quitTimeout != 1)) || configGraftSeconds=\"1 second\"",
+        "  configGraftBlocked=",
+        "  askRunning \"$1\" restartIfChanged",
+        "  if [[ -z $configGraftRunning ]]; then",
+        "    configGraftBlocked=\"could not tell whether $1 is running\"",
+        "  elif [[ $configGraftRunning == true && -n $dryRun ]]; then",
+        "    info \"Would quit $1 and relaunch it after the reconcile\"",
+        "  elif [[ $configGraftRunning == true ]]; then",
+        "    configGraftDeadline=$((SECONDS + quitTimeout))",
+        "    quitApps+=(\"$1\")",
+        "    configGraftRequest=(-e \"with timeout of $quitTimeout seconds\" -e \"tell application id \\\"$1\\\" to quit\" -e 'end timeout')",
+        "    if configGraftReply=$(runAsUser osascript \"${configGraftRequest[@]}\" 2>&1 >/dev/null) || [[ $configGraftReply == *-1712* ]]; then",
+        "      until [[ \"$(isRunning \"$1\" 2>/dev/null)\" == false ]]; do",
+        "        if ((++configGraftTries > quitTimeout * 2 || SECONDS > configGraftDeadline)); then",
+        "          configGraftBlocked=\"$1 did not quit within $configGraftSeconds\"",
+        "          break",
+        "        fi",
+        "        sleep 0.5",
+        "      done",
+        "    elif [[ $configGraftReply == *-1743* || $configGraftReply == *-1744* ]]; then",
+        "      unset 'quitApps[-1]'",
+        "      configGraftBlocked=\"not allowed to ask $1 to quit; allow it under Privacy & Security > Automation\"",
+        "    else",
+        "      configGraftBlocked=\"asking $1 to quit failed: $configGraftReply\"",
+        "    fi",
+        "  fi",
+        "}",
+        "skipWhileRunning() {",
+        "  local configGraftApp configGraftRunning",
+        "  for configGraftApp in \"${skipIfRunning[@]}\"; do",
+        "    askRunning \"$configGraftApp\" skipIfRunning",
+        "    if [[ $configGraftRunning == true ]]; then",
+        "      warn \"Skipping $target: $configGraftApp is running (skipIfRunning)\"",
+        "      exit 0",
+        "    elif [[ -z $configGraftRunning ]]; then",
+        "      warn \"Skipping $target: could not tell whether $configGraftApp is running (skipIfRunning)\"",
+        "      exit 0",
+        "    fi",
+        "  done",
+        "}",
+        "quitListedApps() {",
+        "  local configGraftApp configGraftRunning configGraftBlocked",
+        "  checkStatus=0",
+        "  detectChange",
+        "  if ((checkStatus != 0 && checkStatus != 3)); then",
+        "    printf '%s\\n' \"$checkErrors\" >&2",
+        "    warn \"Leaving $target alone, and quitting no app: config-graft cannot merge it\"",
+        "    exit \"$checkStatus\"",
+        "  fi",
+        "  if [[ -n $changed ]]; then",
+        "    for configGraftApp in \"${restartIfChanged[@]}\"; do",
+        "      quitApp \"$configGraftApp\"",
+        "      if [[ -n $configGraftBlocked ]]; then",
+        "        warn \"Skipping $target: $configGraftBlocked (restartIfChanged)\"",
+        "        exit 0",
+        "      fi",
+        "    done",
+        "    readTarget",
+        "  fi",
+        "}",
+        "relaunchApps() {",
+        "  local configGraftApp",
+        "  for configGraftApp in \"${quitApps[@]}\"; do",
+        "    if [[ \"$(isRunning \"$configGraftApp\" 2>/dev/null)\" != true ]]; then",
+        "      runAsUser open -g -b \"$configGraftApp\" || warn \"Could not relaunch $configGraftApp after $target (restartIfChanged)\"",
+        "    fi",
+        "  done",
+        "}",
+        "baseIsRegistered() {",
+        "  local LC_ALL=C configGraftRoots",
+        "  [[ $(readlink -- \"$baseLink\") == \"$baseRecord\" && $baseLink != *[$'\\n\\001']* ]] || return 1",
+        "  configGraftRoots=$(readlink -z -- \"${NIX_STATE_DIR:-/nix/var/nix}\"/gcroots/auto/* 2>/dev/null | tr '\\0\\n' '\\n\\001')",
+        "  [[ $'\\n'$configGraftRoots$'\\n' == *$'\\n'\"$baseLink\"$'\\n'* ]]",
+        "}",
+        "registerBase() { nix-store --realise \"$2\" --add-root \"$1\" >/dev/null; }",
+        ""
+      ],
+      "guardPhase": [
+        "skipWhileRunning",
+        ""
+      ],
+      "postDecode": "",
+      "postEncode": "",
+      "postGraft": [
+        "info \"Merged $target\"",
+        ""
+      ],
+      "preDecode": "",
+      "preEncode": "",
+      "preGraft": [
+        "info \"Merging $target\"",
+        ""
+      ],
+      "recordPhase": [
+        "if [[ -n $baseLink && -n $baseRecord ]] && ! baseIsRegistered; then",
+        "  run registerBase \"$baseLink\" \"$baseRecord\"",
+        "fi",
+        ""
+      ],
+      "reloadPhase": [
+        "info \"Changed $target\"",
+        ""
+      ]
+    },
+    "8acd6bed54e7": {
       "checkTargetPhase": [
         "info \"Reconciling managed $format file $target\"",
         "if [[ -z $createIfMissing && ! -s $target ]]; then",
@@ -3272,18 +2652,386 @@
       ],
       "postDecode": "",
       "postEncode": "",
-      "preCheckTarget": [
-        "info \"Checking $target\"",
-        ""
-      ],
       "preDecode": "",
-      "preEncode": "",
-      "recordPhase": [
-        "if [[ -n $baseLink && -n $baseRecord ]]; then",
-        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\" --add-root",
+      "preEncode": ""
+    },
+    "8b4b3189f86d": {
+      "checkTargetPhase": [
+        "if [[ -z $removing ]]; then",
+        "  info \"Reconciling managed directory tree $target\"",
+        "else",
+        "  info \"Removing what was last applied to managed directory tree $target\"",
+        "  if [[ ! -d $target ]]; then",
+        "    info \"Nothing to remove from $target: it is not a directory\"",
+        "    exit 0",
+        "  fi",
         "fi",
         ""
+      ],
+      "functions": [
+        "merge() {",
+        "  \"${1:-run}\" config-graft directory \"${configGraftArgs[@]}\" \"$target\" \"$desired\" \"$base\"",
+        "}",
+        "quitApps=()",
+        "configGraftSeesApps=",
+        "runAsUser() {",
+        "  if [[ -n $asUser ]]; then",
+        "    launchctl asuser \"$(id -u -- \"$asUser\")\" sudo --user=\"$asUser\" -- \"$@\"",
+        "  else",
+        "    \"$@\"",
+        "  fi",
+        "}",
+        "isRunning() { runAsUser osascript -e \"application id \\\"$1\\\" is running\"; }",
+        "askRunning() {",
+        "  local configGraftErrorsFile configGraftError",
+        "  configGraftErrorsFile=$(mktemp)",
+        "  tempFiles+=(\"$configGraftErrorsFile\")",
+        "  configGraftRunning=$(isRunning \"$1\" 2>\"$configGraftErrorsFile\") || true",
+        "  configGraftError=$(<\"$configGraftErrorsFile\")",
+        "  if [[ $configGraftRunning == true ]]; then",
+        "    return",
+        "  fi",
+        "  if [[ $configGraftRunning != false && $configGraftError != *\"(-1728)\"* ]]; then",
+        "    configGraftRunning=",
+        "    printf '%s\\n' \"$configGraftError\" >&2",
+        "    return",
+        "  fi",
+        "  if [[ -z $configGraftSeesApps && \"$(isRunning com.apple.loginwindow 2>/dev/null)\" != true ]]; then",
+        "    configGraftRunning=",
+        "    warn \"No app can be seen from here; run the activation from a session at the screen, not over ssh\"",
+        "    return",
+        "  fi",
+        "  configGraftSeesApps=1",
+        "  if [[ $configGraftRunning != false ]]; then",
+        "    configGraftRunning=false",
+        "    warn \"$target: macOS knows no app $1, so it counts as not running: it is misspelt, not installed, or a launchd service's label ($2)\"",
+        "  fi",
+        "}",
+        "quitApp() {",
+        "  local configGraftRequest configGraftReply configGraftDeadline",
+        "  local configGraftTries=0 configGraftSeconds=\"$quitTimeout seconds\"",
+        "  ((quitTimeout != 1)) || configGraftSeconds=\"1 second\"",
+        "  configGraftBlocked=",
+        "  askRunning \"$1\" restartIfChanged",
+        "  if [[ -z $configGraftRunning ]]; then",
+        "    configGraftBlocked=\"could not tell whether $1 is running\"",
+        "  elif [[ $configGraftRunning == true && -n $dryRun ]]; then",
+        "    info \"Would quit $1 and relaunch it after the reconcile\"",
+        "  elif [[ $configGraftRunning == true ]]; then",
+        "    configGraftDeadline=$((SECONDS + quitTimeout))",
+        "    quitApps+=(\"$1\")",
+        "    configGraftRequest=(-e \"with timeout of $quitTimeout seconds\" -e \"tell application id \\\"$1\\\" to quit\" -e 'end timeout')",
+        "    if configGraftReply=$(runAsUser osascript \"${configGraftRequest[@]}\" 2>&1 >/dev/null) || [[ $configGraftReply == *-1712* ]]; then",
+        "      until [[ \"$(isRunning \"$1\" 2>/dev/null)\" == false ]]; do",
+        "        if ((++configGraftTries > quitTimeout * 2 || SECONDS > configGraftDeadline)); then",
+        "          configGraftBlocked=\"$1 did not quit within $configGraftSeconds\"",
+        "          break",
+        "        fi",
+        "        sleep 0.5",
+        "      done",
+        "    elif [[ $configGraftReply == *-1743* || $configGraftReply == *-1744* ]]; then",
+        "      unset 'quitApps[-1]'",
+        "      configGraftBlocked=\"not allowed to ask $1 to quit; allow it under Privacy & Security > Automation\"",
+        "    else",
+        "      configGraftBlocked=\"asking $1 to quit failed: $configGraftReply\"",
+        "    fi",
+        "  fi",
+        "}",
+        "skipWhileRunning() {",
+        "  local configGraftApp configGraftRunning",
+        "  for configGraftApp in \"${skipIfRunning[@]}\"; do",
+        "    askRunning \"$configGraftApp\" skipIfRunning",
+        "    if [[ $configGraftRunning == true ]]; then",
+        "      warn \"Skipping $target: $configGraftApp is running (skipIfRunning)\"",
+        "      exit 0",
+        "    elif [[ -z $configGraftRunning ]]; then",
+        "      warn \"Skipping $target: could not tell whether $configGraftApp is running (skipIfRunning)\"",
+        "      exit 0",
+        "    fi",
+        "  done",
+        "}",
+        "quitListedApps() {",
+        "  local configGraftApp configGraftRunning configGraftBlocked",
+        "  checkStatus=0",
+        "  detectChange",
+        "  if ((checkStatus != 0 && checkStatus != 3)); then",
+        "    printf '%s\\n' \"$checkErrors\" >&2",
+        "    warn \"Leaving $target alone, and quitting no app: config-graft cannot merge it\"",
+        "    exit \"$checkStatus\"",
+        "  fi",
+        "  if [[ -n $changed ]]; then",
+        "    for configGraftApp in \"${restartIfChanged[@]}\"; do",
+        "      quitApp \"$configGraftApp\"",
+        "      if [[ -n $configGraftBlocked ]]; then",
+        "        warn \"Skipping $target: $configGraftBlocked (restartIfChanged)\"",
+        "        exit 0",
+        "      fi",
+        "    done",
+        "    readTarget",
+        "  fi",
+        "}",
+        "relaunchApps() {",
+        "  local configGraftApp",
+        "  for configGraftApp in \"${quitApps[@]}\"; do",
+        "    if [[ \"$(isRunning \"$configGraftApp\" 2>/dev/null)\" != true ]]; then",
+        "      runAsUser open -g -b \"$configGraftApp\" || warn \"Could not relaunch $configGraftApp after $target (restartIfChanged)\"",
+        "    fi",
+        "  done",
+        "}",
+        "baseIsRegistered() {",
+        "  local LC_ALL=C configGraftRoots",
+        "  [[ $(readlink -- \"$baseLink\") == \"$baseRecord\" && $baseLink != *[$'\\n\\001']* ]] || return 1",
+        "  configGraftRoots=$(readlink -z -- \"${NIX_STATE_DIR:-/nix/var/nix}\"/gcroots/auto/* 2>/dev/null | tr '\\0\\n' '\\n\\001')",
+        "  [[ $'\\n'$configGraftRoots$'\\n' == *$'\\n'\"$baseLink\"$'\\n'* ]]",
+        "}",
+        "registerBase() { nix-store --realise \"$2\" --add-root \"$1\" >/dev/null; }",
+        ""
+      ],
+      "guardPhase": [
+        "skipWhileRunning",
+        ""
+      ],
+      "quitPhase": [
+        "quitListedApps",
+        ""
+      ],
+      "recordPhase": [
+        "if [[ -n $baseLink && -n $baseRecord ]] && ! baseIsRegistered; then",
+        "  run registerBase \"$baseLink\" \"$baseRecord\"",
+        "fi",
+        ""
+      ],
+      "releasePhase": [
+        "relaunchApps",
+        ""
       ]
+    },
+    "92d9b11275eb": {
+      "checkTargetPhase": [
+        "info \"Reconciling managed plist domain $target\"",
+        "if [[ -z $createIfMissing ]] && ! defaults read \"$target\" >/dev/null 2>&1; then",
+        "  info \"Leaving plist domain $target alone: it does not exist\"",
+        "  exit 0",
+        "fi",
+        "scratch=$(mktemp)",
+        "tempFiles+=(\"$scratch\")",
+        "readTarget",
+        ""
+      ],
+      "functions": [
+        "readTarget() {",
+        "  if ! defaults export \"$target\" \"$scratch\"; then",
+        "    warn \"Skipping plist domain $target: defaults export failed, so it was left untouched\"",
+        "    exit 0",
+        "  fi",
+        "  if [[ ! -s $scratch ]]; then",
+        "    warn \"Skipping plist domain $target: defaults export wrote nothing, so it was left untouched\"",
+        "    exit 0",
+        "  fi",
+        "}",
+        "merge() {",
+        "  \"${1:-run}\" config-graft plist \"$scratch\" \"$desired\" \"$base\" --plist-format binary \\",
+        "    \"${configGraftArgs[@]}\"",
+        "}",
+        "quitApps=()",
+        "configGraftSeesApps=",
+        "runAsUser() {",
+        "  if [[ -n $asUser ]]; then",
+        "    launchctl asuser \"$(id -u -- \"$asUser\")\" sudo --user=\"$asUser\" -- \"$@\"",
+        "  else",
+        "    \"$@\"",
+        "  fi",
+        "}",
+        "isRunning() { runAsUser osascript -e \"application id \\\"$1\\\" is running\"; }",
+        "askRunning() {",
+        "  local configGraftErrorsFile configGraftError",
+        "  configGraftErrorsFile=$(mktemp)",
+        "  tempFiles+=(\"$configGraftErrorsFile\")",
+        "  configGraftRunning=$(isRunning \"$1\" 2>\"$configGraftErrorsFile\") || true",
+        "  configGraftError=$(<\"$configGraftErrorsFile\")",
+        "  if [[ $configGraftRunning == true ]]; then",
+        "    return",
+        "  fi",
+        "  if [[ $configGraftRunning != false && $configGraftError != *\"(-1728)\"* ]]; then",
+        "    configGraftRunning=",
+        "    printf '%s\\n' \"$configGraftError\" >&2",
+        "    return",
+        "  fi",
+        "  if [[ -z $configGraftSeesApps && \"$(isRunning com.apple.loginwindow 2>/dev/null)\" != true ]]; then",
+        "    configGraftRunning=",
+        "    warn \"No app can be seen from here; run the activation from a session at the screen, not over ssh\"",
+        "    return",
+        "  fi",
+        "  configGraftSeesApps=1",
+        "  if [[ $configGraftRunning != false ]]; then",
+        "    configGraftRunning=false",
+        "    warn \"$target: macOS knows no app $1, so it counts as not running: it is misspelt, not installed, or a launchd service's label ($2)\"",
+        "  fi",
+        "}",
+        "quitApp() {",
+        "  local configGraftRequest configGraftReply configGraftDeadline",
+        "  local configGraftTries=0 configGraftSeconds=\"$quitTimeout seconds\"",
+        "  ((quitTimeout != 1)) || configGraftSeconds=\"1 second\"",
+        "  configGraftBlocked=",
+        "  askRunning \"$1\" restartIfChanged",
+        "  if [[ -z $configGraftRunning ]]; then",
+        "    configGraftBlocked=\"could not tell whether $1 is running\"",
+        "  elif [[ $configGraftRunning == true && -n $dryRun ]]; then",
+        "    info \"Would quit $1 and relaunch it after the reconcile\"",
+        "  elif [[ $configGraftRunning == true ]]; then",
+        "    configGraftDeadline=$((SECONDS + quitTimeout))",
+        "    quitApps+=(\"$1\")",
+        "    configGraftRequest=(-e \"with timeout of $quitTimeout seconds\" -e \"tell application id \\\"$1\\\" to quit\" -e 'end timeout')",
+        "    if configGraftReply=$(runAsUser osascript \"${configGraftRequest[@]}\" 2>&1 >/dev/null) || [[ $configGraftReply == *-1712* ]]; then",
+        "      until [[ \"$(isRunning \"$1\" 2>/dev/null)\" == false ]]; do",
+        "        if ((++configGraftTries > quitTimeout * 2 || SECONDS > configGraftDeadline)); then",
+        "          configGraftBlocked=\"$1 did not quit within $configGraftSeconds\"",
+        "          break",
+        "        fi",
+        "        sleep 0.5",
+        "      done",
+        "    elif [[ $configGraftReply == *-1743* || $configGraftReply == *-1744* ]]; then",
+        "      unset 'quitApps[-1]'",
+        "      configGraftBlocked=\"not allowed to ask $1 to quit; allow it under Privacy & Security > Automation\"",
+        "    else",
+        "      configGraftBlocked=\"asking $1 to quit failed: $configGraftReply\"",
+        "    fi",
+        "  fi",
+        "}",
+        "skipWhileRunning() {",
+        "  local configGraftApp configGraftRunning",
+        "  for configGraftApp in \"${skipIfRunning[@]}\"; do",
+        "    askRunning \"$configGraftApp\" skipIfRunning",
+        "    if [[ $configGraftRunning == true ]]; then",
+        "      warn \"Skipping $target: $configGraftApp is running (skipIfRunning)\"",
+        "      exit 0",
+        "    elif [[ -z $configGraftRunning ]]; then",
+        "      warn \"Skipping $target: could not tell whether $configGraftApp is running (skipIfRunning)\"",
+        "      exit 0",
+        "    fi",
+        "  done",
+        "}",
+        "quitListedApps() {",
+        "  local configGraftApp configGraftRunning configGraftBlocked",
+        "  checkStatus=0",
+        "  detectChange",
+        "  if ((checkStatus != 0 && checkStatus != 3)); then",
+        "    printf '%s\\n' \"$checkErrors\" >&2",
+        "    warn \"Leaving $target alone, and quitting no app: config-graft cannot merge it\"",
+        "    exit \"$checkStatus\"",
+        "  fi",
+        "  if [[ -n $changed ]]; then",
+        "    for configGraftApp in \"${restartIfChanged[@]}\"; do",
+        "      quitApp \"$configGraftApp\"",
+        "      if [[ -n $configGraftBlocked ]]; then",
+        "        warn \"Skipping $target: $configGraftBlocked (restartIfChanged)\"",
+        "        exit 0",
+        "      fi",
+        "    done",
+        "    readTarget",
+        "  fi",
+        "}",
+        "relaunchApps() {",
+        "  local configGraftApp",
+        "  for configGraftApp in \"${quitApps[@]}\"; do",
+        "    if [[ \"$(isRunning \"$configGraftApp\" 2>/dev/null)\" != true ]]; then",
+        "      runAsUser open -g -b \"$configGraftApp\" || warn \"Could not relaunch $configGraftApp after $target (restartIfChanged)\"",
+        "    fi",
+        "  done",
+        "}",
+        "baseIsRegistered() {",
+        "  local LC_ALL=C configGraftRoots",
+        "  [[ $(readlink -- \"$baseLink\") == \"$baseRecord\" && $baseLink != *[$'\\n\\001']* ]] || return 1",
+        "  configGraftRoots=$(readlink -z -- \"${NIX_STATE_DIR:-/nix/var/nix}\"/gcroots/auto/* 2>/dev/null | tr '\\0\\n' '\\n\\001')",
+        "  [[ $'\\n'$configGraftRoots$'\\n' == *$'\\n'\"$baseLink\"$'\\n'* ]]",
+        "}",
+        "registerBase() { nix-store --realise \"$2\" --add-root \"$1\" >/dev/null; }",
+        ""
+      ],
+      "graftPhase": [
+        "if [[ -n $reloads ]]; then",
+        "  detectChange",
+        "fi",
+        "if [[ -n $changed ]] && ! merge; then",
+        "  warn \"Skipping plist domain $target: config-graft failed, so it was left untouched\"",
+        "  exit 1",
+        "fi",
+        ""
+      ],
+      "guardPhase": [
+        "skipWhileRunning",
+        ""
+      ],
+      "importPhase": [
+        "if [[ -n $changed ]]; then",
+        "  run defaults import \"$target\" \"$scratch\"",
+        "  reloadDue=$reloads",
+        "fi",
+        ""
+      ],
+      "quitPhase": [
+        "quitListedApps",
+        ""
+      ],
+      "recordPhase": [
+        "if [[ -n $baseLink && -n $baseRecord ]] && ! baseIsRegistered; then",
+        "  run registerBase \"$baseLink\" \"$baseRecord\"",
+        "fi",
+        ""
+      ],
+      "releasePhase": [
+        "relaunchApps",
+        ""
+      ]
+    },
+    "9db8b610de4c": {
+      "checkTargetPhase": [
+        "info \"Reconciling managed $format file $target\"",
+        "if [[ -z $createIfMissing && ! -s $target ]]; then",
+        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
+        "  exit 0",
+        "fi",
+        ""
+      ],
+      "decodePhase": "",
+      "encodePhase": "",
+      "functions": [
+        "merge() {",
+        "  \"${1:-run}\" config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \\",
+        "    \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
+        "}",
+        "isRunning() {",
+        "  local LC_ALL=C",
+        "  [[ $'\\n'$2$'\\n' == *$'\\n'\"${1:0:15}\"$'\\n'* ]]",
+        "}",
+        "skipWhileRunning() {",
+        "  local configGraftApp configGraftProcesses",
+        "  if ((${#skipIfRunning[@]} == 0)); then",
+        "    return",
+        "  fi",
+        "  # A process that ends meanwhile makes `cat` fail; the other names still count.",
+        "  configGraftProcesses=$(cat -- \"$procDirectory\"/[0-9]*/comm 2>/dev/null) || true",
+        "  if [[ -z $configGraftProcesses ]]; then",
+        "    warn \"Skipping $target: could not tell what is running (skipIfRunning)\"",
+        "    exit 0",
+        "  fi",
+        "  for configGraftApp in \"${skipIfRunning[@]}\"; do",
+        "    if isRunning \"$configGraftApp\" \"$configGraftProcesses\"; then",
+        "      warn \"Skipping $target: $configGraftApp is running (skipIfRunning)\"",
+        "      exit 0",
+        "    fi",
+        "  done",
+        "}",
+        ""
+      ],
+      "guardPhase": [
+        "skipWhileRunning",
+        ""
+      ],
+      "postDecode": "",
+      "postEncode": "",
+      "preDecode": "",
+      "preEncode": ""
     },
     "c32b9fc75bdc": {
       "checkTargetPhase": [
@@ -3450,142 +3198,6 @@
         ""
       ]
     },
-    "c33bbea19181": {
-      "checkTargetPhase": [
-        "if [[ -z $removing ]]; then",
-        "  info \"Reconciling managed directory tree $target\"",
-        "else",
-        "  info \"Removing what was last applied to managed directory tree $target\"",
-        "  if [[ ! -d $target ]]; then",
-        "    info \"Nothing to remove from $target: it is not a directory\"",
-        "    exit 0",
-        "  fi",
-        "fi",
-        ""
-      ],
-      "functions": [
-        "merge() {",
-        "  \"${1:-run}\" config-graft directory \"${configGraftArgs[@]}\" \"$target\" \"$desired\" \"$base\"",
-        "}",
-        "quitApps=()",
-        "configGraftSeesApps=",
-        "runAsUser() {",
-        "  if [[ -n $asUser ]]; then",
-        "    launchctl asuser \"$(id -u -- \"$asUser\")\" sudo --user=\"$asUser\" -- \"$@\"",
-        "  else",
-        "    \"$@\"",
-        "  fi",
-        "}",
-        "isRunning() { runAsUser osascript -e \"application id \\\"$1\\\" is running\"; }",
-        "askRunning() {",
-        "  local configGraftErrorsFile configGraftError",
-        "  configGraftErrorsFile=$(mktemp)",
-        "  tempFiles+=(\"$configGraftErrorsFile\")",
-        "  configGraftRunning=$(isRunning \"$1\" 2>\"$configGraftErrorsFile\") || true",
-        "  configGraftError=$(<\"$configGraftErrorsFile\")",
-        "  if [[ $configGraftRunning == true ]]; then",
-        "    return",
-        "  fi",
-        "  if [[ $configGraftRunning != false && $configGraftError != *\"(-1728)\"* ]]; then",
-        "    configGraftRunning=",
-        "    printf '%s\\n' \"$configGraftError\" >&2",
-        "    return",
-        "  fi",
-        "  if [[ -z $configGraftSeesApps && \"$(isRunning com.apple.loginwindow 2>/dev/null)\" != true ]]; then",
-        "    configGraftRunning=",
-        "    warn \"No app can be seen from here; run the activation from a session at the screen, not over ssh\"",
-        "    return",
-        "  fi",
-        "  configGraftSeesApps=1",
-        "  if [[ $configGraftRunning != false ]]; then",
-        "    configGraftRunning=false",
-        "    warn \"$target: macOS knows no app $1, so it counts as not running: it is misspelt, not installed, or a launchd service's label ($2)\"",
-        "  fi",
-        "}",
-        "quitApp() {",
-        "  local configGraftRequest configGraftReply configGraftDeadline",
-        "  local configGraftTries=0 configGraftSeconds=\"$quitTimeout seconds\"",
-        "  ((quitTimeout != 1)) || configGraftSeconds=\"1 second\"",
-        "  configGraftBlocked=",
-        "  askRunning \"$1\" restartIfChanged",
-        "  if [[ -z $configGraftRunning ]]; then",
-        "    configGraftBlocked=\"could not tell whether $1 is running\"",
-        "  elif [[ $configGraftRunning == true && -n $dryRun ]]; then",
-        "    info \"Would quit $1 and relaunch it after the reconcile\"",
-        "  elif [[ $configGraftRunning == true ]]; then",
-        "    configGraftDeadline=$((SECONDS + quitTimeout))",
-        "    quitApps+=(\"$1\")",
-        "    configGraftRequest=(-e \"with timeout of $quitTimeout seconds\" -e \"tell application id \\\"$1\\\" to quit\" -e 'end timeout')",
-        "    if configGraftReply=$(runAsUser osascript \"${configGraftRequest[@]}\" 2>&1 >/dev/null) || [[ $configGraftReply == *-1712* ]]; then",
-        "      until [[ \"$(isRunning \"$1\" 2>/dev/null)\" == false ]]; do",
-        "        if ((++configGraftTries > quitTimeout * 2 || SECONDS > configGraftDeadline)); then",
-        "          configGraftBlocked=\"$1 did not quit within $configGraftSeconds\"",
-        "          break",
-        "        fi",
-        "        sleep 0.5",
-        "      done",
-        "    elif [[ $configGraftReply == *-1743* || $configGraftReply == *-1744* ]]; then",
-        "      unset 'quitApps[-1]'",
-        "      configGraftBlocked=\"not allowed to ask $1 to quit; allow it under Privacy & Security > Automation\"",
-        "    else",
-        "      configGraftBlocked=\"asking $1 to quit failed: $configGraftReply\"",
-        "    fi",
-        "  fi",
-        "}",
-        "skipWhileRunning() {",
-        "  local configGraftApp configGraftRunning",
-        "  for configGraftApp in \"${skipIfRunning[@]}\"; do",
-        "    askRunning \"$configGraftApp\" skipIfRunning",
-        "    if [[ $configGraftRunning == true ]]; then",
-        "      warn \"Skipping $target: $configGraftApp is running (skipIfRunning)\"",
-        "      exit 0",
-        "    elif [[ -z $configGraftRunning ]]; then",
-        "      warn \"Skipping $target: could not tell whether $configGraftApp is running (skipIfRunning)\"",
-        "      exit 0",
-        "    fi",
-        "  done",
-        "}",
-        "quitListedApps() {",
-        "  local configGraftApp configGraftRunning configGraftBlocked",
-        "  checkStatus=0",
-        "  detectChange",
-        "  if ((checkStatus != 0 && checkStatus != 3)); then",
-        "    printf '%s\\n' \"$checkErrors\" >&2",
-        "    warn \"Leaving $target alone, and quitting no app: config-graft cannot merge it\"",
-        "    exit \"$checkStatus\"",
-        "  fi",
-        "  if [[ -n $changed ]]; then",
-        "    for configGraftApp in \"${restartIfChanged[@]}\"; do",
-        "      quitApp \"$configGraftApp\"",
-        "      if [[ -n $configGraftBlocked ]]; then",
-        "        warn \"Skipping $target: $configGraftBlocked (restartIfChanged)\"",
-        "        exit 0",
-        "      fi",
-        "    done",
-        "    readTarget",
-        "  fi",
-        "}",
-        "relaunchApps() {",
-        "  local configGraftApp",
-        "  for configGraftApp in \"${quitApps[@]}\"; do",
-        "    if [[ \"$(isRunning \"$configGraftApp\" 2>/dev/null)\" != true ]]; then",
-        "      runAsUser open -g -b \"$configGraftApp\" || warn \"Could not relaunch $configGraftApp after $target (restartIfChanged)\"",
-        "    fi",
-        "  done",
-        "}",
-        ""
-      ],
-      "guardPhase": [
-        "skipWhileRunning",
-        ""
-      ],
-      "recordPhase": [
-        "if [[ -n $baseLink && -n $baseRecord ]]; then",
-        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\" --add-root",
-        "fi",
-        ""
-      ]
-    },
     "c587b588c764": {
       "checkTargetPhase": [
         "info \"Reconciling managed plist domain $target\"",
@@ -3743,7 +3355,336 @@
         ""
       ]
     },
-    "f7f34acf6610": {
+    "e5c81b0c470a": {
+      "basePhase": [
+        "if [[ -z $base && -f $basePath ]] && basePathIsBase; then",
+        "  base=$basePath",
+        "fi",
+        "baseFromLink",
+        "if [[ -n $base ]]; then",
+        "  copyForService base \"$privateCopy-base\"",
+        "fi",
+        ""
+      ],
+      "checkTargetPhase": [
+        "info \"Reconciling managed $format file $target\"",
+        "if [[ -z $createIfMissing && ! -s $target ]]; then",
+        "  info \"Leaving $target alone: it does not exist yet or is empty\"",
+        "  exit 0",
+        "fi",
+        ""
+      ],
+      "decodePhase": "",
+      "encodePhase": "",
+      "functions": [
+        "merge() {",
+        "  \"${1:-run}\" config-graft \"$format\" \"$target\" \"$desired\" \"$base\" \\",
+        "    \"${configGraftArgs[@]}\" \"${decodeEncodeFlags[@]}\"",
+        "}",
+        "isRunning() {",
+        "  local LC_ALL=C",
+        "  [[ $'\\n'$2$'\\n' == *$'\\n'\"${1:0:15}\"$'\\n'* ]]",
+        "}",
+        "skipWhileRunning() {",
+        "  local configGraftApp configGraftProcesses",
+        "  if ((${#skipIfRunning[@]} == 0)); then",
+        "    return",
+        "  fi",
+        "  # A process that ends meanwhile makes `cat` fail; the other names still count.",
+        "  configGraftProcesses=$(cat -- \"$procDirectory\"/[0-9]*/comm 2>/dev/null) || true",
+        "  if [[ -z $configGraftProcesses ]]; then",
+        "    warn \"Skipping $target: could not tell what is running (skipIfRunning)\"",
+        "    exit 0",
+        "  fi",
+        "  for configGraftApp in \"${skipIfRunning[@]}\"; do",
+        "    if isRunning \"$configGraftApp\" \"$configGraftProcesses\"; then",
+        "      warn \"Skipping $target: $configGraftApp is running (skipIfRunning)\"",
+        "      exit 0",
+        "    fi",
+        "  done",
+        "}",
+        "cannotMerge() {",
+        "  warn \"Cannot merge $target at the start of $unit: $1\"",
+        "  exit 1",
+        "}",
+        "# Whether what was applied last to this target came from outside the store, so",
+        "# that `basePath` holds it.",
+        "basePathIsBase() {",
+        "  [[ -e $baseLink && ! -e $baseLink/base ]] && appliedToTarget",
+        "}",
+        "checkMounts() {",
+        "  local configGraftDirectory",
+        "  local -a configGraftRecordedIn=()",
+        "  if [[ ! -e $hostRoot ]]; then",
+        "    cannotMerge \"a mount of the service hides /proc, which the merge needs\"",
+        "  fi",
+        "  if [[ -n $baseLink ]]; then",
+        "    configGraftDirectory=$(dirname -- \"$baseLink\")",
+        "    (umask 022 && mkdir -p -- \"$configGraftDirectory\") || true",
+        "    configGraftRecordedIn+=(\"$(realpath -m -- \"$configGraftDirectory\")\")",
+        "  fi",
+        "  if [[ -n $baseRecord && ! -e $baseRecord/base ]] || basePathIsBase; then",
+        "    configGraftDirectory=$(dirname -- \"$basePath\")",
+        "    mkdir -p -- \"$configGraftDirectory\" || true",
+        "    configGraftRecordedIn+=(\"$(realpath -m -- \"$configGraftDirectory\")\")",
+        "  fi",
+        "  for configGraftDirectory in \"${configGraftRecordedIn[@]}\"; do",
+        "    if [[ ! -e $configGraftDirectory && ! -e $hostRoot$configGraftDirectory ]]; then",
+        "      cannotMerge \"$configGraftDirectory, where the merge records what it applied, could not be made\"",
+        "    elif [[ ! $configGraftDirectory -ef $hostRoot$configGraftDirectory ]]; then",
+        "      cannotMerge \"a mount of the service hides $configGraftDirectory, where the merge records what it applied\"",
+        "    fi",
+        "  done",
+        "  for configGraftDirectory in \"${configGraftRecordedIn[@]}\" \"$(dirname -- \"$privateCopy\")\"; do",
+        "    if [[ ! -w $configGraftDirectory ]]; then",
+        "      cannotMerge \"a mount of the service keeps the merge from writing in $configGraftDirectory\"",
+        "    fi",
+        "  done",
+        "}",
+        "findServiceUser() {",
+        "  local configGraftShown configGraftProperty configGraftUid configGraftGid",
+        "  local configGraftEntry configGraftUserName configGraftGroups configGraftGroup",
+        "  local configGraftGetentStatus=0",
+        "  local -a configGraftProperties configGraftUserGroups",
+        "  local -A configGraftService=()",
+        "  configGraftShown=$(systemctl show -p User,UID,GID,SupplementaryGroups \"$unit.service\") ||",
+        "    cannotMerge \"systemctl cannot ask systemd for its user, as when a mount of the service hides /run\"",
+        "  mapfile -t configGraftProperties <<<\"$configGraftShown\"",
+        "  for configGraftProperty in \"${configGraftProperties[@]}\"; do",
+        "    if [[ $configGraftProperty == [A-Za-z]*=* ]]; then",
+        "      configGraftService[${configGraftProperty%%=*}]=${configGraftProperty#*=}",
+        "    fi",
+        "  done",
+        "  configGraftUid=${configGraftService[UID]-}",
+        "  configGraftGid=${configGraftService[GID]-}",
+        "  if [[ -z ${configGraftService[User]-unknown} || $configGraftUid == 0 ]]; then",
+        "    configGraftUid=0",
+        "    if [[ ! $configGraftGid =~ ^[0-9]+$ ]]; then",
+        "      configGraftGid=0",
+        "    fi",
+        "  fi",
+        "  if [[ ! $configGraftUid =~ ^[0-9]+$ || ! $configGraftGid =~ ^[0-9]+$ ]]; then",
+        "    cannotMerge \"systemd has no user and group for the service\"",
+        "  fi",
+        "  configGraftGroups=$configGraftGid",
+        "  if [[ -n ${configGraftService[User]-} && $configGraftGid != 0 ]]; then",
+        "    configGraftEntry=$(getent passwd \"$configGraftUid\") || configGraftGetentStatus=$?",
+        "    if ((configGraftGetentStatus != 0 && configGraftGetentStatus != 2)); then",
+        "      cannotMerge \"getent cannot look up the user $configGraftUid\"",
+        "    fi",
+        "    configGraftUserName=${configGraftEntry%%:*}",
+        "    configGraftEntry=$(getent initgroups \"${configGraftUserName:-${configGraftService[User]}}\") ||",
+        "      cannotMerge \"getent cannot look up the groups of the user $configGraftUid\"",
+        "    read -ra configGraftUserGroups <<<\"$configGraftEntry\"",
+        "    for configGraftGroup in \"${configGraftUserGroups[@]:1}\"; do",
+        "      configGraftGroups+=,$configGraftGroup",
+        "    done",
+        "  fi",
+        "  for configGraftGroup in ${configGraftService[SupplementaryGroups]-}; do",
+        "    configGraftGroups+=,$configGraftGroup",
+        "  done",
+        "  if [[ $configGraftUid != 0 ]]; then",
+        "    copyOwner=(-o \"$configGraftUid\" -g \"$configGraftGid\")",
+        "    serviceUser=(setpriv --reuid \"$configGraftUid\" --regid \"$configGraftGid\" --groups \"$configGraftGroups\")",
+        "    serviceUser+=(--inh-caps=-all --ambient-caps=-all --bounding-set=-all --no-new-privs --)",
+        "  elif [[ $configGraftGroups != 0 ]]; then",
+        "    serviceUser=(setpriv --regid \"$configGraftGid\" --groups \"$configGraftGroups\" --)",
+        "  else",
+        "    serviceUser=()",
+        "  fi",
+        "}",
+        "# Copies the file that the variable `$1` names to `$2`, where only the service's",
+        "# user can read it, so that what is merged is what is recorded, and has the",
+        "# variable name the copy. A dry run copies nothing.",
+        "copyForService() {",
+        "  if [[ -z $dryRun ]]; then",
+        "    tempFiles+=(\"$2\")",
+        "    install -T -m 400 \"${copyOwner[@]}\" -- \"${!1}\" \"$2\"",
+        "    printf -v \"$1\" %s \"$2\"",
+        "  fi",
+        "}",
+        "serviceUserUnknown() {",
+        "  warn \"Did not run this for $target, as the start of $unit failed before the service's user was known: $*\"",
+        "  return 1",
+        "}",
+        "asServiceUser() { \"${serviceUser[@]}\" \"$@\"; }",
+        "config-graft() { asServiceUser env config-graft \"$@\"; }",
+        ""
+      ],
+      "guardPhase": [
+        "skipWhileRunning",
+        ""
+      ],
+      "postDecode": "",
+      "postEncode": "",
+      "preDecode": "",
+      "preEncode": "",
+      "recordPhase": [
+        "if [[ -n $baseLink && -n $baseRecord ]]; then",
+        "  if [[ ! -e $baseRecord/base ]]; then",
+        "    run mkdir -p -- \"$(dirname -- \"$basePath\")\"",
+        "    run install -T -m 600 -- \"$desired\" \"$basePath.new\"",
+        "    if [[ -L $baseLink ]] && ! appliedToTarget; then",
+        "      run rm -f -- \"$baseLink\"",
+        "    fi",
+        "    run mv -fT -- \"$basePath.new\" \"$basePath\"",
+        "  fi",
+        "  if [[ $(readlink -- \"$baseLink\") != \"$baseRecord\" ]]; then",
+        "    configGraftNewLink=$(dirname -- \"$baseLink\")/.${baseLink##*/}.new",
+        "    run ln -sfn -- \"$baseRecord\" \"$configGraftNewLink\"",
+        "    run mv -fT -- \"$configGraftNewLink\" \"$baseLink\"",
+        "  fi",
+        "  if [[ -e $baseRecord/base ]]; then",
+        "    run rm -f -- \"$basePath\"",
+        "  fi",
+        "fi",
+        ""
+      ]
+    },
+    "e796b6664f1c": {
+      "checkTargetPhase": [
+        "if [[ -z $removing ]]; then",
+        "  info \"Reconciling managed directory tree $target\"",
+        "else",
+        "  info \"Removing what was last applied to managed directory tree $target\"",
+        "  if [[ ! -d $target ]]; then",
+        "    info \"Nothing to remove from $target: it is not a directory\"",
+        "    exit 0",
+        "  fi",
+        "fi",
+        ""
+      ],
+      "functions": [
+        "merge() {",
+        "  \"${1:-run}\" config-graft directory \"${configGraftArgs[@]}\" \"$target\" \"$desired\" \"$base\"",
+        "}",
+        "quitApps=()",
+        "configGraftSeesApps=",
+        "runAsUser() {",
+        "  if [[ -n $asUser ]]; then",
+        "    launchctl asuser \"$(id -u -- \"$asUser\")\" sudo --user=\"$asUser\" -- \"$@\"",
+        "  else",
+        "    \"$@\"",
+        "  fi",
+        "}",
+        "isRunning() { runAsUser osascript -e \"application id \\\"$1\\\" is running\"; }",
+        "askRunning() {",
+        "  local configGraftErrorsFile configGraftError",
+        "  configGraftErrorsFile=$(mktemp)",
+        "  tempFiles+=(\"$configGraftErrorsFile\")",
+        "  configGraftRunning=$(isRunning \"$1\" 2>\"$configGraftErrorsFile\") || true",
+        "  configGraftError=$(<\"$configGraftErrorsFile\")",
+        "  if [[ $configGraftRunning == true ]]; then",
+        "    return",
+        "  fi",
+        "  if [[ $configGraftRunning != false && $configGraftError != *\"(-1728)\"* ]]; then",
+        "    configGraftRunning=",
+        "    printf '%s\\n' \"$configGraftError\" >&2",
+        "    return",
+        "  fi",
+        "  if [[ -z $configGraftSeesApps && \"$(isRunning com.apple.loginwindow 2>/dev/null)\" != true ]]; then",
+        "    configGraftRunning=",
+        "    warn \"No app can be seen from here; run the activation from a session at the screen, not over ssh\"",
+        "    return",
+        "  fi",
+        "  configGraftSeesApps=1",
+        "  if [[ $configGraftRunning != false ]]; then",
+        "    configGraftRunning=false",
+        "    warn \"$target: macOS knows no app $1, so it counts as not running: it is misspelt, not installed, or a launchd service's label ($2)\"",
+        "  fi",
+        "}",
+        "quitApp() {",
+        "  local configGraftRequest configGraftReply configGraftDeadline",
+        "  local configGraftTries=0 configGraftSeconds=\"$quitTimeout seconds\"",
+        "  ((quitTimeout != 1)) || configGraftSeconds=\"1 second\"",
+        "  configGraftBlocked=",
+        "  askRunning \"$1\" restartIfChanged",
+        "  if [[ -z $configGraftRunning ]]; then",
+        "    configGraftBlocked=\"could not tell whether $1 is running\"",
+        "  elif [[ $configGraftRunning == true && -n $dryRun ]]; then",
+        "    info \"Would quit $1 and relaunch it after the reconcile\"",
+        "  elif [[ $configGraftRunning == true ]]; then",
+        "    configGraftDeadline=$((SECONDS + quitTimeout))",
+        "    quitApps+=(\"$1\")",
+        "    configGraftRequest=(-e \"with timeout of $quitTimeout seconds\" -e \"tell application id \\\"$1\\\" to quit\" -e 'end timeout')",
+        "    if configGraftReply=$(runAsUser osascript \"${configGraftRequest[@]}\" 2>&1 >/dev/null) || [[ $configGraftReply == *-1712* ]]; then",
+        "      until [[ \"$(isRunning \"$1\" 2>/dev/null)\" == false ]]; do",
+        "        if ((++configGraftTries > quitTimeout * 2 || SECONDS > configGraftDeadline)); then",
+        "          configGraftBlocked=\"$1 did not quit within $configGraftSeconds\"",
+        "          break",
+        "        fi",
+        "        sleep 0.5",
+        "      done",
+        "    elif [[ $configGraftReply == *-1743* || $configGraftReply == *-1744* ]]; then",
+        "      unset 'quitApps[-1]'",
+        "      configGraftBlocked=\"not allowed to ask $1 to quit; allow it under Privacy & Security > Automation\"",
+        "    else",
+        "      configGraftBlocked=\"asking $1 to quit failed: $configGraftReply\"",
+        "    fi",
+        "  fi",
+        "}",
+        "skipWhileRunning() {",
+        "  local configGraftApp configGraftRunning",
+        "  for configGraftApp in \"${skipIfRunning[@]}\"; do",
+        "    askRunning \"$configGraftApp\" skipIfRunning",
+        "    if [[ $configGraftRunning == true ]]; then",
+        "      warn \"Skipping $target: $configGraftApp is running (skipIfRunning)\"",
+        "      exit 0",
+        "    elif [[ -z $configGraftRunning ]]; then",
+        "      warn \"Skipping $target: could not tell whether $configGraftApp is running (skipIfRunning)\"",
+        "      exit 0",
+        "    fi",
+        "  done",
+        "}",
+        "quitListedApps() {",
+        "  local configGraftApp configGraftRunning configGraftBlocked",
+        "  checkStatus=0",
+        "  detectChange",
+        "  if ((checkStatus != 0 && checkStatus != 3)); then",
+        "    printf '%s\\n' \"$checkErrors\" >&2",
+        "    warn \"Leaving $target alone, and quitting no app: config-graft cannot merge it\"",
+        "    exit \"$checkStatus\"",
+        "  fi",
+        "  if [[ -n $changed ]]; then",
+        "    for configGraftApp in \"${restartIfChanged[@]}\"; do",
+        "      quitApp \"$configGraftApp\"",
+        "      if [[ -n $configGraftBlocked ]]; then",
+        "        warn \"Skipping $target: $configGraftBlocked (restartIfChanged)\"",
+        "        exit 0",
+        "      fi",
+        "    done",
+        "    readTarget",
+        "  fi",
+        "}",
+        "relaunchApps() {",
+        "  local configGraftApp",
+        "  for configGraftApp in \"${quitApps[@]}\"; do",
+        "    if [[ \"$(isRunning \"$configGraftApp\" 2>/dev/null)\" != true ]]; then",
+        "      runAsUser open -g -b \"$configGraftApp\" || warn \"Could not relaunch $configGraftApp after $target (restartIfChanged)\"",
+        "    fi",
+        "  done",
+        "}",
+        "baseIsRegistered() {",
+        "  local LC_ALL=C configGraftRoots",
+        "  [[ $(readlink -- \"$baseLink\") == \"$baseRecord\" && $baseLink != *[$'\\n\\001']* ]] || return 1",
+        "  configGraftRoots=$(readlink -z -- \"${NIX_STATE_DIR:-/nix/var/nix}\"/gcroots/auto/* 2>/dev/null | tr '\\0\\n' '\\n\\001')",
+        "  [[ $'\\n'$configGraftRoots$'\\n' == *$'\\n'\"$baseLink\"$'\\n'* ]]",
+        "}",
+        "registerBase() { nix-store --realise \"$2\" --add-root \"$1\" >/dev/null; }",
+        ""
+      ],
+      "guardPhase": [
+        "skipWhileRunning",
+        ""
+      ],
+      "recordPhase": [
+        "if [[ -n $baseLink && -n $baseRecord ]] && ! baseIsRegistered; then",
+        "  run registerBase \"$baseLink\" \"$baseRecord\"",
+        "fi",
+        ""
+      ]
+    },
+    "fd6e8867102a": {
       "checkTargetPhase": [
         "info \"Reconciling managed $format file $target\"",
         "if [[ -z $createIfMissing && ! -s $target ]]; then",
@@ -3865,6 +3806,13 @@
         "    fi",
         "  done",
         "}",
+        "baseIsRegistered() {",
+        "  local LC_ALL=C configGraftRoots",
+        "  [[ $(readlink -- \"$baseLink\") == \"$baseRecord\" && $baseLink != *[$'\\n\\001']* ]] || return 1",
+        "  configGraftRoots=$(readlink -z -- \"${NIX_STATE_DIR:-/nix/var/nix}\"/gcroots/auto/* 2>/dev/null | tr '\\0\\n' '\\n\\001')",
+        "  [[ $'\\n'$configGraftRoots$'\\n' == *$'\\n'\"$baseLink\"$'\\n'* ]]",
+        "}",
+        "registerBase() { nix-store --realise \"$2\" --add-root \"$1\" >/dev/null; }",
         ""
       ],
       "guardPhase": [
@@ -3876,8 +3824,8 @@
       "preDecode": "",
       "preEncode": "",
       "recordPhase": [
-        "if [[ -n $baseLink && -n $baseRecord ]]; then",
-        "  run config-graft-base record --link \"$baseLink\" --base \"$baseRecord\" --add-root",
+        "if [[ -n $baseLink && -n $baseRecord ]] && ! baseIsRegistered; then",
+        "  run registerBase \"$baseLink\" \"$baseRecord\"",
         "fi",
         ""
       ]

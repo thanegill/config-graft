@@ -5,12 +5,13 @@
 { t }:
 let
   inherit (t)
-    evalEntries
-    fileReconcile
+    darwinConfig
     entry
+    evalEntries
     failedAssertions
-    hmReconcilers
+    fileReconcile
     hmConfig
+    hmReconcilers
     homeBaseLinks
     lib
     package
@@ -18,7 +19,6 @@ let
     reconcilerOf
     resolvedEntry
     setBase
-    systemConfig
     ;
 
   # `mergeKeys` through the live reconcile script and the real binary: a record
@@ -287,7 +287,7 @@ in
           (hmConfig { managedDirectory.tree.source = pkgs.emptyDirectory; })
           .home.managedDirectory.tree.noOwner;
         system =
-          (systemConfig { managedDirectory."/srv/tree".source = pkgs.emptyDirectory; })
+          (darwinConfig { managedDirectory."/srv/tree".source = pkgs.emptyDirectory; })
           .environment.managedDirectory."/srv/tree".noOwner;
       };
     }

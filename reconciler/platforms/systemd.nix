@@ -276,8 +276,9 @@ rec {
           copyForService base "$privateCopy-base"
         fi
       '';
-      # A link for another target goes before `basePath` is replaced: a record that
-      # fails after it would leave that target's link standing for this one's contents.
+      # The link as the base's phase makes it, in the directory `checkMounts` made. A
+      # link for another target goes before `basePath` is replaced: a record that fails
+      # after it would leave that target's link standing for this one's contents.
       recordPhase = ''
         if [[ -n $baseLink && -n $baseRecord ]]; then
           if [[ ! -e $baseRecord/base ]]; then
@@ -288,7 +289,11 @@ rec {
             fi
             run mv -fT -- "$basePath.new" "$basePath"
           fi
-          run config-graft-base record --link "$baseLink" --base "$baseRecord"
+          if [[ $(readlink -- "$baseLink") != "$baseRecord" ]]; then
+            configGraftNewLink=$(dirname -- "$baseLink")/.''${baseLink##*/}.new
+            run ln -sfn -- "$baseRecord" "$configGraftNewLink"
+            run mv -fT -- "$configGraftNewLink" "$baseLink"
+          fi
           if [[ -e $baseRecord/base ]]; then
             run rm -f -- "$basePath"
           fi

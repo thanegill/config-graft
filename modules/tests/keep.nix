@@ -5,23 +5,20 @@
 { t }:
 let
   inherit (t)
-    configGraftLib
     darwinConfig
     entry
     failedAssertions
-    fileReconciler
+    fileReconcile
     formatsByName
     hmConfig
     lib
     nixosConfig
     package
     pkgs
-    scenario
     setBase
-    snippetScript
     startUnit
+    systemActivation
     systemdUnitDropInsOf
-    testBaseLink
     unitConfig
     unitEntry
     ;
@@ -174,7 +171,7 @@ let
 
   generation =
     index:
-    snippetScript "keep-${toString index}" (
+    systemActivation (
       nixosConfig (_: {
         environment = {
           managedJson = lib.mapAttrs' (
@@ -339,24 +336,19 @@ let
   # over and another dropped.
   keepDomainRun =
     let
-      script = scenario "keep-domain" (
-        configGraftLib.activationLine {
-          reconciler = fileReconciler {
-            inherit lib pkgs;
-            format = formatsByName.plist;
-            entry = entry {
-              inherit package;
-              cfprefsdDomain = "com.example.app";
-              binary = true;
-              settings = {
-                a = 1;
-                "com.app".kept = handedOver;
-              };
-            };
+      script = pkgs.writeShellScript "keep-domain" (fileReconcile {
+        inherit lib pkgs;
+        format = formatsByName.plist;
+        entry = entry {
+          inherit package;
+          cfprefsdDomain = "com.example.app";
+          binary = true;
+          settings = {
+            a = 1;
+            "com.app".kept = handedOver;
           };
-          baseLink = testBaseLink;
-        }
-      );
+        };
+      });
     in
     pkgs.runCommand "config-graft-module-keep-domain"
       {
@@ -366,7 +358,7 @@ let
         ];
       }
       ''
-        export STUB_DIR=$PWD STUB_LOG=$PWD/log STUB_EXPORT=existing STRICT=1
+        export STUB_DIR=$PWD STUB_LOG=$PWD/log STUB_EXPORT=existing
         printf '<plist version="1.0"><dict><key>com.app</key><dict><key>kept</key><integer>1</integer><key>dropped</key><integer>1</integer></dict></dict></plist>' > existing.xml
         plistutil -f bin -i existing.xml -o existing.plist
         ${setBase}

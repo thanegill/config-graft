@@ -677,8 +677,8 @@
         before = {unit: invocation(unit) for unit in ("app", "hass", "pkgapp")}
         switch("same")
         assert {unit: invocation(unit) for unit in ("app", "hass", "pkgapp")} == before
-        script = machine.succeed("grep -o '/nix/store/[^ ]*-config-graft-activation' /run/current-system/activate").strip()
-        reconcilers = machine.succeed(f"grep -o '/nix/store/[^ ]*/bin/reconcile' {script}").split()
+        entries = machine.succeed("grep -om1 '/nix/store/[^ ]*-config-graft-entries' /run/current-system/activate").strip()
+        reconcilers = machine.succeed(f"ls {entries}/*/*/bin/reconcile").split()
         targets = machine.succeed("grep -h '^target=' " + " ".join(reconcilers)).replace("'", "")
         assert targets == f"target={enter}\n", targets
 

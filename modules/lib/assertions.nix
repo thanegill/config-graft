@@ -4,12 +4,13 @@
 # options in `options.nix`, its platform's module) and ride on its reconciler.
 { lib, pkgs }:
 {
-  # Two entries sharing a BASE path, which happens when their names are one path
-  # once simplified (`a` and `./a`, `a//b` and `a/b`). Both would
-  # record what they applied in one link, and each reconcile against the other's
-  # BASE. On Darwin, whose disks usually ignore case, names that differ only in
-  # case are one path too. `entries` is a list of `{ option, name, base }`, `base`
-  # relative to the platform's BASE root.
+  # Two declared entries sharing a BASE path, which happens when their names are one
+  # path once simplified (`a` and `./a`, `a//b` and `a/b`). Both would record what
+  # they applied in one link, and each reconcile against the other's BASE; an
+  # inactive one would take the active one's place in `entryTree`. On Darwin, whose
+  # disks usually ignore case, names that differ only in case are one path too.
+  # `entries` is a list of `{ option, name, base }`, `base` relative to the
+  # platform's BASE root.
   mkSharedBaseAssertions =
     { entries }:
     let

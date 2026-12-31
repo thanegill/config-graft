@@ -23,10 +23,7 @@
 { pkgs }:
 let
   inherit (pkgs) lib;
-  reconciler = import ../../lib.nix {
-    inherit lib pkgs;
-    config-graft-base = null;
-  };
+  reconciler = import ../../lib.nix { inherit lib pkgs; };
   inherit (reconciler)
     mkFileReconciler
     mkCfprefsdReconciler
@@ -81,7 +78,6 @@ let
       (builder.override {
         coreutils = null;
         config-graft = null;
-        config-graft-base = null;
       })
         args
     ).overrideAttrs
@@ -162,7 +158,7 @@ let
       '') probes
     )
   );
-  runShellspec = pkgs.callPackage ../../scripts/build-support/run-shellspec.nix { };
+  runShellspec = pkgs.callPackage ../run-shellspec.nix { };
 in
 pkgs.runCommand "config-graft-reconciler-phases"
   {
@@ -179,7 +175,6 @@ pkgs.runCommand "config-graft-reconciler-phases"
     runShellspec {
       spec = ./phases_spec.sh;
       specPath = "reconciler/tests/phases/phases_spec.sh";
-      copy."reconciler/scripts/spec_helper.sh" = "${../../scripts/spec_helper.sh}";
       preRun = ''
         export RECONCILER_PROBES=${probesTree} RECONCILER_PROGRAMS=${programs}
       '';

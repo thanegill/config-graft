@@ -53,7 +53,6 @@
   stdenvNoCC,
   writeShellApplication,
   coreutils,
-  config-graft-base,
   config-graft ? null,
   runCommandLocal,
 }:
@@ -247,7 +246,6 @@ let
   tools = builtins.filter (tool: tool != null) [
     coreutils
     config-graft
-    config-graft-base
   ];
 
 in
@@ -415,9 +413,15 @@ lib.extendMkDerivation {
           reloadDue=$reloads
         fi
       '';
+      # Any user may read the link (on Darwin a link has a mode too). It is replaced by
+      # a rename, so a reader sees the old BASE or the new one, and no key starts with a
+      # `.`, so the name it is made under is no other entry's.
       recordPhase = ''
-        if [[ -n $baseLink && -n $baseRecord ]]; then
-          run config-graft-base record --link "$baseLink" --base "$baseRecord"
+        if [[ -n $baseLink && -n $baseRecord && $(readlink -- "$baseLink") != "$baseRecord" ]]; then
+          configGraftNewLink=$(dirname -- "$baseLink")/.''${baseLink##*/}.new
+          (umask 022 && run mkdir -p -- "$(dirname -- "$baseLink")" &&
+            run ln -sfn -- "$baseRecord" "$configGraftNewLink")
+          run mv -fT -- "$configGraftNewLink" "$baseLink"
         fi
       '';
       runtimeInputs = [ ];
