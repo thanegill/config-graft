@@ -201,7 +201,7 @@ pub(super) fn decode_table(t: &Table) -> Result<Node<TomlLeaf>, ParseFailure> {
 }
 
 /// Decode a TOML value (scalar, array, or inline table) into a node.
-fn decode_value(v: &Value) -> Node<TomlLeaf> {
+pub(super) fn decode_value(v: &Value) -> Node<TomlLeaf> {
     match v {
         Value::String(f) => Node::Leaf(TomlLeaf::String(f.value().clone())),
         Value::Integer(f) => Node::Leaf(TomlLeaf::Int(*f.value())),

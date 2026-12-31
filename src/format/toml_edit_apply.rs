@@ -17,9 +17,9 @@ use std::collections::{HashMap, HashSet};
 use std::mem;
 
 use indexmap::IndexMap;
-use toml_edit::{ArrayOfTables, Decor, DocumentMut, Item, Table};
+use toml_edit::{Array, ArrayOfTables, Decor, DocumentMut, InlineTable, Item, Table, Value};
 
-use super::toml::{decode_table, encode_table, node_to_value, Toml, TomlLeaf};
+use super::toml::{decode_table, decode_value, encode_table, node_to_value, Toml, TomlLeaf};
 use super::{mostly_crlf, Format};
 use crate::error::{Error, Refusal};
 use crate::reconcile::{origins, Pairing};
@@ -28,8 +28,8 @@ use crate::value::Node;
 /// Apply `result` onto the original TOML `text`, preserving comments/formatting
 /// on untouched regions. Returns `Err(Error::UnsafeEdit)` (caller must not write)
 /// when the document can't be edited; the caller checks that the edited text
-/// reads back as `result`. `pairing` says which of TARGET's records
-/// the merge made each of the result's from.
+/// reads back as `result`. `pairing` says which of TARGET's records the merge made
+/// each of the result's from.
 pub(super) fn edit(
     text: &str,
     result: &Node<TomlLeaf>,
@@ -136,7 +136,10 @@ impl Editor<'_> {
                 (None, _) => false,
             };
             if !kept {
-                set_or_insert(table, key, node, comments);
+                let outer = self.pairing;
+                self.pairing = outer.and_then(|pairing| pairing.key(key));
+                self.set_or_insert(table, key, node, comments);
+                self.pairing = outer;
             }
         }
     }
@@ -218,6 +221,192 @@ impl Editor<'_> {
         if !in_place {
             renumber(records, &pairs, positions.into_iter().flatten().collect());
         }
+    }
+
+    /// Set `key` to `node`, preserving the existing value's decor (leading
+    /// whitespace and any inline comment) when the slot already holds a
+    /// scalar/array/inline value. New keys -- and replacements of a `[section]`
+    /// table, which keep the comments about its header -- are inserted canonically, a
+    /// new line below `comments`, if there are any.
+    fn set_or_insert(
+        &mut self,
+        table: &mut Table,
+        key: &str,
+        node: &Node<TomlLeaf>,
+        comments: &mut String,
+    ) {
+        if let Some(Item::Value(old)) = table.get_mut(key) {
+            self.merge_value(old, node);
+            return;
+        }
+        let mut item = Toml::encode(node);
+        let Some(value) = item.as_value_mut() else {
+            table.insert(key, item);
+            return;
+        };
+        let header = match table.get(key) {
+            Some(Item::Table(old)) => old.decor().clone(),
+            _ => Decor::default(),
+        };
+        if let Some(suffix) = header.suffix() {
+            value.decor_mut().set_suffix(suffix.clone());
+        }
+        let (_, about) = split_at_last_blank_line(prefix(&header));
+        table.insert(key, item);
+        let mut key = table.key_mut(key).expect("the key just inserted");
+        key.leaf_decor_mut().set_prefix(about);
+        put_above(comments, key.leaf_decor_mut());
+    }
+
+    /// Reconcile `value` toward `node`, which it is not equal to, keeping what stands
+    /// around it, its comment included.
+    fn merge_value(&mut self, value: &mut Value, node: &Node<TomlLeaf>) {
+        match (&mut *value, node) {
+            (Value::Array(array), Node::Array(results)) => self.merge_array(array, results),
+            (Value::InlineTable(table), Node::Map(desired)) => {
+                self.merge_inline_table(table, desired)
+            }
+            _ => {
+                let mut new_value = node_to_value(node);
+                *new_value.decor_mut() = value.decor().clone();
+                *value = new_value;
+            }
+        }
+    }
+
+    /// [`Editor::merge_value`] for an inline table, spaced anew where it gains or loses
+    /// a key.
+    fn merge_inline_table(
+        &mut self,
+        table: &mut InlineTable,
+        desired: &IndexMap<String, Node<TomlLeaf>>,
+    ) {
+        let held = table.len();
+        table.retain(|key, _| desired.contains_key(key));
+        let same_keys = table.len() == held && held == desired.len();
+        for (key, node) in desired {
+            match table.get_mut(key) {
+                Some(value) if decode_value(value) == *node => {}
+                Some(value) => {
+                    let outer = self.pairing;
+                    self.pairing = outer.and_then(|pairing| pairing.key(key));
+                    self.merge_value(value, node);
+                    self.pairing = outer;
+                    if let Value::InlineTable(sub) = value {
+                        sub.set_dotted(sub.is_dotted() && !sub.is_empty());
+                    }
+                }
+                None => {
+                    table.insert(key, node_to_value(node));
+                }
+            }
+        }
+        if !same_keys {
+            table.fmt();
+        }
+    }
+
+    /// [`Editor::merge_value`] for an array. An element equal to a result keeps its text
+    /// and the comments above it and on its line, and moves with them; one that changed
+    /// (see [`origins`]) is edited in place; one left over goes with them, as a
+    /// removed key does. A new one gets a line of its own where the array gives its
+    /// elements one.
+    fn merge_array(&mut self, array: &mut Array, results: &[Node<TomlLeaf>]) {
+        let read: Vec<Node<TomlLeaf>> = array.iter().map(decode_value).collect();
+        let pairs = origins(self.pairing, &read, results);
+        let (mut line, mut elements, mut closing) = split_array(array);
+
+        // An array without elements but with lines gives new ones lines of their own too,
+        // below any comment in it.
+        let mut comments = String::new();
+        let own_line = match closing.rfind('\n') {
+            Some(last_line) if elements.is_empty() => {
+                let bracket = closing.split_off(last_line);
+                comments = mem::replace(&mut closing, bracket);
+                let indent = |line: &str| line[..line.len() - line.trim_start().len()].to_owned();
+                let comment = comments.lines().rev().find(|line| !line.trim().is_empty());
+                let indent = comment.map_or_else(|| indent(&closing[1..]) + "  ", indent);
+                Some(format!("\n{indent}"))
+            }
+            _ => elements.iter().rev().find_map(|element| {
+                let line = element.above.rfind('\n')?;
+                Some(element.above[line..].to_owned())
+            }),
+        };
+        let first = match elements.first() {
+            Some(element) if !element.above.contains('\n') => element.above.clone(),
+            _ => comments + own_line.as_deref().unwrap_or_default(),
+        };
+        let next = own_line.unwrap_or_else(|| match elements.get(1) {
+            Some(element) => element.above.clone(),
+            None => " ".to_owned(),
+        });
+
+        let stay: HashSet<usize> = pairs.iter().flatten().copied().collect();
+        let mut apart = String::new();
+        // The line break of removed elements, for the next one, if it was on their line.
+        let mut line_break = None;
+        for (i, element) in elements.iter_mut().enumerate() {
+            let own_break = element
+                .above
+                .rfind('\n')
+                .map(|at| element.above[at..].to_owned());
+            if !stay.contains(&i) {
+                push_comments(&mut apart, set_apart(lines_below(&element.above)));
+                line_break = own_break.or(line_break);
+                continue;
+            }
+            if let (None, Some(line_break)) = (own_break, line_break.take()) {
+                element.above = line_break;
+            }
+            if !apart.is_empty() {
+                push_comments(&mut apart, lines_below(&element.above));
+                element.above = format!("\n{}", mem::take(&mut apart));
+            }
+        }
+        if !apart.is_empty() {
+            push_comments(&mut apart, lines_below(&closing));
+            closing = format!("\n{apart}");
+        }
+
+        let outer = self.pairing;
+        array.clear();
+        let mut elements: Vec<Option<Element>> = elements.into_iter().map(Some).collect();
+        for (i, (result, original)) in results.iter().zip(&pairs).enumerate() {
+            let taken = original.and_then(|original| elements[original].take());
+            let mut element = taken.unwrap_or_else(|| Element {
+                above: next.clone(),
+                value: node_to_value(result),
+                after: String::new(),
+            });
+            if original.is_some_and(|original| read[original] != *result) {
+                self.pairing = outer.and_then(|pairing| pairing.below(i));
+                self.merge_value(&mut element.value, result);
+            }
+            if !element.above.contains('\n') {
+                if line.contains('#') {
+                    element.above = "\n".to_owned();
+                } else if i == 0 {
+                    element.above.clone_from(&first);
+                } else if *original == Some(0) {
+                    element.above.clone_from(&next);
+                }
+            } else if original.is_none() && i == 0 {
+                element.above.clone_from(&first);
+            }
+            element.value.decor_mut().set_prefix(line + &element.above);
+            array.push_formatted(element.value);
+            line = element.after;
+        }
+        self.pairing = outer;
+        if line.contains('#') && !closing.contains('\n') {
+            closing.insert(0, '\n');
+        }
+        if read.is_empty() && !closing.contains('\n') {
+            closing.clear();
+        }
+        array.set_trailing(line + &closing);
+        array.set_trailing_comma(array.trailing_comma() && !array.is_empty());
     }
 
     /// Keeps the comments set apart from `item`, which is about to be removed or
@@ -448,35 +637,61 @@ fn item_eq(item: &Item, node: &Node<TomlLeaf>) -> bool {
     Toml::decode(item).ok().as_ref() == Some(node)
 }
 
-/// Set `key` to `node`, preserving the existing value's decor (leading whitespace
-/// and any inline comment) when the slot already holds a scalar/array/inline
-/// value. New keys -- and replacements of a `[section]` table, which keep the comments
-/// about its header -- are inserted canonically, a new line below `comments`, if there
-/// are any.
-fn set_or_insert(table: &mut Table, key: &str, node: &Node<TomlLeaf>, comments: &mut String) {
-    if let Some(Item::Value(old)) = table.get_mut(key) {
-        let mut new_value = node_to_value(node);
-        *new_value.decor_mut() = old.decor().clone();
-        *old = new_value;
-        return;
-    }
-    let mut item = Toml::encode(node);
-    let Some(value) = item.as_value_mut() else {
-        table.insert(key, item);
-        return;
+/// An element of an array, with the text around it that is about it.
+struct Element {
+    /// What stands before it from the line break before it on, or all of it where
+    /// there is none: comments of its own, and its indentation.
+    above: String,
+    value: Value,
+    /// The rest of its line past its comma, which can be a comment.
+    after: String,
+}
+
+/// `text`, which follows a comma or a bracket, as the rest of that line and what is
+/// below it. Without a line break it is all taken for what precedes the next element.
+fn split_line(text: &str) -> (&str, &str) {
+    text.split_at(text.find('\n').unwrap_or(0))
+}
+
+/// `text`, as [`split_line`] gives what is below a line, without that line's end.
+fn lines_below(text: &str) -> &str {
+    text.strip_prefix('\n').unwrap_or(text)
+}
+
+/// `array`'s elements, and the text on the line of its opening bracket and from the
+/// line break before its closing one on. A last element with no comma after it has the
+/// text after it as one with a comma has.
+fn split_array(array: &Array) -> (String, Vec<Element>, String) {
+    let mut opening = String::new();
+    let mut elements: Vec<Element> = Vec::with_capacity(array.len());
+    let mut end_line = |elements: &mut Vec<Element>, line: &str| match elements.last_mut() {
+        Some(last) => last.after.push_str(line),
+        None => opening.push_str(line),
     };
-    let header = match table.get(key) {
-        Some(Item::Table(old)) => old.decor().clone(),
-        _ => Decor::default(),
-    };
-    if let Some(suffix) = header.suffix() {
-        value.decor_mut().set_suffix(suffix.clone());
+    for value in array.iter() {
+        let (line, above) = split_line(prefix(value.decor()));
+        end_line(&mut elements, line);
+        elements.push(Element {
+            above: above.to_owned(),
+            value: value.clone(),
+            after: String::new(),
+        });
     }
-    let (_, about) = split_at_last_blank_line(prefix(&header));
-    table.insert(key, item);
-    let mut key = table.key_mut(key).expect("the key just inserted");
-    key.leaf_decor_mut().set_prefix(about);
-    put_above(comments, key.leaf_decor_mut());
+    let mut end = String::new();
+    if let Some(last) = elements.last_mut().filter(|_| !array.trailing_comma()) {
+        let decor = last.value.decor_mut();
+        end.push_str(
+            decor
+                .suffix()
+                .and_then(|text| text.as_str())
+                .unwrap_or_default(),
+        );
+        decor.set_suffix("");
+    }
+    end.push_str(array.trailing().as_str().unwrap_or_default());
+    let (line, closing) = split_line(&end);
+    end_line(&mut elements, line);
+    (opening, elements, closing.to_owned())
 }
 
 #[cfg(test)]
@@ -551,13 +766,99 @@ mod tests {
     }
 
     #[test]
-    fn changes_array_atomically() {
-        let out = apply(
-            "ports = [80, 443]  # http(s)\n",
-            &result("ports = [80, 443, 8080]\n"),
-        )
-        .unwrap();
-        assert_eq!(out, "ports = [80, 443, 8080]  # http(s)\n");
+    fn a_changed_array_keeps_its_layout() {
+        for (text, wanted) in [
+            ("a = [80, 443]  # c\n", "a = [80, 443, 8080]  # c\n"),
+            ("a = [80, 443]\n", "a = [443]\n"),
+            ("a = [80,443,0x1F]\n", "a = [80,0x1F,8080]\n"),
+            ("a = [ 80, 443 ]\n", "a = [ 443, 80 ]\n"),
+            ("a = [ 80, 443 ]\n", "a = [ 8080, 80 ]\n"),
+            ("a = [80,]\n", "a = [80, 443,]\n"),
+            ("a = [ ]\n", "a = [80, 443]\n"),
+            ("a = [80,]\n", "a = []\n"),
+            (
+                "a = [\n  80, 443,\n  8080\n]\n",
+                "a = [\n  80, 443,\n  8080,\n  1\n]\n",
+            ),
+            (
+                "a = [ 80,\n      443 ]\n",
+                "a = [ 80,\n      443,\n      8080 ]\n",
+            ),
+            ("a = [[1], [2]]\n", "a = [[1], [2, 3]]\n"),
+        ] {
+            comes_to(text, wanted);
+        }
+    }
+
+    const PORTS: &str = concat!(
+        "ports = [ # all\n  # web\n  80, # http\n  443,\n\n  # -- apps --\n\n",
+        "  # tomcat\n  8080, # alt\n\n  # more to come\n] # end\n",
+    );
+
+    #[test]
+    fn the_comments_in_an_array_stay_with_its_elements() {
+        for (from, to) in [
+            ("  # web\n  80, # http\n", ""),
+            ("  443,\n", ""),
+            ("  443,\n", "  443,\n  1,\n"),
+            ("  # web\n", "  1,\n  # web\n"),
+            ("  # tomcat\n  8080, # alt\n\n", ""),
+            ("\n  # more to come\n", "  1,\n\n  # more to come\n"),
+        ] {
+            comes_to(PORTS, &PORTS.replacen(from, to, 1));
+        }
+        comes_to(
+            "a = [\n  1, # one\n  # b\n  2 # two\n]\n",
+            "a = [\n  # b\n  2, # two\n  1, # one\n  3\n]\n",
+        );
+        comes_to(
+            "a = [ # é\n  \"ü\", # 😀\n\n  # ß\n\n  \"b\", # b\n]\n",
+            "a = [ # é\n  \"ü\", # 😀\n  \"c\",\n\n  # ß\n]\n",
+        );
+        comes_to("a = [ # none yet\n]\n", "a = [ # none yet\n  1\n]\n");
+        comes_to("a = [\n]\n", "a = [\n  1,\n  2\n]\n");
+        comes_to(
+            "  a = [\n    # none yet\n\n  ]\n",
+            "  a = [\n    # none yet\n\n    1\n  ]\n",
+        );
+        comes_to("a = [1 # c\n]\n", "a = [1, # c\n2\n]\n");
+        comes_to("a = [1 # c\n  , 2]\n", "a = [1 # c\n  , 2, 3]\n");
+        comes_to("a = [1, 2 # c\n]\n", "a = [2 # c\n]\n");
+        comes_to("a = [\n  1, 2, # c\n  3]\n", "a = [\n  1, 2 # c\n]\n");
+        comes_to(
+            "a = [\n  1, 2, # c\n  3, 4, 5, # d\n]\n",
+            "a = [\n  2, # c\n  5, # d\n]\n",
+        );
+        // Of equal ones the first stays the first, each with what is its own.
+        comes_to(
+            "a = [\n  0x10, # 1\n  2,\n  16, # 3\n]\n",
+            "a = [\n  2,\n  0x10, # 1\n]\n",
+        );
+        let repeats = "a = [\n  1, # 1\n  2, # 2\n  1, # 3\n]\n";
+        comes_to(repeats, &repeats.replace("  2, # 2\n", "  3,\n"));
+        comes_to(repeats, &repeats.replace("  2, # 2\n", ""));
+        comes_to(repeats, &repeats.replace("  1, # 3\n", ""));
+        assert_eq!(
+            apply("a = [\r\n  1, # c\r\n]\r\n", &result("a = [1, 2]\n")).unwrap(),
+            "a = [\r\n  1, # c\r\n  2,\r\n]\r\n"
+        );
+    }
+
+    #[test]
+    fn an_inline_table_is_edited_key_by_key() {
+        for (text, wanted) in [
+            ("t = {a=1,b.c = 2} # c\n", "t = {a=1,b.c = 3} # c\n"),
+            ("t = {a=1,b = 0x2}\n", "t = { b = 0x2 }\n"),
+            ("t = {a=1}\n", "t = { a = 1, n = { x = 2 } }\n"),
+            ("t = {a.b=1}\n", "t = { a = {} }\n"),
+            ("t = {a = [1, # c\n2]}\n", "t = {a = [1, # c\n2,\n3]}\n"),
+        ] {
+            comes_to(text, wanted);
+        }
+        comes_to(
+            "s = [\n  {n = \"a\", v=1}, # A\n  {n = \"b\", v=2}, # B\n]\n",
+            "s = [\n  {n = \"b\", v=3}, # B\n  { n = \"c\" },\n]\n",
+        );
     }
 
     #[test]
@@ -820,6 +1121,11 @@ mod tests {
         let swapped = "[[r]]\nimage = \"y\"  # a's\nname = \"a\"\n\n[[r]]\nimage = \"x\"  # b's\nname = \"b\"\n";
         comes_to(text, swapped);
         comes_to(text, &swapped[..swapped.find("\n[[r]]").unwrap()]);
+        let inline = "r = [\n  {i = 1, n = \"a\"}, # a\n  {i = 2, n = \"b\"}, # b\n]\n";
+        comes_to(
+            inline,
+            "r = [\n  {i = 2, n = \"a\"}, # a\n  {i = 1, n = \"b\"}, # b\n]\n",
+        );
         // Without a key, or with one two of the result's share, nothing says which.
         let anew = "[[r]]\nimage = \"y\"\nname = \"a\"\n\n[[r]]\nimage = \"x\"\nname = \"b\"\n";
         assert_eq!(apply_by(&[], text, &result(anew)).unwrap(), anew);
@@ -831,17 +1137,26 @@ mod tests {
         // The merge makes one record under a key of the first TARGET holds.
         comes_to(twice, "[[r]]\nn = \"a\"  # 1\nv = 3\n");
         comes_to(twice, "[[r]]\nn = \"a\"  # 1\nv = 2\n");
+        assert_eq!(
+            apply_by(
+                &[],
+                "r = [\n  {i = 1}, # a\n  [1], # b\n  \"c\", # c\n]\n",
+                &result("r = [{i = 2}, [2], \"d\"]\n")
+            )
+            .unwrap(),
+            "r = [\n  { i = 2 },\n  [2],\n  \"d\",\n]\n"
+        );
     }
 
     #[test]
     fn a_scoped_merge_key_reaches_a_list_inside_a_record() {
-        let text = "[[a.r]]\nn = 1\n[[a.r.s]]\nk = 1\nv = 1  # v\n";
+        let text = "[[a.r]]\nn = 1\n[[a.r.s]]\nk = 1\nv = 1  # v\n\n[b.t]\nl = [{k = 1, v = 1}]\n";
         let changed = text.replace("v = 1", "v = 2");
         let apply = |keys: &[&str]| apply_by(keys, text, &result(&changed)).unwrap();
-        assert_eq!(apply(&["a.r=n", "s=k"]), changed);
+        assert_eq!(apply(&["a.r=n", "s=k", "b.t.l=k"]), changed);
         assert_eq!(
-            apply(&["a.r=n", "a.r.s=k"]),
-            "[[a.r]]\nn = 1\n\n[[a.r.s]]\nk = 1\nv = 2\n"
+            apply(&["a.r=n", "a.r.s=k", "l=k"]),
+            "[[a.r]]\nn = 1\n\n[[a.r.s]]\nk = 1\nv = 2\n\n[b.t]\nl = [{ k = 1, v = 2 }]\n"
         );
     }
 
@@ -851,7 +1166,7 @@ mod tests {
             apply("[[r]]\nx = 1\n\n[t]\n", &result("r = [{x = 1}, 2]\n[t]\n")).unwrap(),
             "r = [{ x = 1 }, 2]\n\n[t]\n"
         );
-        comes_to("r = [{x = 1}]  # c\n", "r = [{ x = 1 }, { x = 2 }]  # c\n");
+        comes_to("r = [{x = 1}]  # c\n", "r = [{x = 1}, { x = 2 }]  # c\n");
     }
 
     #[test]
