@@ -2293,6 +2293,26 @@ fn a_binary_plist_of_256_values_has_references_macos_can_read() {
 }
 
 #[test]
+fn an_xml_plist_is_written_with_one_final_newline() {
+    let document = "<plist version=\"1.0\"><dict><key>a</key><true/></dict></plist>";
+    let fx = Fixture::new("plist");
+    fs::write(fx.desired(), document).unwrap();
+    for target in [None, Some("<plist version=\"1.0\"><dict/></plist>")] {
+        if let Some(target) = target {
+            fs::write(fx.target(), target).unwrap();
+        }
+        let out = run(&[
+            "plist",
+            fx.target().to_str().unwrap(),
+            fx.desired().to_str().unwrap(),
+        ]);
+        assert!(out.status.success(), "{out:?}");
+        let written = fs::read_to_string(fx.target()).unwrap();
+        assert!(written.ends_with("</dict>\n</plist>\n"), "{written:?}");
+    }
+}
+
+#[test]
 fn a_target_in_neither_encoding_is_rewritten_only_when_its_value_changes() {
     // The `plist` reader parses OpenStep text, which is neither XML nor binary.
     let openstep = "{ a = 1; }";

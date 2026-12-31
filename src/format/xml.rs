@@ -3209,6 +3209,10 @@ mod tests {
             parse("<?xml version='1.1'?><r>\u{85}  <!--c-->\u{2028}t</r>"),
             map([("r", leaf("t"))])
         );
+        assert_eq!(
+            parse("<?xml version='1.1'?><r> <!--c--> </r>"),
+            map([("r", leaf("  "))])
+        );
     }
 
     #[test]
