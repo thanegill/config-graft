@@ -221,6 +221,22 @@ fn a_target_holding_only_whitespace_is_not_decoded() {
     assert!(out.status.success(), "{out:?}");
     assert_eq!(h.read("encode.original"), "\n");
     assert_eq!(h.calls(), "encode 0\ncheck\n");
+    // The encode is told it is a first apply: it has no banner of the app's to keep.
+    assert_eq!(h.target(), "# new\n{\n  \"managed\": true\n}\n");
+}
+
+#[test]
+fn what_a_program_that_succeeds_prints_on_stderr_is_passed_on() {
+    let h = Hooked::new();
+    fs::write(h.fx.target(), BANNERED).unwrap();
+    h.write_decode("echo \"$call note\" >&2; sed 1d");
+    h.write_encode("echo 'encode note' >&2; echo '# app 1.0'; cat");
+    let out = h.run(&[]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        "decode note\nencode note\ncheck note\n"
+    );
 }
 
 #[test]

@@ -119,11 +119,11 @@ mod tests {
     #[test]
     fn a_chain_of_the_cap_resolves_and_one_more_is_a_loop() {
         let dir = tempfile::tempdir().unwrap();
-        let at_cap = chain(dir.path(), MAX_HOPS);
+        let at_cap = chain(dir.path(), 40);
         assert_eq!(resolve(&at_cap).unwrap(), dir.path().join("real"));
 
         let dir = tempfile::tempdir().unwrap();
-        let over = chain(dir.path(), MAX_HOPS + 1);
+        let over = chain(dir.path(), 41);
         assert!(matches!(resolve(&over), Err(Error::SymlinkLoop(path)) if path == over));
     }
 

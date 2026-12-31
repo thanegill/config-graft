@@ -24,13 +24,19 @@ enum Closed {
     Stderr,
 }
 
-/// Run `config-graft json` with `flags`, `target` and `desired`, and `closed`
+/// Run config-graft's `format` with `flags`, `target` and `desired`, and `closed`
 /// connected to a pipe whose read end is dropped *before* spawning, so the pipe has
 /// no reader at all and the child's write to it fails with EPIPE deterministically
 /// -- no race against a small write landing in the pipe buffer, as there is with a
 /// reader held past spawn. The other stream, or both under `Neither`, is piped and
 /// read.
-fn run_with_closed(closed: Closed, flags: &[&str], target: &Path, desired: &Path) -> Output {
+fn run_with_closed(
+    closed: Closed,
+    format: &str,
+    flags: &[&str],
+    target: &Path,
+    desired: &Path,
+) -> Output {
     let child = {
         let _spawning = SPAWNING
             .lock()
@@ -38,7 +44,7 @@ fn run_with_closed(closed: Closed, flags: &[&str], target: &Path, desired: &Path
         let (reader, writer) = std::io::pipe().expect("create pipe");
         drop(reader);
         let mut command = Command::new(BIN);
-        command.arg("json").args(flags).args([target, desired]);
+        command.arg(format).args(flags).args([target, desired]);
         match closed {
             Closed::Neither => command.stdout(Stdio::piped()).stderr(Stdio::piped()),
             Closed::Stdout => command.stdout(writer).stderr(Stdio::piped()),
@@ -58,7 +64,23 @@ fn stdout_write_failure_is_reported() {
     fs::write(&target, r#"{"keep":1}"#).unwrap();
     fs::write(&desired, r#"{"a":1}"#).unwrap();
 
-    let out = run_with_closed(Closed::Stdout, &["--stdout"], &target, &desired);
+    let out = run_with_closed(Closed::Stdout, "json", &["--stdout"], &target, &desired);
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "stderr: {stderr}");
+    assert!(stderr.contains("writing to stdout"), "stderr: {stderr}");
+}
+
+/// Output whose last line has no line break stays in the buffer until it is flushed, so
+/// that is where the write fails.
+#[test]
+fn a_failed_flush_is_reported() {
+    let fx = Fixture::new("xml");
+    let (target, desired) = (fx.target(), fx.desired());
+    fs::write(&target, "<c a=\"1\"/>").unwrap();
+    fs::write(&desired, "<c a=\"1\"/>").unwrap();
+
+    let out = run_with_closed(Closed::Stdout, "xml", &["--stdout"], &target, &desired);
 
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "stderr: {stderr}");
@@ -75,7 +97,7 @@ fn diff_write_failure_is_reported_and_nothing_is_written() {
         fs::write(&target, r#"{"keep":1}"#).unwrap();
         fs::write(&desired, r#"{"a":1}"#).unwrap();
 
-        let out = run_with_closed(Closed::Stdout, mode, &target, &desired);
+        let out = run_with_closed(Closed::Stdout, "json", mode, &target, &desired);
 
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(1), "{mode:?}: {stderr}");
@@ -94,13 +116,13 @@ fn a_warning_to_a_closed_stderr_does_not_stop_the_run() {
     fs::write(&target, r#"{"xs":[1,1]}"#).unwrap();
     fs::write(&desired, r#"{"xs":[2]}"#).unwrap();
 
-    let check = run_with_closed(Closed::Neither, &["--check"], &target, &desired);
+    let check = run_with_closed(Closed::Neither, "json", &["--check"], &target, &desired);
     assert!(
         String::from_utf8_lossy(&check.stderr).starts_with("config-graft: warning: "),
         "the run has to warn for this to test anything: {check:?}"
     );
 
-    let out = run_with_closed(Closed::Stderr, &[], &target, &desired);
+    let out = run_with_closed(Closed::Stderr, "json", &[], &target, &desired);
 
     assert_eq!(out.status.code(), Some(0));
     let written: serde_json::Value = serde_json::from_slice(&fs::read(&target).unwrap()).unwrap();
@@ -114,7 +136,7 @@ fn an_error_to_a_closed_stderr_still_exits_1() {
     let (target, desired) = (fx.target(), fx.desired());
     fs::write(&desired, "not json").unwrap();
 
-    let out = run_with_closed(Closed::Stderr, &[], &target, &desired);
+    let out = run_with_closed(Closed::Stderr, "json", &[], &target, &desired);
 
     assert_eq!(out.status.code(), Some(1));
 }
