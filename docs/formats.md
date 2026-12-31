@@ -106,7 +106,7 @@ A date outside the years 0 to 9999 is refused in an XML run. A binary write has 
 
 A document nested deeper than 128 containers is refused, in either encoding. So is a binary plist whose shared objects, copied into every place that refers to them, would add more than 256 MiB: a 134-byte file can otherwise reach gigabytes. Only the copies count, and a copied string or number counts only its own bytes, so a large file that shares nothing is never refused, and a record file is not refused for the keys it repeats.
 
-Text in a CDATA section in a string or a key (`<string><![CDATA[a && b]]></string>`) is read like any other text and written escaped (`a &amp;&amp; b`). A CDATA section anywhere else, such as in a number or a date, is refused.
+Text in a CDATA section in a string or a key (`<string><![CDATA[a && b]]></string>`) is read like any other text and written escaped (`a &amp;&amp; b`). A CDATA section anywhere else, such as in a number or a date, is refused, and so is a reference to an entity other than XML's own five, such as `&nbsp;`.
 
 An XML plist that ends before its closing `</plist>`, as a file cut off mid-save does, is refused, as macOS refuses it, even when every value is there.
 

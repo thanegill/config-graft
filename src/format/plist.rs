@@ -134,6 +134,26 @@ fn markup(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
+/// Where in an XML document an element first holds a reference to an entity other than
+/// XML's five. The `plist` reader drops one from a string without an error, and only a
+/// DTD could say what it stands for. A DOCTYPE, ahead of the first element, can hold an
+/// `&` in its DTD's URL.
+fn undefined_entity(text: &str) -> Option<usize> {
+    markup(text)
+        .skip_while(|markup| markup.starts_with('&') || markup.starts_with("<!"))
+        .find(|markup| {
+            let Some(reference) = markup.strip_prefix('&') else {
+                return false;
+            };
+            let end = reference.find([';', '&', '<']).unwrap_or(reference.len());
+            let (name, after) = reference.split_at(end);
+            let defined =
+                name.starts_with('#') || ["amp", "lt", "gt", "quot", "apos"].contains(&name);
+            !defined && after.starts_with(';')
+        })
+        .map(|markup| text.len() - markup.len())
+}
+
 /// Whether an XML document that opens a `<plist>` element closes it too. Called
 /// only on a document plist's reader accepted. The reader skips that element's
 /// tags at both ends, so a file cut off after its root value, as an app caught
@@ -430,6 +450,10 @@ impl Format for Plist {
         let xml = std::str::from_utf8(bytes)
             .ok()
             .filter(|_| reads_as_xml(bytes));
+        if let Some((text, at)) = xml.and_then(|text| Some((text, undefined_entity(text)?))) {
+            let message = "a reference to an entity other than XML's own five";
+            return Err(ParseFailure::syntax_at(text, at, message));
+        }
         let value = plist::Value::from_reader(Cursor::new(bytes)).map_err(|error| {
             let message = error.to_string();
             if error.is_io() || error.is_eof() {
@@ -1309,6 +1333,67 @@ mod tests {
                 "{body}"
             );
         }
+    }
+
+    #[test]
+    fn a_reference_to_an_entity_xml_does_not_define_is_refused() {
+        let detail = |document: &str| match Plist::parse(document.as_bytes()) {
+            Err(ParseFailure::Syntax(detail)) => detail,
+            other => panic!("{document}: {other:?}"),
+        };
+        for body in [
+            "<key>k</key><string>a&nbsp;b</string>",
+            "<key>a&b;</key><string>v</string>",
+            "<key>k</key><integer>1&x;</integer>",
+        ] {
+            let message = detail(&xml_dict(body));
+            assert!(message.contains("other than XML's own five"), "{message}");
+        }
+        let declared = xml_dict("<key>k</key><string>a&x;b</string>").replacen(
+            "?>\n",
+            "?>\n<!DOCTYPE plist [<!ENTITY x \"y\">]>\n",
+            1,
+        );
+        let message = detail(&declared);
+        assert!(message.starts_with("line 3, column 49: "), "{message}");
+        for body in [
+            "<key>k</key><string>a & b;</string>",
+            "<key>k&</key><true/>",
+        ] {
+            detail(&xml_dict(body));
+        }
+    }
+
+    #[test]
+    fn references_xml_defines_are_read_and_others_ignored_where_they_are_no_text() {
+        for body in [
+            "<key>k</key><string>&amp;&lt;&gt;&quot;&apos;&#65;&#x42;</string>",
+            "<!-- &x; --><?p &x; ?><key>k</key><string><![CDATA[&<>\"']]>AB</string>",
+            "<key>k</key><string>&amp;&lt;&gt;&quot;&apos;<![CDATA[]]>AB<!-- &x; --></string>",
+        ] {
+            let node = Plist::parse(xml_dict(body).as_bytes()).unwrap();
+            assert_eq!(
+                node.as_map().unwrap()["k"],
+                Node::Leaf(PlistLeaf::String("&<>\"'AB".to_string())),
+                "{body}"
+            );
+        }
+        let url = xml_dict("<key>k</key><true/>").replacen(
+            "?>\n",
+            "?>\n<!DOCTYPE plist SYSTEM \"http://x/a.dtd?a=1&b;\">\n",
+            1,
+        );
+        assert!(Plist::parse(url.as_bytes()).is_ok());
+    }
+
+    // A string of an OpenStep plist is no XML text.
+    #[test]
+    fn an_openstep_string_spelling_markup_is_left_alone() {
+        let node = Plist::parse(b"{ a = \"<![CDATA[x]]>&b;\"; }").unwrap();
+        assert_eq!(
+            node.as_map().unwrap()["a"],
+            Node::Leaf(PlistLeaf::String("<![CDATA[x]]>&b;".to_string()))
+        );
     }
 
     #[test]
