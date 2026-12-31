@@ -530,10 +530,8 @@ fn write_in_place<F: EditsInPlace>(
     pairing: &Pairing,
 ) -> Result<Vec<u8>, Error> {
     let current = std::str::from_utf8(current).unwrap_or("");
-    let (bom, body) = match current.strip_prefix(BYTE_ORDER_MARK) {
-        Some(body) => (BYTE_ORDER_MARK, body),
-        None => ("", current),
-    };
+    let body = current.strip_prefix(BYTE_ORDER_MARK).unwrap_or(current);
+    let bom = &current[..current.len() - body.len()];
     let blank = is_blank(body.as_bytes());
     if !blank && target == result {
         return Ok(current.as_bytes().to_vec());
@@ -553,7 +551,7 @@ fn write_in_place<F: EditsInPlace>(
 }
 
 /// U+FEFF, which a UTF-8 file may open with.
-const BYTE_ORDER_MARK: &str = "\u{feff}";
+const BYTE_ORDER_MARK: char = '\u{feff}';
 
 /// Whether most of `text`'s lines end in CRLF: the line ending the in-place
 /// editors give the lines they write.

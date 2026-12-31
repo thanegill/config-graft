@@ -8,10 +8,10 @@ use std::fmt;
 use std::hash::Hash;
 
 use indexmap::IndexMap;
-use saphyr::LoadableYamlNode;
-use saphyr_parser::{Event, Marker, Parser, ScalarStyle, ScanError, Span, SpannedEventReceiver};
+use saphyr_parser::{Event, Parser, ScalarStyle, ScanError, Span, SpannedEventReceiver};
 
 use super::yaml_spell::{Form, Origin};
+use super::yaml_tree::YamlStr;
 use super::{
     is_blank, write_in_place, EditsInPlace, Format, FormatKind, ParseFailure, Written,
     EXPANDED_VALUE_COST, MAX_DEPTH, MAX_EXPANDED_BYTES,
@@ -331,21 +331,15 @@ impl Format for Yaml {
         let text =
             std::str::from_utf8(bytes).map_err(|error| ParseFailure::not_utf8(bytes, error))?;
         let text = text.strip_prefix(super::BYTE_ORDER_MARK).unwrap_or(text);
-        check_expansion(text)?;
-        let mut loader = saphyr::YamlLoader::<saphyr::Yaml>::default();
-        loader.early_parse(false);
-        for event in events(text) {
-            let (event, span) = event.map_err(|error| {
-                let marker = error.marker();
-                ParseFailure::syntax_at_line(marker.line(), marker.col() + 1, error.info())
-            })?;
-            loader.on_event(event, span);
-        }
-        match loader.into_documents().as_slice() {
+        let documents = BoundedText::try_from(text)?.load().map_err(|error| {
+            let marker = error.marker();
+            ParseFailure::syntax_at_line(marker.line(), marker.col() + 1, error.info())
+        })?;
+        match documents.as_slice() {
             [] if is_blank(bytes) => Err(ParseFailure::syntax("no document")),
             [] => Ok(Node::empty_map()),
-            [saphyr::Yaml::Representation(root, _, None)]
-                if root == "~" && is_empty_document(text) =>
+            [saphyr::Yaml::Representation(root, ScalarStyle::Plain, None)]
+                if root.is_empty() && !empty_root_has_a_place(text) =>
             {
                 Ok(Node::empty_map())
             }
@@ -382,12 +376,6 @@ impl EditsInPlace for Yaml {
         result: &Node<YamlLeaf>,
         pairing: &Pairing,
     ) -> Result<String, Error> {
-        if body.starts_with(super::BYTE_ORDER_MARK) {
-            return Err(Error::UnsafeEdit {
-                kind: Yaml::KIND,
-                refusal: Refusal::because("it opens with two byte-order marks"),
-            });
-        }
         super::yaml_edit::edit(body, target, result, pairing)
     }
 
@@ -444,9 +432,9 @@ fn holds_an_alias(text: &str) -> bool {
 /// quoted and block text is a string, plain text is what [`core_scalar`] says,
 /// one of the schema's own tags makes plain text that type or, where it does not
 /// fit, a `BadValue`, and any other tag stays on the value. The reader and the
-/// editor both read every scalar through here. saphyr's own resolver leaves out
-/// `True`, `TRUE`, `False`, `FALSE` and `Null`, takes a value that is only an
-/// anchor for an empty string, and reads `+-5` and `0x-1` as numbers.
+/// editor both read every scalar through here. saphyr's own resolver takes less than
+/// the schema after a tag (`!!int 0x10`, `!!bool True`), and gives an integer past
+/// `i64` as the nearest float.
 pub(super) fn resolved<'a, 'input>(
     value: &'a saphyr::Yaml<'input>,
 ) -> Cow<'a, saphyr::Yaml<'input>> {
@@ -620,11 +608,7 @@ fn reads_alike_in_yaml_1_1(text: &str) -> bool {
 /// that is not a string when it re-renders the entry without the key's tags,
 /// to check the key's own text still reads as the same key.
 pub(super) fn read_key(text: &str) -> Option<(String, KeyKind)> {
-    let mut parser = saphyr_parser::Parser::new_from_iter(text.chars());
-    let mut loader = saphyr::YamlLoader::<saphyr::Yaml>::default();
-    loader.early_parse(false);
-    parser.load(&mut loader, false).ok()?;
-    let documents = loader.into_documents();
+    let documents = BoundedText::try_from(text).ok()?.load().ok()?;
     let [document] = documents.as_slice() else {
         return None;
     };
@@ -660,13 +644,45 @@ fn integer_outside_i64<'a>(value: &'a saphyr::Yaml<'_>) -> Option<&'a str> {
     (read_as_integer && matches!(core_integer(text), Some(Err(_)))).then_some(text)
 }
 
-/// Whether `text` is one document whose marked root has an empty span, as a
-/// bare `---` does. saphyr reads that root as null, the same as an explicit
-/// `null` or `~`, whose spans are not empty. A `---` closed by `...` gets a span
-/// ending at the `...`, so it does not count either.
-fn is_empty_document(text: &str) -> bool {
-    saphyr::MarkedYaml::load_from_str(text)
-        .is_ok_and(|docs| matches!(docs.as_slice(), [root] if root.span.start == root.span.end))
+/// Whether the parser gives the root of the document `text` holds, a node with no
+/// text, a place in it: its anchor, or the `...` that closes the document.
+fn empty_root_has_a_place(text: &str) -> bool {
+    events(text)
+        .flatten()
+        .any(|(event, span)| matches!(event, Event::Scalar(..)) && !span.is_empty())
+}
+
+/// A YAML text that passed [`check_expansion`], and so is safe to load without a limit
+/// of the loader's own.
+struct BoundedText<'t>(&'t str);
+
+impl<'t> TryFrom<&'t str> for BoundedText<'t> {
+    type Error = ParseFailure;
+
+    fn try_from(text: &'t str) -> Result<Self, ParseFailure> {
+        check_expansion(text)?;
+        Ok(BoundedText(text))
+    }
+}
+
+impl<'t> BoundedText<'t> {
+    /// The documents of the text, each scalar as it is written. A key written twice
+    /// keeps its last entry.
+    fn load(self) -> Result<Vec<saphyr::Yaml<'t>>, ScanError> {
+        let mut loader = saphyr::YamlLoader::default();
+        loader.early_parse(false);
+        loader.allow_duplicate_keys(true);
+        loader.alias_limit(usize::MAX);
+        for event in events(self.0) {
+            let (event, span) = event?;
+            loader.on_event(event, span);
+        }
+        // The loader keeps an error to itself, and what it has loaded is then wrong.
+        match loader.error() {
+            Some(error) => Err(error.clone()),
+            None => Ok(loader.into_documents()),
+        }
+    }
 }
 
 /// The parser's events over `text` and where each is, for every reading of it.
@@ -680,39 +696,91 @@ pub(super) fn events(
         let (mut event, span) = event?;
         if let Event::Scalar(value, ScalarStyle::Literal | ScalarStyle::Folded, ..) = &mut event {
             if span.end.index() >= length {
-                *value = block_scalar_at_the_end(text, span.start, value).into();
+                let start = text.char_indices().nth(span.start.index());
+                let held = start
+                    .ok_or(UnlikeTheText)
+                    .and_then(|(at, _)| LastBlockScalar::try_from(&text[at..]))
+                    .and_then(|block| block.value(value).map(str::to_owned))
+                    .map_err(|UnlikeTheText| {
+                        ScanError::new_str(span.start, "a block scalar is not where it was read")
+                    })?;
+                *value = Cow::Owned(held);
             }
         }
         Ok((event, span))
     })
 }
 
-/// What the block scalar that ends `text` holds, when the parser reads `value`
-/// and has it start at `start`: at its first line of content, or at its header
-/// when it has none.
-fn block_scalar_at_the_end(text: &str, start: Marker, value: &str) -> String {
-    let from_start = text
-        .char_indices()
-        .nth(start.index())
-        .map_or("", |(at, _)| &text[at..]);
-    let has_no_content = value.chars().all(|c| c == '\n') && from_start.starts_with(['|', '>']);
-    if has_no_content {
-        let (header, blank_lines) = from_start.split_once('\n').unwrap_or((from_start, ""));
-        let indicators = header.split([' ', '\t', '\r']).next().unwrap_or("");
-        let kept = if indicators.contains('+') {
-            blank_lines.matches('\n').count()
-        } else {
-            0
+/// The block scalar a text ends in.
+struct LastBlockScalar<'t> {
+    /// Its header, `|` or `>`, up to any comment.
+    header: &'t str,
+    /// Its lines, to the end of the text, with `\n` for every line break.
+    lines: String,
+}
+
+/// The parser's place or value for a block scalar does not fit the text.
+struct UnlikeTheText;
+
+impl<'t> TryFrom<&'t str> for LastBlockScalar<'t> {
+    type Error = UnlikeTheText;
+
+    /// From the scalar's text, any anchor and tag before it included.
+    fn try_from(node: &'t str) -> Result<Self, UnlikeTheText> {
+        let mut block = node;
+        while let Some(length) = block.property_len() {
+            block = block[length..].after_blanks();
+        }
+        if !block.starts_with(['|', '>']) {
+            return Err(UnlikeTheText);
+        }
+        let (header, rest) =
+            block.split_at(block.find([' ', '\t', '\r', '\n']).unwrap_or(block.len()));
+        let line_break = rest.trim_start_matches(|c| c != '\r' && c != '\n');
+        let lines = line_break
+            .strip_prefix("\r\n")
+            .or_else(|| line_break.strip_prefix(['\r', '\n']))
+            .unwrap_or("");
+        Ok(LastBlockScalar {
+            header,
+            lines: lines.replace("\r\n", "\n").replace('\r', "\n"),
+        })
+    }
+}
+
+impl LastBlockScalar<'_> {
+    /// What the scalar holds, when the parser reads it as `read`: where no line break
+    /// ends the last line, the parser adds one.
+    fn value<'r>(&self, read: &'r str) -> Result<&'r str, UnlikeTheText> {
+        let last_line = self.lines.rsplit('\n').next().unwrap_or("");
+        if last_line.is_empty() {
+            return Ok(read);
+        }
+        let Some(first_text) = read.split('\n').position(|line| !line.is_empty()) else {
+            let ended_lines = self.lines.matches('\n').count();
+            return Ok(&read[..ended_lines.min(read.len())]);
         };
-        return "\n".repeat(kept);
+        let indent = self
+            .indentation_lost_in(read, first_text)
+            .ok_or(UnlikeTheText)?;
+        let holds_text = last_line.len() > indent;
+        let is_kept_blank_line = last_line.len() == indent && self.header.contains('+');
+        Ok(if holds_text || is_kept_blank_line {
+            read.strip_suffix('\n').unwrap_or(read)
+        } else {
+            read
+        })
     }
-    let last_line = text.rsplit(['\r', '\n']).next().unwrap_or("");
-    let is_short_of_the_indent =
-        last_line.chars().all(|c| c == ' ') && last_line.len() < start.col();
-    if last_line.is_empty() || is_short_of_the_indent {
-        return value.to_string();
+
+    /// How far the scalar's lines are indented: what line `number` has lost in the
+    /// value the parser `read`. The two count lines alike up to the first with text.
+    fn indentation_lost_in(&self, read: &str, number: usize) -> Option<usize> {
+        let width = |text: &str| {
+            let line = text.split('\n').nth(number)?;
+            Some(line.len() - line.trim_start_matches(' ').len())
+        };
+        width(&self.lines)?.checked_sub(width(read)?)
     }
-    value.strip_suffix('\n').unwrap_or(value).to_string()
 }
 
 /// Refuses `text` if loading it would build a tree nested deeper than
@@ -720,19 +788,19 @@ fn block_scalar_at_the_end(text: &str, start: Marker, value: &str) -> String {
 /// `MAX_EXPANDED_BYTES` for its shared values ([`ParseFailure::TooLarge`]),
 /// measured from the parser's event stream before any tree is built.
 ///
-/// saphyr bounds only flow nesting, and a deeper tree recurses past the stack
-/// while it loads (a mapping key is hashed, an alias cloned), and again when it
-/// is walked or dropped. Loading also copies the node an alias names into the
-/// alias's place, so a few hundred bytes of aliases to aliases can expand
-/// tenfold per line until memory runs out. An alias therefore counts as deep
-/// and as large as the node it names. The loader also keeps a copy of every
-/// anchored node until it is done. Only those copies count toward the budget,
-/// a copied scalar only for its text (see `Extent::copy_cost`), and the text of
-/// a kept tag, which is a copy per node (see `kept_tag_len`): a file that
-/// shares nothing takes memory in proportion to its own size. The copies are
-/// summed over the whole stream, which is loaded before a second document is
-/// refused. The scan reads the same [`events`] as the loader in `Yaml::parse`,
-/// so text that fails to parse passes here for the loader to report.
+/// saphyr bounds only flow nesting and the number of values aliases make, however
+/// large each is. A deeper tree recurses past the stack while it loads (a mapping
+/// key is hashed, an alias cloned), and again when it is walked or dropped. Loading
+/// also copies the node an alias names into the alias's place, so a few hundred
+/// bytes of aliases to aliases can expand tenfold per line until memory runs out.
+/// An alias therefore counts as deep and as large as the node it names. The loader
+/// also keeps a copy of every anchored node until it is done. Only those copies
+/// count toward the budget, a copied scalar only for its text (see
+/// `Extent::copy_cost`), and the text of a kept tag, which is a copy per node (see
+/// `kept_tag_len`): a file that shares nothing takes memory in proportion to its
+/// own size. The copies are summed over the whole stream, which is loaded before a
+/// second document is refused. The scan reads the same [`events`] as the loader in
+/// `Yaml::parse`, so text that fails to parse passes here for the loader to report.
 fn check_expansion(text: &str) -> Result<(), ParseFailure> {
     struct OpenCollection {
         anchor: usize,
@@ -882,8 +950,8 @@ impl From<&YamlLeaf> for saphyr::Yaml<'static> {
 /// shortest round-tripping digits with a `.` in the mantissa and, when there is
 /// an exponent, an explicit sign on it, both of which a YAML 1.1 reader (PyYAML,
 /// Psych) needs to see a float; or `.inf`, `-.inf` and `.nan`. saphyr's emitter
-/// writes a float through Rust's `Display`, which spells `1.0` as `1` and `-0.0`
-/// as `-0` (integers on the way back in) and infinity as `inf` (a string).
+/// writes a float through Rust's `Display`, which has no exponents: `1e300` is a
+/// one and 300 zeros.
 ///
 /// It is emitted as an unresolved representation, so the emitter writes it as
 /// spelled; an encoded tree is only ever read back as text.
@@ -926,8 +994,7 @@ pub(super) fn yaml_string(s: String) -> saphyr::Yaml<'static> {
 /// (PyYAML, go-yaml v2, Psych) would read the plain form as a bool, null,
 /// number or date, or would fail on a character in it.
 ///
-/// saphyr misses `0o17` and `+.inf`, which its own loader reads as numbers. It
-/// also misses the YAML 1.1 words in any case (`y`, `oFf`; Psych ignores case)
+/// saphyr misses the YAML 1.1 words in any case (`y`, `oFf`; Psych ignores case)
 /// and number shapes (`0b101`, `1_000`, `2001-01-01`), and the characters in
 /// [`must_escape`]. Everything saphyr does quote is left to it. Quoting a
 /// string needlessly costs nothing; leaving one plain that needed quotes
@@ -1012,6 +1079,7 @@ fn double_quoted_body(s: &str) -> String {
 mod tests {
     use super::*;
     use crate::test_support::within_a_minute;
+    use rstest::rstest;
 
     fn yaml_to_node(text: &str) -> Option<Node<YamlLeaf>> {
         Yaml::parse(text.as_bytes()).ok()
@@ -1399,8 +1467,23 @@ mod tests {
             ("|+ # c +\n  \n\n", "\n\n"),
             (">2 # +\n\n", ""),
             ("|\n  a\n# c", "a\n"),
+            ("|\r  a", "a"),
+            ("|+\r  a\r\r  ", "a\n\n"),
+            ("|+\r\n\r\n  ", "\n"),
+            ("|+\r\r  ", "\n"),
+            ("|\r\r  a\r  ", "\na\n"),
+            ("|+\r\n\r\n   a\r\n   ", "\na\n"),
+            ("|\n  a\n  ", "a\n"),
+            ("|\n\n  a\n  ", "\na\n"),
+            ("|2\n    a\n   ", "  a\n "),
+            ("|2\n    a\n  ", "  a\n"),
+            ("|2\n    \n  ", "  \n"),
+            ("|2\n    \n   ", "  \n "),
+            ("|2\n    ", "  "),
+            ("|2+\r\n    \r\n ", "  \n"),
+            (">2\r   \r ", " \n"),
         ] {
-            for before in ["k: ", "\u{e9}:\n- "] {
+            for before in ["k: ", "\u{e9}:\n- ", "k: &a#| # c\n  !!str "] {
                 let node = yaml_to_node(&format!("{before}{text}")).unwrap();
                 let value = match node.as_map().unwrap().values().next().unwrap() {
                     Node::Array(items) => items[0].clone(),
@@ -1410,6 +1493,44 @@ mod tests {
                 assert_eq!(value, expected, "{before:?} {text:?}");
             }
         }
+    }
+
+    #[rstest]
+    #[case::another_handle("%TAG !e! tag:e:")]
+    #[case::the_version("%YAML 1.2")]
+    fn a_tag_handle_outlasts_the_next_directive(#[case] next: &str) {
+        let text = format!("%TAG !y! tag:yaml.org,2002:\n{next}\n---\na: !y!int 3\n");
+        let node = yaml_to_node(&text).unwrap();
+        assert_eq!(leaf(&node, "a"), YamlLeaf::Int(3));
+    }
+
+    #[rstest]
+    #[case::nul_in_text("a: b\0c\n", "line 1, column 5")]
+    #[case::nul_before_a_key("a: 1\n\0b: 2\n", "line 2, column 1")]
+    #[case::byte_order_mark_in_text("a: x\u{feff}y\n", "line 1, column 5")]
+    #[case::byte_order_mark_in_a_comment("a: x # \u{feff}\n", "line 1, column 8")]
+    #[case::byte_order_mark_between_keys("a: x\n\u{feff}b: y\n", "line 2, column 1")]
+    #[case::tag_handle_declared_twice("%TAG !e! a:\n%TAG !e! a:\n---\na: 1\n", "line 2, column 1")]
+    #[case::surrogate_pair("a: \"\\ud83d\\ude00\"\n", "line 1, column 4")]
+    #[case::bracket_at_its_keys_indentation("a: [\n  \"b\"\n]\n", "line 3, column 1")]
+    fn text_the_parser_does_not_take_is_refused(#[case] text: &str, #[case] place: &str) {
+        let refusal = Yaml::parse(text.as_bytes()).unwrap_err();
+        let ParseFailure::Syntax(detail) = refusal else {
+            panic!("got {refusal:?}");
+        };
+        assert!(detail.starts_with(&format!("{place}: ")), "{detail}");
+    }
+
+    #[test]
+    fn aliases_may_make_many_small_values() {
+        let ten_of = |item: &str| [item; 10].join(", ");
+        let mut text = format!("l0: &l0 [{}]\n", ten_of("x"));
+        for level in 1..=4 {
+            let aliases = ten_of(&format!("*l{}", level - 1));
+            text.push_str(&format!("l{level}: &l{level} [{aliases}]\n"));
+        }
+        text.push_str("more: [*l4 , *l4 ]\n");
+        assert!(Yaml::parse(text.as_bytes()).is_ok());
     }
 
     #[test]

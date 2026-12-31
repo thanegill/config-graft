@@ -24,8 +24,8 @@ clap = { version = "4", features = ["derive"] }
 tempfile = "3.10"
 indexmap = "2"
 plist = "1"
-saphyr = "0.0.6"
-saphyr-parser = "0.0.6"
+saphyr = "0.4.1"
+saphyr-parser = "0.4.1"
 toml_edit = "0.22"
 sha2 = "0.10"
 xattr = "1"
@@ -37,5 +37,7 @@ roxmltree = "0.21.3"
 serde_json = { version = "1", features = ["preserve_order"] }
 # Only `number`'s differential test, as an arbitrary-precision oracle.
 bigdecimal = "0.4"
+# Tests of one rule with several inputs, each a named case.
+rstest = { version = "0.29.1", default-features = false }
 # Only the non-UTF-8 BASE test, for `EILSEQ`.
 libc = "0.2"
