@@ -55,16 +55,13 @@ fn edit(
         .as_map()
         .and_then(|map| map.get(name))
         .ok_or_else(|| refuse("TARGET's root element is not the one it was read with"))?;
-    // A document needs a root element, so a result that pruned away TARGET's
-    // keeps it, emptied.
-    let emptied = Node::Leaf(XmlLeaf(String::new()));
     let mut roots = result
         .as_map()
         .into_iter()
         .flatten()
         .filter(|(key, _)| *key != DOCTYPE_KEY);
     let result_root = match (roots.next(), roots.next()) {
-        (None, _) => &emptied,
+        (None, _) => return Err(refuse("the result has no root element")),
         (Some((root, element)), None) if root == name => element,
         (Some(_), None) => return Err(refuse("the result's root element is not TARGET's")),
         _ => return Err(refuse("the result has more than one root element")),
@@ -1151,20 +1148,6 @@ mod tests {
     }
 
     #[test]
-    fn a_result_with_no_root_empties_targets() {
-        assert_eq!(
-            apply(
-                "<!-- k -->\n<r>\n  <a>1</a>\n</r>\n",
-                &read("<r><a>1</a></r>"),
-                &Node::empty_map(),
-                &Pairing::default()
-            )
-            .unwrap(),
-            "<!-- k -->\n<r/>\n"
-        );
-    }
-
-    #[test]
     fn what_the_result_leaves_alone_keeps_its_spelling() {
         let target = "<r>\n  <a x=\"&#65;\" y=\"1\"><![CDATA[<v>]]></a>\n</r>";
         assert_eq!(
@@ -1316,7 +1299,7 @@ mod tests {
     }
 
     #[test]
-    fn a_result_with_two_roots_is_refused() {
+    fn a_result_with_no_root_or_two_is_refused() {
         let two_roots = Node::Map(
             [
                 ("r".to_owned(), Node::Leaf(XmlLeaf(String::new()))),
@@ -1325,7 +1308,9 @@ mod tests {
             .into_iter()
             .collect(),
         );
-        assert!(apply("<r/>", &read("<r/>"), &two_roots, &Pairing::default()).is_err());
+        for result in [&two_roots, &Node::empty_map()] {
+            assert!(apply("<r/>", &read("<r/>"), result, &Pairing::default()).is_err());
+        }
     }
 
     #[test]

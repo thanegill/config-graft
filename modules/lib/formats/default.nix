@@ -25,7 +25,8 @@
 #
 # `emptyDocument` is the DESIRED of an entry whose `settings` is null. It is a
 # literal rather than the generator's output, so such an entry does not build its
-# format's generator (remarshal, for TOML).
+# format's generator (remarshal, for TOML). XML has none, since a document needs a
+# root element, and refuses a null `settings`.
 {
   lib,
   pkgs,
@@ -43,23 +44,32 @@ let
   # `settings` by the entry's `pkgs.formats` generator, which the format record
   # may post-process (`postProcessDesired`: plist's into a binary plist, XML's to
   # hold a document type). What the generator is handed goes through the record's
-  # `generatorSettings` first, so a `format` override gets that too.
+  # `generatorSettings` first, so a `format` override gets that too. `settings` is
+  # what to write of the entry's own, when a `_keep` marker leaves some of it out.
   mkDesired =
     {
       format,
       name,
       entry,
+      settings ? entry.settings,
     }:
     let
       storeName = lib.strings.sanitizeDerivationName "managed-${format.name}-${name}";
-      generated = entry.format.generate storeName (format.generatorSettings entry.settings);
+      generated = entry.format.generate storeName (format.generatorSettings settings);
     in
     if entry.source != null then
       entry.source
-    else if entry.settings == null then
+    else if settings == null then
       pkgs.writeText storeName format.emptyDocument
     else
-      format.postProcessDesired { inherit storeName entry generated; };
+      format.postProcessDesired {
+        inherit
+          storeName
+          entry
+          settings
+          generated
+          ;
+      };
 
   # An entry's `settings` with the `_keep` markers taken out of it (`splitKept`),
   # which neither a `source`, a finished file, nor a null `settings` holds.
@@ -101,10 +111,12 @@ let
       documentOf =
         name: settings:
         mkDesired {
-          inherit format name;
-          entry = entry // {
-            inherit settings;
-          };
+          inherit
+            format
+            name
+            entry
+            settings
+            ;
         };
       nothingToWrite =
         entry.source == null && (entry.settings == null || (kept.desired == { } && kept.released != [ ]));

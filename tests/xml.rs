@@ -257,34 +257,59 @@ fn a_managed_attribute_is_pruned_only_while_unchanged() {
 }
 
 #[test]
-fn pruning_every_key_keeps_the_root_element() {
-    assert_eq!(
-        reconciled(
-            "<?xml version=\"1.0\"?>\n<cfg><a>1</a></cfg>\n",
-            "",
-            Some("<cfg><a>1</a></cfg>"),
-            &[]
+fn a_root_declared_with_nothing_in_it_removes_what_was_applied() {
+    let base = "<!DOCTYPE cfg SYSTEM \"cfg.dtd\"><cfg a=\"1\"><b>1</b><l>1</l><l>2</l></cfg>";
+    for (target, expected) in [
+        (base, "<cfg/>"),
+        (
+            "<!-- k -->\n<!DOCTYPE cfg SYSTEM \"cfg.dtd\">\n\
+             <cfg a=\"1\" app=\"2\"><b>edited</b><c/><l>1</l><l>2</l></cfg>\n",
+            "<!-- k -->\n<cfg app=\"2\"><b>edited</b><c/></cfg>\n",
         ),
-        "<?xml version=\"1.0\"?>\n<cfg/>\n"
-    );
+    ] {
+        assert_eq!(reconciled(target, "<cfg/>", Some(base), &[]), expected);
+    }
 }
 
+/// An empty DESIRED, as a failed build leaves one, would prune every element.
 #[test]
-fn a_root_the_prune_removes_over_its_empty_self_is_no_change() {
+fn an_empty_desired_is_refused_and_an_empty_target_or_base_is_none() {
     let fx = Fixture::new("xml");
     let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
-    fs::write(&target, "<r/>").unwrap();
-    fs::write(&desired, "").unwrap();
-    fs::write(&base, "<r/>").unwrap();
     let paths = [&target, &desired, &base].map(|path| path.to_str().unwrap());
-    let out = run(&["xml", "--diff", "--check", paths[0], paths[1], paths[2]]);
-    assert_eq!(out.status.code(), Some(0), "{out:?}");
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "");
-    let modified = fs::metadata(&target).unwrap().modified().unwrap();
-    let out = run(&["xml", paths[0], paths[1], paths[2]]);
-    assert!(out.status.success(), "{out:?}");
-    assert_eq!(fs::read_to_string(&target).unwrap(), "<r/>");
-    assert_eq!(fs::metadata(&target).unwrap().modified().unwrap(), modified);
+    let args = ["xml", paths[0], paths[1], paths[2]];
+    let held = "<r><a>1</a><app/></r>";
+    for empty in ["", " \n\t", "\u{feff}", "\u{feff}\r\n"] {
+        fs::write(&target, held).unwrap();
+        fs::write(&desired, empty).unwrap();
+        fs::write(&base, "<r><a>1</a></r>").unwrap();
+        let stderr = stderr_of(&args);
+        assert!(
+            stderr.contains("does not exist or is empty, so there is no XML to reconcile toward"),
+            "{empty:?}: {stderr}"
+        );
+        assert_eq!(fs::read_to_string(&target).unwrap(), held, "{empty:?}");
+
+        fs::write(&desired, "<r><b>1</b></r>").unwrap();
+        fs::write(&base, empty).unwrap();
+        let out = run(&args);
+        assert!(out.status.success(), "{empty:?}: {out:?}");
+        assert!(out.stderr.is_empty(), "{empty:?}: {out:?}");
+        assert_eq!(
+            fs::read_to_string(&target).unwrap(),
+            "<r><a>1</a><app/><b>1</b></r>",
+            "{empty:?}"
+        );
+
+        fs::write(&target, empty).unwrap();
+        let out = run(&args);
+        assert!(out.status.success(), "{empty:?}: {out:?}");
+        let written = fs::read_to_string(&target).unwrap();
+        assert!(
+            written.contains("<r>\n  <b>1</b>\n</r>"),
+            "{empty:?}: {written}"
+        );
+    }
 }
 
 #[test]

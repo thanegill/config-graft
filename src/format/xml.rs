@@ -90,12 +90,6 @@ impl Format for Xml {
         let text =
             std::str::from_utf8(bytes).map_err(|error| ParseFailure::not_utf8(bytes, error))?;
         let text = text.strip_prefix(super::BYTE_ORDER_MARK).unwrap_or(text);
-        // An empty document is the empty mapping, as TOML's is: XML has no
-        // document without a root element, and a DESIRED that manages nothing
-        // needs one.
-        if text.chars().all(is_xml_space) {
-            return Ok(Node::empty_map());
-        }
         let source = Source::of(text)?;
         let document = source.document()?;
         let root = document.root_element();
@@ -188,10 +182,8 @@ impl Format for Xml {
         Ok(warnings)
     }
 
-    /// A result the prune emptied of TARGET's root element keeps it, emptied, as
-    /// the write does: a document needs one. An element the merge left holding
-    /// text or an `xsi:nil` beside child elements takes DESIRED's side (see
-    /// [`settle_content`]).
+    /// An element the merge left holding text or an `xsi:nil` beside child elements
+    /// takes DESIRED's side (see [`settle_content`]).
     fn settle_result(
         options: &Options,
         target: &Node<XmlLeaf>,
@@ -199,9 +191,7 @@ impl Format for Xml {
         pairing: &Pairing,
         result: &mut Node<XmlLeaf>,
     ) -> Vec<Warning<XmlLeaf>> {
-        let warnings = settle_content(options, target, desired, pairing, result);
-        *result = with_root_kept(target, result);
-        warnings
+        settle_content(options, target, desired, pairing, result)
     }
 
     fn serialize(
@@ -217,9 +207,7 @@ impl Format for Xml {
 
 impl EditsInPlace for Xml {
     fn write_canonical(result: &Node<XmlLeaf>) -> Result<String, Refusal> {
-        let Some((name, element)) = only_root(result)? else {
-            return Ok(String::new());
-        };
+        let (name, element) = only_root(result)?;
         let mut out = String::from(if needs_1_1(element) {
             DECLARATION_1_1
         } else {
@@ -252,10 +240,8 @@ impl EditsInPlace for Xml {
         super::xml_edit::apply(body, target, result, pairing)
     }
 
-    /// A result that pruned away TARGET's root element reads back as that root,
-    /// emptied: a document needs one, so the write keeps it. The written
-    /// document and the result are compared as [`Xml::unify`] would read them
-    /// together, so an element the editor left written empty across lines, which
+    /// The written document and the result are compared as [`Xml::unify`] would read
+    /// them together, so an element the editor left written empty across lines, which
     /// the result holds as empty, reads back as it.
     fn reads_back(text: &str, result: &Node<XmlLeaf>, _how: Written) -> Result<(), Refusal> {
         if scan_prolog(text).is_ok_and(|prolog| prolog.version == Version::V1_0)
@@ -273,7 +259,7 @@ impl EditsInPlace for Xml {
             ),
             _ => Refusal::because("the written document would not parse"),
         })?;
-        let mut expected = with_root_kept(&written, result);
+        let mut expected = result.clone();
         let mut document = Shape::default();
         document.observe(&written, None, Input::Target);
         document.observe(&expected, None, Input::Desired);
@@ -288,20 +274,20 @@ impl EditsInPlace for Xml {
     }
 }
 
-/// `result`'s root element, or `None` when it has none.
-fn only_root(result: &Node<XmlLeaf>) -> Result<Option<(&String, &Node<XmlLeaf>)>, Refusal> {
+/// `result`'s root element.
+fn only_root(result: &Node<XmlLeaf>) -> Result<(&String, &Node<XmlLeaf>), Refusal> {
     let mut roots = result
         .as_map()
         .into_iter()
         .flatten()
         .filter(|(key, _)| !is_value_key(key));
-    let root = roots.next();
-    if roots.next().is_some() {
-        return Err(Refusal::because(
+    match (roots.next(), roots.next()) {
+        (Some(root), None) => Ok(root),
+        (None, _) => Err(Refusal::because("the result has no root element")),
+        (Some(_), Some(_)) => Err(Refusal::because(
             "the result has more than one root element",
-        ));
+        )),
     }
-    Ok(root)
 }
 
 /// Settles each element the merge made of TARGET's and DESIRED's, a record the
@@ -451,19 +437,6 @@ fn settle_content(
         kind: WarningKind::MoreAlike { more, what },
     }));
     warnings
-}
-
-/// `result`, or, when it holds no root element and `document` does, that root
-/// emptied: a document needs one, so a write keeps it.
-fn with_root_kept(document: &Node<XmlLeaf>, result: &Node<XmlLeaf>) -> Node<XmlLeaf> {
-    match (result.as_map(), root_name(document)) {
-        (Some(map), Some(name)) if root_name(result).is_none() => {
-            let mut kept = map.clone();
-            kept.insert(name.to_owned(), Node::Leaf(XmlLeaf(String::new())));
-            Node::Map(kept)
-        }
-        _ => result.clone(),
-    }
 }
 
 /// The declaration a document config-graft writes from nothing opens with.
@@ -2377,7 +2350,10 @@ mod tests {
     }
 
     fn written(node: &Node<XmlLeaf>, current: &str) -> String {
-        let target = Xml::parse(current.as_bytes()).unwrap();
+        let target = match current {
+            "" => Node::empty_map(),
+            text => parse(text),
+        };
         let pairing = Pairing::default();
         let bytes = Xml::serialize(node, &target, current.as_bytes(), &(), &pairing).unwrap();
         String::from_utf8(bytes).unwrap()
@@ -2493,13 +2469,6 @@ mod tests {
                 "{raw:?}"
             );
         }
-    }
-
-    #[test]
-    fn an_empty_document_is_the_empty_mapping() {
-        assert_eq!(parse(""), Node::empty_map());
-        assert_eq!(parse(" \n\t"), Node::empty_map());
-        assert_eq!(parse(BYTE_ORDER_MARK), Node::empty_map());
     }
 
     #[test]
@@ -2815,7 +2784,7 @@ mod tests {
             &Vec::new(),
             &paths(),
             &mut parse("<a/>"),
-            &mut parse(""),
+            &mut parse("<a/>"),
             Some(&mut parse("<b/>")),
         )
         .is_ok());
@@ -2856,18 +2825,6 @@ mod tests {
     }
 
     #[test]
-    fn a_result_with_no_root_keeps_targets_root_emptied() {
-        assert_eq!(
-            written(
-                &Node::empty_map(),
-                "<?xml version=\"1.0\"?>\n<cfg><a>1</a></cfg>\n"
-            ),
-            "<?xml version=\"1.0\"?>\n<cfg/>\n"
-        );
-        assert_eq!(written(&Node::empty_map(), ""), "");
-    }
-
-    #[test]
     fn a_result_xml_cannot_hold_is_refused() {
         let (target, pairing) = (Node::empty_map(), Pairing::default());
         let refusal = |node: &Node<XmlLeaf>| match Xml::serialize(node, &target, b"", &(), &pairing)
@@ -2883,6 +2840,10 @@ mod tests {
         assert_eq!(
             refusal(&map([("a", leaf("")), ("b", leaf(""))])),
             "the result has more than one root element"
+        );
+        assert_eq!(
+            refusal(&Node::empty_map()),
+            "the result has no root element"
         );
         assert_eq!(
             refusal(&map([("r", map([("@a", map([]))]))])),

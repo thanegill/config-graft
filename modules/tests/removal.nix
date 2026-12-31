@@ -28,8 +28,8 @@ let
       ${runReconciler reconciler}
     '';
 
-  # An entry with `settings = null` (or a directory entry with `source = null`),
-  # through the live reconcile script, against files the builder makes. BASE is
+  # An entry with `settings = null` (an XML one's root null, a directory's
+  # `source`), through the live reconcile script, against files the builder makes. BASE is
   # `PREV`, what was applied last; each case then runs again with BASE set to the
   # empty DESIRED the first run records, which must change nothing.
   removal =
@@ -81,7 +81,10 @@ let
     yaml = removal "removed" "yaml" { };
     toml = removal "removed" "toml" { };
     plist = removal "removed" "plist" { };
-    xml = removal "pruned" "xml" { };
+    xml = removal "pruned" "xml" {
+      format = pkgs.formats.xml { };
+      settings.r = null;
+    };
     binary = removal "binary" "plist" { binary = true; };
     linked = removal "linked" "json" { };
     followed = removal "followed" "json" { followSymlinks = true; };
@@ -119,8 +122,8 @@ let
         printf 'managed: 1\n' > removed.yaml
         printf 'managed = 1\n' > prev/removed.toml
         printf 'managed = 1\n# app\napp = 2\n' > removed.toml
-        printf '<r><managed>1</managed></r>' > prev/pruned.xml
-        printf '<!-- app -->\n<r><managed>1</managed><app>2</app></r>' > pruned.xml
+        printf '<r><managed>1</managed><edited>5</edited></r>' > prev/pruned.xml
+        printf '<!-- app -->\n<r><managed>1</managed><edited>9</edited><app>2</app></r>' > pruned.xml
         plist prev/removed.plist '<key>managed</key><integer>1</integer>'
         plist removed.plist '<key>managed</key><integer>1</integer><key>app</key><integer>2</integer>'
         printf '<plist version="1.0"><dict><key>managed</key><integer>1</integer><key>app</key><integer>2</integer></dict></plist>' > binary.plist
@@ -152,8 +155,8 @@ let
         apply ${removals.toml.script} prev/removed.toml 0
         [ "$(cat removed.toml)" = "$(printf '# app\napp = 2')" ] || fail "toml: not pruned"
         apply ${removals.xml.script} prev/pruned.xml 0
-        grep -q '<!-- app -->' pruned.xml && grep -q '<app>2</app>' pruned.xml \
-          && ! grep -q managed pruned.xml || fail "xml: not pruned: $(cat pruned.xml)"
+        [ "$(cat pruned.xml)" = "$(printf '<!-- app -->\n<r><edited>9</edited><app>2</app></r>')" ] \
+          || fail "xml: not pruned: $(cat pruned.xml)"
         apply ${removals.plist.script} prev/removed.plist 0
         apply ${removals.binary.script} prev/removed.plist 0
         for f in removed binary; do

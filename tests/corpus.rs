@@ -14,8 +14,8 @@
 //!    one-key DESIRED that such a reading would write over it, the run exits 1
 //!    with the file untouched; as DESIRED it writes nothing. The exception is a
 //!    file of only whitespace, a byte-order mark ahead of it or not: as TARGET,
-//!    SPEC 7 treats it as absent, a first apply, and as DESIRED, where the empty
-//!    document is blank, it manages nothing.
+//!    SPEC 7 treats it as absent, a first apply, and as a TOML DESIRED, an empty
+//!    document, it manages nothing.
 //! 3. A run that changes nothing writes nothing. A mapping reconciled with an
 //!    empty DESIRED, and with itself as DESIRED (no BASE either time), is left
 //!    byte-identical, or the run refuses or warns, which is counted.
@@ -55,14 +55,14 @@ const MAX_DEPTH: usize = 512;
 /// The crate's `format::PLIST_MAX_DEPTH`, which it does not export.
 const PLIST_MAX_DEPTH: usize = 128;
 
-/// A format's subcommand and two DESIRED documents: `empty`, the no-op, and
-/// `probe`, one key, given to a malformed TARGET so that reading it as empty
-/// would write the key over it. `with_probe`, for invariant 4, is a file with
+/// A format's subcommand and two DESIRED documents: `empty`, the no-op for a given
+/// file, and `probe`, one key, given to a malformed TARGET so that reading it as
+/// empty would write the key over it. `with_probe`, for invariant 4, is a file with
 /// one key added, and `pruned`, for invariant 5, one with keys removed, when
 /// the format can say where.
 struct Codec {
     name: &'static str,
-    empty: &'static [u8],
+    empty: fn(&[u8]) -> Vec<u8>,
     probe: &'static [u8],
     with_probe: Option<Rewrite>,
     pruned: Option<Rewrite>,
@@ -73,28 +73,28 @@ type Rewrite = fn(&[u8]) -> Option<Vec<u8>>;
 
 const JSON: Codec = Codec {
     name: "json",
-    empty: b"{}",
+    empty: |_| b"{}".to_vec(),
     probe: br#"{"config-graft-probe": 1}"#,
     with_probe: None,
     pruned: None,
 };
 const YAML: Codec = Codec {
     name: "yaml",
-    empty: b"{}\n",
+    empty: |_| b"{}\n".to_vec(),
     probe: b"config-graft-probe: 1\n",
     with_probe: None,
     pruned: None,
 };
 const TOML: Codec = Codec {
     name: "toml",
-    empty: b"",
+    empty: |_| Vec::new(),
     probe: b"config-graft-probe = 1\n",
     with_probe: None,
     pruned: None,
 };
 const XML: Codec = Codec {
     name: "xml",
-    empty: b"",
+    empty: xml_managing_nothing,
     probe: b"<config-graft-probe>1</config-graft-probe>",
     with_probe: Some(xml_with_probe),
     pruned: Some(xml_pruned),
@@ -115,6 +115,21 @@ fn xml_document(bytes: &[u8]) -> Option<(&'static str, &str, roxmltree::Document
     };
     let document = roxmltree::Document::parse_with_options(text, options).ok()?;
     Some((bom, text, document))
+}
+
+/// The root element of `bytes`, an XML document, with nothing in it. Where that is no
+/// no-op (a root that holds text alone, which it would empty, or has a prefix, which
+/// it would not declare), or roxmltree cannot read the root, `bytes` themselves.
+fn xml_managing_nothing(bytes: &[u8]) -> Vec<u8> {
+    let root = xml_document(bytes).and_then(|(_, text, document)| {
+        let root = document.root_element();
+        let name = text[root.range()][1..]
+            .split(|c: char| c.is_whitespace() || matches!(c, '/' | '>'))
+            .next()?;
+        let is_no_op = !name.contains(':') && root.children().any(|child| child.is_element());
+        is_no_op.then(|| format!("<{name}/>").into_bytes())
+    });
+    root.unwrap_or_else(|| bytes.to_vec())
 }
 
 /// `bytes`, an XML document, without its root element's last two child
@@ -174,7 +189,7 @@ fn xml_with_probe(bytes: &[u8]) -> Option<Vec<u8>> {
 }
 const PLIST: Codec = Codec {
     name: "plist",
-    empty: br#"<plist version="1.0"><dict/></plist>"#,
+    empty: |_| br#"<plist version="1.0"><dict/></plist>"#.to_vec(),
     probe: br#"<plist version="1.0"><dict><key>config-graft-probe</key><integer>1</integer></dict></plist>"#,
     with_probe: None,
     pruned: None,
@@ -437,10 +452,10 @@ fn check(codec: &Codec, case: &Case) -> Checked {
     let mut violations = Vec::new();
 
     let desired = match case.expect {
-        Expect::Invalid => codec.probe,
-        Expect::Valid | Expect::Either => codec.empty,
+        Expect::Invalid => codec.probe.to_vec(),
+        Expect::Valid | Expect::Either => (codec.empty)(&case.bytes),
     };
-    let as_target = reconcile(format, Some(&case.bytes), desired);
+    let as_target = reconcile(format, Some(&case.bytes), &desired);
     runs.push(("target", as_target.clone()));
     if let Outcome::Broken(why) = &as_target {
         violations.push(format!("as TARGET: {why}"));
@@ -528,9 +543,8 @@ fn check(codec: &Codec, case: &Case) -> Checked {
         match (&as_desired, case.expect) {
             (Outcome::Refused(_), _) => {}
             (Outcome::Wrote { .. }, Expect::Either) => {}
-            // Where the empty document is blank (TOML, XML), so is a blank file,
-            // and it manages nothing.
-            (Outcome::Unchanged, _) if blank && codec.empty.is_empty() => {}
+            // A blank file is an empty TOML document, which manages nothing.
+            (Outcome::Unchanged, _) if blank && format == TOML.name => {}
             (other, _) => violations.push(format!("as DESIRED: {other:?}")),
         }
     }
@@ -1267,6 +1281,7 @@ fn xml_corpus() {
                 128,
             ),
             ("W3C invalid", "target", "unchanged", 103),
+            ("W3C not-wf", "desired", "refused: Absent", 2),
             ("W3C not-wf", "desired", "refused: Syntax", 379),
             (
                 "W3C not-wf",
@@ -1286,7 +1301,6 @@ fn xml_corpus() {
                 "refused: unsupported an internal DTD subset",
                 703,
             ),
-            ("W3C not-wf", "desired", "unchanged", 2),
             ("W3C not-wf", "target", "refused: Syntax", 379),
             (
                 "W3C not-wf",

@@ -485,21 +485,30 @@ in
         create = false;
         # `{ }` is a value to write, so this one creates its file.
         written = true;
+        # XML has no document without a root element.
+        xml = "<r/>\n";
+        xmlCreate = false;
       };
       actual =
         let
-          reconcilers =
-            (hmConfig {
-              managedJson = {
-                "only.json".settings.a.b = handedOver;
-                "written.json".settings.a = kept { };
-              };
-            }).home.managed.reconcilers.managedJson;
+          home = hmConfig {
+            managedJson = {
+              "only.json".settings.a.b = handedOver;
+              "written.json".settings.a = kept { };
+            };
+            managedXml."only.xml".settings = {
+              "!DOCTYPE" = handedOver;
+              r.a = handedOver;
+            };
+          };
+          inherit (home.home.managed.reconcilers) managedJson managedXml;
         in
         {
-          inherit (reconcilers."only.json") active;
-          create = reconcilers."only.json".createIfMissing;
-          written = reconcilers."written.json".createIfMissing;
+          inherit (managedJson."only.json") active;
+          create = managedJson."only.json".createIfMissing;
+          written = managedJson."written.json".createIfMissing;
+          xml = managedXml."only.xml".desired.text;
+          xmlCreate = managedXml."only.xml".createIfMissing;
         };
     }
     {
@@ -613,6 +622,16 @@ in
         doctypeAlone = true;
         doctypeOnly = true;
         doctypeInBase = true;
+        doctypeHandedOver = true;
+        rootHandedOver = true;
+        rootTextHandedOver = true;
+        rootSoleText = true;
+        # Its text stays beside an attribute the entry manages.
+        rootTextBeside = [ ];
+        twoRoots = true;
+        prefixHandedOver = true;
+        prefixInBase = true;
+        prefixDeclared = [ ];
         doctypeMarked = [ ];
         soleText = true;
         prefix = true;
@@ -637,6 +656,43 @@ in
             "!DOCTYPE" = "r";
             r.a = kept 1;
           } "with no root element";
+          doctypeHandedOver = refuses { "!DOCTYPE" = handedOver; } "with no root element";
+          rootHandedOver = refuses { r = handedOver; } "hands its root element";
+          rootTextHandedOver = refuses {
+            r = {
+              "@v" = handedOver;
+              "#text" = handedOver;
+            };
+          } "hands its root element";
+          rootSoleText = refuses { r."#text" = handedOver; } "hands its root element";
+          rootTextBeside = xmlRefusals {
+            r = {
+              "@v" = 1;
+              "#text" = handedOver;
+            };
+          };
+          twoRoots = refuses {
+            r.a = handedOver;
+            s.b = handedOver;
+          } "more than one root element (`r`, `s`)";
+          prefixHandedOver = refuses {
+            "x:r" = {
+              "@xmlns:x" = handedOver;
+              "x:a" = handedOver;
+            };
+          } "- `settings.\"x:r\".\"@xmlns:x\" = ";
+          prefixInBase = refuses {
+            "x:r" = {
+              "@xmlns:x" = kept "u";
+              "x:a" = 1;
+            };
+          } "- `settings.\"x:r\".\"@xmlns:x\" = ";
+          prefixDeclared = xmlRefusals {
+            "x:r" = {
+              "@xmlns".x = "u";
+              "x:a" = handedOver;
+            };
+          };
           doctypeMarked = xmlRefusals {
             "!DOCTYPE" = kept "r";
             r.a = kept 1;
