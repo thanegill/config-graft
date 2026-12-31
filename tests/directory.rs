@@ -750,6 +750,38 @@ fn dropped_readonly_dir_holding_app_files_is_pruned_around_them() {
 }
 
 #[test]
+fn a_dropped_dir_that_stays_for_the_apps_files_leaves_nothing_pending() {
+    let fx = Fixture::tree();
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
+    for tree in [&target, &base] {
+        write(&tree.join("d/sub/managed.txt"), "m");
+        write(&tree.join("keep.txt"), "k");
+    }
+    write(&target.join("d/sub/app.txt"), "app");
+    write(&desired.join("keep.txt"), "k");
+    fs::set_permissions(target.join("d"), fs::Permissions::from_mode(0o750)).unwrap();
+    fs::set_permissions(base.join("d"), fs::Permissions::from_mode(0o750)).unwrap();
+    let args = [
+        target.to_str().unwrap(),
+        desired.to_str().unwrap(),
+        base.to_str().unwrap(),
+    ];
+
+    let out = graft(&[&["--diff"][..], &args].concat());
+    assert!(out.status.success(), "{out:?}");
+    let diff = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(diff.lines().count(), 1, "{diff}");
+    assert!(diff.starts_with("- d/sub/managed.txt = "), "{diff}");
+    assert!(!target.join("d/sub/managed.txt").exists());
+    assert_eq!(read(&target.join("d/sub/app.txt")), "app");
+    assert_eq!(mode_of(&target.join("d")), 0o750);
+
+    let out = graft(&[&["--check", "--diff"][..], &args].concat());
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(out.stdout.is_empty(), "{out:?}");
+}
+
+#[test]
 fn empty_declared_dir_is_created() {
     let fx = Fixture::tree();
     let (target, desired) = (fx.target(), fx.desired());

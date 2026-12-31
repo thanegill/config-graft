@@ -718,6 +718,17 @@ impl Backend for Directory {
         directory::read_target_tree(&args.target, manage_root, policy, &managed)
     }
 
+    fn settle_result(
+        _options: &Options,
+        target: &Node<FsLeaf>,
+        _desired: &Node<FsLeaf>,
+        _pairing: &Pairing,
+        result: &mut Node<FsLeaf>,
+    ) -> Vec<Warning<FsLeaf>> {
+        directory::keep_attrs_of_staying_dirs(target, result);
+        Vec::new()
+    }
+
     fn prepare(
         args: &RunArgs<DirFlags>,
         _target_bytes: &(),

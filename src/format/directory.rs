@@ -401,6 +401,26 @@ fn read_root(
     }
 }
 
+/// Give each directory of `result` that TARGET holds too but `result` has no
+/// attributes for the ones TARGET has. The prune takes them from a directory DESIRED
+/// dropped, and one that stays, for the app's entries in it, keeps what it has: there
+/// is nothing to write, so nothing for `--check` and `--diff` to report either.
+pub fn keep_attrs_of_staying_dirs(on_disk: &Node<FsLeaf>, result: &mut Node<FsLeaf>) {
+    let (Node::Map(wanted), Node::Map(existing)) = (result, on_disk) else {
+        return;
+    };
+    for (name, child) in wanted.iter_mut() {
+        if let Some(child_on_disk) = existing.get(name) {
+            keep_attrs_of_staying_dirs(child_on_disk, child);
+        }
+    }
+    if let Some(attrs) = existing.get(DIR_ATTRS_KEY) {
+        if !wanted.contains_key(DIR_ATTRS_KEY) {
+            wanted.shift_insert(0, DIR_ATTRS_KEY.to_string(), attrs.clone());
+        }
+    }
+}
+
 /// Refuse a wanted name that resolves to a TARGET entry under another name.
 ///
 /// Engine keys are exact strings, but a filesystem may store `Foo` and `foo` (or
@@ -876,11 +896,9 @@ fn apply_dir(
         _ => None,
     };
 
-    // A nested directory whose attributes DESIRED dropped, but which stays for the
-    // app's entries, still had them managed: `cur` carries them.
-    let mut access = match (want_attrs, cur_dir.and_then(|(a, _)| a)) {
-        (None, None) => EntryAccess::unmanaged(dir),
-        _ => EntryAccess::managed(dir),
+    let mut access = match want_attrs {
+        None => EntryAccess::unmanaged(dir),
+        Some(_) => EntryAccess::managed(dir),
     };
     let mut changed = false;
     // Create/update this directory's entries, then remove the ones DESIRED dropped.
@@ -906,8 +924,7 @@ fn apply_dir(
     // Apply the directory's *own* attributes last, once its contents are in place:
     // a desired mode can drop owner-write (e.g. `0o555`, typical of a Nix store
     // `source`), which would make writing entries *into* the directory fail with
-    // EACCES if applied first. Absent attrs (the unmanaged root, or a directory
-    // whose attributes DESIRED dropped) are not applied.
+    // EACCES if applied first. Absent attrs (the unmanaged root) are not applied.
     match want_attrs {
         Some(want_attrs) if cur_dir.and_then(|(a, _)| a) != Some(want_attrs) => {
             access.lift()?;
@@ -2209,8 +2226,8 @@ mod tests {
         fs::write(root.join("x/app"), "app").unwrap();
         fs::set_permissions(root.join("x"), fs::Permissions::from_mode(0o555)).unwrap();
         let cur = read_tree(&root, false, POLICY).unwrap().unwrap();
-        // What the engine makes of DESIRED dropping `x` while the app's file keeps
-        // it: `x`'s attributes and `x/f` pruned, `x/app` passed through.
+        // What a run makes of DESIRED dropping `x` while the app's file keeps it: the
+        // engine prunes `x`'s attributes and `x/f`, and `x` then keeps its attributes.
         let mut want = cur.clone();
         if let Node::Map(entries) = &mut want {
             if let Some(Node::Map(x)) = entries.get_mut("x") {
@@ -2218,6 +2235,7 @@ mod tests {
                 x.shift_remove("f");
             }
         }
+        keep_attrs_of_staying_dirs(&cur, &mut want);
 
         assert!(apply_tree(&root, Some(&cur), &want, POLICY).unwrap());
 
