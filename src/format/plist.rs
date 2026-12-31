@@ -14,7 +14,7 @@ use super::{
     EXPANDED_VALUE_COST, MAX_DEPTH, MAX_EXPANDED_BYTES,
 };
 use crate::error::Error;
-use crate::reconcile::ManagedPath;
+use crate::reconcile::{ManagedPath, Pairing};
 use crate::render::{quote, render_f64};
 use crate::value::{CanonicalF64, Leaf, Node};
 use crate::warning::{DiagnosticPath, Step, Warning, WarningKind};
@@ -566,6 +566,7 @@ impl Format for Plist {
         _target: &Node<PlistLeaf>,
         _current: &[u8],
         session: &PlistSession,
+        _pairing: &Pairing,
     ) -> Result<Vec<u8>, Error> {
         let value = Plist::encode(node);
         let mut buf = Vec::new();
@@ -1360,7 +1361,8 @@ mod tests {
         if let Some(n) = Plist::normalize_for_run(&node, &session).unwrap() {
             node = n.node;
         }
-        Plist::serialize(&node, &Node::empty_map(), &[], &session).unwrap()
+        let (target, pairing) = (Node::empty_map(), Pairing::default());
+        Plist::serialize(&node, &target, &[], &session, &pairing).unwrap()
     }
 
     #[test]

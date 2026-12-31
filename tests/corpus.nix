@@ -1,6 +1,7 @@
-# Runs tests/corpus.rs against pinned copies of the suites. They are fetched
-# here, not as flake inputs, so they stay out of every consumer's flake.lock and
-# `nix flake update` never moves them under the test's exact counts.
+# Runs tests/corpus.rs, and the unit tests that need a corpus, against pinned
+# copies of the suites. They are fetched here, not as flake inputs, so they stay
+# out of every consumer's flake.lock and `nix flake update` never moves them
+# under the tests' exact counts.
 { pkgs, package }:
 package.overrideAttrs (old: {
   pname = "${old.pname}-corpus";
@@ -75,6 +76,7 @@ package.overrideAttrs (old: {
   };
 
   cargoTestFlags = [
+    "--lib"
     "--test"
     "corpus"
   ];

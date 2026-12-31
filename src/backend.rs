@@ -175,6 +175,7 @@ pub(crate) trait Backend {
         target_bytes: &Self::TargetBytes,
         target: &Node<Self::Leaf>,
         result: &Node<Self::Leaf>,
+        pairing: &Pairing,
         base: Option<&Node<Self::Leaf>>,
     ) -> Result<Prepared<Self::Output, Self::Leaf>, Error>;
 
@@ -236,7 +237,8 @@ pub(crate) trait Backend {
         let before = target.as_read();
         // A warning says what the run does ("... is removed"), which a write
         // `prepare` refuses never does.
-        let prepared = Self::prepare(args, &target_bytes, before, &result, base.as_ref()).map(
+        let base = base.as_ref();
+        let prepared = Self::prepare(args, &target_bytes, before, &result, &pairing, base).map(
             |mut prepared| {
                 warnings.append(&mut prepared.warnings);
                 emit(&warnings, Self::PATH_SEP);
@@ -573,6 +575,7 @@ impl<F: Format> Backend for ByteBackend<F> {
         target_bytes: &TargetBytes<F>,
         target: &Node<F::Leaf>,
         result: &Node<F::Leaf>,
+        pairing: &Pairing,
         _base: Option<&Node<F::Leaf>>,
     ) -> Result<Prepared<Vec<u8>, F::Leaf>, Error> {
         let current = target_bytes.bytes().unwrap_or_default();
@@ -582,7 +585,7 @@ impl<F: Format> Backend for ByteBackend<F> {
         let to_stdout = matches!(args.disposition, Disposition::Stdout { .. });
         let emits = to_stdout || vacant || value_changes;
         let warnings = F::refuse_on_write(result, target, session, emits)?;
-        let output = F::serialize(result, target, current, session)?;
+        let output = F::serialize(result, target, current, session, pairing)?;
         // A file in another layout than this writer's (compact JSON, an Apple plist
         // that shares objects) is not a change while its value is the result's; a
         // first apply has no value to compare, so its bytes decide.
@@ -736,6 +739,7 @@ impl Backend for Directory {
         _target_bytes: &(),
         target: &Node<FsLeaf>,
         result: &Node<FsLeaf>,
+        _pairing: &Pairing,
         base: Option<&Node<FsLeaf>>,
     ) -> Result<Prepared<(), FsLeaf>, Error> {
         directory::refuse_aliased_names(&args.target, target, result)?;

@@ -9,12 +9,15 @@ use std::hash::Hash;
 
 use indexmap::IndexMap;
 use saphyr::LoadableYamlNode;
+use saphyr_parser::{Event, Marker, Parser, ScalarStyle, ScanError, Span, SpannedEventReceiver};
 
+use super::yaml_spell::{Form, Origin};
 use super::{
     is_blank, write_in_place, EditsInPlace, Format, FormatKind, ParseFailure, Written,
     EXPANDED_VALUE_COST, MAX_DEPTH, MAX_EXPANDED_BYTES,
 };
 use crate::error::{Error, Refusal};
+use crate::reconcile::Pairing;
 use crate::render::{quote, render_f64};
 use crate::value::{CanonicalF64, Leaf, Node};
 use crate::warning::{DiagnosticPath, Step};
@@ -26,11 +29,6 @@ pub struct Yaml;
 /// space before its `:` included; a longer key must be written explicitly, as
 /// `? key`. PyYAML and libyaml hold a flow mapping's keys to it too.
 pub(super) const MAX_IMPLICIT_KEY_CHARS: usize = 1024;
-
-/// What gives a key its written text in [`Yaml::emit_spelled`]: from the key
-/// path of its mapping and its name, the text to write it as, plain, or `None`
-/// to write it as a string.
-pub(super) type KeySpeller<'a> = dyn Fn(&[Option<String>], &str) -> Option<String> + 'a;
 
 /// What a mapping key is, as the reader resolves it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,9 +89,8 @@ impl Yaml {
     /// nearest float, or a hex or octal one to a string, and the value it stood
     /// for would be lost.
     fn decode(value: &saphyr::Yaml<'_>) -> Result<Node<YamlLeaf>, ParseFailure> {
-        if let Some(literal) = integer_outside_i64(value) {
+        if integer_outside_i64(value).is_some() {
             return Err(ParseFailure::IntegerOutOfRange {
-                literal: literal.to_string(),
                 path: DiagnosticPath::new(),
             });
         }
@@ -108,13 +105,11 @@ impl Yaml {
                 // refused: they are different keys, or one written two ways, to
                 // every other reader. So are two numbers of one value (`1`,
                 // `1.0`; `0.0`, `-0.0`), which other readers take for one key.
-                let mut entries: IndexMap<String, (&saphyr::Yaml, bool)> =
-                    IndexMap::with_capacity(m.len());
+                let mut entries: IndexMap<String, LastEntry> = IndexMap::with_capacity(m.len());
                 let mut numbers = HashSet::new();
-                for (k, val) in m {
+                for (at, (k, value)) in m.iter().enumerate() {
                     if let Some(literal) = integer_outside_i64(k) {
                         let failure = ParseFailure::IntegerOutOfRange {
-                            literal: literal.to_string(),
                             path: DiagnosticPath::new(),
                         };
                         return Err(failure.within(|| Step::Key(literal.to_string())));
@@ -149,16 +144,20 @@ impl Yaml {
                         }
                         _ => return Err(ParseFailure::Unsupported("a tagged mapping key")),
                     };
-                    if let Some((_, was_string)) = entries.shift_remove(&key) {
-                        if !(was_string && is_string) {
-                            return Err(ParseFailure::Unsupported(TWICE));
-                        }
+                    let entry = LastEntry {
+                        at,
+                        value,
+                        is_string,
+                    };
+                    let overridden = entries.insert(key, entry);
+                    if overridden.is_some_and(|entry| !(entry.is_string && is_string)) {
+                        return Err(ParseFailure::Unsupported(TWICE));
                     }
-                    entries.insert(key, (val, is_string));
                 }
+                entries.sort_unstable_by(|_, one, _, other| one.at.cmp(&other.at));
                 let mut map = IndexMap::with_capacity(entries.len());
-                for (key, (val, _)) in entries {
-                    let decoded = Yaml::decode(val)
+                for (key, entry) in entries {
+                    let decoded = Yaml::decode(entry.value)
                         .map_err(|failure| failure.within(|| Step::Key(key.clone())))?;
                     map.insert(key, decoded);
                 }
@@ -199,85 +198,127 @@ impl Yaml {
     /// U+0001 is always written escaped, so a marker can match only itself, and
     /// the markers come out in the order they were made.
     pub(super) fn emit(node: &Node<YamlLeaf>) -> String {
-        Yaml::emit_spelled(node, &|_, _| None)
+        Yaml::emit_from(node, None)
     }
 
-    /// [`Yaml::emit`], with each key `spell` gives a text for (by the key
-    /// path of its mapping, `None` for a sequence's element, and its name)
-    /// written as that text, plain, instead of as a string.
-    pub(super) fn emit_spelled(node: &Node<YamlLeaf>, spell: &KeySpeller) -> String {
+    /// [`Yaml::emit`], with what `origin` says the target has written as the
+    /// target writes it.
+    pub(super) fn emit_from(node: &Node<YamlLeaf>, origin: Option<&Origin>) -> String {
         let mut long_keys = Vec::new();
-        let encoded = Yaml::encode(node, &mut Vec::new(), spell, &mut long_keys);
-        let mut out = emit_without_marker(&encoded);
-        let mut search_from = 0;
-        for (index, key) in long_keys.iter().enumerate() {
-            let marker = format!("{LONG_KEY_MARK}{index}{LONG_KEY_MARK}:");
-            let at = search_from
-                + out[search_from..]
-                    .find(&marker)
-                    .expect("the emitter writes each marker");
-            let line_start = out[..at].rfind('\n').map_or(0, |i| i + 1);
-            let column = out[line_start..at].chars().count();
-            let explicit = format!("? {key}\n{}:", " ".repeat(column));
-            out.replace_range(at..at + marker.len(), &explicit);
-            search_from = at + explicit.len();
-        }
-        out
+        let encoded = Yaml::encode(node, origin, &mut long_keys);
+        with_long_keys(emit_without_marker(&encoded), &long_keys)
     }
 
-    /// `node`, at `path`, as a saphyr tree: each key `spell` gives a text for
-    /// written as that text, each other key too long to be implicit replaced
-    /// by a marker and its text pushed onto `long_keys` (see [`Yaml::emit`]).
+    /// [`Yaml::emit_from`] for a mapping whose one entry is `key: value`, with the
+    /// key written plain as `spelled`, or as a string without one.
+    pub(super) fn emit_entry(
+        key: &str,
+        spelled: Option<String>,
+        value: &Node<YamlLeaf>,
+        origin: Option<&Origin>,
+    ) -> String {
+        let mut long_keys = Vec::new();
+        let mut entry = saphyr::Mapping::new();
+        let key = encode_key(key, spelled, &mut long_keys);
+        entry.insert(key, Yaml::encode(value, origin, &mut long_keys));
+        with_long_keys(
+            emit_without_marker(&saphyr::Yaml::Mapping(entry)),
+            &long_keys,
+        )
+    }
+
+    /// [`Yaml::emit_from`] for a sequence whose one element is `value`.
+    pub(super) fn emit_item(value: &Node<YamlLeaf>, origin: &Origin) -> String {
+        let mut long_keys = Vec::new();
+        let item = Yaml::encode(value, Some(origin), &mut long_keys);
+        with_long_keys(
+            emit_without_marker(&saphyr::Yaml::Sequence(vec![item])),
+            &long_keys,
+        )
+    }
+
+    /// `node` as a saphyr tree, its keys written by [`encode_key`].
     fn encode(
         node: &Node<YamlLeaf>,
-        path: &mut Vec<Option<String>>,
-        spell: &KeySpeller,
+        origin: Option<&Origin>,
         long_keys: &mut Vec<String>,
     ) -> saphyr::Yaml<'static> {
         match node {
-            Node::Map(m) => {
-                let mut map = saphyr::Mapping::new();
-                for (k, v) in m {
-                    if let Some(text) = spell(path, k) {
-                        let key = saphyr::Yaml::Representation(
-                            Cow::Owned(text),
-                            saphyr::ScalarStyle::Plain,
-                            None,
-                        );
-                        path.push(Some(k.clone()));
-                        map.insert(key, Yaml::encode(v, path, spell, long_keys));
-                        path.pop();
-                        continue;
-                    }
-                    let mut key = yaml_string(k.clone());
-                    let text = emit_without_marker(&key);
-                    if text.chars().count() > MAX_IMPLICIT_KEY_CHARS {
-                        let marker = format!("{LONG_KEY_MARK}{}{LONG_KEY_MARK}", long_keys.len());
-                        key = saphyr::Yaml::Representation(
-                            Cow::Owned(marker),
-                            saphyr::ScalarStyle::Plain,
-                            None,
-                        );
-                        long_keys.push(text);
-                    }
-                    path.push(Some(k.clone()));
-                    map.insert(key, Yaml::encode(v, path, spell, long_keys));
-                    path.pop();
+            Node::Map(map) => {
+                let mut origins = origin.map(|origin| origin.entries(map, Form::Block).into_iter());
+                let mut encoded = saphyr::Mapping::new();
+                for (name, value) in map {
+                    let (spelled, origin) = match origins.as_mut().and_then(Iterator::next) {
+                        Some((spelled, origin)) => (spelled, Some(origin)),
+                        None => (None, None),
+                    };
+                    let key = encode_key(name, spelled, long_keys);
+                    encoded.insert(key, Yaml::encode(value, origin.as_ref(), long_keys));
                 }
-                saphyr::Yaml::Mapping(map)
+                saphyr::Yaml::Mapping(encoded)
             }
-            Node::Array(a) => {
-                path.push(None);
-                let items = a
+            Node::Array(items) => {
+                let mut origins = origin.map(|origin| origin.items(items).into_iter());
+                let encoded = items
                     .iter()
-                    .map(|item| Yaml::encode(item, path, spell, long_keys))
+                    .map(|item| {
+                        let origin = origins.as_mut().and_then(Iterator::next);
+                        Yaml::encode(item, origin.as_ref(), long_keys)
+                    })
                     .collect();
-                path.pop();
-                saphyr::Yaml::Sequence(items)
+                saphyr::Yaml::Sequence(encoded)
             }
-            Node::Leaf(l) => l.into(),
+            Node::Leaf(leaf) => match origin.and_then(|origin| origin.scalar(leaf, Form::Block)) {
+                Some(text) => plain(text.to_string()),
+                None => leaf.into(),
+            },
         }
     }
+}
+
+/// A scalar written as `text`, plain.
+fn plain(text: String) -> saphyr::Yaml<'static> {
+    saphyr::Yaml::Representation(Cow::Owned(text), ScalarStyle::Plain, None)
+}
+
+/// `key` as a saphyr node: plain as `spelled` where that is given, or else as a
+/// string, or, when that is too long to be an implicit key, a marker for
+/// [`with_long_keys`] to replace with its text, which is pushed onto `long_keys`.
+fn encode_key(
+    key: &str,
+    spelled: Option<String>,
+    long_keys: &mut Vec<String>,
+) -> saphyr::Yaml<'static> {
+    if let Some(text) = spelled {
+        return plain(text);
+    }
+    let encoded = yaml_string(key.to_string());
+    let text = emit_without_marker(&encoded);
+    if text.chars().count() <= MAX_IMPLICIT_KEY_CHARS {
+        return encoded;
+    }
+    let marker = format!("{LONG_KEY_MARK}{}{LONG_KEY_MARK}", long_keys.len());
+    long_keys.push(text);
+    plain(marker)
+}
+
+/// `text`, as saphyr emitted it, with the marker of each of `long_keys` replaced by
+/// the key, written explicitly (see [`Yaml::emit`]).
+fn with_long_keys(mut text: String, long_keys: &[String]) -> String {
+    let mut search_from = 0;
+    for (index, key) in long_keys.iter().enumerate() {
+        let marker = format!("{LONG_KEY_MARK}{index}{LONG_KEY_MARK}:");
+        let at = search_from
+            + text[search_from..]
+                .find(&marker)
+                .expect("the emitter writes each marker");
+        let line_start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+        let column = text[line_start..at].chars().count();
+        let explicit = format!("? {key}\n{}:", " ".repeat(column));
+        text.replace_range(at..at + marker.len(), &explicit);
+        search_from = at + explicit.len();
+    }
+    text
 }
 
 impl Format for Yaml {
@@ -291,17 +332,23 @@ impl Format for Yaml {
             std::str::from_utf8(bytes).map_err(|error| ParseFailure::not_utf8(bytes, error))?;
         let text = text.strip_prefix(super::BYTE_ORDER_MARK).unwrap_or(text);
         check_expansion(text)?;
-        let mut parser = saphyr_parser::Parser::new_from_iter(text.chars());
         let mut loader = saphyr::YamlLoader::<saphyr::Yaml>::default();
         loader.early_parse(false);
-        parser.load(&mut loader, true).map_err(|error| {
-            let marker = error.marker();
-            ParseFailure::syntax_at_line(marker.line(), marker.col() + 1, error.info())
-        })?;
+        for event in events(text) {
+            let (event, span) = event.map_err(|error| {
+                let marker = error.marker();
+                ParseFailure::syntax_at_line(marker.line(), marker.col() + 1, error.info())
+            })?;
+            loader.on_event(event, span);
+        }
         match loader.into_documents().as_slice() {
             [] if is_blank(bytes) => Err(ParseFailure::syntax("no document")),
             [] => Ok(Node::empty_map()),
-            [doc] if resolved(doc).is_null() && is_empty_document(text) => Ok(Node::empty_map()),
+            [saphyr::Yaml::Representation(root, _, None)]
+                if root == "~" && is_empty_document(text) =>
+            {
+                Ok(Node::empty_map())
+            }
             [doc] => Yaml::decode(doc),
             _ => Err(ParseFailure::Unsupported("more than one document")),
         }
@@ -314,8 +361,9 @@ impl Format for Yaml {
         target: &Node<YamlLeaf>,
         current: &[u8],
         _session: &(),
+        pairing: &Pairing,
     ) -> Result<Vec<u8>, Error> {
-        write_in_place::<Yaml>(current, target, result)
+        write_in_place::<Yaml>(current, target, result, pairing)
     }
 }
 
@@ -328,58 +376,168 @@ impl EditsInPlace for Yaml {
         Ok(out)
     }
 
-    fn edit(body: &str, target: &Node<YamlLeaf>, result: &Node<YamlLeaf>) -> Result<String, Error> {
-        // TARGET's parse strips one byte-order mark and keeps a second in the first
-        // key; the editor reads `body` with that second mark stripped, so it parses
-        // `body` here to keep its refusals (pinned by tests/yaml.rs
-        // a_second_byte_order_mark_is_refused_by_the_key_it_hides).
+    fn edit(
+        body: &str,
+        target: &Node<YamlLeaf>,
+        result: &Node<YamlLeaf>,
+        pairing: &Pairing,
+    ) -> Result<String, Error> {
         if body.starts_with(super::BYTE_ORDER_MARK) {
-            let target = Yaml::parse(body.as_bytes()).map_err(|_| Error::UnsafeEdit {
+            return Err(Error::UnsafeEdit {
                 kind: Yaml::KIND,
-                refusal: Refusal::because("the target no longer parses"),
-            })?;
-            return super::yaml_edit::edit(body, &target, result);
+                refusal: Refusal::because("it opens with two byte-order marks"),
+            });
         }
-        super::yaml_edit::edit(body, target, result)
+        super::yaml_edit::edit(body, target, result, pairing)
     }
 
     /// A canonical first apply is read back too: a value that came back as another
     /// type would land with exit 0 and then fail every later run.
     fn reads_back(text: &str, result: &Node<YamlLeaf>, how: Written) -> Result<(), Refusal> {
-        const CANONICAL: &str = "what a first apply would write does not read back as the result";
-        const IN_PLACE: &str = "the edited text does not read back as the result, as when an \
-            edit changes a node an alias still refers to";
-        let why = match how {
-            Written::Canonically => CANONICAL,
-            Written::InPlace => IN_PLACE,
-        };
-        match (how, Yaml::parse(text.as_bytes())) {
-            (_, Ok(got)) => match result.first_difference(&got) {
-                None => Ok(()),
-                Some(path) => Err(Refusal::because(why).at(path)),
+        let read = Yaml::parse(text.as_bytes());
+        let difference = match &read {
+            Ok(got) => match result.first_difference(got) {
+                None => return Ok(()),
+                difference => difference,
             },
-            (Written::Canonically, Err(_)) => Err(Refusal::because(why)),
-            (Written::InPlace, Err(ParseFailure::TooLarge)) => Err(Refusal::because(
+            Err(_) => None,
+        };
+        let why = match (how, read) {
+            (Written::Canonically, _) => {
+                "what a first apply would write does not read back as the result"
+            }
+            (Written::InPlace, Ok(_)) if holds_an_alias(text) => {
+                "the edited text does not read back as the result, as when an edit changes a \
+                 node an alias still refers to"
+            }
+            (Written::InPlace, Ok(_)) => "the edited text does not read back as the result",
+            (Written::InPlace, Err(ParseFailure::TooLarge)) => {
                 "the edited text would expand past the alias budget, as when an edit grows a \
-                 node an alias still refers to",
-            )),
-            (Written::InPlace, Err(_)) => Err(Refusal::because(
-                "the edited text does not parse, as when an edit removes or re-renders an \
-                 anchored node an alias still refers to",
-            )),
-        }
+                 node an alias still refers to"
+            }
+            (Written::InPlace, Err(ParseFailure::Syntax(message)))
+                if message.contains(UNKNOWN_ANCHOR) =>
+            {
+                "an alias would be left without its anchor, as when an edit removes or \
+                 re-renders an anchored node the alias still refers to"
+            }
+            (Written::InPlace, Err(_)) => "the edited text does not parse",
+        };
+        let refusal = Refusal::because(why);
+        Err(match difference {
+            Some(path) => refusal.at(path),
+            None => refusal,
+        })
     }
 }
 
-/// `value`, with a scalar resolved to its type the way saphyr's loader does by
-/// default.
-fn resolved<'a, 'input>(value: &'a saphyr::Yaml<'input>) -> Cow<'a, saphyr::Yaml<'input>> {
-    match value {
-        saphyr::Yaml::Representation(text, style, tag) => Cow::Owned(
-            saphyr::Yaml::value_from_cow_and_metadata(text.clone(), *style, tag.as_ref()),
-        ),
-        _ => Cow::Borrowed(value),
+/// What saphyr says of an alias with no anchor before it.
+const UNKNOWN_ANCHOR: &str = "found unknown anchor";
+
+fn holds_an_alias(text: &str) -> bool {
+    events(text)
+        .map_while(Result::ok)
+        .any(|(event, _)| matches!(event, Event::Alias(_)))
+}
+
+/// `value`, with a scalar resolved to its type by YAML 1.2's core schema:
+/// quoted and block text is a string, plain text is what [`core_scalar`] says,
+/// one of the schema's own tags makes plain text that type or, where it does not
+/// fit, a `BadValue`, and any other tag stays on the value. The reader and the
+/// editor both read every scalar through here. saphyr's own resolver leaves out
+/// `True`, `TRUE`, `False`, `FALSE` and `Null`, takes a value that is only an
+/// anchor for an empty string, and reads `+-5` and `0x-1` as numbers.
+pub(super) fn resolved<'a, 'input>(
+    value: &'a saphyr::Yaml<'input>,
+) -> Cow<'a, saphyr::Yaml<'input>> {
+    use saphyr::Scalar;
+    let saphyr::Yaml::Representation(text, style, tag) = value else {
+        return Cow::Borrowed(value);
+    };
+    let as_string = || Some(Scalar::String(text.clone()));
+    let scalar = match tag {
+        Some(tag) if !tag.is_yaml_core_schema() => {
+            let value = Box::new(saphyr::Yaml::Value(Scalar::String(text.clone())));
+            return Cow::Owned(saphyr::Yaml::Tagged(tag.clone(), value));
+        }
+        _ if *style != saphyr::ScalarStyle::Plain => as_string(),
+        None => core_scalar(text).or_else(as_string),
+        Some(tag) => match tag.suffix.as_str() {
+            "str" => as_string(),
+            "null" => core_scalar(text).filter(Scalar::is_null),
+            "bool" => core_scalar(text).filter(Scalar::is_boolean),
+            "int" => core_scalar(text).filter(Scalar::is_integer),
+            "float" => core_float(text).map(|float| Scalar::FloatingPoint(float.into())),
+            _ => None,
+        },
+    };
+    Cow::Owned(scalar.map_or(saphyr::Yaml::BadValue, saphyr::Yaml::Value))
+}
+
+/// What YAML 1.2's core schema reads plain `text` as, `None` for a string. An
+/// integer outside `i64` is not told from its float here (see
+/// [`integer_outside_i64`]).
+fn core_scalar(text: &str) -> Option<saphyr::Scalar<'static>> {
+    match text {
+        "" | "~" | "null" | "Null" | "NULL" => Some(saphyr::Scalar::Null),
+        "true" | "True" | "TRUE" => Some(saphyr::Scalar::Boolean(true)),
+        "false" | "False" | "FALSE" => Some(saphyr::Scalar::Boolean(false)),
+        _ => match core_integer(text) {
+            Some(Ok(integer)) => Some(saphyr::Scalar::Integer(integer)),
+            _ => core_float(text).map(|float| saphyr::Scalar::FloatingPoint(float.into())),
+        },
     }
+}
+
+/// `text` as a core-schema integer (`[-+]?[0-9]+`, `0o[0-7]+` or
+/// `0x[0-9a-fA-F]+`), an error when it does not fit in an `i64`; `None` when it is
+/// not one.
+fn core_integer(text: &str) -> Option<Result<i64, std::num::ParseIntError>> {
+    let (digits, radix) = match (text.strip_prefix("0x"), text.strip_prefix("0o")) {
+        (Some(hex), _) => (hex, 16),
+        (_, Some(octal)) => (octal, 8),
+        _ => (text.strip_prefix(['+', '-']).unwrap_or(text), 10),
+    };
+    if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
+        return None;
+    }
+    Some(match radix {
+        10 => text.parse(),
+        _ => i64::from_str_radix(digits, radix),
+    })
+}
+
+/// `text` as a core-schema float
+/// (`[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?`, `[-+]?.inf` or
+/// `.nan`), a decimal integer included.
+fn core_float(text: &str) -> Option<f64> {
+    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+    if matches!(unsigned, ".inf" | ".Inf" | ".INF") {
+        let is_negative = text.starts_with('-');
+        return Some(if is_negative {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        });
+    }
+    if matches!(text, ".nan" | ".NaN" | ".NAN") {
+        return Some(f64::NAN);
+    }
+    // Rust reads each float of the schema, and beyond them only names
+    // (`inf`, `nan`), which hold other letters.
+    unsigned
+        .bytes()
+        .all(|b| b.is_ascii_digit() || b".eE+-".contains(&b))
+        .then(|| text.parse().ok())?
+}
+
+/// The last entry [`Yaml::decode`] has met of one key.
+struct LastEntry<'a, 'input> {
+    /// Its position among the mapping's entries.
+    at: usize,
+    value: &'a saphyr::Yaml<'input>,
+    /// Whether its key is a string.
+    is_string: bool,
 }
 
 /// Why a mapping is refused for one key written twice (see [`Yaml::decode`]).
@@ -499,23 +657,7 @@ fn integer_outside_i64<'a>(value: &'a saphyr::Yaml<'_>) -> Option<&'a str> {
     let read_as_integer = tag
         .as_ref()
         .is_none_or(|tag| tag.is_yaml_core_schema() && tag.suffix == "int");
-    (read_as_integer && is_integer_outside_i64(text)).then_some(text)
-}
-
-/// Whether `text` is a YAML 1.2 core-schema integer (`[-+]?[0-9]+`, `0o[0-7]+`
-/// or `0x[0-9a-fA-F]+`) that does not fit in an `i64`.
-fn is_integer_outside_i64(text: &str) -> bool {
-    let (digits, radix) = match (text.strip_prefix("0x"), text.strip_prefix("0o")) {
-        (Some(hex), _) => (hex, 16),
-        (_, Some(octal)) => (octal, 8),
-        _ => (text.strip_prefix(['+', '-']).unwrap_or(text), 10),
-    };
-    !digits.is_empty()
-        && digits.chars().all(|c| c.is_digit(radix))
-        && match radix {
-            10 => text.parse::<i64>().is_err(),
-            _ => i64::from_str_radix(digits, radix).is_err(),
-        }
+    (read_as_integer && matches!(core_integer(text), Some(Err(_)))).then_some(text)
 }
 
 /// Whether `text` is one document whose marked root has an empty span, as a
@@ -525,6 +667,52 @@ fn is_integer_outside_i64(text: &str) -> bool {
 fn is_empty_document(text: &str) -> bool {
     saphyr::MarkedYaml::load_from_str(text)
         .is_ok_and(|docs| matches!(docs.as_slice(), [root] if root.span.start == root.span.end))
+}
+
+/// The parser's events over `text` and where each is, for every reading of it.
+/// They differ from the parser's own in the value of a block scalar that runs
+/// to the end of the text, which the parser reads as if a line break followed.
+pub(super) fn events(
+    text: &str,
+) -> impl Iterator<Item = Result<(Event<'_>, Span), ScanError>> + '_ {
+    let length = text.chars().count();
+    Parser::new_from_iter(text.chars()).map(move |event| {
+        let (mut event, span) = event?;
+        if let Event::Scalar(value, ScalarStyle::Literal | ScalarStyle::Folded, ..) = &mut event {
+            if span.end.index() >= length {
+                *value = block_scalar_at_the_end(text, span.start, value).into();
+            }
+        }
+        Ok((event, span))
+    })
+}
+
+/// What the block scalar that ends `text` holds, when the parser reads `value`
+/// and has it start at `start`: at its first line of content, or at its header
+/// when it has none.
+fn block_scalar_at_the_end(text: &str, start: Marker, value: &str) -> String {
+    let from_start = text
+        .char_indices()
+        .nth(start.index())
+        .map_or("", |(at, _)| &text[at..]);
+    let has_no_content = value.chars().all(|c| c == '\n') && from_start.starts_with(['|', '>']);
+    if has_no_content {
+        let (header, blank_lines) = from_start.split_once('\n').unwrap_or((from_start, ""));
+        let indicators = header.split([' ', '\t', '\r']).next().unwrap_or("");
+        let kept = if indicators.contains('+') {
+            blank_lines.matches('\n').count()
+        } else {
+            0
+        };
+        return "\n".repeat(kept);
+    }
+    let last_line = text.rsplit(['\r', '\n']).next().unwrap_or("");
+    let is_short_of_the_indent =
+        last_line.chars().all(|c| c == ' ') && last_line.len() < start.col();
+    if last_line.is_empty() || is_short_of_the_indent {
+        return value.to_string();
+    }
+    value.strip_suffix('\n').unwrap_or(value).to_string()
 }
 
 /// Refuses `text` if loading it would build a tree nested deeper than
@@ -543,11 +731,9 @@ fn is_empty_document(text: &str) -> bool {
 /// a kept tag, which is a copy per node (see `kept_tag_len`): a file that
 /// shares nothing takes memory in proportion to its own size. The copies are
 /// summed over the whole stream, which is loaded before a second document is
-/// refused. The scan reads the text the way the loader in `Yaml::parse` does,
+/// refused. The scan reads the same [`events`] as the loader in `Yaml::parse`,
 /// so text that fails to parse passes here for the loader to report.
 fn check_expansion(text: &str) -> Result<(), ParseFailure> {
-    use saphyr_parser::{Event, Parser};
-
     struct OpenCollection {
         anchor: usize,
         deepest_child: usize,
@@ -593,7 +779,7 @@ fn check_expansion(text: &str) -> Result<(), ParseFailure> {
     let mut anchors: HashMap<usize, Extent> = HashMap::new();
     let mut open: Vec<OpenCollection> = Vec::new();
     let mut copied: u64 = 0;
-    for event in Parser::new_from_iter(text.chars()) {
+    for event in events(text) {
         let Ok((event, _)) = event else {
             return if copied > MAX_EXPANDED_BYTES {
                 Err(ParseFailure::TooLarge)
@@ -635,7 +821,13 @@ fn check_expansion(text: &str) -> Result<(), ParseFailure> {
                 (anchor, Extent { depth: 0, expanded })
             }
             Event::Alias(anchor) => {
-                let named = anchors.get(&anchor).copied().unwrap_or_default();
+                // Only a node read to its end has an entry. saphyr reads an alias
+                // to one still open as no value, and as a key loses the entry.
+                let Some(&named) = anchors.get(&anchor) else {
+                    return Err(ParseFailure::Unsupported(
+                        "an alias inside the value it names",
+                    ));
+                };
                 copied = copied.saturating_add(named.copy_cost());
                 (0, named)
             }
@@ -819,6 +1011,7 @@ fn double_quoted_body(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::within_a_minute;
 
     fn yaml_to_node(text: &str) -> Option<Node<YamlLeaf>> {
         Yaml::parse(text.as_bytes()).ok()
@@ -826,7 +1019,8 @@ mod tests {
 
     /// What a first apply writes for `node`, once it has read back as `node`.
     fn write_canonical(node: &Node<YamlLeaf>) -> Result<String, Error> {
-        let written = write_in_place::<Yaml>(b"", &Node::empty_map(), node)?;
+        let pairing = Pairing::default();
+        let written = write_in_place::<Yaml>(b"", &Node::empty_map(), node, &pairing)?;
         Ok(String::from_utf8(written).expect("canonical YAML is UTF-8"))
     }
 
@@ -842,21 +1036,45 @@ mod tests {
     }
 
     #[test]
-    fn a_canonical_text_that_does_not_parse_is_refused_as_a_first_apply() {
+    fn a_refused_write_blames_an_alias_only_where_there_is_one() {
         let node = string_map(&[("k", "v")]);
-        for how in [Written::Canonically, Written::InPlace] {
-            let refusal = Yaml::reads_back("k: [\n", &node, how).unwrap_err();
-            let expected = match how {
-                Written::Canonically => {
-                    "what a first apply would write does not read back as the result"
-                }
-                Written::InPlace => {
-                    "the edited text does not parse, as when an edit removes or \
-                     re-renders an anchored node an alias still refers to"
-                }
-            };
-            assert_eq!(refusal.why, expected, "{how:?}");
-            assert!(refusal.at.is_none(), "{how:?}");
+        for (text, how, why, at) in [
+            (
+                "k: [\n",
+                Written::Canonically,
+                "what a first apply would write does not read back as the result",
+                false,
+            ),
+            (
+                "k: [\n",
+                Written::InPlace,
+                "the edited text does not parse",
+                false,
+            ),
+            (
+                "k: w\n",
+                Written::InPlace,
+                "the edited text does not read back as the result",
+                true,
+            ),
+            (
+                "k: &a w\nl: *a\n",
+                Written::InPlace,
+                "the edited text does not read back as the result, as when an edit changes a \
+                 node an alias still refers to",
+                true,
+            ),
+            (
+                "k: *a\n",
+                Written::InPlace,
+                "an alias would be left without its anchor, as when an edit removes or \
+                 re-renders an anchored node the alias still refers to",
+                false,
+            ),
+        ] {
+            let refusal = Yaml::reads_back(text, &node, how).unwrap_err();
+            assert_eq!(refusal.why, why, "{text:?} {how:?}");
+            assert_eq!(refusal.at.is_some(), at, "{text:?} {how:?}");
         }
     }
 
@@ -1094,6 +1312,107 @@ mod tests {
     }
 
     #[test]
+    fn a_plain_scalar_is_resolved_by_the_core_schema() {
+        let null = || YamlLeaf::Null;
+        let float = |f: f64| YamlLeaf::Float(CanonicalF64(f));
+        let string = |s: &str| YamlLeaf::String(s.to_string());
+        let cases = [
+            ("", null()),
+            ("~", null()),
+            ("null", null()),
+            ("Null", null()),
+            ("NULL", null()),
+            ("&a", null()),
+            ("!!null", null()),
+            ("!!null Null", null()),
+            ("true", YamlLeaf::Bool(true)),
+            ("True", YamlLeaf::Bool(true)),
+            ("&a TRUE", YamlLeaf::Bool(true)),
+            ("!!bool True", YamlLeaf::Bool(true)),
+            ("false", YamlLeaf::Bool(false)),
+            ("False", YamlLeaf::Bool(false)),
+            ("FALSE", YamlLeaf::Bool(false)),
+            ("-017", YamlLeaf::Int(-17)),
+            ("+5", YamlLeaf::Int(5)),
+            ("0x1F", YamlLeaf::Int(31)),
+            ("!!int 0o17", YamlLeaf::Int(15)),
+            ("1.", float(1.0)),
+            ("-.5E+1", float(-5.0)),
+            ("!!float 1", float(1.0)),
+            ("!!float 99999999999999999999", float(1e20)),
+            ("+.Inf", float(f64::INFINITY)),
+            ("-.INF", float(f64::NEG_INFINITY)),
+            (".NaN", float(f64::NAN)),
+            ("tRUE", string("tRUE")),
+            ("nUll", string("nUll")),
+            ("yes", string("yes")),
+            ("+-5", string("+-5")),
+            ("++1", string("++1")),
+            ("0x-1", string("0x-1")),
+            ("0o+7", string("0o+7")),
+            ("0x", string("0x")),
+            ("0o8", string("0o8")),
+            ("-0x1", string("-0x1")),
+            ("1_0", string("1_0")),
+            (".", string(".")),
+            ("1e", string("1e")),
+            ("+.nan", string("+.nan")),
+            (".iNf", string(".iNf")),
+            ("infinity1", string("infinity1")),
+            ("'True'", string("True")),
+            ("!!str", string("")),
+            ("!!str Null", string("Null")),
+        ];
+        for (text, expected) in cases {
+            let node = yaml_to_node(&format!("k: {text}\n")).unwrap();
+            assert_eq!(leaf(&node, "k"), expected, "{text:?}");
+        }
+        for text in [
+            "!!int 1.5",
+            "!!bool yes",
+            "!!null 0",
+            "!!float x",
+            "!!map x",
+        ] {
+            assert_eq!(yaml_to_node(&format!("k: {text}\n")), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_block_scalar_that_ends_the_text_holds_no_line_break_of_its_own() {
+        for (text, expected) in [
+            ("|\n  a", "a"),
+            ("|\n  a\n", "a\n"),
+            ("|\n  a\r\n  b", "a\nb"),
+            ("|+\n  a", "a"),
+            ("|+\n  a\n\n  ", "a\n\n"),
+            ("|-\n  a", "a"),
+            (">\n  a\n  b", "a b"),
+            ("|\n  a\n   ", "a\n "),
+            ("|\n  a\n ", "a\n"),
+            ("|\n  | # c", "| # c"),
+            ("|", ""),
+            ("|\n", ""),
+            ("|\n\n", ""),
+            ("|+", ""),
+            ("|+\n", ""),
+            ("|+ # c +\n  \n\n", "\n\n"),
+            (">2 # +\n\n", ""),
+            ("|\n  a\n# c", "a\n"),
+        ] {
+            for before in ["k: ", "\u{e9}:\n- "] {
+                let node = yaml_to_node(&format!("{before}{text}")).unwrap();
+                let value = match node.as_map().unwrap().values().next().unwrap() {
+                    Node::Array(items) => items[0].clone(),
+                    value => value.clone(),
+                };
+                let expected = Node::Leaf(YamlLeaf::String(expected.to_string()));
+                assert_eq!(value, expected, "{before:?} {text:?}");
+            }
+        }
+    }
+
+    #[test]
     fn an_integer_literal_is_checked_against_the_i64_range() {
         for (text, outside) in [
             ("9223372036854775807", false),
@@ -1113,17 +1432,20 @@ mod tests {
             ("99999999999999999999a", false),
             ("0o99999999999999999999999", false),
         ] {
-            assert_eq!(is_integer_outside_i64(text), outside, "{text:?}");
+            assert_eq!(
+                matches!(core_integer(text), Some(Err(_))),
+                outside,
+                "{text:?}"
+            );
         }
     }
 
     #[test]
     fn an_integer_outside_i64_is_refused_naming_where_it_is() {
         let refusal = Yaml::parse(b"a:\n  b: [1, 99999999999999999999]\n").unwrap_err();
-        let ParseFailure::IntegerOutOfRange { literal, path } = refusal else {
+        let ParseFailure::IntegerOutOfRange { path } = refusal else {
             panic!("got {refusal:?}");
         };
-        assert_eq!(literal, "99999999999999999999");
         assert_eq!(path.render(Yaml::KIND.path_sep()), "a.b[1]");
         for text in [
             "k: 0xffffffffffffffffff\n",
@@ -1160,6 +1482,19 @@ mod tests {
             let node = yaml_to_node(&format!("a: {overridden}\n\"a\": 2\n"));
             assert_eq!(node, yaml_to_node("a: 2\n"), "{overridden:?}");
         }
+    }
+
+    // Taking each overridden entry out of the mapping moves every later one.
+    #[test]
+    fn reading_many_keys_written_twice_scales() {
+        const KEYS: usize = 100_000;
+        let keys = |quote: &str| -> String {
+            let line = |i| format!("{quote}k{i}{quote}: {i}\n");
+            (0..KEYS).map(line).collect()
+        };
+        let text = keys("") + &keys("\"");
+        let read = within_a_minute(move || yaml_to_node(&text));
+        assert_eq!(read, yaml_to_node(&keys("")));
     }
 
     #[test]
@@ -1237,10 +1572,9 @@ mod tests {
     #[test]
     fn an_integer_key_outside_i64_is_refused_naming_it() {
         let refusal = Yaml::parse(b"m:\n  99999999999999999999: a\n").unwrap_err();
-        let ParseFailure::IntegerOutOfRange { literal, path } = refusal else {
+        let ParseFailure::IntegerOutOfRange { path } = refusal else {
             panic!("got {refusal:?}");
         };
-        assert_eq!(literal, "99999999999999999999");
         assert_eq!(path.render(Yaml::KIND.path_sep()), "m.99999999999999999999");
     }
 
@@ -1264,6 +1598,25 @@ mod tests {
     #[test]
     fn from_yaml_refuses_custom_tag() {
         assert!(yaml_to_node("a: !mytag 1\n").is_none());
+    }
+
+    #[test]
+    fn an_alias_inside_the_value_it_names_is_refused() {
+        for text in [
+            "b: &y\n  a: *y\n",
+            "b: &y\n  - [*y]\n",
+            "b: &y {*y : 1, c: 2}\n",
+            "b: &y {a: *y, 'a': 1}\n",
+        ] {
+            let failure = Yaml::parse(text.as_bytes()).unwrap_err();
+            assert!(
+                matches!(
+                    failure,
+                    ParseFailure::Unsupported("an alias inside the value it names")
+                ),
+                "{text:?}: {failure:?}"
+            );
+        }
     }
 
     #[test]

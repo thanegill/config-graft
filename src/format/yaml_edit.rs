@@ -3,8 +3,8 @@
 //! Instead of re-emitting the reconciled tree (which would drop comments), this
 //! applies the result onto the *original file text* as minimal byte-span edits,
 //! leaving every untouched region -- comments, blank lines, quoting, indentation
-//! -- byte-for-byte intact. saphyr's `MarkedYaml` gives the span of each key and
-//! value; we splice only the changed ranges.
+//! -- byte-for-byte intact. [`Tree`] says where each key and value is; only the
+//! changed ranges are spliced.
 //!
 //! Safety: a wrong edit would corrupt a user's config, so the edited text is
 //! **re-parsed and refused unless it parses back to exactly the reconciled
@@ -12,19 +12,24 @@
 //! which [`write_in_place`](super::write_in_place) runs on every edit). Any edit
 //! we can't make correctly aborts the write.
 
-use std::cell::OnceCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
+use std::mem;
 use std::ops::Range;
 
 use indexmap::IndexMap;
-use saphyr::{LoadableYamlNode, MarkedYaml, Marker, Yaml, YamlData};
+use saphyr::Yaml;
 
 use super::yaml::{
-    emit_without_marker, key_string, read_key, reads_as_plain_key, yaml_string, KeyKind, YamlLeaf,
-    MAX_IMPLICIT_KEY_CHARS,
+    emit_without_marker, read_key, yaml_string, KeyKind, YamlLeaf, MAX_IMPLICIT_KEY_CHARS,
 };
-use super::{mostly_crlf, Format, Yaml as YamlCodec};
+use super::yaml_match::longest_run;
+use super::yaml_spell::{
+    key_of, key_tag, written_plain, Form, KeySpellings, KeyTag, Origin, Source,
+};
+use super::yaml_tree::{ByteOffsets, Content, Layout, NodeId, Placed, Tree};
+use super::{mostly_crlf, EditsInPlace, Format, Written, Yaml as YamlCodec};
 use crate::error::{Error, Refusal};
+use crate::reconcile::{origins, Pairing};
 use crate::value::Node;
 use crate::warning::{DiagnosticPath, Step};
 
@@ -36,6 +41,7 @@ pub(super) fn edit(
     text: &str,
     target: &Node<YamlLeaf>,
     result: &Node<YamlLeaf>,
+    pairing: &Pairing,
 ) -> Result<String, Error> {
     let result_map = result
         .as_map()
@@ -44,50 +50,178 @@ pub(super) fn edit(
         .as_map()
         .ok_or_else(|| refuse("the target is not a mapping"))?;
 
-    // Anything unsupported refuses here.
-    let marked = MarkedYaml::load_from_str(text)
-        .map_err(|_| refuse("the target's spans could not be read"))?;
-    let mut edits = Vec::new();
-    match marked.as_slice() {
-        [root] if !root.data.is_null() && target_map.is_empty() => {
-            let offsets = ByteOffsets::new(text);
-            edits.extend(fill_empty_root(root, text, &offsets, result_map)?);
+    let tree = Tree::read(text).ok_or_else(|| {
+        refuse("the parser and the text disagree on where the target's values are")
+    })?;
+    let edited = |edits| edited(text, edits, target_map, result_map);
+    match tree.root() {
+        Some(root) if !tree.node(root).is_empty_scalar() && target_map.is_empty() => {
+            let filled = fill_empty_root(&tree, tree.node(root), result_map);
+            edited(filled.into_iter().collect())
         }
-        [root] if !root.data.is_null() => {
-            let offsets = ByteOffsets::new(text);
-            let mut walk = Walk::default();
-            diff_map(target_map, result_map, root, text, &offsets, &mut walk)?;
-            edits = walk.edits;
+        Some(root) if !tree.node(root).is_empty_scalar() => {
+            let settle = |lists| Plan::settle(&tree, root, target_map, result_map, pairing, lists);
+            let plan = settle(Lists::InPlace)?;
+            let out = edited(plan.edits);
+            let reads_back = |out: &Result<String, Error>| {
+                out.as_ref()
+                    .is_ok_and(|out| YamlCodec::reads_back(out, result, Written::InPlace).is_ok())
+            };
+            if plan.edited_lists.is_empty() || reads_back(&out) {
+                return out;
+            }
+            // A list edited in place can go wrong where one written again does
+            // not, as when an element moves past another that reuses the name of
+            // its anchor. An inner list is tried before the one it is in.
+            const TRIED: usize = 16;
+            for &list in plan.edited_lists.iter().take(TRIED) {
+                let out = settle(Lists::InPlaceBut(list)).and_then(|plan| edited(plan.edits));
+                if reads_back(&out) {
+                    return out;
+                }
+            }
+            edited(settle(Lists::WrittenAgain)?.edits)
         }
-        [] | [_] => edits.extend(append_to_empty(text, result_map)),
-        _ => return Err(refuse("the target holds more than one document")),
+        _ => edited(append_to_empty(text, result_map).into_iter().collect()),
     }
+}
+
+/// `text` with `edits` made, in its own line endings, or with an explicit `{}`
+/// where they leave nothing of `target`.
+fn edited(
+    text: &str,
+    mut edits: Vec<Edit>,
+    target: &IndexMap<String, Node<YamlLeaf>>,
+    result: &IndexMap<String, Node<YamlLeaf>>,
+) -> Result<String, Error> {
     let newline = if mostly_crlf(text) { "\r\n" } else { "\n" };
     if newline == "\r\n" {
         for edit in &mut edits {
-            edit.text = edit.text.replace('\n', "\r\n");
+            // Text moved within the file has its line endings already.
+            edit.text = edit.text.replace("\r\n", "\n").replace('\n', "\r\n");
         }
     }
 
-    let mut out = splice(text, edits).ok_or_else(|| refuse(SHARED_LINE))?;
-    if result_map.is_empty() && !target_map.is_empty() && holds_no_node(&out) {
-        // The line helpers split only on LF, so in a file broken by bare CRs a
-        // removal can swallow comments; the round-trip cannot see them, and the
-        // `{}` would make the over-deletion parse.
-        if text.replace("\r\n", "").contains('\r') {
-            return Err(refuse(
-                "pruning every key of a file with bare carriage returns could take its \
-                 comments with it",
-            ));
-        }
+    let mut out = splice(text, edits).ok_or_else(|| refuse("two of its edits would overlap"))?;
+    if result.is_empty() && !target.is_empty() && holds_no_node(&out) {
         out = with_empty_mapping(&out, newline);
     }
     Ok(out)
 }
 
-/// Why two edits of one line refuse: the second would rewrite text the first
-/// already rewrites.
-const SHARED_LINE: &str = "an entry shares a line with another entry this run rewrites";
+/// The edits that turn a target into its result.
+struct Plan {
+    edits: Vec<Edit>,
+    /// The lists that keep the text of their unchanged elements, inner ones first.
+    edited_lists: Vec<NodeId>,
+}
+
+impl Plan {
+    /// Walks the mapping `root` for its edits, and again as long as a walk finds
+    /// aliases its edits would leave without their anchor, or with another value
+    /// there: in a list those are then written as their value. Doing so can drop
+    /// further anchors, so a chain of them takes a walk each, and past a few every
+    /// changed list is written again instead.
+    fn settle(
+        tree: &Tree,
+        root: NodeId,
+        target: &IndexMap<String, Node<YamlLeaf>>,
+        result: &IndexMap<String, Node<YamlLeaf>>,
+        pairing: &Pairing,
+        lists: Lists,
+    ) -> Result<Self, Error> {
+        const WALKS: usize = 8;
+        let anchors = Anchors::of(tree);
+        let mut lost = BTreeSet::new();
+        let mut walks = 1;
+        loop {
+            let mut editor = Editor {
+                tree,
+                lists: if walks < WALKS {
+                    lists
+                } else {
+                    Lists::WrittenAgain
+                },
+                anchors: &anchors,
+                lost: &lost,
+                losing: BTreeSet::new(),
+                pairing: Some(pairing),
+                edits: Vec::new(),
+                edited_lists: Vec::new(),
+                path: DiagnosticPath::new(),
+                final_line_break: false,
+            };
+            editor.mapping(root, target, result, None)?;
+            if walks == WALKS || editor.losing.is_subset(&lost) {
+                return Ok(Plan {
+                    edits: editor.edits,
+                    edited_lists: editor.edited_lists,
+                });
+            }
+            let mut losing = editor.losing;
+            lost.append(&mut losing);
+            walks += 1;
+        }
+    }
+}
+
+/// Whether a changed list keeps the text of its unchanged elements.
+#[derive(Clone, Copy, PartialEq)]
+enum Lists {
+    InPlace,
+    /// All but one.
+    InPlaceBut(NodeId),
+    WrittenAgain,
+}
+
+/// The aliases of a text and the nodes they stand for, each where it starts.
+struct Anchors {
+    /// Each alias and the node it names, in order.
+    aliases: Vec<(usize, NodeId)>,
+    /// Each node some alias names, at its anchor, in order.
+    named: Vec<(usize, NodeId)>,
+    /// The aliases to each of those.
+    aliases_to: HashMap<NodeId, Vec<usize>>,
+}
+
+impl Anchors {
+    fn of(tree: &Tree) -> Self {
+        let aliases: Vec<_> = tree.aliases().collect();
+        let mut aliases_to: HashMap<NodeId, Vec<usize>> = HashMap::new();
+        for &(at, target) in &aliases {
+            aliases_to.entry(target).or_default().push(at);
+        }
+        let mut named: Vec<_> = aliases_to
+            .keys()
+            .map(|&id| (tree.node(id).outer, id))
+            .collect();
+        named.sort_unstable();
+        Anchors {
+            aliases,
+            named,
+            aliases_to,
+        }
+    }
+
+    fn aliases_in(&self, range: &Range<usize>) -> &[(usize, NodeId)] {
+        placed_in(&self.aliases, range)
+    }
+
+    fn named_in(&self, range: &Range<usize>) -> &[(usize, NodeId)] {
+        placed_in(&self.named, range)
+    }
+
+    fn aliases_to(&self, id: NodeId) -> &[usize] {
+        self.aliases_to.get(&id).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// The part of `places`, which are in order, that lies in `range`.
+fn placed_in<'a>(places: &'a [(usize, NodeId)], range: &Range<usize>) -> &'a [(usize, NodeId)] {
+    let first = places.partition_point(|&(at, _)| at < range.start);
+    let end = places.partition_point(|&(at, _)| at < range.end);
+    &places[first..end.max(first)]
+}
 
 fn refuse(why: &'static str) -> Error {
     Error::UnsafeEdit {
@@ -106,16 +240,15 @@ fn refuse_at(why: &'static str, path: &DiagnosticPath, key: &str) -> Error {
     }
 }
 
-/// Whether saphyr loads no node from `text`, or a single null one: what is left
+/// Whether `text` holds no node, or a single one with no text: what is left
 /// of a mapping once a prune removes every key is then only whitespace,
 /// comments, directives and document markers. Most YAML loaders read such a
 /// file as null, not as an empty mapping, so the prune writes an explicit `{}`.
 fn holds_no_node(text: &str) -> bool {
-    match MarkedYaml::load_from_str(text).as_deref() {
-        Ok([]) => true,
-        Ok([document]) => document.data.is_null(),
-        _ => false,
-    }
+    Tree::read(text).is_some_and(|tree| {
+        tree.root()
+            .is_none_or(|root| tree.node(root).is_empty_scalar())
+    })
 }
 
 /// `out`, which holds no node, with `{}` written on a line of its own: before
@@ -127,9 +260,11 @@ fn with_empty_mapping(out: &str, newline: &str) -> String {
     if out.trim().is_empty() {
         return empty_mapping;
     }
+    let offsets = ByteOffsets::new(out);
     let mut line_start = 0;
-    for line in out.split_inclusive('\n') {
-        let after_marker = line.strip_prefix("...");
+    while line_start < out.len() {
+        let line_end = offsets.line_end(line_start);
+        let after_marker = out[line_start..line_end].strip_prefix("...");
         if after_marker.is_some_and(|rest| rest.trim().is_empty() || rest.starts_with([' ', '\t']))
         {
             return format!(
@@ -138,9 +273,13 @@ fn with_empty_mapping(out: &str, newline: &str) -> String {
                 &out[line_start..]
             );
         }
-        line_start += line.len();
+        line_start = line_end;
     }
-    let separator = if out.ends_with('\n') { "" } else { newline };
+    let separator = if out.ends_with(['\r', '\n']) {
+        ""
+    } else {
+        newline
+    };
     format!("{out}{separator}{empty_mapping}")
 }
 
@@ -152,12 +291,12 @@ struct Edit {
 }
 
 /// `text` with every edit made, or `None` when an edit ends before it starts or
-/// two edits overlap. Insertions at one offset keep the order they were pushed
+/// past the text, or two edits overlap. Insertions at one offset keep the order they were pushed
 /// in, so a nested mapping's addition, pushed before its parent's, lands above
 /// it; `sort_by_key` is stable.
 fn splice(text: &str, mut edits: Vec<Edit>) -> Option<String> {
     edits.sort_by_key(|e| (e.start, e.end));
-    if edits.iter().any(|e| e.start > e.end)
+    if edits.iter().any(|e| e.start > e.end || e.end > text.len())
         || edits.windows(2).any(|pair| pair[0].end > pair[1].start)
     {
         return None;
@@ -185,7 +324,7 @@ fn append_to_empty(text: &str, rmap: &IndexMap<String, Node<YamlLeaf>>) -> Optio
         String::from("\n")
     };
     for (key, value) in rmap {
-        insert.push_str(&emit_entry(key, value, 0, &KeySpellings::default()));
+        insert.push_str(&emit_entry(key, None, value, None));
         insert.push('\n');
     }
     Some(Edit {
@@ -197,373 +336,184 @@ fn append_to_empty(text: &str, rmap: &IndexMap<String, Node<YamlLeaf>>) -> Optio
 
 /// The edit that replaces `root`, an empty mapping such as the `{}` a prune of
 /// every key writes, with every entry of `rmap` as a block mapping; `None` when
-/// `rmap` is empty. `diff_map` cannot add to it, having no entry to add after.
-/// The entries start at column 0; after a `---`, anchor or tag on the same line
-/// they start on the next one, so the marker stays on the mapping rather than
-/// its first key.
+/// `rmap` is empty. [`Editor::mapping`] cannot add to it, having no entry to add
+/// after. The entries start at column 0; after a `---`, anchor or tag on the
+/// same line they start on the next one, so the marker stays on the mapping
+/// rather than its first key. The mapping's comments go above them, those indented
+/// below it too, which would otherwise be the last entry's.
 fn fill_empty_root(
-    root: &MarkedYaml,
-    src: &str,
-    offsets: &ByteOffsets,
+    tree: &Tree,
+    root: &Placed,
     rmap: &IndexMap<String, Node<YamlLeaf>>,
-) -> Result<Option<Edit>, Error> {
+) -> Option<Edit> {
     if rmap.is_empty() {
-        return Ok(None);
+        return None;
     }
-    let outside = || refuse("a span lies outside the text");
-    let start = offsets.of(root.span.start).ok_or_else(outside)?;
-    let end = content_end(root, src, offsets).ok_or_else(outside)?;
     let entries: Vec<String> = rmap
         .iter()
-        .map(|(key, value)| emit_entry(key, value, 0, &KeySpellings::default()))
+        .map(|(key, value)| emit_entry(key, None, value, None))
         .collect();
-    let line_start = offsets.line_start(start);
-    let marker = src[line_start..start].trim_end_matches([' ', '\t']);
-    let (start, lead) = if marker.is_empty() {
-        (line_start, "")
+    let line_start = tree.offsets.line_start(root.start);
+    let marker = tree.src[line_start..root.start].trim_end_matches([' ', '\t']);
+    let line_end = tree.offsets.line_end(root.end);
+    let mut kept = KeptComments::default();
+    kept.add(tree, root.start, root.end);
+    kept.add(tree, root.end, line_end);
+    let end = past_indented_comments(tree, line_start, line_end);
+    kept.add_lines(tree, line_end, end);
+    let beside = if marker.is_empty() {
+        kept.beside.trim_start()
     } else {
-        (line_start + marker.len(), "\n")
+        kept.beside.as_str()
     };
-    Ok(Some(Edit {
-        start,
+    let lead = if marker.is_empty() && beside.is_empty() {
+        String::new()
+    } else {
+        format!("{beside}\n")
+    };
+    Some(Edit {
+        start: line_start + marker.len(),
         end,
-        text: format!("{lead}{}", entries.join("\n")),
-    }))
+        text: format!("{lead}{}{}\n", kept.below, entries.join("\n")),
+    })
 }
 
-/// The byte offsets of a text's chars (plus its length) and of its line feeds.
-///
-/// saphyr's `Marker::index` counts chars, though its doc says bytes, so every
-/// marker is translated here before it is used to slice the text. The line
-/// feeds find a line's bounds without scanning the line: every entry of a flow
-/// mapping written on one line asks for the bounds of that same line.
-struct ByteOffsets {
-    chars: Vec<usize>,
-    line_feeds: Vec<usize>,
-}
-
-impl ByteOffsets {
-    fn new(text: &str) -> Self {
-        Self {
-            chars: text
-                .char_indices()
-                .map(|(byte, _)| byte)
-                .chain([text.len()])
-                .collect(),
-            line_feeds: text.match_indices('\n').map(|(byte, _)| byte).collect(),
-        }
-    }
-
-    fn of(&self, marker: Marker) -> Option<usize> {
-        self.chars.get(marker.index()).copied()
-    }
-
-    /// Byte index of the start of the line containing `idx`.
-    fn line_start(&self, idx: usize) -> usize {
-        let feeds_before = self.line_feeds.partition_point(|&feed| feed < idx);
-        feeds_before
-            .checked_sub(1)
-            .map_or(0, |last| self.line_feeds[last] + 1)
-    }
-
-    /// Byte index past the newline ending the line containing `idx` (or EOF).
-    fn line_end(&self, idx: usize) -> usize {
-        let feeds_before = self.line_feeds.partition_point(|&feed| feed < idx);
-        match self.line_feeds.get(feeds_before) {
-            Some(feed) => feed + 1,
-            None => self.chars[self.chars.len() - 1],
-        }
-    }
-}
-
-/// One entry of a marked mapping, with its spans as byte offsets into the text.
-struct MarkedEntry<'a> {
-    key: String,
-    /// What the key is: a string, or a number or bool named as one.
-    key_kind: KeyKind,
-    key_start: usize,
-    key_end: usize,
-    value: &'a MarkedYaml<'a>,
-    value_start: usize,
-    value_end: usize,
-    /// Just past the entry's last content, as [`entry_content_end`] finds it.
+/// One entry of a mapping being edited, or one element of a sequence.
+struct Child {
+    /// Where its text starts: at its `-` or an explicit key's `?`, or else at any
+    /// anchor or tag before the key or the element.
+    start: usize,
+    /// Just past an entry's `:`, when it has one.
+    lead: Option<usize>,
+    value: NodeId,
+    /// Just past its last content.
     content_end: usize,
-    /// Where the entry's text ends: past its last line of content, including a
+    /// Where its lines end: past the line of its last content, including a
     /// block scalar's trailing blank lines.
     end: usize,
-    /// `end`, plus the comment lines after a block collection that are indented
-    /// under its key.
+    /// `end`, plus, in a block collection, the comments below that are its own (see
+    /// [`past_indented_comments`]) and the blank lines [`Tree::past_kept_lines`]
+    /// adds.
     end_with_comments: usize,
 }
 
-/// Ordered entries of a marked mapping, each named by [`key_string`] as the
-/// reader names it, or `None` if the node is not a mapping of scalar keys or a
-/// marker lies outside the text.
-fn marked_entries<'a>(
-    node: &'a MarkedYaml<'a>,
-    src: &str,
-    offsets: &ByteOffsets,
-) -> Option<Vec<MarkedEntry<'a>>> {
-    let YamlData::Mapping(m) = &node.data else {
-        return None;
-    };
-    let mut out = Vec::with_capacity(m.len());
-    for (k, v) in m {
-        let YamlData::Value(scalar) = &k.data else {
-            return None;
-        };
-        let key = key_string(scalar).ok()?;
-        let key_kind = KeyKind::of(scalar);
-        let key_start = offsets.of(k.span.start)?;
-        let content_end = entry_content_end(k, v, src, offsets)?;
-        let end = line_after(src, offsets, content_end);
-        let end_with_comments = if is_block_collection(v, src, offsets)? {
-            past_indented_comments(src, offsets, key_start, end)
-        } else {
-            end
-        };
-        out.push(MarkedEntry {
-            key,
-            key_kind,
-            key_start,
-            key_end: offsets.of(k.span.end)?,
-            value: v,
-            value_start: offsets.of(v.span.start)?,
-            value_end: offsets.of(v.span.end)?,
-            content_end,
-            end,
-            end_with_comments,
-        });
-    }
-    Some(out)
-}
-
-/// Byte offset just past the last content of the entry `key: value`, or `None`
-/// if a marker lies outside the text.
-fn entry_content_end(
-    key: &MarkedYaml,
-    value: &MarkedYaml,
-    src: &str,
-    offsets: &ByteOffsets,
-) -> Option<usize> {
-    if is_empty_leaf(value, src, offsets) {
-        empty_value_end(key, value, src, offsets)
-    } else {
-        content_end(value, src, offsets)
+impl Child {
+    /// Where its own text is, without the rest of its last line.
+    fn range(&self) -> Range<usize> {
+        self.start..self.content_end
     }
 }
 
-/// Byte offset just past the last content of `node`, or `None` if a marker lies
-/// outside the text. A block collection's own span runs on to the next token,
-/// past any comments and blank lines in between, so its end is taken from its
-/// deepest last child instead. A flow collection ends at its closing bracket,
-/// which [`closing_bracket`] finds past a trailing comma. An alias to a
-/// collection ends with its own `*name`, not at its children.
-fn content_end(node: &MarkedYaml, src: &str, offsets: &ByteOffsets) -> Option<usize> {
-    let mut node = node;
-    loop {
-        let span_end = offsets.of(node.span.end)?;
-        if is_collection_alias(node) {
-            return Some(span_end);
-        }
-        if let Some(close) = closing_bracket(node, src, offsets) {
-            return Some(close + 1);
-        }
-        node = match &node.data {
-            YamlData::Mapping(m) => match m.iter().next_back() {
-                Some((key, value)) if is_empty_leaf(value, src, offsets) => {
-                    return empty_value_end(key, value, src, offsets)
-                }
-                Some((_, value)) => value,
-                None => return Some(span_end),
-            },
-            YamlData::Sequence(items) => match items.last() {
-                Some(item) if is_empty_leaf(item, src, offsets) => {
-                    return Some(back_over_comments(
-                        src,
-                        offsets,
-                        offsets.of(item.span.start)?,
-                    ))
-                }
-                Some(item) => item,
-                None => return Some(span_end),
-            },
-            _ => return Some(span_end),
-        };
+/// The key of a [`Child`].
+struct Key {
+    /// The key as the reader names it.
+    name: String,
+    /// What the key is: a string, or a number or bool named as one.
+    kind: KeyKind,
+    node: NodeId,
+}
+
+/// The entries of a mapping in the target, key and child in step.
+struct Entries {
+    keys: Vec<Key>,
+    children: Vec<Child>,
+    by_name: HashMap<String, usize>,
+}
+
+impl Entries {
+    fn find(&self, name: &str) -> Option<usize> {
+        self.by_name.get(name).copied()
     }
 }
 
-/// Byte offset just past the last token of the entry `key: value`, whose value
-/// has no text of its own (`k:`, `k: !!str`, `k: &a`, `? k`, `{k, ...}`), or
-/// `None` if a marker lies outside the text. When the entry has its own `:`
-/// with nothing after it (`k:`, or a bare `:` line), saphyr puts the value's
-/// span on that `:`, which ends the entry. Otherwise the span can start at the
-/// next token, past comments, so it backs up over them but not above the key;
-/// in a flow mapping that token is the `,` or bracket after the entry, and the
-/// spaces before it are not the entry's either.
-fn empty_value_end(
-    key: &MarkedYaml,
-    value: &MarkedYaml,
-    src: &str,
-    offsets: &ByteOffsets,
-) -> Option<usize> {
-    let key_end = offsets.of(key.span.end)?;
-    let value_pos = offsets.of(value.span.start)?;
-    if is_bare_colon(src, key_end, value_pos) {
-        return Some(value_pos + 1);
-    }
-    let mut end = back_over_comments(src, offsets, value_pos);
-    if src[end..].starts_with(FLOW_INDICATORS) {
-        end = src[..end].trim_end_matches([' ', '\t']).len();
-    }
-    Some(key_end.max(end))
-}
-
-/// The characters that open and close flow collections and separate their
-/// entries. No anchor or tag shorthand, and no plain scalar's first character,
-/// can be one of them.
-const FLOW_INDICATORS: [char; 5] = [',', '[', ']', '{', '}'];
-
-/// Whether `src` holds at `colon` a `:` followed by whitespace or the end of
-/// the text, the indicator saphyr puts an empty value's span on, for the key
-/// that ends at `key_end`. On the key's own line a flow indicator may follow it
-/// too (`{k:}`); on a later line that would be a key starting with `:` (`:,x`).
-fn is_bare_colon(src: &str, key_end: usize, colon: usize) -> bool {
-    let mut chars = src[colon..].chars();
-    let on_the_keys_line = src
-        .get(key_end..colon)
-        .is_some_and(|between| !between.contains(['\r', '\n']));
-    chars.next() == Some(':')
-        && chars.next().is_none_or(|next| {
-            next.is_whitespace() || (on_the_keys_line && FLOW_INDICATORS.contains(&next))
-        })
-}
-
-/// Whether `node` is a scalar, tag or anchor with no text of its own. saphyr
-/// gives most such values an empty span, but in a flow mapping one after an
-/// anchor or tag (`{k: &a , ...}`), or after a key with no `:` (`{k, ...}`),
-/// gets a span that starts on the `,` or bracket after it.
-fn is_empty_leaf(node: &MarkedYaml, src: &str, offsets: &ByteOffsets) -> bool {
-    !matches!(node.data, YamlData::Mapping(_) | YamlData::Sequence(_))
-        && (node.span.start == node.span.end
-            || offsets
-                .of(node.span.start)
-                .is_some_and(|start| src[start..].starts_with(FLOW_INDICATORS)))
-}
-
-/// Whether `node` is an alias (`*name`) to a non-empty mapping or sequence.
-/// saphyr gives such an alias its own span but copies the anchored node's
-/// children with theirs, so its first child starts before it does.
-fn is_collection_alias(node: &MarkedYaml) -> bool {
-    let first_child = match &node.data {
-        YamlData::Mapping(m) => m.iter().next().map(|(key, _)| key),
-        YamlData::Sequence(items) => items.first(),
-        _ => None,
-    };
-    first_child.is_some_and(|child| child.span.start.index() < node.span.start.index())
-}
-
-/// Whether `node` is a block mapping or sequence written out in place (not an
-/// alias to one), or `None` if a marker lies outside the text.
-fn is_block_collection(node: &MarkedYaml, src: &str, offsets: &ByteOffsets) -> Option<bool> {
-    if !matches!(node.data, YamlData::Mapping(_) | YamlData::Sequence(_))
-        || is_collection_alias(node)
-    {
-        return Some(false);
-    }
-    let span_end = offsets.of(node.span.end)?;
-    Some(!src[span_end..].starts_with(['}', ']']))
-}
-
-/// For an empty value, whose span saphyr may place at the next token: when only
-/// spaces or a comment precede `pos` on its line, the start of the earliest of
-/// the blank or comment-only lines ending there; otherwise `pos`. The walk ends
-/// on an empty sequence item's own `-` line, which is never blank or a comment.
-fn back_over_comments(src: &str, offsets: &ByteOffsets, pos: usize) -> usize {
-    let mut start = offsets.line_start(pos);
-    let before = src[start..pos].trim();
-    if !(before.is_empty() || before.starts_with('#')) {
-        return pos;
-    }
-    while let Some(previous) = start.checked_sub(1).map(|i| offsets.line_start(i)) {
-        let body = src[previous..start].trim();
-        if !(body.is_empty() || body.starts_with('#')) {
-            break;
-        }
-        start = previous;
-    }
-    start
-}
-
-/// Byte offset just past the line that `content_end` ends. A block scalar ends
-/// after the indentation of the line that follows it, so a `content_end` with
-/// only spaces before it on its line ends where that line starts.
-fn line_after(src: &str, offsets: &ByteOffsets, content_end: usize) -> usize {
-    let start = offsets.line_start(content_end);
-    if src[start..content_end].bytes().all(|b| b == b' ') {
-        start
-    } else {
-        offsets.line_end(content_end)
-    }
-}
-
-/// `end`, moved past the comment lines that directly follow it and are indented
-/// deeper than the entry whose key starts at `key_start`.
-fn past_indented_comments(src: &str, offsets: &ByteOffsets, key_start: usize, end: usize) -> usize {
-    let indent = entry_indent(src, offsets, key_start);
+/// `end`, moved past the comments that follow it, after blank lines or not, and are
+/// indented deeper than the entry that starts at `start`: those belong to it.
+fn past_indented_comments(tree: &Tree, start: usize, end: usize) -> usize {
+    let indent = column(tree, start);
     let mut end = end;
     loop {
-        let next = offsets.line_end(end);
-        let line = &src[end..next];
-        let body = line.trim_start_matches(' ');
-        if !body.starts_with('#') || line.len() - body.len() <= indent {
+        let rest = tree.src[end..].trim_start_matches([' ', '\t', '\r', '\n']);
+        let at = tree.src.len() - rest.len();
+        if !rest.starts_with('#') || column(tree, at) <= indent {
             return end;
         }
-        end = next;
+        end = tree.offsets.line_end(at);
     }
 }
 
-/// Byte offset of the closing bracket of `node`, a mapping or sequence, when it
-/// is written in flow form, or `None`. saphyr ends a flow collection's span at
-/// its bracket, or a flow mapping's at a trailing comma, which whitespace, line
-/// breaks and comments may then separate from the bracket. An alias to a
-/// collection opens with its `*`, not a bracket, and its span can end at the
-/// bracket of the collection holding it.
-fn closing_bracket(node: &MarkedYaml, src: &str, offsets: &ByteOffsets) -> Option<usize> {
-    let (open, close) = match node.data {
-        YamlData::Mapping(_) => ('{', '}'),
-        YamlData::Sequence(_) => ('[', ']'),
-        _ => return None,
+/// `line` up to its comment and the white space before that, and the two of them,
+/// without its line break.
+fn split_comment(line: &str) -> (&str, &str) {
+    let is_blank = [' ', '\t'];
+    let starts_a_comment = |&(at, _): &(usize, &str)| at == 0 || line[..at].ends_with(is_blank);
+    let Some((at, _)) = line.match_indices('#').find(starts_a_comment) else {
+        return (line, "");
     };
-    if !src[offsets.of(node.span.start)?..].starts_with(open) {
-        return None;
-    }
-    let rest = &src[offsets.of(node.span.end)?..];
-    let rest = rest.strip_prefix(',').map_or(rest, |after_comma| {
-        let mut after_comma = after_comma.trim_start();
-        while after_comma.starts_with('#') {
-            after_comma = after_comma
-                .split_once('\n')
-                .map_or("", |(_, next)| next)
-                .trim_start();
+    let text = line[..at].trim_end_matches(is_blank);
+    (text, line[text.len()..].trim_end())
+}
+
+/// The comments that stay with an entry or element whose value is written again.
+#[derive(Default)]
+struct KeptComments {
+    /// Those on its own lines, each with the white space before it.
+    beside: String,
+    /// Those on lines of their own below it, as whole lines.
+    below: String,
+}
+
+impl KeptComments {
+    /// Adds the comments between `from`, which is on a line of the entry, and `to`.
+    fn add(&mut self, tree: &Tree, from: usize, to: usize) {
+        let mut at = from;
+        while at < to {
+            let end = tree.offsets.line_end(at).min(to);
+            let (text, comment) = split_comment(&tree.src[at..end]);
+            if at == from || !text.is_empty() {
+                self.beside.push_str(comment);
+            } else {
+                self.add_lines(tree, at, end);
+            }
+            at = end;
         }
-        after_comma
-    });
-    rest.starts_with(close).then(|| src.len() - rest.len())
+    }
+
+    /// Adds the comments on lines of their own from `from`, the start of a line, to
+    /// `to`.
+    fn add_lines(&mut self, tree: &Tree, from: usize, to: usize) {
+        let mut at = from;
+        while at < to {
+            let end = tree.offsets.line_end(at).min(to);
+            let line = &tree.src[at..end];
+            if line.trim_start().starts_with('#') {
+                self.below.push_str(line.trim_end());
+                self.below.push('\n');
+            }
+            at = end;
+        }
+    }
+
+    /// `text`, an entry or element written at the column `indent`, with the comments.
+    /// Those of an element that is a collection go on its `-`'s line, with the
+    /// collection below, since beside its first child they would be that child's.
+    fn written_into(&self, text: &str, indent: usize, is_collection_element: bool) -> String {
+        let Self { beside, below } = self;
+        if beside.is_empty() && below.is_empty() {
+            return text.to_string();
+        }
+        if is_collection_element {
+            let children = &text["-".len()..];
+            return format!("-{beside}\n{below}{} {children}", " ".repeat(indent));
+        }
+        let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
+        let written = format!("{first}{beside}\n{below}{rest}");
+        written.trim_end_matches('\n').to_string()
+    }
 }
 
-/// Whether `node` is a mapping written in flow form, `{...}`.
-fn is_flow_mapping(node: &MarkedYaml, src: &str, offsets: &ByteOffsets) -> bool {
-    matches!(node.data, YamlData::Mapping(_))
-        && offsets
-            .of(node.span.start)
-            .is_some_and(|start| src[start..].starts_with('{'))
-}
-
-/// Whether `node` is a mapping or sequence written in flow form (`{a: 1}`,
-/// `[]`) rather than as an alias to one.
-fn is_flow_collection(node: &MarkedYaml, src: &str, offsets: &ByteOffsets) -> bool {
-    closing_bracket(node, src, offsets).is_some()
+/// How far into its line `at` is.
+fn column(tree: &Tree, at: usize) -> usize {
+    at - tree.offsets.line_start(at)
 }
 
 /// Whether `old` is an empty mapping or sequence that `new` fills.
@@ -576,106 +526,98 @@ fn fills_an_empty_collection(old: &Node<YamlLeaf>, new: &Node<YamlLeaf>) -> bool
     is_empty(old) == Some(true) && is_empty(new) == Some(false)
 }
 
-/// Where a new scalar goes in place of an entry's scalar value: the byte range
-/// it replaces, with the text that has to come before and after it there.
-struct ScalarSlot<'a> {
+/// Where a new value goes in place of an old one: the byte range it replaces,
+/// with the text that has to come before and after it there.
+struct ValueSlot<'a> {
     start: usize,
     end: usize,
     before: String,
     after: &'a str,
 }
 
-impl<'a> ScalarSlot<'a> {
-    /// The slot of `entry`'s value, or `None` when the entry has to be
-    /// re-rendered whole instead. saphyr's value span is the slot for most
-    /// scalars. It is not for these, and the slot keeps a comment on the line:
+impl<'a> ValueSlot<'a> {
+    /// The slot of `child`'s value, for a new scalar or one written in flow
+    /// form. It is the value's own text, from any tag before it, which would
+    /// retype the new value (`k: !!str 5`); an anchor before the tag stays. The
+    /// slot keeps a comment on the value's line, so it differs for these:
     ///
-    /// - A tag would retype the new value (`k: !!str 5`), so the slot starts at
-    ///   the tag when the value follows it on its line. An anchor before it
-    ///   stays.
-    /// - An empty value (`k:`, `k: # c`, `k: &a`, `k: !!str`, `k: |`) has no
-    ///   text of its own (see [`is_empty_leaf`]). The new value goes after the
-    ///   `:`, over any anchor, tag or header there, and so does one for a block
-    ///   scalar whose content is blank. An explicit `? k` with no `:` gets a
-    ///   `: value` line of its own below the key, and a key with no `:` in a
+    /// - A tag on an earlier line than a scalar stays, with the comment that
+    ///   may follow it. One before a flow collection goes, comment and all.
+    /// - A value with no text of its own (`k:`, `k: # c`, `k: &a`, `k: !!str`,
+    ///   and `k: |` with only blank lines below it) is written after the `:`,
+    ///   over any anchor, tag or header there. With no `:` either, an explicit
+    ///   `? k` gets a `: value` line of its own below the key, and a key in a
     ///   flow mapping (`{k, ...}`) gets `: value` right after it.
-    /// - A block scalar's span starts at its first line of content, below the
-    ///   `|` or `>` header, and runs on past any blank lines after its last.
-    ///   The slot runs from the header (or a tag before it) to the end of that
-    ///   last line, and keeps whatever follows the header on its line.
-    fn of(entry: &MarkedEntry, src: &'a str, offsets: &ByteOffsets) -> Option<Self> {
-        let (start, end) = (entry.value_start, entry.value_end);
-        let properties = ValueProperties::after(src, entry.key_end);
-        if is_empty_leaf(entry.value, src, offsets) {
-            let Some(properties) = properties else {
-                if src[entry.key_end..]
-                    .trim_start()
-                    .starts_with(FLOW_INDICATORS)
-                {
-                    return Some(ScalarSlot {
-                        start: entry.key_end,
-                        end: entry.key_end,
-                        before: ": ".to_string(),
-                        after: "",
-                    });
+    /// - A block scalar's slot runs from its header to the end of its last line
+    ///   of content, and keeps whatever follows the header on its line.
+    fn of(tree: &Tree<'a>, child: &Child, in_flow: bool) -> Self {
+        let src = tree.src;
+        let value = tree.node(child.value);
+        let on_one_line = |from: usize, to: usize| !src[from..to].contains(['\r', '\n']);
+        let without_text = |end: usize| match child.lead {
+            None if in_flow => ValueSlot {
+                start: child.content_end,
+                end: child.content_end,
+                before: ": ".to_string(),
+                after: "",
+            },
+            None => Self::on_a_line_below(tree, child),
+            Some(lead) if on_one_line(lead, value.outer) => ValueSlot {
+                start: lead,
+                end,
+                before: " ".to_string(),
+                after: "",
+            },
+            Some(_) => ValueSlot {
+                start: value.outer,
+                end,
+                before: String::new(),
+                after: "",
+            },
+        };
+        let tag = value.tag.as_ref().map(|tag| tag.start);
+        let from_the_tag = |keep_above: bool| match tag {
+            Some(tag) if !keep_above || on_one_line(tag, value.start) => tag,
+            _ => value.start,
+        };
+        match &value.content {
+            Content::Empty => without_text(value.end),
+            Content::Scalar {
+                block: Some(block), ..
+            } => {
+                let content = src[block.lines.clone()].trim_end_matches([' ', '\t', '\r', '\n']);
+                if content.is_empty() {
+                    return without_text(block.header_end);
                 }
-                return Some(Self::on_a_line_below(entry, src, offsets));
-            };
-            return Some(ScalarSlot {
-                start: properties.colon_end,
-                end: properties.end,
-                before: " ".to_string(),
-                after: "",
-            });
-        }
-        let Some(properties) = properties else {
-            return Some(ScalarSlot {
-                start,
-                end,
+                let after_header = &src[block.header_end..];
+                let line_end = after_header.find(['\r', '\n']).unwrap_or(0);
+                ValueSlot {
+                    start: from_the_tag(true),
+                    end: block.lines.start + content.len(),
+                    before: String::new(),
+                    after: &after_header[..line_end],
+                }
+            }
+            _ => ValueSlot {
+                start: from_the_tag(!value.is_flow_collection()),
+                end: value.end,
                 before: String::new(),
                 after: "",
-            });
-        };
-        let Some(header) = properties.header else {
-            let tag_on_the_value_line = properties
-                .retyping_start
-                .filter(|&tag| !src[tag..start].contains(['\r', '\n']));
-            return Some(ScalarSlot {
-                start: tag_on_the_value_line.unwrap_or(start),
-                end,
-                before: String::new(),
-                after: "",
-            });
-        };
-        let content = src[start..end].trim_end_matches([' ', '\t', '\r', '\n']);
-        if content.is_empty() {
-            return Some(ScalarSlot {
-                start: properties.colon_end,
-                end: properties.end,
-                before: " ".to_string(),
-                after: "",
-            });
+            },
         }
-        let header_line_end = header + src[header..].find(['\r', '\n'])?;
-        Some(ScalarSlot {
-            start: properties.retyping_start.unwrap_or(header),
-            end: start + content.len(),
-            before: String::new(),
-            after: &src[properties.end..header_line_end],
-        })
     }
 
     /// The slot for the value of an explicit `? key` written with no `:`: a
-    /// line of its own after the key's line, at the `?`'s indent.
-    fn on_a_line_below(entry: &MarkedEntry, src: &str, offsets: &ByteOffsets) -> Self {
-        let at = offsets.line_end(entry.key_end);
-        let indent = " ".repeat(entry_indent(src, offsets, entry.key_start));
-        let (before, after) = if src[..at].ends_with('\n') {
+    /// line of its own after the key's line, at the `?`'s column.
+    fn on_a_line_below(tree: &Tree, child: &Child) -> Self {
+        let at = tree.offsets.line_end(child.content_end);
+        let indent = " ".repeat(column(tree, child.start));
+        let (before, after) = if tree.src[..at].ends_with('\n') {
             (format!("{indent}: "), "\n")
         } else {
             (format!("\n{indent}: "), "")
         };
-        ScalarSlot {
+        ValueSlot {
             start: at,
             end: at,
             before,
@@ -692,621 +634,1010 @@ impl<'a> ScalarSlot<'a> {
     }
 }
 
-/// What follows an entry's key up to its value's text: the `:` indicator, maybe
-/// on a line of its own after an explicit key and any comments, then on its
-/// line any anchors and tags and a block scalar header.
-struct ValueProperties {
-    /// Just past the `:`.
-    colon_end: usize,
-    /// Where the first tag or block scalar header starts: what a new value must
-    /// not be written after.
-    retyping_start: Option<usize>,
-    /// Where the `|` or `>` header starts, when the value is a block scalar.
-    header: Option<usize>,
-    /// Just past the last anchor, tag or header.
-    end: usize,
-}
-
-impl ValueProperties {
-    /// The properties after a key that ends at `key_end`, or `None` when no `:`
-    /// followed by whitespace comes next.
-    fn after(src: &str, key_end: usize) -> Option<Self> {
-        let mut rest = src[key_end..].trim_start();
-        while rest.starts_with('#') {
-            rest = rest
-                .split_once('\n')
-                .map_or("", |(_, next)| next)
-                .trim_start();
-        }
-        let colon = src.len() - rest.len();
-        if !is_bare_colon(src, key_end, colon) {
-            return None;
-        }
-        let colon_end = colon + 1;
-        let (mut retyping_start, mut header, mut end) = (None, None, colon_end);
-        while header.is_none() {
-            let rest = &src[end..];
-            let token = rest.trim_start_matches([' ', '\t']);
-            if !token.starts_with(['&', '!', '|', '>']) {
-                break;
-            }
-            let token_start = end + rest.len() - token.len();
-            if !token.starts_with('&') {
-                retyping_start.get_or_insert(token_start);
-            }
-            if token.starts_with(['|', '>']) {
-                header = Some(token_start);
-            }
-            let token_len =
-                token.find(|c: char| c.is_ascii_whitespace() || FLOW_INDICATORS.contains(&c));
-            end = token_start + token_len.unwrap_or(token.len());
-        }
-        Some(ValueProperties {
-            colon_end,
-            retyping_start,
-            header,
-            end,
-        })
-    }
-}
-
-/// What [`diff_map`] gathers as it walks the target: the edits, where each
-/// removal or re-render starts, and the key path of the mapping it is in.
-#[derive(Default)]
-struct Walk {
+/// Walks the target and the result together and gathers the edits that turn one
+/// into the other.
+struct Editor<'t> {
+    tree: &'t Tree<'t>,
+    lists: Lists,
+    anchors: &'t Anchors,
+    /// Where each alias is that an earlier walk found to lose its anchor, or the
+    /// value it has there, by the edits.
+    lost: &'t BTreeSet<usize>,
+    /// The same, as this walk finds them.
+    losing: BTreeSet<usize>,
+    /// The merge's pairing of what is being edited, when it paired any record there
+    /// or below.
+    pairing: Option<&'t Pairing>,
     edits: Vec<Edit>,
-    line_edit_starts: HashSet<usize>,
+    edited_lists: Vec<NodeId>,
+    /// The key path of the collection being edited.
     path: DiagnosticPath,
     /// Whether an addition already puts a line break at the end of a text
     /// that has none there.
     final_line_break: bool,
-    /// The text's [`scalar_tags`], read once some key's tag is asked about.
-    key_tags: OnceCell<HashMap<usize, bool>>,
 }
 
-impl Walk {
-    fn key_tags(&self, src: &str, offsets: &ByteOffsets) -> &HashMap<usize, bool> {
-        self.key_tags.get_or_init(|| scalar_tags(src, offsets))
+impl<'t> Editor<'t> {
+    fn insert(&mut self, at: usize, text: String) {
+        self.replace(at..at, text);
     }
-}
 
-/// Diff `tmap` to `rmap` for one mapping (whose marked node is `node`), pushing
-/// edits. Recurses into mappings non-empty on both sides. A block mapping the
-/// result empties, or an empty `{}` it fills, is re-rendered whole: deleting
-/// its last entry would leave `key:`, which reads as null, and an empty `{}`
-/// has no entry to add after.
-/// In a flow mapping, where a block entry would not parse, any other changed
-/// value is written in flow form over the slot a scalar would take, run on to
-/// the closing bracket when the old value is a flow collection. So is a value
-/// that was a flow collection in a block mapping, which keeps an anchor before
-/// it and a comment after it, unless it was an empty `{}` or `[]` the result
-/// fills: that is re-rendered as a block, since `{}` is how an emptied block
-/// mapping is written.
-///
-/// `walk.line_edit_starts` holds where every removal or re-render in a block
-/// mapping made so far starts. Each runs from its line's start past its key,
-/// so two that start together overlap, which [`splice`] refuses; the second
-/// refuses at once: on a long line, the edits that would follow it each cost
-/// as much as the line. A flow mapping's removals take ranges of their own
-/// (see [`FlowMapping::removals`]), which never share a start.
-fn diff_map(
-    tmap: &IndexMap<String, Node<YamlLeaf>>,
-    rmap: &IndexMap<String, Node<YamlLeaf>>,
-    node: &MarkedYaml,
-    src: &str,
-    offsets: &ByteOffsets,
-    walk: &mut Walk,
-) -> Result<(), Error> {
-    let entries = marked_entries(node, src, offsets).ok_or_else(|| Error::UnsafeEdit {
-        kind: YamlCodec::KIND,
-        refusal: Refusal::because("a key is not a plain string, or a span lies outside the text")
-            .at(walk.path.clone()),
-    })?;
-    let mut by_key: HashMap<&str, &MarkedEntry> = HashMap::with_capacity(entries.len());
-    for entry in &entries {
-        by_key.entry(&entry.key).or_insert(entry);
-    }
-    let find = |key: &str| by_key.get(key).copied();
-    let flow = closing_bracket(node, src, offsets)
-        .zip(offsets.of(node.span.start))
-        .map(|(close, open)| FlowMapping {
-            starts: flow_entry_starts(&entries, open, src),
-            open,
-            close,
+    fn replace(&mut self, range: Range<usize>, text: String) {
+        self.edits.push(Edit {
+            start: range.start,
+            end: range.end,
+            text,
         });
-    let missing = |key: &str, path: &DiagnosticPath| {
-        refuse_at("the key has no entry in the target's text", path, key)
-    };
-    let push_line_edit = |edit: Edit, walk: &mut Walk| {
-        if !walk.line_edit_starts.insert(edit.start) {
-            return false;
-        }
-        walk.edits.push(edit);
-        true
-    };
+    }
 
-    // Removed keys: in a block mapping, the entry's whole lines; in a flow
-    // mapping, see `FlowMapping::removals`.
-    for (k, _) in tmap {
-        if !rmap.contains_key(k) {
-            let entry = find(k).ok_or_else(|| missing(k, &walk.path))?;
-            if flow.is_some() {
+    fn refuse(&self, why: &'static str) -> Error {
+        Error::UnsafeEdit {
+            kind: YamlCodec::KIND,
+            refusal: Refusal::because(why).at(self.path.clone()),
+        }
+    }
+
+    /// Notes that no anchor in `range` is there for an alias any more.
+    fn drop_anchors(&mut self, range: Range<usize>) {
+        for &(_, id) in self.anchors.named_in(&range) {
+            self.losing.extend(self.anchors.aliases_to(id));
+        }
+    }
+
+    fn has_lost_alias(&self, range: Range<usize>) -> bool {
+        self.lost.range(range).next().is_some()
+    }
+
+    /// A child of the collection `parent`.
+    fn child(&self, parent: &Placed, start: usize, lead: Option<usize>, id: NodeId) -> Child {
+        let tree = self.tree;
+        let value = tree.node(id);
+        let end = tree.line_after(value.end);
+        let end_with_comments = if parent.is_block_collection() {
+            past_indented_comments(tree, start, end)
+        } else {
+            end
+        };
+        Child {
+            start,
+            lead,
+            value: id,
+            content_end: value.end,
+            end,
+            end_with_comments: tree.past_kept_lines(end_with_comments),
+        }
+    }
+
+    /// The entries of the mapping `id`, or `None` when it is not one or a key
+    /// is not a scalar the reader names.
+    fn entries(&self, id: NodeId) -> Option<Entries> {
+        let tree = self.tree;
+        let node = tree.node(id);
+        let Content::Mapping { entries, .. } = &node.content else {
+            return None;
+        };
+        let mut out = Entries {
+            keys: Vec::with_capacity(entries.len()),
+            children: Vec::with_capacity(entries.len()),
+            by_name: HashMap::with_capacity(entries.len()),
+        };
+        for entry in entries {
+            let (name, kind) = key_of(tree, entry.key)?;
+            out.by_name.insert(name.clone(), out.keys.len());
+            out.keys.push(Key {
+                name,
+                kind,
+                node: entry.key,
+            });
+            out.children
+                .push(self.child(node, entry.start, entry.colon_end, entry.value));
+        }
+        Some(out)
+    }
+
+    /// Edits the mapping `id` from `tmap` to `rmap`, both non-empty: drops,
+    /// changes and adds its entries. Goes into mappings non-empty on both sides.
+    /// `list` is what the target writes here in the elements of the list the
+    /// mapping is in, if it is in one.
+    fn mapping(
+        &mut self,
+        id: NodeId,
+        tmap: &IndexMap<String, Node<YamlLeaf>>,
+        rmap: &IndexMap<String, Node<YamlLeaf>>,
+        list: Option<&KeySpellings>,
+    ) -> Result<(), Error> {
+        let tree = self.tree;
+        let entries = self
+            .entries(id)
+            .ok_or_else(|| self.refuse("a key of the mapping is not a scalar"))?;
+        let style = (!tree.node(id).is_block_collection()).then(|| FlowStyle::of(tree, &entries));
+        for (name, value) in rmap {
+            let Some(old) = tmap.get(name) else { continue };
+            let is_kept = old == value && (list.is_none() || self.lost.is_empty());
+            if is_kept {
                 continue;
             }
-            let removal = Edit {
-                start: offsets.line_start(entry.key_start),
-                end: entry.end_with_comments,
-                text: String::new(),
+            self.path.push(Step::Key(name.clone()));
+            let outer = self.pairing;
+            self.pairing = outer.and_then(|pairing| pairing.key(name));
+            let at = entries
+                .find(name)
+                .ok_or_else(|| self.refuse("the key has no entry in the target's text"))?;
+            let place = Place {
+                child: &entries.children[at],
+                key: Some(&entries.keys[at]),
+                style,
+                list: list.and_then(|keys| keys.under(name)),
             };
-            if !push_line_edit(removal, walk) {
-                return Err(refuse_at(SHARED_LINE, &walk.path, k));
+            self.value(&place, old, value)?;
+            self.path.pop();
+            self.pairing = outer;
+        }
+
+        let removed: Vec<bool> = entries
+            .keys
+            .iter()
+            .map(|key| !rmap.contains_key(&key.name))
+            .collect();
+        for (child, _) in entries
+            .children
+            .iter()
+            .zip(&removed)
+            .filter(|(_, &gone)| gone)
+        {
+            self.drop_anchors(child.range());
+        }
+        let added: Vec<(&String, &Node<YamlLeaf>)> = rmap
+            .iter()
+            .filter(|(name, _)| !tmap.contains_key(*name))
+            .collect();
+        let mut siblings = KeySpellings::default();
+        if !added.is_empty() && list.is_none() {
+            for key in &entries.keys {
+                siblings.add_key(tree, key.name.clone(), key.kind, key.node);
             }
         }
-    }
-    let flow_removals = match &flow {
-        Some(flow) => flow
-            .removals(&entries, rmap, src, offsets)
-            .map_err(|(why, key)| refuse_at(why, &walk.path, key))?,
-        None => Vec::new(),
-    };
-    walk.edits.extend(flow_removals.iter().map(|removal| Edit {
-        start: removal.start,
-        end: removal.end,
-        text: String::new(),
-    }));
-
-    // Changed / recursed keys.
-    for (k, rv) in rmap {
-        let Some(tv) = tmap.get(k) else { continue };
-        let entry = find(k).ok_or_else(|| missing(k, &walk.path))?;
-        let rewritten = tv != rv
-            && !matches!((tv, rv), (Node::Map(tc), Node::Map(rc)) if !tc.is_empty() && !rc.is_empty());
-        let keys = if rewritten {
-            KeySpellings::of(entry.value, src, offsets, walk.key_tags(src, offsets))
-        } else {
-            KeySpellings::default()
-        };
-        if rewritten && keys.cannot_spell(rv, &mut Vec::new()) {
-            return Err(refuse_at(KEY_OF_UNKNOWN_TYPE, &walk.path, k));
+        let siblings = list.unwrap_or(&siblings);
+        let mut inserts = Vec::with_capacity(added.len());
+        for (name, value) in &added {
+            if siblings.cannot_spell_entry(name, value) {
+                self.path.push(Step::Key((*name).clone()));
+                return Err(self.refuse(KEY_OF_UNKNOWN_TYPE));
+            }
+            let spelled = siblings.spell(name);
+            let origin = Origin::new(tree, siblings.under(name), None);
+            inserts.push(Insert {
+                after: entries.children.len(),
+                text: Inserted::Written(match &style {
+                    Some(style) => style.entry(name, spelled, value, &origin),
+                    None => emit_entry(name, spelled, value, Some(&origin)),
+                }),
+            });
         }
-        match (tv, rv, ScalarSlot::of(entry, src, offsets)) {
-            _ if tv == rv => {}
-            (Node::Map(tc), Node::Map(rc), _) if !tc.is_empty() && !rc.is_empty() => {
-                if is_collection_alias(entry.value) {
-                    return Err(refuse_at(
+        self.children(id, &entries.children, &removed, &inserts, style)
+            .map_err(|why| refuse_at(why, &self.path, added[0].0))
+    }
+
+    /// Edits the sequence `id` from `old` to `new`, both non-empty. An element
+    /// that is in both stays as it is, and a record the reconcile merged by its key
+    /// is edited in place; one the result orders otherwise moves, as its own text;
+    /// one it drops goes, and a new one is written after the element before it.
+    /// `keys` is what the target writes in the sequence's elements, and `outer` how
+    /// the flow collection the sequence is in is written, if it is in one.
+    ///
+    /// An alias to a node this edit changes or drops, or that would come before
+    /// its anchor, is written as its value.
+    fn sequence(
+        &mut self,
+        id: NodeId,
+        old: &[Node<YamlLeaf>],
+        new: &[Node<YamlLeaf>],
+        keys: &KeySpellings,
+        outer: Option<FlowStyle<'t>>,
+    ) -> Result<(), Error> {
+        let tree = self.tree;
+        let node = tree.node(id);
+        let Content::Sequence { items, .. } = &node.content else {
+            return Err(self.refuse("the value is not a sequence"));
+        };
+        let children: Vec<Child> = items
+            .iter()
+            .map(|item| self.child(node, item.start, None, item.node))
+            .collect();
+        if children.len() != old.len() {
+            return Err(self.refuse("the sequence is not the one the target was read with"));
+        }
+        let style = node
+            .is_flow_collection()
+            .then(|| FlowStyle::of_value(self, id, outer));
+        let pairing = self.pairing;
+        let origins = origins(pairing, old, new);
+        let below = |at: usize| pairing.and_then(|pairing| pairing.below(at));
+        let stays = longest_run(&origins);
+        let mut becomes = vec![None; children.len()];
+        for (at, origin) in origins.iter().enumerate() {
+            if let Some(origin) = origin {
+                becomes[*origin] = Some(at);
+            }
+        }
+        let place = |origin: usize| Place {
+            child: &children[origin],
+            key: None,
+            style,
+            list: Some(keys),
+        };
+
+        let mut removed = vec![true; children.len()];
+        for (at, origin) in origins.iter().enumerate() {
+            let Some(origin) = origin.filter(|_| stays[at]) else {
+                continue;
+            };
+            removed[origin] = false;
+            self.path.push(Step::Index(origin));
+            self.pairing = below(at);
+            self.value(&place(origin), &old[origin], &new[at])?;
+            self.path.pop();
+        }
+        for (child, _) in children.iter().zip(&becomes).filter(|(_, to)| to.is_none()) {
+            self.drop_anchors(child.range());
+        }
+        let mut inserts = Vec::new();
+        let mut after = 0;
+        let is_unterminated = |child: &Child| {
+            child.end == tree.src.len() && ends_without_a_line_break_in_a_block_scalar(tree)
+        };
+        for (at, origin) in origins.iter().enumerate() {
+            if let Some(origin) = origin.filter(|_| stays[at]) {
+                after = origin + 1;
+                continue;
+            }
+            let text = match *origin {
+                Some(origin) if style.is_some() || !is_unterminated(&children[origin]) => {
+                    self.move_anchors(&children, &becomes, origin);
+                    self.path.push(Step::Index(origin));
+                    self.pairing = below(at);
+                    let text = self.moved(&place(origin), &old[origin], &new[at])?;
+                    self.path.pop();
+                    let comment =
+                        style.map_or("", |_| flow_gap(tree, node, &children, origin + 1).comment);
+                    let comment = comment.to_string();
+                    Inserted::Moved { text, comment }
+                }
+                origin => {
+                    if keys.cannot_spell(&new[at]) {
+                        return Err(self.refuse(KEY_OF_UNKNOWN_TYPE));
+                    }
+                    if let Some(origin) = origin {
+                        self.drop_anchors(children[origin].range());
+                    }
+                    let from = origin.map(|origin| Source {
+                        node: children[origin].value,
+                        held: &old[origin],
+                        pairing: below(at),
+                    });
+                    let origin = Origin::new(tree, Some(keys), from);
+                    Inserted::Written(match &style {
+                        Some(style) => style.value(&new[at], &origin),
+                        None => YamlCodec::emit_item(&new[at], &origin),
+                    })
+                }
+            };
+            inserts.push(Insert { after, text });
+        }
+        self.children(id, &children, &removed, &inserts, style)
+            .map_err(|why| self.refuse(why))
+    }
+
+    /// Notes the aliases that come before their anchor once the element `origin` of
+    /// `children` moves to where it `becomes` an element of the result: those in it
+    /// to an anchor in an element it moves before, and those to an anchor in it in
+    /// elements it moves past.
+    fn move_anchors(&mut self, children: &[Child], becomes: &[Option<usize>], origin: usize) {
+        let range = children[origin].range();
+        let element_at = |at: usize| {
+            let last = children.partition_point(|child| child.start <= at);
+            last.checked_sub(1)
+                .filter(|&child| at < children[child].content_end)
+        };
+        let place = becomes[origin];
+        for &(at, target) in self.anchors.aliases_in(&range) {
+            let anchor = element_at(self.tree.node(target).outer);
+            if anchor.is_some_and(|anchor| becomes[anchor] > place) {
+                self.losing.insert(at);
+            }
+        }
+        for &(_, id) in self.anchors.named_in(&range) {
+            let passed = self
+                .anchors
+                .aliases_to(id)
+                .iter()
+                .filter(|&&at| element_at(at).is_some_and(|alias| becomes[alias] < place));
+            self.losing.extend(passed);
+        }
+    }
+
+    /// The element at `place` with the edits that turn it from `old` to `new`, for
+    /// writing elsewhere in its list.
+    fn moved(
+        &mut self,
+        place: &Place<'_, 't>,
+        old: &Node<YamlLeaf>,
+        new: &Node<YamlLeaf>,
+    ) -> Result<String, Error> {
+        let tree = self.tree;
+        let outside = mem::take(&mut self.edits);
+        let done = self.value(place, old, new);
+        let mut edits = mem::replace(&mut self.edits, outside);
+        done?;
+        let child = place.child;
+        let end = match place.style {
+            None => child.end_with_comments,
+            Some(_) => child.content_end,
+        };
+        for edit in &mut edits {
+            edit.start = edit.start.saturating_sub(child.start);
+            edit.end = edit.end.saturating_sub(child.start);
+        }
+        let mut text = splice(&tree.src[child.start..end], edits)
+            .ok_or_else(|| self.refuse("two edits of an element that moves would overlap"))?;
+        if place.style.is_none() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        Ok(text)
+    }
+
+    /// Edits the value at `place` from `old` to `new`. A block mapping the result
+    /// empties, or an empty `{}` it fills, is re-rendered whole: deleting its last
+    /// entry would leave `key:`, which reads as null, and an empty `{}` has no
+    /// entry to add after.
+    ///
+    /// In a flow collection, where a block entry would not parse, any other
+    /// changed value is written in flow form in place of the old one. So is a
+    /// value that was a flow collection in a block one, which keeps an anchor
+    /// before it and a comment after it, unless it was an empty `{}` or `[]` the
+    /// result fills: that is re-rendered as a block, since `{}` is how an emptied
+    /// block mapping is written. What is re-rendered keeps its own comments (see
+    /// [`Editor::kept_comments`]).
+    ///
+    /// A value in a list may be equal: it is then left alone, but for an alias in
+    /// it whose anchor is lost.
+    fn value(
+        &mut self,
+        place: &Place<'_, 't>,
+        old: &Node<YamlLeaf>,
+        new: &Node<YamlLeaf>,
+    ) -> Result<(), Error> {
+        let tree = self.tree;
+        let child = place.child;
+        let value = tree.node(child.value);
+        if old == new && !self.has_lost_alias(child.range()) {
+            return Ok(());
+        }
+        // An entry keeps its key as it is written, so one that is an alias left
+        // without its anchor takes writing the list again.
+        let key = place.list.and(place.key).map(|key| tree.node(key.node));
+        if key.is_some_and(|key| self.has_lost_alias(key.start..key.end)) {
+            return Err(self.refuse("the key is an alias whose anchor goes"));
+        }
+        if old != new {
+            self.losing.extend(self.anchors.aliases_to(child.value));
+        }
+        let is_alias = matches!(value.content, Content::Alias(_));
+        if let (Node::Map(old), Node::Map(new)) = (old, new) {
+            if !old.is_empty() && !new.is_empty() {
+                if is_alias && place.list.is_none() {
+                    return Err(self.refuse(
                         "the value is an alias to a mapping, which cannot be edited inside",
-                        &walk.path,
-                        k,
                     ));
                 }
-                walk.path.push(Step::Key(k.clone()));
-                diff_map(tc, rc, entry.value, src, offsets, walk)?;
-                walk.path.pop();
+                if !is_alias && value.layout() != Some(Layout::Pair) {
+                    return self.mapping(child.value, old, new, place.list);
+                }
             }
-            (_, _, Some(slot)) if is_flow_mapping(node, src, offsets) => {
-                let value = FlowStyle::of(&entries, src).value(rv, &keys, &mut Vec::new());
-                walk.edits
-                    .push(flow_value_slot(entry, slot, src, offsets).holding(&value));
+        }
+        let own_keys;
+        let keys = match place.list {
+            Some(keys) => keys,
+            None => {
+                own_keys = KeySpellings::of(tree, child.value);
+                &own_keys
             }
-            (_, _, Some(slot))
-                if is_flow_collection(entry.value, src, offsets)
-                    && !fills_an_empty_collection(tv, rv) =>
-            {
-                let value = FlowStyle::of_value(entry.value, src, offsets).value(
-                    rv,
-                    &keys,
-                    &mut Vec::new(),
-                );
-                walk.edits
-                    .push(flow_value_slot(entry, slot, src, offsets).holding(&value));
-            }
-            (Node::Leaf(_), Node::Leaf(_), Some(slot)) => {
-                walk.edits
-                    .push(slot.holding(YamlCodec::emit(rv).trim_end_matches('\n')));
-            }
-            _ => {
-                // A structural change (to/from a block): re-render the whole entry.
-                let ind = line_indent(src, offsets, entry.key_start);
-                let frag = emit_entry(k, rv, ind, &keys.under(k));
-                let tags = walk.key_tags(src, offsets);
-                let frag = with_the_key_as_written(entry, frag, ind, src, tags)
-                    .map_err(|why| refuse_at(why, &walk.path, k))?;
-                let re_render = Edit {
-                    start: offsets.line_start(entry.key_start),
-                    end: entry.end,
-                    text: format!("{frag}\n"),
+        };
+        if let (Node::Array(old), Node::Array(new)) = (old, new) {
+            let is_edited = !old.is_empty()
+                && !new.is_empty()
+                && !is_alias
+                && match self.lists {
+                    Lists::InPlace => true,
+                    Lists::InPlaceBut(list) => list != child.value,
+                    Lists::WrittenAgain => false,
                 };
-                if !push_line_edit(re_render, walk) {
-                    return Err(refuse_at(SHARED_LINE, &walk.path, k));
-                }
+            let items = keys.items().filter(|_| is_edited);
+            if items
+                .is_some_and(|items| self.try_sequence(child.value, old, new, items, place.style))
+            {
+                return Ok(());
             }
         }
-    }
-
-    // Added keys: one combined insertion after the mapping's last entry.
-    let added: Vec<&String> = rmap.keys().filter(|k| !tmap.contains_key(*k)).collect();
-    if added.is_empty() {
-        return Ok(());
-    }
-    let siblings = KeySpellings::of_entries(&entries, src, walk.key_tags(src, offsets));
-    if let Some(flow) = &flow {
-        let style = FlowStyle::of(&entries, src);
-        let added: Vec<String> = added
-            .iter()
-            .map(|key| style.entry(key, &rmap[*key], &siblings, &mut Vec::new()))
-            .collect();
-        let additions = flow.additions(&entries, &flow_removals, &added, rmap, src, offsets);
-        walk.edits.extend(additions);
-        return Ok(());
-    }
-    // Need an existing sibling to anchor indentation and insertion point.
-    let last = entries.last().ok_or_else(|| Error::UnsafeEdit {
-        kind: YamlCodec::KIND,
-        refusal: Refusal::because("the mapping has no entry to add new keys after")
-            .at(walk.path.clone()),
-    })?;
-    let at = last.end_with_comments;
-    let ind = entry_indent(src, offsets, entries[0].key_start);
-    let unterminated_end = at == src.len() && !src.ends_with('\n');
-    if unterminated_end && ends_in_a_block_scalar(src) {
-        return Err(refuse_at(
-            "the file ends in a block scalar with no line break after it, \
-             whose value a line added after it would change for other readers",
-            &walk.path,
-            added[0],
-        ));
-    }
-    let mut text = String::new();
-    if unterminated_end && !walk.final_line_break {
-        walk.final_line_break = true;
-        text.push('\n');
-    }
-    for k in added {
-        text.push_str(&emit_entry(k, &rmap[k], ind, &siblings));
-        text.push('\n');
-    }
-    walk.edits.push(Edit {
-        start: at,
-        end: at,
-        text,
-    });
-    Ok(())
-}
-
-/// Whether `src` ends inside a literal or folded block scalar. One that ends
-/// the text with no line break after it has none at the end of its value, but
-/// saphyr reads one in regardless, so a line added after it would change the
-/// value for every other reader without the round trip seeing it. Only a
-/// stripped one (`|-`) would be safe; it is not told apart.
-///
-/// It is the last block scalar that matters, though a scalar may follow it,
-/// as the empty value after a `? |` key does, and only when nothing but
-/// whitespace follows its span: a comment indented less than its content
-/// ends it, and saphyr's span then stops at the comment.
-fn ends_in_a_block_scalar(src: &str) -> bool {
-    use saphyr_parser::{Event, Parser, ScalarStyle};
-    let mut last_block_end = None;
-    for event in Parser::new_from_iter(src.chars()) {
-        let Ok((Event::Scalar(_, ScalarStyle::Literal | ScalarStyle::Folded, ..), span)) = event
-        else {
-            continue;
-        };
-        last_block_end = Some(span.end.index());
-    }
-    last_block_end.is_some_and(|end| {
-        src.chars()
-            .skip(end)
-            .all(|c| matches!(c, ' ' | '\t' | '\r' | '\n'))
-    })
-}
-
-/// A flow mapping `diff_map` edits: where its brackets are and where each of
-/// its entries starts, an explicit `?` and any anchor or tag before the key
-/// included.
-struct FlowMapping {
-    open: usize,
-    close: usize,
-    starts: Vec<usize>,
-}
-
-impl FlowMapping {
-    /// The text to remove for the entries the result drops, one range per run
-    /// of neighbouring entries, so a run never splits the separators between
-    /// them, or the reason it cannot be done and the key it stops at. In order
-    /// of preference, a run goes:
-    ///
-    /// 1. on lines of its own, as whole lines, as in a block mapping, so a
-    ///    comment on them goes with it, and when that leaves the comma after
-    ///    the kept entry before it trailing where the mapping had none, that
-    ///    comma too, so JSON read as YAML stays JSON;
-    /// 2. with the separator after it, when the next entry follows on the
-    ///    run's last line (`{a: 1, b: 2}` less `a`);
-    /// 3. with the separator before it, after a kept entry (`{a: 1, b: 2}` less
-    ///    `b`), unless that holds the kept entry's comment;
-    /// 4. at the start of the mapping, through the comma after it and the rest
-    ///    of its line, a comment there being the run's, but not the line break,
-    ///    and then from the spaces and tabs before it on its line;
-    /// 5. when it is every entry, through any trailing comma.
-    fn removals<'a>(
-        &self,
-        entries: &'a [MarkedEntry],
-        rmap: &IndexMap<String, Node<YamlLeaf>>,
-        src: &str,
-        offsets: &ByteOffsets,
-    ) -> Result<Vec<Range<usize>>, (&'static str, &'a str)> {
-        let removed: Vec<bool> = entries
-            .iter()
-            .map(|entry| !rmap.contains_key(&entry.key))
-            .collect();
-        let mut removals = Vec::new();
-        let mut next = 0;
-        while let Some(first) = removed[next..].iter().position(|&r| r).map(|i| next + i) {
-            let after = removed[first..]
-                .iter()
-                .position(|&r| !r)
-                .map_or(entries.len(), |i| first + i);
-            next = after;
-            let key = entries[first].key.as_str();
-            let start = self.starts[first];
-            let end = entries[after - 1].content_end;
-            let separator_after = (after < entries.len()).then(|| &src[end..self.starts[after]]);
-            let removal = if starts_its_line(src, offsets, start)
-                && ends_its_line(src, offsets, end)
-            {
-                let last = &entries[entries.len() - 1];
-                let takes_the_last_entry = after == entries.len()
-                    && comma_between(src, last.content_end, self.close).is_none();
-                if takes_the_last_entry && first > 0 {
-                    let kept_comma = comma_between(src, entries[first - 1].content_end, start);
-                    if let Some(comma) = kept_comma {
-                        let (line_start, line_end) =
-                            (offsets.line_start(comma), offsets.line_end(comma));
-                        let alone = src[line_start..line_end].trim() == ",";
-                        removals.push(if alone {
-                            line_start..line_end
-                        } else {
-                            comma..comma + 1
-                        });
-                    }
-                }
-                offsets.line_start(start)..offsets.line_end(end)
-            } else if separator_after.is_some_and(|separator| !separator.contains('\n')) {
-                start..self.starts[after]
-            } else if first > 0 && !src[entries[first - 1].content_end..start].contains('#') {
-                entries[first - 1].content_end..end
-            } else if first == 0 {
-                let limit = separator_after.map_or(self.close, |separator| end + separator.len());
-                match comma_between(src, end, limit) {
-                    Some(comma) => match src[comma + 1..limit].find(['\r', '\n']) {
-                        Some(line_break) => {
-                            let spaces_before = src[..start].trim_end_matches([' ', '\t']);
-                            spaces_before.len()..comma + 1 + line_break
-                        }
-                        None => start..limit,
-                    },
-                    None if after == entries.len() => start..end,
-                    None => return Err((FLOW_COMMENT, key)),
-                }
-            } else {
-                return Err((FLOW_COMMENT, key));
-            };
-            removals.push(removal);
+        if keys.cannot_spell(new) {
+            return Err(self.refuse(KEY_OF_UNKNOWN_TYPE));
         }
-        Ok(removals)
-    }
-
-    /// The edits that add the `added` entries, written in the mapping's own
-    /// style (see [`FlowStyle::of`]), after the last entry `rmap` keeps, once
-    /// `removals` are made. Where the closing bracket then follows that entry
-    /// on its line, they go there, before any trailing comma (`{a: 1, b: 2}`).
-    /// Otherwise each goes on a line of its own after that entry's line,
-    /// indented like it, with a comma added after the entry if it has none and
-    /// a trailing comma if the mapping's last entry had one. With no entry
-    /// kept, they go right after the opening bracket.
-    fn additions(
-        &self,
-        entries: &[MarkedEntry],
-        removals: &[Range<usize>],
-        added: &[String],
-        rmap: &IndexMap<String, Node<YamlLeaf>>,
-        src: &str,
-        offsets: &ByteOffsets,
-    ) -> Vec<Edit> {
-        let style = FlowStyle::of(entries, src);
-        let insert = |at: usize, text: String| Edit {
-            start: at,
-            end: at,
-            text,
+        let from = Source {
+            node: child.value,
+            held: old,
+            pairing: self.pairing,
         };
-        let Some(kept) = entries
-            .iter()
-            .rposition(|entry| rmap.contains_key(&entry.key))
-        else {
-            return vec![insert(self.open + 1, added.join(style.comma))];
-        };
-        let anchor = entries[kept].content_end;
-        let surviving = Surviving { src, removals };
-        let Some(line_break) = surviving.find(anchor, self.close, |c| c == '\n') else {
-            let text: String = added
-                .iter()
-                .map(|entry| format!("{}{entry}", style.comma))
-                .collect();
-            return vec![insert(anchor, text)];
-        };
-        let mut edits = Vec::new();
-        let comma_kept = surviving
-            .find(anchor, line_break, |c| c == ',' || c == '#')
-            .is_some_and(|at| src[at..].starts_with(','));
-        if !comma_kept {
-            edits.push(insert(anchor, ",".to_string()));
+        let origin = Origin::new(tree, Some(keys), Some(from));
+        let is_filled = fills_an_empty_collection(old, new);
+        let stays_flow = value.is_flow_collection() && !is_filled;
+        let style = place
+            .style
+            .or_else(|| stays_flow.then(|| FlowStyle::of_value(self, child.value, None)));
+        let slot = ValueSlot::of(tree, child, place.style.is_some());
+        if let Some(style) = style {
+            let is_same_kind = matches!(
+                (old, new),
+                (Node::Map(_), Node::Map(_)) | (Node::Array(_), Node::Array(_))
+            );
+            let is_emptied = is_same_kind && fills_an_empty_collection(new, old);
+            if is_emptied && !is_alias && self.empty_flow_with_comments(child.value, &style) {
+                return Ok(());
+            }
+            self.drop_anchors(value.start..value.end);
+            self.edits.push(slot.holding(&style.value(new, &origin)));
+            return Ok(());
         }
-        let last = &entries[entries.len() - 1];
-        let trailing_comma = comma_between(src, last.content_end, self.close).is_some();
-        let start = self.starts[kept];
-        let line_start = offsets.line_start(start);
-        let indent = if starts_its_line(src, offsets, start) {
-            src[line_start..start].to_string()
+        if matches!((old, new), (Node::Leaf(_), Node::Leaf(_))) {
+            let text = YamlCodec::emit_from(new, Some(&origin));
+            self.edits.push(slot.holding(text.trim_end_matches('\n')));
+            return Ok(());
+        }
+        self.drop_anchors(child.range());
+        let text = match place.key {
+            Some(key) => {
+                let entry = emit_entry(&key.name, None, new, Some(&origin));
+                with_the_key_as_written(tree, key, entry).map_err(|why| self.refuse(why))?
+            }
+            None => YamlCodec::emit_item(new, &origin),
+        };
+        // A tab before the child is not indentation, and goes with it.
+        let line_start = tree.offsets.line_start(child.start);
+        let (start, indent) = if starts_its_line(tree, child.start) {
+            let line = &tree.src[line_start..child.start];
+            let indent = line.len() - line.trim_start_matches(' ').len();
+            (line_start + indent, indent)
         } else {
-            " ".repeat(src[line_start..start].chars().count())
+            (child.start, column(tree, child.start))
         };
-        let count = added.len();
-        let text: String = added
+        let is_collection = match new {
+            Node::Map(map) => !map.is_empty(),
+            Node::Array(items) => !items.is_empty(),
+            Node::Leaf(_) => false,
+        };
+        let children = if value.is_block_collection() {
+            self.children_of(child.value)
+        } else {
+            Vec::new()
+        };
+        let mut kept = self.kept_comments(place, &children, is_filled);
+        // Comments indented under a last child go with it.
+        let mut end = children
+            .last()
+            .map_or(child.end, |last| last.end_with_comments);
+        if is_collection {
+            // Below a new last child they could be indented under that.
+            kept.add_lines(tree, end, child.end_with_comments);
+            end = child.end_with_comments;
+        }
+        let text = kept.written_into(
+            indent_lines(&text, indent).trim_start(),
+            indent,
+            is_collection && place.key.is_none(),
+        );
+        self.replace(start..end, format!("{text}\n"));
+        Ok(())
+    }
+
+    /// The children of the collection `id`, or none when it is not one.
+    fn children_of(&self, id: NodeId) -> Vec<Child> {
+        let node = self.tree.node(id);
+        match &node.content {
+            Content::Mapping { entries, .. } => entries
+                .iter()
+                .map(|entry| self.child(node, entry.start, entry.colon_end, entry.value))
+                .collect(),
+            Content::Sequence { items, .. } => items
+                .iter()
+                .map(|item| self.child(node, item.start, None, item.node))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The comments of the entry or element at `place` that stay when it is written
+    /// again: those before the last of `children`, a block collection's, that are not a
+    /// child's, or, for any other value, those before it, after it and in an empty `{}`
+    /// or `[]` the result fills.
+    fn kept_comments(&self, place: &Place, children: &[Child], is_filled: bool) -> KeptComments {
+        let tree = self.tree;
+        let child = place.child;
+        let value = tree.node(child.value);
+        let from = match place.key {
+            Some(key) => tree.node(key.node).end,
+            None => child.start,
+        };
+        let mut kept = KeptComments::default();
+        kept.add(tree, from, value.start);
+        if is_filled {
+            kept.add(tree, value.start, value.end);
+        }
+        if value.is_block_collection() {
+            for pair in children.windows(2) {
+                kept.add_lines(tree, pair[0].end_with_comments, pair[1].start);
+            }
+        } else {
+            let end = match &value.content {
+                Content::Scalar {
+                    block: Some(block), ..
+                } => block.header_end,
+                _ => value.end,
+            };
+            kept.add(tree, end, tree.offsets.line_end(end));
+        }
+        kept
+    }
+
+    /// Takes everything but its comments out of the flow collection `id`, or does
+    /// nothing and returns false when none of them would stay.
+    fn empty_flow_with_comments(&mut self, id: NodeId, style: &FlowStyle) -> bool {
+        let node = self.tree.node(id);
+        let children = self.children_of(id);
+        let holds_a_comment = (0..=children.len()).any(|at| {
+            let gap = flow_gap(self.tree, node, &children, at);
+            gap.lines.contains('#') || (at == 0 && !gap.comment.is_empty())
+        });
+        if holds_a_comment {
+            self.drop_anchors(node.start..node.end);
+            self.change_flow(id, &children, &vec![true; children.len()], &[], style);
+        }
+        holds_a_comment
+    }
+
+    /// [`Editor::sequence`], or false, with nothing done, when it cannot edit the
+    /// sequence, which then has to be written again.
+    fn try_sequence(
+        &mut self,
+        id: NodeId,
+        old: &[Node<YamlLeaf>],
+        new: &[Node<YamlLeaf>],
+        keys: &KeySpellings,
+        outer: Option<FlowStyle<'t>>,
+    ) -> bool {
+        let edits = self.edits.len();
+        let (path, pairing) = (self.path.clone(), self.pairing);
+        let final_line_break = self.final_line_break;
+        let done = self.sequence(id, old, new, keys, outer).is_ok();
+        self.pairing = pairing;
+        if done {
+            self.edited_lists.push(id);
+            return true;
+        }
+        self.edits.truncate(edits);
+        self.path = path;
+        self.final_line_break = final_line_break;
+        false
+    }
+
+    /// Drops the `removed` children of the collection `id` and writes the
+    /// `inserts`, which are in order.
+    fn children(
+        &mut self,
+        id: NodeId,
+        children: &[Child],
+        removed: &[bool],
+        inserts: &[Insert],
+        style: Option<FlowStyle>,
+    ) -> Result<(), &'static str> {
+        match style {
+            Some(style) => {
+                self.change_flow(id, children, removed, inserts, &style);
+                Ok(())
+            }
+            None => self.change_block(id, children, removed, inserts),
+        }
+    }
+
+    /// Drops the `removed` children of the block collection `id`, each with its
+    /// lines, and writes each of `inserts` on lines of its own after the child it
+    /// follows, or after the line the collection's own key or `-` is on. When the
+    /// first child shares its line with what holds the collection (`: a: 1`,
+    /// `- - a`), what comes first instead is written there, but for a comment.
+    fn change_block(
+        &mut self,
+        id: NodeId,
+        children: &[Child],
+        removed: &[bool],
+        inserts: &[Insert],
+    ) -> Result<(), &'static str> {
+        let tree = self.tree;
+        let first = &children[0];
+        let indent = column(tree, first.start);
+        let lines = |inserts: &[Insert]| -> String {
+            inserts
+                .iter()
+                .map(|insert| match &insert.text {
+                    Inserted::Written(text) => format!("{}\n", indent_lines(text, indent)),
+                    Inserted::Moved { text, .. } => format!("{}{text}", " ".repeat(indent)),
+                })
+                .collect()
+        };
+        let mut inserts = inserts;
+        let mut next = 0;
+        if !starts_its_line(tree, first.start) {
+            let all_go = removed.iter().all(|&removed| removed);
+            let on_top = inserts.partition_point(|insert| all_go || insert.after == 0);
+            let (on_top, rest) = inserts.split_at(on_top);
+            inserts = rest;
+            let mut text = lines(on_top).trim_start().to_string();
+            let mut range = first.start..first.start;
+            if all_go {
+                next = 1;
+                range.end = first.end_with_comments;
+            } else {
+                while removed[next] {
+                    range.end = children[next].end_with_comments;
+                    next += 1;
+                    let start = tree.offsets.line_start(children[next].start);
+                    if tree.src[range.end..start].contains('#') {
+                        break;
+                    }
+                    range.end = children[next].start;
+                }
+                let follows = range.end == children[next].start;
+                if text.is_empty() && !follows {
+                    // A comment brought up beside the `-` or `:` would be its.
+                    range.start = tree.node(id).after;
+                    text.push('\n');
+                } else if !text.is_empty() && follows {
+                    text.push_str(&" ".repeat(indent));
+                }
+            }
+            if !range.is_empty() || !text.is_empty() {
+                self.replace(range, text);
+            }
+        }
+        for (child, _) in children[next..]
             .iter()
-            .enumerate()
-            .map(|(i, entry)| {
-                let comma = if i + 1 < count || trailing_comma {
-                    ","
-                } else {
-                    ""
-                };
-                format!("{indent}{entry}{comma}\n")
-            })
-            .collect();
-        edits.push(insert(line_break + 1, text));
-        edits
-    }
-}
-
-/// Why a flow mapping's entry cannot be removed: every separator next to it
-/// holds a comment that is not the entry's.
-const FLOW_COMMENT: &str =
-    "a comment sits between the entry and the rest of the flow mapping holding it";
-
-/// The text of `src` that `removals`, sorted, leave.
-struct Surviving<'a> {
-    src: &'a str,
-    removals: &'a [Range<usize>],
-}
-
-impl Surviving<'_> {
-    /// Where the first char in `from..to` that `removals` leave and that
-    /// matches `wanted` is.
-    fn find(&self, from: usize, to: usize, wanted: impl Fn(char) -> bool) -> Option<usize> {
-        let mut removals = self.removals.iter().peekable();
-        for (offset, c) in self.src[from..to].char_indices() {
-            let at = from + offset;
-            while removals.next_if(|removal| removal.end <= at).is_some() {}
-            if removals.peek().is_some_and(|removal| removal.start <= at) {
-                continue;
-            }
-            if wanted(c) {
-                return Some(at);
-            }
-        }
-        None
-    }
-}
-
-/// The start of a flow mapping's entry whose key starts at `key_start`: the
-/// key's own start, moved back over an explicit `?` and any anchor or tag, but
-/// not before `floor`, where the text before the entry ends, and not onto an
-/// earlier line holding a comment, whose last word only looks like one.
-fn flow_entry_start(src: &str, floor: usize, key_start: usize) -> usize {
-    const SEPARATORS: [char; 5] = [' ', '\t', '\r', '\n', ','];
-    let mut start = key_start;
-    loop {
-        let before = src[floor..start].trim_end_matches(SEPARATORS);
-        let token_start = before.rfind(SEPARATORS).map_or(0, |i| i + 1);
-        let token = &before[token_start..];
-        let line = &before[before.rfind('\n').map_or(0, |i| i + 1)..];
-        let comment_on_line = line.starts_with('#') || line.contains(" #") || line.contains("\t#");
-        let on_an_earlier_line = src[floor + before.len()..start].contains('\n');
-        if !(token == "?" || token.starts_with(['&', '!']))
-            || (on_an_earlier_line && comment_on_line)
+            .zip(&removed[next..])
+            .filter(|(_, &removed)| removed)
         {
-            return start;
+            let start = tree.offsets.line_start(child.start);
+            let end = child.end_with_comments;
+            self.replace(start..end, String::new());
+            // What is left ends with the line break before the child.
+            self.final_line_break |= end == tree.src.len();
         }
-        start = floor + token_start;
+        for group in inserts.chunk_by(|one, other| one.after == other.after) {
+            let after = group[0].after;
+            let at = match after.checked_sub(1) {
+                Some(child) => children[child].end_with_comments,
+                None => tree.past_kept_lines(tree.offsets.line_end(tree.node(id).after)),
+            };
+            let mut text = lines(group);
+            let is_unterminated = at == tree.src.len()
+                && !tree.src.ends_with('\n')
+                && after.checked_sub(1).is_some_and(|child| !removed[child]);
+            if is_unterminated && !self.final_line_break {
+                if ends_without_a_line_break_in_a_block_scalar(tree) {
+                    return Err(
+                        "the file ends in a block scalar with no line break after it, \
+                         whose value a line added after it would change for other readers",
+                    );
+                }
+                self.final_line_break = true;
+                text.insert(0, '\n');
+            }
+            self.insert(at, text);
+        }
+        Ok(())
+    }
+
+    /// Drops the `removed` children of the flow collection `id` and writes
+    /// `inserts`, in `style`. Only the text between two children that stay, or
+    /// between one and a bracket, is written anew, and only where something goes or
+    /// comes; [`Between::joined`] says how.
+    fn change_flow(
+        &mut self,
+        id: NodeId,
+        children: &[Child],
+        removed: &[bool],
+        inserts: &[Insert],
+        style: &FlowStyle,
+    ) {
+        let tree = self.tree;
+        let node = tree.node(id);
+        let mut inserts = inserts;
+        let mut before = None;
+        let staying = (0..children.len()).filter(|&child| !removed[child]);
+        for after in staying.map(Some).chain([None]) {
+            let first = before.map_or(0, |before| before + 1);
+            let last = after.unwrap_or(children.len());
+            let here = inserts.partition_point(|insert| insert.after <= last);
+            let (added, rest) = inserts.split_at(here);
+            inserts = rest;
+            if first < last || !added.is_empty() {
+                let between = Between {
+                    gaps: (first..=last)
+                        .map(|gap| flow_gap(tree, node, children, gap))
+                        .collect(),
+                    has_child_before: before.is_some(),
+                    has_child_after: after.is_some(),
+                    is_root: tree.root() == Some(id),
+                    indent: flow_indent(tree, node, children, before),
+                };
+                let start = before.map_or(node.start + 1, |before| children[before].content_end);
+                let end = after.map_or(node.end - 1, |after| children[after].start);
+                self.replace(start..end, between.joined(added, style));
+            }
+            before = after;
+        }
     }
 }
 
-/// [`flow_entry_start`] for each of a flow mapping's `entries`, the mapping's
-/// `{` being at `open`.
-fn flow_entry_starts(entries: &[MarkedEntry], open: usize, src: &str) -> Vec<usize> {
-    let mut floor = open + 1;
-    entries
-        .iter()
-        .map(|entry| {
-            let start = flow_entry_start(src, floor, entry.key_start);
-            floor = entry.content_end;
-            start
+/// A child to write into a collection.
+struct Insert {
+    /// How many of the collection's own children come before it.
+    after: usize,
+    text: Inserted,
+}
+
+enum Inserted {
+    /// Written from the result, with no indentation of its own.
+    Written(String),
+    /// A child of the same collection, from its start, with its line breaks and
+    /// indentation.
+    Moved {
+        text: String,
+        /// The comment that follows it on its line in a flow collection, and the
+        /// spaces before that. In a block one it is in `text`.
+        comment: String,
+    },
+}
+
+impl Insert {
+    fn text(&self) -> &str {
+        match &self.text {
+            Inserted::Written(text) | Inserted::Moved { text, .. } => text,
+        }
+    }
+
+    fn comment(&self) -> &str {
+        match &self.text {
+            Inserted::Written(_) => "",
+            Inserted::Moved { comment, .. } => comment,
+        }
+    }
+}
+
+/// A value of the target to edit, and what is around it.
+struct Place<'c, 't> {
+    child: &'c Child,
+    /// Its key, when it is a mapping's entry.
+    key: Option<&'c Key>,
+    /// How the flow collection it is in is written, when it is in one.
+    style: Option<FlowStyle<'t>>,
+    /// What the target writes here in the elements of the list the value is in,
+    /// when it is in one.
+    list: Option<&'c KeySpellings>,
+}
+
+/// Whether `tree` ends inside a literal or folded block scalar, with no line
+/// break after it. Its value then has none at its end, so a line added after it
+/// would change the value. Only a stripped one (`|-`) would be safe; it is not
+/// told apart.
+///
+/// A scalar may follow it, as the empty value after a `? |` key does. A comment
+/// indented less than its content ends it, and its end then stops at the
+/// comment.
+fn ends_without_a_line_break_in_a_block_scalar(tree: &Tree) -> bool {
+    !tree.src.ends_with('\n')
+        && tree.last_block_scalar_end().is_some_and(|end| {
+            tree.src[end..]
+                .trim_matches([' ', '\t', '\r', '\n'])
+                .is_empty()
         })
-        .collect()
+}
+
+/// The text between two neighbours of a flow collection, its brackets counted as
+/// neighbours too, taken apart.
+struct Gap<'t> {
+    text: &'t str,
+    /// The comment on the line the first neighbour ends on, with the white space
+    /// before it.
+    comment: &'t str,
+    /// Whether the second neighbour is on a later line.
+    breaks: bool,
+    /// The whole lines between the two, without any comma.
+    lines: String,
+    /// What the second neighbour's line starts with, when it is on a later one.
+    indent: &'t str,
+    has_comma: bool,
+    /// The comma on the line the first neighbour ends on, with the white space
+    /// before it.
+    comma: &'t str,
+}
+
+/// The gap before the child `at` of the flow collection `node`, or, past the last
+/// one, before its closing bracket.
+fn flow_gap<'t>(tree: &'t Tree, node: &Placed, children: &[Child], at: usize) -> Gap<'t> {
+    let start = match at.checked_sub(1) {
+        Some(before) => children[before].content_end,
+        None => node.start + 1,
+    };
+    let end = children.get(at).map_or(node.end - 1, |child| child.start);
+    let line_from = |at: usize| &tree.src[at..tree.offsets.line_end(at).min(end)];
+    let is_blank = |c: char| c == ' ' || c == '\t';
+    let ends_a_line = |line: &str| line.ends_with(['\r', '\n']);
+
+    let first = line_from(start);
+    let (before_comment, comment) = first.split_at(first.find('#').unwrap_or(first.len()));
+    let spaces = before_comment.len() - before_comment.trim_end_matches(is_blank).len();
+    let comment = match comment {
+        "" => "",
+        _ => first[before_comment.len() - spaces..].trim_end(),
+    };
+    let mut gap = Gap {
+        text: &tree.src[start..end],
+        comment,
+        breaks: ends_a_line(first),
+        lines: String::new(),
+        indent: "",
+        has_comma: before_comment.contains(','),
+        comma: before_comment.find(',').map_or("", |at| &first[..=at]),
+    };
+    let mut at = start + first.len();
+    while at < end {
+        let line = line_from(at);
+        at += line.len();
+        let (indent, rest) = line.split_at(line.len() - line.trim_start_matches(is_blank).len());
+        let after_comma = rest
+            .strip_prefix(',')
+            .map(|rest| rest.trim_start_matches(is_blank));
+        gap.has_comma |= after_comma.is_some();
+        if !ends_a_line(line) {
+            gap.indent = indent;
+        } else if after_comma.is_none_or(|rest| !rest.trim().is_empty()) {
+            gap.lines.push_str(indent);
+            gap.lines.push_str(after_comma.unwrap_or(rest));
+        }
+    }
+    gap
+}
+
+/// What the lines of new children after the child `before` of the flow collection
+/// `node` start with: what that child's own line does, or, when the opening bracket
+/// is on it, the first line below the bracket that a child starts, or else spaces
+/// up to the first child.
+fn flow_indent(tree: &Tree, node: &Placed, children: &[Child], before: Option<usize>) -> String {
+    let own_line = |child: &Child| {
+        let start = tree.offsets.line_start(child.start);
+        let line = &tree.src[start..child.start];
+        let indent = line.len() - line.trim_start_matches([' ', '\t']).len();
+        (start > node.start).then(|| line[..indent].to_string())
+    };
+    before
+        .and_then(|before| own_line(&children[before]))
+        .or_else(|| {
+            let mut starting = children
+                .iter()
+                .filter(|child| starts_its_line(tree, child.start));
+            starting.find_map(own_line)
+        })
+        .unwrap_or_else(|| {
+            let start = tree.offsets.line_start(children[0].start);
+            let width = tree.src[start..children[0].start].chars().count();
+            " ".repeat(width)
+        })
+}
+
+/// What a flow collection holds between two children that stay, or one and a
+/// bracket, with those that go.
+struct Between<'t> {
+    /// The text around the children that go, in order.
+    gaps: Vec<Gap<'t>>,
+    has_child_before: bool,
+    has_child_after: bool,
+    is_root: bool,
+    /// What a line that has to be added starts with.
+    indent: String,
+}
+
+impl Between<'_> {
+    /// The text to put in place of all of it, with `added` written in. A comment
+    /// belongs to the child it follows on a line, and goes or stays with that; one on
+    /// a line of its own stays. New children get lines of their own where the text
+    /// has a line break, and what stood on a new line still does.
+    fn joined(&self, added: &[Insert], style: &FlowStyle) -> String {
+        let (first, last) = (&self.gaps[0], &self.gaps[self.gaps.len() - 1]);
+        let breaks = self.gaps.iter().any(|gap| gap.breaks);
+        let mut text = String::new();
+        let mut comment = first.comment;
+        let mut follows_a_child = self.has_child_before;
+        let mut comma = if first.comma.is_empty() {
+            ","
+        } else {
+            first.comma
+        };
+        for insert in added {
+            if breaks || !comment.is_empty() {
+                text.push_str(if follows_a_child { comma } else { "" });
+                text.push_str(comment);
+                text.push('\n');
+                text.push_str(&self.indent);
+            } else {
+                text.push_str(if follows_a_child {
+                    style.comma
+                } else {
+                    first.text
+                });
+            }
+            text.push_str(insert.text());
+            comment = insert.comment();
+            follows_a_child = true;
+            comma = ",";
+        }
+
+        let lines: String = self.gaps.iter().map(|gap| gap.lines.as_str()).collect();
+        // The closing bracket moves up to the last child's line where it was on the
+        // line of one that goes.
+        let on_a_new_line = !comment.is_empty()
+            || !lines.is_empty()
+            || if self.has_child_after {
+                breaks
+            } else {
+                last.breaks
+            };
+        if on_a_new_line {
+            let has_comma = self.has_child_after || last.has_comma;
+            text.push_str(if follows_a_child && has_comma {
+                comma
+            } else {
+                ""
+            });
+            text.push_str(comment);
+            text.push('\n');
+            text.push_str(&lines);
+            let is_left_empty = !follows_a_child && !self.has_child_after;
+            // Below a comment, saphyr refuses the bracket of an empty collection at
+            // the indentation of the key it belongs to.
+            let is_moved = is_left_empty && !self.is_root;
+            let indent = self
+                .gaps
+                .iter()
+                .rfind(|gap| gap.breaks && !is_moved)
+                .map(|gap| gap.indent);
+            text.push_str(indent.unwrap_or(&self.indent));
+        } else if !follows_a_child {
+            text.push_str(first.text);
+        } else if self.has_child_after && !last.has_comma {
+            text.push_str(style.comma);
+        } else {
+            text.push_str(last.text);
+        }
+        text
+    }
 }
 
 /// Whether only spaces and tabs precede `pos` on its line.
-fn starts_its_line(src: &str, offsets: &ByteOffsets, pos: usize) -> bool {
-    src[offsets.line_start(pos)..pos]
+fn starts_its_line(tree: &Tree, pos: usize) -> bool {
+    tree.src[tree.offsets.line_start(pos)..pos]
         .bytes()
         .all(|b| b == b' ' || b == b'\t')
 }
 
-/// Whether nothing but a comma, a comment, spaces and tabs follow `pos` on its
-/// line.
-fn ends_its_line(src: &str, offsets: &ByteOffsets, pos: usize) -> bool {
-    let rest = src[pos..offsets.line_end(pos)].trim_start_matches([' ', '\t']);
-    let rest = rest.strip_prefix(',').unwrap_or(rest);
-    let rest = rest.trim_start_matches([' ', '\t']);
-    rest.is_empty() || rest.starts_with(['#', '\r', '\n'])
-}
-
-/// Where the comma in the separator `src[from..to]` is, if one comes before
-/// any comment.
-fn comma_between(src: &str, from: usize, to: usize) -> Option<usize> {
-    let separator = &src[from..to];
-    let at = separator.find([',', '#'])?;
-    separator[at..].starts_with(',').then_some(from + at)
-}
-
-/// `slot`, the scalar slot of `entry`, widened for a value written in flow form:
-/// through the old value's closing bracket when that is a flow collection, and
-/// back to a tag before the value, on the key's line or the value's own, which
-/// could otherwise be left on a value of another kind (`!!seq` over a mapping).
-/// saphyr starts a flow collection's span at its bracket, after any tag.
-fn flow_value_slot<'a>(
-    entry: &MarkedEntry,
-    slot: ScalarSlot<'a>,
-    src: &str,
-    offsets: &ByteOffsets,
-) -> ScalarSlot<'a> {
-    let end = closing_bracket(entry.value, src, offsets).map_or(slot.end, |close| close + 1);
-    let start = [
-        ValueProperties::after(src, entry.key_end).and_then(|properties| properties.retyping_start),
-        tag_before(src, offsets, entry.key_end, entry.value_start),
-    ]
-    .into_iter()
-    .flatten()
-    .fold(slot.start, usize::min);
-    ScalarSlot { start, end, ..slot }
-}
-
-/// Where the first tag among the anchors and tags just before `value_start` on
-/// its line starts, if there is one. The scan stops at `key_end`, so a word of
-/// the key on that line (`x !y: [1]`) is never taken for a tag.
-fn tag_before(
-    src: &str,
-    offsets: &ByteOffsets,
-    key_end: usize,
-    value_start: usize,
-) -> Option<usize> {
-    let floor = offsets.line_start(value_start).max(key_end);
-    let mut tag = None;
-    let mut start = value_start;
-    loop {
-        let before = src[floor..start].trim_end_matches([' ', '\t']);
-        let token_start = before.rfind([' ', '\t']).map_or(0, |i| i + 1);
-        let token = &before[token_start..];
-        if token.starts_with('!') {
-            tag = Some(floor + token_start);
-        } else if !token.starts_with('&') {
-            return tag;
-        }
-        start = floor + token_start;
-    }
-}
-
 /// How the entries of a flow mapping or sequence are written, for adding or
 /// replacing entries so they match.
+#[derive(Clone, Copy)]
 struct FlowStyle<'a> {
     /// What goes between two entries: a comma and the spaces around it.
     comma: &'a str,
@@ -1315,6 +1646,12 @@ struct FlowStyle<'a> {
     /// Whether keys and strings are double-quoted and null is `null`, as in
     /// JSON.
     json: bool,
+}
+
+/// `src[start..end]`, if it is just `punctuation` with spaces or tabs around it.
+fn bare<'a>(src: &'a str, start: usize, end: usize, punctuation: &str) -> Option<&'a str> {
+    src.get(start..end)
+        .filter(|text| text.trim_matches([' ', '\t']) == punctuation)
 }
 
 impl<'a> FlowStyle<'a> {
@@ -1326,58 +1663,67 @@ impl<'a> FlowStyle<'a> {
     /// A double-quoted last key makes every new key and string double-quoted.
     /// A colon with nothing after it is copied only then: after a plain key it
     /// would join the key and value into one scalar (`b:1`).
-    fn of(entries: &[MarkedEntry], src: &'a str) -> Self {
-        let bare = |start: usize, end: usize, punctuation: &str| {
-            src.get(start..end)
-                .filter(|text| text.trim_matches([' ', '\t']) == punctuation)
-        };
-        let last = &entries[entries.len() - 1];
-        let json = src[last.key_start..].starts_with('"');
-        let colon = bare(last.key_end, last.value_start, ":")
-            .filter(|colon| json || !colon.ends_with(':'))
+    fn of(tree: &Tree<'a>, entries: &Entries) -> Self {
+        let last = entries.keys.len() - 1;
+        let key = tree.node(entries.keys[last].node);
+        let json = tree.src[key.start..].starts_with('"');
+        let value = tree.node(entries.children[last].value);
+        let colon = bare(tree.src, key.end, value.start, ":")
+            .filter(|colon| !value.is_empty_scalar() && (json || !colon.ends_with(':')))
             .unwrap_or(": ");
-        let comma = entries
-            .len()
-            .checked_sub(2)
-            .and_then(|previous| bare(entries[previous].content_end, last.key_start, ","))
+        let comma = last
+            .checked_sub(1)
+            .and_then(|previous| {
+                let end = entries.children[previous].content_end;
+                bare(tree.src, end, key.start, ",")
+            })
             .unwrap_or(if colon.ends_with(':') { "," } else { ", " });
         Self { comma, colon, json }
     }
 
-    /// The style of `node`, a flow mapping or sequence that is the value of a
-    /// block mapping's entry, read off its own entries: a mapping's as
-    /// [`FlowStyle::of`] reads them, a sequence's comma from the separator
-    /// after its first item, and double quotes from a double-quoted first item.
-    /// What it does not show is `: ` and `, `, without quotes.
-    fn of_value(node: &MarkedYaml, src: &'a str, offsets: &ByteOffsets) -> Self {
-        let mut style = Self {
+    /// The style of `id`, a flow mapping or sequence in a collection written in
+    /// `outer`, or in a block one: a mapping's as [`FlowStyle::of`] reads it; a
+    /// sequence's comma from the separator after its first element, and the rest
+    /// from that element, when it is a collection too or a double-quoted string.
+    /// What it does not show is as in `outer`, or else `: ` and `, ` without
+    /// quotes.
+    fn of_value(editor: &Editor<'a>, id: NodeId, outer: Option<Self>) -> Self {
+        let tree = editor.tree;
+        let outer = outer.unwrap_or(Self {
             comma: ", ",
             colon: ": ",
             json: false,
-        };
-        match &node.data {
-            YamlData::Mapping(m) if !m.is_empty() => {
-                if let Some(entries) = marked_entries(node, src, offsets) {
-                    style = Self::of(&entries, src);
+        });
+        match &tree.node(id).content {
+            Content::Mapping { entries, .. } if !entries.is_empty() => editor
+                .entries(id)
+                .map_or(outer, |entries| Self::of(tree, &entries)),
+            Content::Sequence { items, .. } if !items.is_empty() => {
+                let first = tree.node(items[0].node);
+                let inner = if first.is_flow_collection() {
+                    let inner = Self::of_value(editor, items[0].node, Some(outer));
+                    if outer.json && !inner.json {
+                        outer
+                    } else {
+                        inner
+                    }
+                } else {
+                    let is_quoted = tree.src[first.start..].starts_with('"');
+                    Self {
+                        json: outer.json || is_quoted,
+                        ..outer
+                    }
+                };
+                let comma = items
+                    .get(1)
+                    .and_then(|second| bare(tree.src, first.end, second.start, ","));
+                Self {
+                    comma: comma.unwrap_or(inner.comma),
+                    ..inner
                 }
             }
-            YamlData::Sequence(items) if !items.is_empty() => {
-                let first = &items[0];
-                style.json = offsets
-                    .of(first.span.start)
-                    .is_some_and(|start| src[start..].starts_with('"'));
-                let separator = items.get(1).and_then(|second| {
-                    let end = content_end(first, src, offsets)?;
-                    src.get(end..offsets.of(second.span.start)?)
-                });
-                if let Some(comma) = separator.filter(|text| text.trim_matches([' ', '\t']) == ",")
-                {
-                    style.comma = comma;
-                }
-            }
-            _ => {}
+            _ => outer,
         }
-        style
     }
 
     /// `key: value` in this style, or `? key : value` when the key with the
@@ -1386,19 +1732,16 @@ impl<'a> FlowStyle<'a> {
     /// key there too. That holds in JSON style as well, though JSON has no
     /// other way to write the key: the file is read as YAML.
     ///
-    /// The key, in a mapping at `path`, is written as `keys` spells it there,
-    /// and as a string otherwise.
+    /// The key is written as `spelled`, or as a string without one, and in the
+    /// value what `origin` says the target has as the target writes it.
     fn entry(
         &self,
         key: &str,
+        spelled: Option<String>,
         value: &Node<YamlLeaf>,
-        keys: &KeySpellings,
-        path: &mut Vec<Option<String>>,
+        origin: &Origin,
     ) -> String {
-        let spelled = keys.spell(path, key);
-        path.push(Some(key.to_string()));
-        let value = self.value(value, keys, path);
-        path.pop();
+        let value = self.value(value, origin);
         if let Some(spelled) = spelled {
             let space = if self.colon.ends_with([' ', '\t']) {
                 ""
@@ -1415,43 +1758,44 @@ impl<'a> FlowStyle<'a> {
         format!("{key}{}{value}", self.colon)
     }
 
-    /// `value`, at `path`, written in flow form, nested collections included,
-    /// its keys spelled as `keys` spells them.
-    fn value(
-        &self,
-        value: &Node<YamlLeaf>,
-        keys: &KeySpellings,
-        path: &mut Vec<Option<String>>,
-    ) -> String {
+    /// `value` written in flow form, nested collections included, with what
+    /// `origin` says the target has as the target writes it.
+    fn value(&self, value: &Node<YamlLeaf>, origin: &Origin) -> String {
         match value {
             Node::Map(map) => {
                 let entries: Vec<String> = map
                     .iter()
-                    .map(|(k, v)| self.entry(k, v, keys, path))
+                    .zip(origin.entries(map, Form::Flow))
+                    .map(|((key, value), (spelled, origin))| {
+                        self.entry(key, spelled, value, &origin)
+                    })
                     .collect();
                 format!("{{{}}}", entries.join(self.comma))
             }
             Node::Array(items) => {
-                path.push(None);
                 let items: Vec<String> = items
                     .iter()
-                    .map(|item| self.value(item, keys, path))
+                    .zip(origin.items(items))
+                    .map(|(item, origin)| self.value(item, &origin))
                     .collect();
-                path.pop();
                 format!("[{}]", items.join(self.comma))
             }
-            Node::Leaf(YamlLeaf::String(s)) => self.string(s),
-            Node::Leaf(YamlLeaf::Null) if self.json => "null".to_string(),
-            Node::Leaf(leaf) => emit_fragment(&Yaml::from(leaf)),
+            Node::Leaf(leaf) => match (origin.scalar(leaf, Form::Flow), leaf) {
+                (Some(text), _) => text.to_string(),
+                (None, YamlLeaf::String(s)) => self.string(s),
+                (None, YamlLeaf::Null) if self.json => "null".to_string(),
+                (None, leaf) => emit_fragment(&Yaml::from(leaf)),
+            },
         }
     }
 
-    /// `s` as a scalar, double-quoted in a JSON-style mapping. saphyr leaves a
-    /// string plain only when it holds no `"`, `\` or line break, so quoting
-    /// its plain form needs no escapes.
+    /// `s` as a scalar, double-quoted in a JSON-style mapping, and when it ends in
+    /// a dash on its own (`tar xf -`), which saphyr refuses to read before a comma
+    /// or bracket. saphyr leaves a string plain only when it holds no `"`, `\` or
+    /// line break, so quoting its plain form needs no escapes.
     fn string(&self, s: &str) -> String {
         let emitted = emit_fragment(&yaml_string(s.to_string()));
-        if self.json && !emitted.starts_with('"') {
+        if (self.json || emitted.ends_with(" -")) && !emitted.starts_with('"') {
             format!("\"{emitted}\"")
         } else {
             emitted
@@ -1459,37 +1803,37 @@ impl<'a> FlowStyle<'a> {
     }
 }
 
-/// `frag`, an entry [`emit_entry`] rendered at `ind` for `entry`, with the
-/// key written as the target has it when that key is not a string (`200:`),
-/// so a re-render does not turn it into one (`"200":`). A re-render drops a
-/// tag before the key, which only `!!str` survives: the key is written as a
-/// string anyway. Any other tag is refused, since the key's type may rest on
-/// it (`!!int "200"` is an integer to PyYAML, a string to saphyr).
-fn with_the_key_as_written(
-    entry: &MarkedEntry,
-    frag: String,
-    ind: usize,
-    src: &str,
-    tags: &HashMap<usize, bool>,
-) -> Result<String, &'static str> {
-    match tags.get(&entry.key_start) {
-        None => {}
-        Some(true) => return Ok(frag),
-        Some(false) => return Err("the key has a tag, which re-rendering the entry would drop"),
+/// `text`, the entry of `key` as [`emit_entry`] writes it, with the key
+/// written as the target has it when that is a plain string (`<<:`, which YAML
+/// 1.1 reads a quoted one apart from) or not a string (`200:`), so a re-render
+/// does not turn it into one (`"200":`). A re-render drops a tag before the key,
+/// which only `!!str` survives: the key is written as a string anyway. Any other
+/// tag is refused, since the key's type may rest on it (`!!int "200"` is an
+/// integer to PyYAML, a string to saphyr).
+fn with_the_key_as_written(tree: &Tree, key: &Key, text: String) -> Result<String, &'static str> {
+    match key_tag(tree, key.node) {
+        KeyTag::None => {}
+        KeyTag::Str => return Ok(text),
+        KeyTag::Other => return Err("the key has a tag, which re-rendering the entry would drop"),
     }
-    let written = &src[entry.key_start..entry.key_end];
-    if entry.key_kind == KeyKind::String {
-        return Ok(frag);
-    }
-    if read_key(written) != Some((entry.key.clone(), entry.key_kind)) {
-        return Err("the key's text does not read as the key on its own");
-    }
-    let emitted_key = emit_fragment(&yaml_string(entry.key.clone()));
-    let rest = frag
-        .get(ind..)
-        .and_then(|after_indent| after_indent.strip_prefix(emitted_key.as_str()))
+    let written = if key.kind == KeyKind::String {
+        match written_plain(tree, key.node, Form::Block) {
+            Some(written) => written,
+            None => return Ok(text),
+        }
+    } else {
+        let node = tree.node(key.node);
+        let written = &tree.src[node.start..node.end];
+        if read_key(written) != Some((key.name.clone(), key.kind)) {
+            return Err("the key's text does not read as the key on its own");
+        }
+        written
+    };
+    let emitted_key = emit_fragment(&yaml_string(key.name.clone()));
+    let rest = text
+        .strip_prefix(emitted_key.as_str())
         .ok_or("the re-rendered entry does not open with its key")?;
-    Ok(format!("{}{written}{rest}", " ".repeat(ind)))
+    Ok(format!("{written}{rest}"))
 }
 
 /// Why a value is refused when it is written again from the result and holds a
@@ -1502,231 +1846,17 @@ const KEY_OF_UNKNOWN_TYPE: &str =
     "the value holds a key the target writes as two types, behind a tag or as an alias, which \
      rewriting the value cannot keep";
 
-/// How the target writes keys, so a value written again from the result keeps
-/// each key's type, and a key new to a mapping takes its siblings' kind.
-///
-/// Mappings are found by the key path to them from the value written, a
-/// sequence's element counting as `None`, so the records of one sequence
-/// share an entry: a new record's keys take the kind its fellow records'
-/// keys share. There each key the target has is kept as its text and kind;
-/// one the target writes as two kinds, or behind a tag other than `!!str`, is
-/// [`Spelled::Unknown`].
-#[derive(Default)]
-struct KeySpellings {
-    maps: HashMap<Vec<Option<String>>, HashMap<String, Spelled>>,
-}
-
-/// How the target writes one key (see [`KeySpellings`]).
-#[derive(Clone, PartialEq)]
-enum Spelled {
-    As { text: String, kind: KeyKind },
-    Unknown,
-}
-
-impl Spelled {
-    /// The key spanning `start..end` in `src`, of `kind`, whose tag `tags`
-    /// gives (see [`scalar_tags`]). A number or bool written as an alias is
-    /// [`Spelled::Unknown`]: its text is `*name`, which is not the key's.
-    fn of(src: &str, start: usize, end: usize, kind: KeyKind, tags: &HashMap<usize, bool>) -> Self {
-        let text = &src[start..end];
-        if tags.get(&start) == Some(&false) || (kind != KeyKind::String && text.starts_with('*')) {
-            return Spelled::Unknown;
-        }
-        Spelled::As {
-            text: text.to_string(),
-            kind,
-        }
-    }
-
-    fn kind(&self) -> Option<KeyKind> {
-        match self {
-            Spelled::As { kind, .. } => Some(*kind),
-            Spelled::Unknown => None,
-        }
-    }
-}
-
-impl KeySpellings {
-    /// The keys of `node`, a value in the target, at and below the empty path.
-    fn of(
-        node: &MarkedYaml,
-        src: &str,
-        offsets: &ByteOffsets,
-        tags: &HashMap<usize, bool>,
-    ) -> Self {
-        let mut keys = KeySpellings::default();
-        keys.add(node, &mut Vec::new(), src, offsets, tags);
-        keys
-    }
-
-    /// The keys of the target mapping whose `entries` these are, at the empty
-    /// path, for the keys added to it.
-    fn of_entries(entries: &[MarkedEntry], src: &str, tags: &HashMap<usize, bool>) -> Self {
-        let known = entries
-            .iter()
-            .map(|entry| {
-                let spelled =
-                    Spelled::of(src, entry.key_start, entry.key_end, entry.key_kind, tags);
-                (entry.key.clone(), spelled)
-            })
-            .collect();
-        KeySpellings {
-            maps: HashMap::from([(Vec::new(), known)]),
-        }
-    }
-
-    /// `self` with every path under a key `key`, for a value written as the
-    /// value of an entry with that key.
-    fn under(&self, key: &str) -> Self {
-        let maps = self
-            .maps
-            .iter()
-            .map(|(path, keys)| {
-                let mut under = vec![Some(key.to_string())];
-                under.extend(path.iter().cloned());
-                (under, keys.clone())
-            })
-            .collect();
-        KeySpellings { maps }
-    }
-
-    fn add(
-        &mut self,
-        node: &MarkedYaml,
-        path: &mut Vec<Option<String>>,
-        src: &str,
-        offsets: &ByteOffsets,
-        tags: &HashMap<usize, bool>,
-    ) {
-        match &node.data {
-            YamlData::Mapping(m) => {
-                self.maps.entry(path.clone()).or_default();
-                for (key, value) in m {
-                    let YamlData::Value(scalar) = &key.data else {
-                        continue;
-                    };
-                    let Ok(name) = key_string(scalar) else {
-                        continue;
-                    };
-                    let spelled = match (offsets.of(key.span.start), offsets.of(key.span.end)) {
-                        (Some(start), Some(end)) => {
-                            Spelled::of(src, start, end, KeyKind::of(scalar), tags)
-                        }
-                        _ => Spelled::Unknown,
-                    };
-                    let known = self.maps.entry(path.clone()).or_default();
-                    let seen = known.entry(name.clone()).or_insert_with(|| spelled.clone());
-                    if seen.kind() != spelled.kind() {
-                        *seen = Spelled::Unknown;
-                    }
-                    path.push(Some(name));
-                    self.add(value, path, src, offsets, tags);
-                    path.pop();
-                }
-            }
-            YamlData::Sequence(items) => {
-                path.push(None);
-                for item in items {
-                    self.add(item, path, src, offsets, tags);
-                }
-                path.pop();
-            }
-            _ => {}
-        }
-    }
-
-    /// The text to write `key`, in a mapping at `path`, as: the target's own
-    /// text when it has the key as a number or bool there; for a key new
-    /// there, its own text when it is the canonical spelling of the kind
-    /// every key the target has there shares, and that kind is a number or a
-    /// bool (`500` among `200` and `404`), and no float key there has its value
-    /// (`-0.0` beside `0.0`, which would be one key twice); otherwise `None`,
-    /// a string.
-    fn spell(&self, path: &[Option<String>], key: &str) -> Option<String> {
-        let known = self.maps.get(path)?;
-        if let Some(spelled) = known.get(key) {
-            return match spelled {
-                Spelled::As { text, kind } if *kind != KeyKind::String => Some(text.clone()),
-                _ => None,
-            };
-        }
-        let mut kinds = known.values().map(Spelled::kind);
-        let kind = kinds.next()??;
-        let equals_a_sibling = kind == KeyKind::Float
-            && key
-                .parse::<f64>()
-                .is_ok_and(|value| known.keys().any(|other| other.parse() == Ok(value)));
-        (kinds.all(|other| other == Some(kind))
-            && !equals_a_sibling
-            && reads_as_plain_key(key, kind))
-        .then(|| key.to_string())
-    }
-
-    /// Whether `node`, at `path`, holds a key that is [`Spelled::Unknown`]
-    /// where it stands, which writing it would give a type the target does not.
-    fn cannot_spell(&self, node: &Node<YamlLeaf>, path: &mut Vec<Option<String>>) -> bool {
-        match node {
-            Node::Map(map) => map.iter().any(|(key, value)| {
-                let unknown = self
-                    .maps
-                    .get(path.as_slice())
-                    .is_some_and(|known| known.get(key) == Some(&Spelled::Unknown));
-                path.push(Some(key.clone()));
-                let below = self.cannot_spell(value, path);
-                path.pop();
-                unknown || below
-            }),
-            Node::Array(items) => {
-                path.push(None);
-                let found = items.iter().any(|item| self.cannot_spell(item, path));
-                path.pop();
-                found
-            }
-            Node::Leaf(_) => false,
-        }
-    }
-}
-
-/// Where each tagged scalar in `src` starts, as a byte offset, and whether its
-/// tag is `!!str`, and likewise each alias to one, which the marked tree
-/// spans as the alias itself. The marked tree holds keys already resolved,
-/// so only the parser's events still carry their tags, a tag on the `?` line
-/// above a key included.
-fn scalar_tags(src: &str, offsets: &ByteOffsets) -> HashMap<usize, bool> {
-    use saphyr_parser::{Event, Parser};
-    let mut anchored_tags = HashMap::new();
-    let mut tags = HashMap::new();
-    for (event, span) in Parser::new_from_iter(src.chars()).filter_map(Result::ok) {
-        let (start, is_str) = match event {
-            Event::Scalar(_, _, anchor, Some(tag)) => {
-                let is_str = tag.is_yaml_core_schema() && tag.suffix == "str";
-                if anchor != 0 {
-                    anchored_tags.insert(anchor, is_str);
-                }
-                (span.start, is_str)
-            }
-            Event::Alias(anchor) => match anchored_tags.get(&anchor) {
-                Some(&is_str) => (span.start, is_str),
-                None => continue,
-            },
-            _ => continue,
-        };
-        if let Some(start) = offsets.of(start) {
-            tags.insert(start, is_str);
-        }
-    }
-    tags
-}
-
-/// Render a single `key: value` entry as YAML, indented by `ind` spaces, its
-/// keys spelled as `keys` spells them, the entry's own at the empty path.
-fn emit_entry(key: &str, value: &Node<YamlLeaf>, ind: usize, keys: &KeySpellings) -> String {
-    let entry = Node::Map(IndexMap::from([(key.to_string(), value.clone())]));
-    let spell = |path: &[Option<String>], key: &str| keys.spell(path, key);
-    indent_lines(
-        YamlCodec::emit_spelled(&entry, &spell).trim_end_matches('\n'),
-        ind,
-    )
+/// `key: value` as a block mapping's entry, unindented, with the key written as
+/// `spelled`, or as a string without one, and in the value what `origin` says the
+/// target has as the target writes it.
+fn emit_entry(
+    key: &str,
+    spelled: Option<String>,
+    value: &Node<YamlLeaf>,
+    origin: Option<&Origin>,
+) -> String {
+    let text = YamlCodec::emit_entry(key, spelled, value, origin);
+    text.trim_end_matches('\n').to_string()
 }
 
 /// Emit a YAML node as a fragment: no leading `---` marker, no trailing newline.
@@ -1749,34 +1879,6 @@ fn indent_lines(s: &str, ind: usize) -> String {
         .join("\n")
 }
 
-/// Byte column where the entry whose key starts at `key_start` begins: the
-/// key's own column, moved left over an explicit `?` and any anchor or tag in
-/// front of the key. It stops at any other token, such as the `:` of an
-/// explicit key whose value mapping starts on that line (`: x: 1`). Tokens split
-/// only on spaces and tabs, YAML's separators: an anchor name may hold other
-/// whitespace, such as a no-break space.
-fn entry_indent(src: &str, offsets: &ByteOffsets, key_start: usize) -> usize {
-    let prefix = &src[offsets.line_start(key_start)..key_start];
-    let mut column = prefix.len();
-    loop {
-        let before = prefix[..column].trim_end_matches([' ', '\t']);
-        let token_start = before.rfind([' ', '\t']).map_or(0, |i| i + 1);
-        let token = &before[token_start..];
-        if !(token == "?" || token.starts_with(['&', '!'])) {
-            return column;
-        }
-        column = token_start;
-    }
-}
-
-/// Leading-space width of the line containing `idx`: an entry's block indent,
-/// which differs from its key's column for an explicit `? key` and for a tagged
-/// or anchored key. Tabs are not YAML indentation, so only spaces count.
-fn line_indent(src: &str, offsets: &ByteOffsets, idx: usize) -> usize {
-    let line = &src[offsets.line_start(idx)..];
-    line.len() - line.trim_start_matches(' ').len()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1797,7 +1899,7 @@ mod tests {
     /// editor, then the read-back check every edit must pass.
     fn apply(text: &str, result: &Node<YamlLeaf>) -> Result<String, Error> {
         let target = parse_node(text).ok_or_else(|| refuse("the target no longer parses"))?;
-        let out = edit(text, &target, result)?;
+        let out = edit(text, &target, result, &Pairing::default())?;
         YamlCodec::reads_back(&out, result, Written::InPlace).map_err(|refusal| {
             Error::UnsafeEdit {
                 kind: YamlCodec::KIND,
@@ -1922,6 +2024,7 @@ mod tests {
             ("z: 1\n? k", "z: 1\n? k\n: 5"),
             ("? k\n: &a # c\nz: 1\n", "? k\n: 5 # c\nz: 1\n"),
             ("k: !!str\r\nz: 1\r\n", "k: 5\r\nz: 1\r\n"),
+            ("k: # c\n  &a\nz: 1\n", "k: # c\n  5\nz: 1\n"),
             ("? k\r\nz: 1\r\n", "? k\r\n: 5\r\nz: 1\r\n"),
             ("? k # c\n:\nz: 1\n", "? k # c\n: 5\nz: 1\n"),
             (
@@ -2017,9 +2120,10 @@ mod tests {
             "a: 1\n? |\n  key",
             "a: 1\n? >\n  # c",
         ] {
-            let refusal = apply(text, &result(&format!("{text}\nb: 2\n")))
-                .unwrap_err()
-                .to_string();
+            let mut wanted = result(text);
+            let two = Node::Leaf(YamlLeaf::Int(2));
+            wanted.as_map_mut().unwrap().insert("b".to_string(), two);
+            let refusal = apply(text, &wanted).unwrap_err().to_string();
             assert!(
                 refusal.contains(" at `b`: the file ends in a block scalar with no line break"),
                 "{text:?}: {refusal}"
@@ -2228,13 +2332,13 @@ mod tests {
     }
 
     #[test]
-    fn a_key_added_after_an_alias_lands_above_a_comment_indented_under_it() {
+    fn a_key_added_after_an_alias_goes_below_a_comment_indented_deeper_than_it() {
         let out = apply(
             "a: &x\n  p: 1\nb: *x\n  # c\n",
             &result("a:\n  p: 1\nb:\n  p: 1\no: 1\n"),
         )
         .unwrap();
-        assert_eq!(out, "a: &x\n  p: 1\nb: *x\no: 1\n  # c\n");
+        assert_eq!(out, "a: &x\n  p: 1\nb: *x\n  # c\no: 1\n");
         let out = apply(
             "base: &b\n  p: 1\nsvc:\n  <<: *b\n  # trailing\nother: 1\n",
             &result("base:\n  p: 1\nsvc:\n  \"<<\":\n    p: 1\n  q: 2\nother: 1\n"),
@@ -2346,9 +2450,9 @@ mod tests {
         let out = apply("{a: 1}\n", &result("b: 2\n")).unwrap();
         assert_eq!(out, "{b: 2}\n");
         let out = apply("x:\n  {a: 1, c: 3, }\n", &result("x:\n  b: 2\n")).unwrap();
-        assert_eq!(out, "x:\n  {b: 2}\n");
+        assert_eq!(out, "x:\n  {b: 2, }\n");
         let out = apply("{\n  a: 1\n}\n", &result("b: 2\n")).unwrap();
-        assert_eq!(out, "{b: 2\n}\n");
+        assert_eq!(out, "{\n  b: 2\n}\n");
     }
 
     #[test]
@@ -2375,13 +2479,13 @@ mod tests {
     #[test]
     fn a_refusal_names_the_key_it_stops_at() {
         let refusal = apply(
-            "m:\n  {a: 1,  # one\n   b: 2}\nz: 1\n",
-            &result("m: {a: 1}\nz: 1\n"),
+            "m:\n  a: &x {p: 1}\n  b: *x\n",
+            &result("m: {a: {p: 1}, b: {p: 2}}\n"),
         )
         .unwrap_err()
         .to_string();
         assert!(
-            refusal.contains(&format!(" at `m.b`: {FLOW_COMMENT};")),
+            refusal.contains(" at `m.b`: the value is an alias"),
             "{refusal}"
         );
     }
@@ -2412,22 +2516,6 @@ mod tests {
         assert!(apply("- 1\n- 2\n", &result("a: 1\n")).is_err());
     }
 
-    #[test]
-    fn line_bounds_match_a_scan_of_the_text_at_every_offset() {
-        for text in ["", "\n", "a", "a\n", "ab\n\ncd", "\nx\r\ny\n\n"] {
-            let offsets = ByteOffsets::new(text);
-            for idx in 0..=text.len() {
-                let start = text[..idx].rfind('\n').map_or(0, |p| p + 1);
-                let end = text[idx..].find('\n').map_or(text.len(), |p| idx + p + 1);
-                assert_eq!(
-                    (offsets.line_start(idx), offsets.line_end(idx)),
-                    (start, end),
-                    "{text:?} at {idx}"
-                );
-            }
-        }
-    }
-
     // ----- scaling -----
 
     /// Keys in the scaling tests' mapping, or edits spliced into one text:
@@ -2442,6 +2530,41 @@ mod tests {
         let expected = text.clone();
         let out = within_a_minute(move || apply(&text, &unchanged));
         assert_eq!(out.unwrap(), expected);
+    }
+
+    // Asking every sibling's kind for each new key would read them all each time.
+    #[test]
+    fn adding_many_keys_to_a_long_mapping_scales() {
+        let keys = |from: usize| -> String {
+            (from..from + SCALE / 2)
+                .map(|i| format!("{i}: v\n"))
+                .collect()
+        };
+        let text = keys(0);
+        let expected = text.clone() + &keys(SCALE / 2);
+        let added = result(&expected);
+        let out = within_a_minute(move || apply(&text, &added));
+        assert_eq!(out.unwrap(), expected);
+    }
+
+    // An anchor, an alias to it, and another place for nearly every element.
+    #[test]
+    fn reordering_a_long_list_scales() {
+        let element = |i: usize| match i % 3 {
+            0 => format!("- &a{i} {{v: 0{i}}}\n"),
+            1 => format!("- [{i}, x]  # c\n"),
+            _ => format!("- name: n{i}\n  of: *a0\n"),
+        };
+        let list = |order: &mut dyn Iterator<Item = usize>| -> String {
+            "l:\n- &a0 1\n".to_string() + &order.map(element).collect::<String>()
+        };
+        const ELEMENTS: usize = SCALE / 10;
+        let text = list(&mut (1..=ELEMENTS));
+        let reordered = result(&list(
+            &mut (1..=ELEMENTS).rev().chain(ELEMENTS + 1..ELEMENTS * 2),
+        ));
+        let out = within_a_minute(move || apply(&text, &reordered));
+        assert!(out.unwrap().contains("- [19999, x]  # c\n"));
     }
 
     // Every edit grows the text, so making each one in place would move all the
@@ -2471,10 +2594,22 @@ mod tests {
         let text = format!("{{{body}}}\n");
         let line_end = text.len();
         let entry_ends = within_a_minute(move || {
-            let marked = MarkedYaml::load_from_str(&text).unwrap();
-            let offsets = ByteOffsets::new(&text);
-            let entries = marked_entries(&marked[0], &text, &offsets).unwrap();
-            entries.iter().map(|entry| entry.end).collect::<Vec<_>>()
+            let tree = Tree::read(&text).unwrap();
+            let editor = Editor {
+                tree: &tree,
+                lists: Lists::InPlace,
+                anchors: &Anchors::of(&tree),
+                lost: &BTreeSet::new(),
+                losing: BTreeSet::new(),
+                pairing: None,
+                edits: Vec::new(),
+                edited_lists: Vec::new(),
+                path: DiagnosticPath::new(),
+                final_line_break: false,
+            };
+            let entries = editor.entries(tree.root().unwrap()).unwrap();
+            let ends = entries.children.iter().map(|child| child.end);
+            ends.collect::<Vec<_>>()
         });
         assert_eq!(entry_ends, vec![line_end; SCALE]);
     }
