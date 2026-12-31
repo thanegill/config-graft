@@ -24,7 +24,7 @@ use super::{
 };
 use crate::error::{Error, Refusal};
 use crate::reconcile::merged::for_each_merged;
-use crate::reconcile::{ManagedPath, MergeKeys, Options};
+use crate::reconcile::{ManagedPath, MergeKeys, Options, Pairing};
 use crate::render::quote;
 use crate::value::{Leaf, Node};
 use crate::warning::{DiagnosticPath, Step, Warning, WarningKind};
@@ -194,9 +194,10 @@ impl Format for Xml {
         options: &Options,
         target: &Node<XmlLeaf>,
         desired: &Node<XmlLeaf>,
+        pairing: &Pairing,
         result: &mut Node<XmlLeaf>,
     ) -> Vec<Warning<XmlLeaf>> {
-        let warnings = settle_content(options, target, desired, result);
+        let warnings = settle_content(options, target, desired, pairing, result);
         *result = with_root_kept(target, result);
         warnings
     }
@@ -323,6 +324,7 @@ fn settle_content(
     options: &Options,
     target: &Node<XmlLeaf>,
     desired: &Node<XmlLeaf>,
+    pairing: &Pairing,
     result: &mut Node<XmlLeaf>,
 ) -> Vec<Warning<XmlLeaf>> {
     fn says_nil(value: &Node<XmlLeaf>) -> bool {
@@ -333,6 +335,7 @@ fn settle_content(
         target,
         desired,
         result,
+        pairing,
         options,
         &(
             Prefixes::default(),
@@ -536,7 +539,14 @@ impl<'t> Source<'t> {
             return ParseFailure::Unsupported(UNDECLARED_PREFIX);
         }
         let pos = error.pos();
-        let message = error.to_string();
+        let message = match &error {
+            // What stands where an entity's or a tag's name should may be text.
+            roxmltree::Error::UnknownEntityReference(..) => "unknown entity reference".to_string(),
+            roxmltree::Error::UnexpectedCloseTag(expected, ..) => {
+                format!("expected the closing tag of '{expected}'")
+            }
+            error => error.to_string(),
+        };
         let message = message
             .strip_suffix(&format!(" at {pos}"))
             .unwrap_or(&message);
@@ -2553,7 +2563,7 @@ mod tests {
         let ParseFailure::Syntax(detail) = refused("<r>\n  <k></r>") else {
             panic!("expected a syntax failure");
         };
-        assert_eq!(detail, "line 2, column 6: expected 'k' tag, not 'r'");
+        assert_eq!(detail, "line 2, column 6: expected the closing tag of 'k'");
     }
 
     #[test]

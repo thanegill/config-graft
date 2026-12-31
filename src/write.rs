@@ -10,6 +10,12 @@ use std::path::{Path, PathBuf};
 use crate::format;
 use crate::mode::{self, ModeChange, Modes, Owner, Writer, HOST_SETGID_ON_WRITE};
 
+/// The name every temp file and symlink config-graft makes starts with, so that one an
+/// interrupted run left behind says what made it. Directory mode skips such a name on
+/// read, so a leftover is never ingested as a managed entry (a real file with this
+/// prefix is not managed, which is the intent).
+pub(crate) const TEMP_PREFIX: &str = ".config-graft-tmp.";
+
 /// The owner to give a rewrite's temp file so the file keeps `previous`: only when
 /// the temp file was `created` by root (who alone may hand a file to another owner)
 /// and as someone else.
@@ -72,6 +78,7 @@ pub(crate) fn write_atomic(
     fs::create_dir_all(&dir)?;
 
     let mut builder = tempfile::Builder::new();
+    builder.prefix(TEMP_PREFIX);
     // Only a new file: a rewrite's temp file holds TARGET's content before its mode
     // is set, so it must start at tempfile's 0600.
     if previous.is_none() {

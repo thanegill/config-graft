@@ -5,23 +5,18 @@ use crate::format::{Format, Plist, PlistFormat};
 use crate::reconcile::MergeKeys;
 
 fn rendered_normalization_warnings(count: i64) -> Vec<String> {
-    let rewritten: Vec<Normalized<JsonLeaf>> = (0..count)
-        .map(|i| {
-            let mut path = DiagnosticPath::new();
-            path.prepend(Step::Key(format!("k{i}")));
-            Normalized {
-                path,
-                original: Node::Leaf(JsonLeaf::Int(i)),
-                value: Node::Leaf(JsonLeaf::Int(0)),
-                because: if i == 5 {
-                    "the sixth"
-                } else {
-                    "an earlier one"
-                },
-            }
-        })
-        .collect();
-    normalization_warnings(&rewritten, Source::Target)
+    let mut rewritten = Rewrites::new();
+    for i in 0..count {
+        rewritten.push(|| Normalized {
+            path: [Step::Key(format!("k{i}"))].into_iter().collect(),
+            because: if i == 5 {
+                "the sixth"
+            } else {
+                "an earlier one"
+            },
+        });
+    }
+    normalization_warnings::<JsonLeaf>(&rewritten, Source::Target)
         .iter()
         .map(|warning| warning.render("."))
         .collect()
@@ -30,7 +25,11 @@ fn rendered_normalization_warnings(count: i64) -> Vec<String> {
 #[test]
 fn normalization_warnings_show_five_then_summarise_the_rest() {
     let per_value_lines: Vec<String> = (0..5)
-        .map(|i| format!("`k{i}` in TARGET: {i} was read as 0 because an earlier one"))
+        .map(|i| {
+            format!(
+                "`k{i}` in TARGET was read less exactly than it is stored, because an earlier one"
+            )
+        })
         .collect();
     assert_eq!(rendered_normalization_warnings(5), per_value_lines);
 
@@ -38,41 +37,15 @@ fn normalization_warnings_show_five_then_summarise_the_rest() {
     assert_eq!(six[..5], per_value_lines);
     assert_eq!(
         six[5..],
-        ["1 further values in TARGET were read the same way because the sixth"]
+        ["1 further values in TARGET were read the same way, because the sixth"]
     );
 
     let seven = rendered_normalization_warnings(7);
     assert_eq!(seven[..5], per_value_lines);
     assert_eq!(
         seven[5..],
-        ["2 further values in TARGET were read the same way because the sixth"]
+        ["2 further values in TARGET were read the same way, because the sixth"]
     );
-}
-
-#[test]
-fn rewrite_reasons_give_the_first_record_under_each_array() {
-    let key = |name: &str| Step::Key(name.to_string());
-    let record = |path: Vec<Step>, because| Normalized {
-        path: path.into_iter().collect(),
-        original: Node::Leaf(JsonLeaf::Int(1)),
-        value: Node::Leaf(JsonLeaf::Int(0)),
-        because,
-    };
-    let rewritten = [
-        record(vec![key("a"), Step::Index(0), key("d")], "first under a"),
-        record(vec![key("a"), Step::Index(1), key("d")], "second under a"),
-        record(
-            vec![key("a"), Step::Index(1), key("sub"), Step::Index(0)],
-            "first under a[1].sub",
-        ),
-    ];
-    let reasons = RewriteReasons::new(&rewritten);
-    assert_eq!(reasons.under(&[key("a")]), Some("first under a"));
-    assert_eq!(
-        reasons.under(&[key("a"), Step::Index(1), key("sub")]),
-        Some("first under a[1].sub")
-    );
-    assert_eq!(reasons.under(&[key("b")]), None);
 }
 
 #[test]
@@ -82,13 +55,15 @@ fn a_duplicate_is_reported_only_while_more_were_held_than_kept() {
         kind: WarningKind::DuplicateCollapsed {
             source: Source::Target,
             matched: Node::Leaf(JsonLeaf::Int(1)),
+            index: 0,
             key: None,
             held,
             kept,
+            declared_once: false,
         },
     };
     let mut warnings = vec![duplicate(1, 0), duplicate(2, 2), duplicate(2, 1)];
-    discount_manufactured_repeats(&mut warnings, &[]);
+    drop_manufactured_repeats(&mut warnings);
     let left: Vec<(usize, usize)> = warnings
         .iter()
         .map(|warning| match warning.kind {
@@ -97,6 +72,35 @@ fn a_duplicate_is_reported_only_while_more_were_held_than_kept() {
         })
         .collect();
     assert_eq!(left, [(2, 1)]);
+}
+
+#[test]
+fn repeats_and_collapses_past_five_are_counted() {
+    let repeated = |from: i64, count: i64| -> Vec<plist::Value> {
+        (from..from + count)
+            .flat_map(|i| [pint(i), pint(i)])
+            .collect()
+    };
+    let list = |elements| pdict(vec![("l", plist::Value::Array(elements))]);
+    let floored = |second| instant(1_000_000 + second, 500_000_000);
+    let mut target = repeated(0, 7);
+    target.extend((0..6).flat_map(|second| [floored(second), instant(1_000_000 + second, 0)]));
+    let err = xml_pass_warnings("many", list(target), list(repeated(100, 5)), None, &[]);
+    let lines: Vec<&str> = err.lines().collect();
+    assert_eq!(repeats(&err).len(), 5 + 5, "{err}");
+    assert!(
+        lines[5].ends_with("2 further elements TARGET repeats lose copies in the same way"),
+        "{err}"
+    );
+    assert!(!err.contains("elements DESIRED repeats"), "{err}");
+    assert_eq!(collapses(&err).len(), 5, "{err}");
+    assert!(
+        err.ends_with(
+            "normalizing made 1 further groups of values or keys identical, and the merge kept \
+             fewer of them in the same way\n"
+        ),
+        "{err}"
+    );
 }
 
 fn pint(i: i64) -> plist::Value {
@@ -121,11 +125,7 @@ fn instant(secs: u64, nanos: u32) -> plist::Value {
 
 /// An input as [`xml_pass_warnings`] reads it: the node the reconcile sees, the
 /// input as read when normalization rewrote it, and what it rewrote.
-type Read = (
-    Node<PlistLeaf>,
-    Option<Node<PlistLeaf>>,
-    Vec<Normalized<PlistLeaf>>,
-);
+type Read = (Node<PlistLeaf>, Option<Node<PlistLeaf>>, Rewrites);
 
 /// What an XML run over `target` and `desired` (and `base`, if any) prints on
 /// stderr before it writes, run in process through the pass's own
@@ -147,7 +147,7 @@ fn xml_pass_warnings(
         let node = Plist::parse(&binary).unwrap();
         match Plist::normalize_for_run(&node, &session).unwrap() {
             Some(normalized) => (normalized.node, Some(node), normalized.rewritten),
-            None => (node, None, Vec::new()),
+            None => (node, None, Rewrites::new()),
         }
     };
     let (desired, desired_original, desired_rewritten) = read(&desired);
@@ -164,7 +164,7 @@ fn xml_pass_warnings(
         merge_keys: MergeKeys::parse(&specs, Plist::KIND.path_sep()).unwrap(),
         ..Options::default()
     };
-    let (_, warnings) = reconcile_and_judge(
+    let (_, warnings, _) = reconcile_and_judge(
         NormalizedInput {
             seen: &target,
             original: target_original.as_ref(),
@@ -188,7 +188,7 @@ fn xml_pass_warnings(
         })
         .collect();
     assert!(
-        err.contains("was read as"),
+        err.contains("was read less exactly"),
         "{name} floored nothing, so it tests nothing:\n{err}"
     );
     err
@@ -206,7 +206,7 @@ fn collapses(stderr: &str) -> Vec<&str> {
 fn repeats(stderr: &str) -> Vec<&str> {
     stderr
         .lines()
-        .filter(|line| line.contains("times; array membership"))
+        .filter(|line| line.contains("times; TARGET and DESIRED"))
         .collect()
 }
 
@@ -372,7 +372,7 @@ fn a_key_collision_made_by_the_floor_is_reported_as_a_collapse() {
         );
         let count = |needle: &str| err.lines().filter(|l| l.contains(needle)).count();
         let counts = (
-            count("times; array membership"),
+            count("times; TARGET and DESIRED"),
             count("keys that normalizing made"),
         );
         (err, counts)
@@ -408,24 +408,17 @@ fn a_key_collision_made_by_the_floor_is_reported_as_a_collapse() {
         Some(&[at(200_000_000)]),
     );
     assert_eq!(counts, (0, 1));
-    // Both inputs collapsing onto one key are one collapse, of all four values.
-    let (err, counts) = run_case(
-        "both-sides",
-        &[at(200_000_000), at(700_000_000)],
-        &[at(300_000_000), at(800_000_000)],
-        None,
-    );
-    assert_eq!(counts, (0, 1));
-    assert!(err.contains("held 4 keys"), "{err}");
-    // An input's genuine repeat still counts toward the other input's collapse.
-    let (err, counts) = run_case(
-        "genuine-and-floored",
-        &[at(200_000_000), at(200_000_000)],
-        &[at(300_000_000), at(700_000_000)],
-        None,
-    );
-    assert_eq!(counts, (1, 1));
-    assert!(err.contains("held 3 keys"), "{err}");
+    // Records DESIRED holds under one key all stay, beside TARGET's that match none of
+    // them, so a key the floor made one costs neither side a record.
+    for target_ids in [[200_000_000, 700_000_000], [200_000_000, 200_000_000]] {
+        let (err, counts) = run_case(
+            "both-sides",
+            &target_ids.map(at),
+            &[at(300_000_000), at(800_000_000)],
+            None,
+        );
+        assert_eq!(counts, (0, 0), "{err}");
+    }
     // A key from each input that only the floor made equal: the merge matches the
     // two records and folds them into one, which is a collapse too.
     let (err, counts) = run_case("matched-across", &[at(700_000_000)], &[at(0)], None);
@@ -483,7 +476,7 @@ fn an_array_inside_an_element_is_not_judged_as_one_the_reconcile_combined() {
         collapses(&err),
         [format!(
             "config-graft: warning: array `arr` held 2 values that normalizing made \
-             identical, and membership is a set, so only 1 survived; {FLOOR}"
+             identical, and the merge kept only 1 of them; {FLOOR}"
         )],
         "stderr was: {err}"
     );
@@ -530,8 +523,8 @@ fn a_repeat_is_counted_by_the_original_that_repeats() {
     assert_eq!(
         repeats(&err),
         [format!(
-            "config-graft: warning: array `l` in TARGET holds {FLOORED} 2 times; array \
-             membership is a set, so one is in the result"
+            "config-graft: warning: array `l` in TARGET holds {FLOORED} 2 times; TARGET \
+             and DESIRED both differ from BASE here, so the merge keeps one of them"
         )],
         "stderr was: {err}"
     );
@@ -555,7 +548,7 @@ fn a_collapse_inside_a_keyed_record_is_reported_at_the_record() {
     };
     let at_tags = format!(
         "config-graft: warning: array `servers[name=\"web\"]:tags` held 2 values that \
-         normalizing made identical, and membership is a set, so only 1 survived; {FLOOR}"
+         normalizing made identical, and the merge kept only 1 of them; {FLOOR}"
     );
     let merge_key = ["--merge-key", "name"];
 

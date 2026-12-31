@@ -743,7 +743,7 @@ fn values_in_warnings_and_the_diff_escape_terminal_controls() {
     let fx = Fixture::new("json");
     let (target, desired) = (fx.target(), fx.desired());
     fs::write(&target, format!(r#"{{"a":["{value}","{value}"]}}"#)).unwrap();
-    fs::write(&desired, format!(r#"{{"a":[],"b":"{value}"}}"#)).unwrap();
+    fs::write(&desired, format!(r#"{{"a":["x"],"b":"{value}"}}"#)).unwrap();
     let out = run(&[
         "json",
         "--diff",
@@ -1073,8 +1073,8 @@ fn a_warning_names_an_empty_key_as_diff_does() {
     assert!(out.status.success(), "{out:?}");
     assert_eq!(
         String::from_utf8(out.stderr).unwrap(),
-        "config-graft: warning: array `l.\"\"` in TARGET holds 1 2 times; array \
-         membership is a set, so one is in the result\n"
+        "config-graft: warning: array `l.\"\"` in TARGET holds 1 2 times; \
+         TARGET and DESIRED both differ from BASE here, so the merge keeps one of them\n"
     );
 }
 

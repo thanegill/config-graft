@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use crate::format::FormatKind;
 use crate::mode::{special_bit_names, ModeCause, ModeChange};
-use crate::render::{render_fields, render_selector, write_separated};
+use crate::render::{render_fields, render_key, render_selector, show_path, write_separated};
 use crate::value::{Leaf, Node};
 
 /// One step of a [`DiagnosticPath`].
@@ -100,21 +100,35 @@ pub enum WarningKind<L: Leaf> {
     /// An array where TARGET's and DESIRED's reorders admit no single order. The
     /// order is still resolved deterministically; `elements` are the ones it placed
     /// against an order one side asked for.
-    ContradictoryReorder { elements: Vec<Node<L>> },
-    /// One input array held the same identity twice. Membership is a set, so the
-    /// repeats cannot all survive -- and where the value was also pruned, none do.
+    ContradictoryReorder { elements: Vec<Element<L>> },
+    /// One input array held the same identity more often than the result does,
+    /// without the other side having removed any: both changed the array since BASE,
+    /// so the merge kept one copy, or none where the value was also pruned, or
+    /// DESIRED holds a single record under a merge key TARGET repeats.
     DuplicateCollapsed {
         source: Source,
         /// What repeated: the element itself, or the key field's value under a
         /// merge key.
         matched: Node<L>,
+        /// Where `source` first holds it.
+        index: usize,
         /// The merge-key field `matched` is the value of, as a path from the
         /// record, or `None` when the array is matched by whole value.
         key: Option<Vec<String>>,
         /// How many times it appeared in that input, and how many survived.
         held: usize,
         kept: usize,
+        /// Whether it is a key DESIRED holds once.
+        declared_once: bool,
     },
+    /// An array where DESIRED holds several records under one merge key, and added one
+    /// while one the app wrote something in matches none of DESIRED's: the two may be one
+    /// record. `key` is the key's value and `field` its path from the record.
+    UnmatchedRecords { key: Node<L>, field: Vec<String> },
+    /// The `UnmatchedRecords` past the first few, counted.
+    MoreUnmatchedRecords { more: usize },
+    /// The `DuplicateCollapsed`s for `source` past the first few, counted.
+    MoreDuplicatesCollapsed { source: Source, more: usize },
     /// The tail of a run of `ValueNormalized`s, summarised rather than printed one
     /// by one -- a `defaults export` domain stores every date as an `f64`, so
     /// listing each would bury every other diagnostic.
@@ -123,13 +137,11 @@ pub enum WarningKind<L: Leaf> {
         more: usize,
         because: &'static str,
     },
-    /// A value the run's output encoding cannot render, replaced as soon as it was
+    /// A value the run's output encoding cannot hold exactly, replaced as soon as it was
     /// read with one that it can -- so the reconcile, `--diff` and the write all
     /// agree. `because` completes the sentence `... because <because>`.
     ValueNormalized {
         source: Source,
-        from: String,
-        to: String,
         because: &'static str,
     },
     /// A byte the output encoding cannot carry, kept because the file already had
@@ -139,7 +151,7 @@ pub enum WarningKind<L: Leaf> {
         because: &'static str,
     },
     /// Normalization made array elements (or, under a merge key, their keys) equal
-    /// that an input distinguished, and membership is a set, so fewer survived.
+    /// that an input distinguished, and the merge kept fewer of them.
     ArrayCollapsed {
         /// The merge-key field and its value (a `--diff` token) the collapsed
         /// records now share, when the array matches its records by merge key;
@@ -149,6 +161,8 @@ pub enum WarningKind<L: Leaf> {
         kept: usize,
         because: &'static str,
     },
+    /// The `ArrayCollapsed`s past the first few, counted.
+    MoreArraysCollapsed { more: usize },
     /// A scoped `--merge-key` whose path named no array in any input, so it applied
     /// to nothing. `scope` is the `PATH` as the user wrote it.
     UnusedMergeKeyScope { scope: String },
@@ -218,6 +232,32 @@ pub enum WarningKind<L: Leaf> {
     BaseUnusable { reason: String },
 }
 
+/// An element of an array, as a warning names it.
+pub enum Element<L: Leaf> {
+    /// A record by its merge key: the key field's path from the record, and its value.
+    Keyed { field: Vec<String>, value: Node<L> },
+    /// An element matched by whole value, which is at `index` in `source`.
+    At {
+        source: Source,
+        index: usize,
+        value: Node<L>,
+    },
+}
+
+/// The element `value` of the array at `array` as a warning shows it: a plain value of a
+/// list that is not part of a record, itself. Any other is named by its [`place`].
+fn shown<L: Leaf>(array: &DiagnosticPath, value: &Node<L>) -> Option<String> {
+    let in_record = array.iter().any(|step| !matches!(step, Step::Key(_)));
+    (!in_record && matches!(value, Node::Leaf(_))).then(|| value.to_string())
+}
+
+/// Where the element at `index` of the array at `array` is, as a path.
+fn place(array: &DiagnosticPath, index: usize, sep: &str) -> String {
+    let mut place = array.clone();
+    place.push(Step::Index(index));
+    format!("`{}`", place.render(sep))
+}
+
 impl<L: Leaf> Warning<L> {
     /// The message body, without the `config-graft: warning: ` prefix. `sep` is
     /// the format's key-path separator (`.`, `:` for plist, `/` for XML and for a
@@ -226,7 +266,17 @@ impl<L: Leaf> Warning<L> {
         let at = self.path.render(sep);
         match &self.kind {
             WarningKind::ContradictoryReorder { elements } => {
-                let elements = fmt::from_fn(|f| write_separated(f, elements, ", ", |e| e));
+                let name = |element: &Element<L>| match element {
+                    Element::Keyed { field, value } => render_key(field, value, sep),
+                    Element::At {
+                        source,
+                        index,
+                        value,
+                    } => shown(&self.path, value).unwrap_or_else(|| {
+                        format!("{} in {}", place(&self.path, *index, sep), source.label())
+                    }),
+                };
+                let elements = fmt::from_fn(|f| write_separated(f, elements, ", ", name));
                 format!(
                     "array `{at}` had a contradictory reorder of [{elements}] between \
                      TARGET and DESIRED; resolved deterministically (TARGET order \
@@ -236,22 +286,51 @@ impl<L: Leaf> Warning<L> {
             WarningKind::DuplicateCollapsed {
                 source,
                 matched,
+                index,
                 key,
                 held,
                 kept,
+                declared_once,
             } => format!(
-                "array `{at}` in {} holds {} {held} times; array membership \
-                 is a set, so {} in the result",
+                "array `{at}` in {} holds {} {held} times; {}",
                 source.label(),
                 match key {
                     Some(field) => render_selector(field, matched, sep),
-                    None => matched.to_string(),
+                    None =>
+                        shown(&self.path, matched).unwrap_or_else(|| place(&self.path, *index, sep)),
                 },
-                match kept {
-                    0 => "none of them are".to_string(),
-                    1 => "one is".to_string(),
-                    n => format!("{n} are"),
+                if *declared_once {
+                    "DESIRED holds one record under that key, so the merge keeps the first \
+                     and drops the rest"
+                        .to_string()
+                } else {
+                    let kept = match kept {
+                        0 => "none".to_string(),
+                        1 => "one".to_string(),
+                        n => n.to_string(),
+                    };
+                    format!(
+                        "TARGET and DESIRED both differ from BASE here, so the merge keeps \
+                         {kept} of them"
+                    )
                 }
+            ),
+            WarningKind::UnmatchedRecords { key, field } => format!(
+                "array `{at}` holds a record {} that matches none of the several DESIRED \
+                 holds under that key, so it is kept, and DESIRED's is added beside it; \
+                 remove one if they are the same record",
+                render_selector(field, key, sep)
+            ),
+            WarningKind::MoreUnmatchedRecords { more } => {
+                format!("records under {more} further keys were kept and added in the same way")
+            }
+            WarningKind::MoreDuplicatesCollapsed { source, more } => format!(
+                "{more} further elements {} repeats lose copies in the same way",
+                source.label()
+            ),
+            WarningKind::MoreArraysCollapsed { more } => format!(
+                "normalizing made {more} further groups of values or keys identical, and \
+                 the merge kept fewer of them in the same way"
             ),
             WarningKind::NonConformingByteKept { character, because } => format!(
                 "`{at}` holds U+{:04X}, which XML 1.0 cannot represent; the file \
@@ -266,8 +345,7 @@ impl<L: Leaf> Warning<L> {
                 because,
             } => format!(
                 "array `{at}` held {distinct} values that normalizing made \
-                 identical, and membership is a set, so only {kept} survived; \
-                 {because}"
+                 identical, and the merge kept only {kept} of them; {because}"
             ),
             WarningKind::ArrayCollapsed {
                 key: Some((field, value)),
@@ -397,20 +475,20 @@ impl<L: Leaf> Warning<L> {
                 }
                 format!(
                     "`{}` had mode 0{from:03o}; the rewrite cleared {}, so it is now 0{to:03o}",
-                    file.display(),
+                    show_path(file),
                     parts.join(", and ")
                 )
             }
             WarningKind::TargetChanged { file, pass, passes } => format!(
                 "{} changed between config-graft's read and its write, so pass {pass} \
                  of {passes} wrote nothing",
-                file.display()
+                show_path(file)
             ),
             WarningKind::TargetEmptied { file, pass, passes } => format!(
                 "{} is empty or missing after an earlier pass read content from it, as \
                  an app partway through saving it would leave it, so pass {pass} of \
                  {passes} wrote nothing",
-                file.display()
+                show_path(file)
             ),
             WarningKind::BaseUnusable { reason } => format!(
                 "BASE cannot be used, so this run reconciles without it and prunes \
@@ -421,17 +499,12 @@ impl<L: Leaf> Warning<L> {
                 more,
                 because,
             } => format!(
-                "{more} further values in {} were read the same way because \
+                "{more} further values in {} were read the same way, because \
                  {because}",
                 source.label()
             ),
-            WarningKind::ValueNormalized {
-                source,
-                from,
-                to,
-                because,
-            } => format!(
-                "`{at}` in {}: {from} was read as {to} because {because}",
+            WarningKind::ValueNormalized { source, because } => format!(
+                "`{at}` in {} was read less exactly than it is stored, because {because}",
                 source.label()
             ),
         }

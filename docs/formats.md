@@ -13,6 +13,8 @@ All five refuse (exit 1, file untouched) a TARGET that exists but does not parse
 
 A JSON, plist, YAML, TOML or XML write replaces TARGET with a new file (written beside it, then renamed over it), with the owner, group and permission bits [SPEC §8](../SPEC.md#8-atomicity--formatting) describes. Anything else attached to the old file is not carried over: its own extended attributes and ACLs are dropped, and another hardlink to it keeps the old content. A run that changes nothing leaves the file alone.
 
+A run that is killed leaves TARGET whole, but can leave the new file beside it, named `.config-graft-tmp.` and six random characters, and with `--decode` or `--encode` a private copy of TARGET under such a name in the temporary directory. Nothing cleans them up; delete them once no run is under way.
+
 A TARGET that is a symlink is read through the link, but writing to it is refused (exit 1), since replacing the link would leave the file it points at unchanged. Pass `--follow-symlinks` to write the file the link resolves to instead. The refusal comes only when there is something to write: an unchanged result exits 0, `--check` refuses (exit 1, not 3) when a change is pending, and `--stdout` never refuses, even with `--check`, which then prints the result and exits 3 when a change is pending. With the flag, a dangling link whose directory doesn't exist exits 1 rather than creating it. See [SPEC §8](../SPEC.md#8-atomicity--formatting).
 
 If the app writes TARGET while a run is working, the run notices. Just before the rename, config-graft reads the file it is about to replace again, and if that differs from what it reconciled, it discards its result and starts over from the new contents, warning each time (and, under `--diff`, printing each pass's diff), for up to three passes. If the file changed on every pass, the run refuses (exit 1) and leaves the file as the app wrote it. A run that writes nothing (`--check`, `--stdout`, an unchanged result) never reads TARGET a second time. This narrows the race but can't close it: a write that lands between the last comparison and the rename is still lost ([SPEC §10](../SPEC.md#10-known-trade-offs)). Directory mode doesn't do this.
@@ -54,7 +56,7 @@ Before config-graft writes or prints what encode printed, it runs decode on thos
 
 For this decode, `CONFIG_GRAFT_ORIGINAL` names the encoded bytes, which are also on its stdin, and `CONFIG_GRAFT_FIRST_APPLY` is `0`, as on the next run. The file at `CONFIG_GRAFT_TARGET` still holds the old bytes, so a decode must read its input, never TARGET itself.
 
-`--no-encode-check` (which needs `--decode`) skips the check, for a pair that is not meant to undo each other, such as `--encode cat` to unwrap the file for good. Drop `--decode` after such a run: the next one would decode the bare document.
+`--no-encode-check` (which needs `--decode`) skips the check, for a pair that is not meant to undo each other, such as `--encode cat` to unwrap the file for good. That happens once a run writes the file: one with nothing to change leaves it wrapped. Drop `--decode` after the run that wrote it, since the next would decode the bare document.
 
 A gzipped JSON file, with two scripts holding `gzip -dc` and `gzip -cn`:
 
@@ -67,7 +69,7 @@ config-graft json --decode ./gunzip.sh --encode ./gzip.sh config.json.gz desired
 - Numbers keep their spelling: `1e1`, `1E2`, `2.50` and `1e400` reach disk exactly as the file wrote them. A high-precision decimal, an integer larger than `u64`, or an exponent past `f64`'s range round-trips unchanged instead of being shortened, turned into `1.2345e29`, or making the file unreadable.
 - Numbers compare by value: `10`, `10.0` and `1e1` are the same number. A value the app rewrote in another spelling still prunes, and a DESIRED spelled differently from TARGET leaves the file alone.
 - The cost of comparing by value: a DESIRED of `8080` cannot rewrite a TARGET's `8080.0`. That matters when the consumer is strict about integers, such as a Go `json.Unmarshal` into an `int` or a `"type": "integer"` schema.
-- Output is pretty-printed with `--indent` (a number of spaces, or `tab`; default 2 spaces). A file whose value doesn't change is left in its own layout, so changing `--indent` alone reformats nothing.
+- Output is pretty-printed with `--indent` (a number of spaces up to 255, or `tab`; default 2 spaces). A file whose value doesn't change is left in its own layout, so changing `--indent` alone reformats nothing.
 - JSONC and JSON5 are not supported.
 - A document nested deeper than 512 containers is refused.
 

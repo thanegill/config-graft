@@ -4,7 +4,8 @@
 //! Three format-agnostic primitives -- `quote` (a JSON-escaped string),
 //! `render_f64` (a float as JSON spells it, or as TOML spells NaN and the
 //! infinities) and `write_separated` (a `Display`-based join) -- then
-//! `escape_debug`, for a selector field and a parser's message, and
+//! `escape_debug`, for a selector field and a parser's message, `show_path`, for a
+//! file name in any message, and
 //! [`DiagnosticPath::render`], the paths that warnings and refusals name; and the
 //! two renderings of a whole [`Node`]: its `Display` (the compact single-line
 //! token) and [`Node::diff`], the leaf-level `+`/`-`/`~` listing behind `--diff`.
@@ -16,10 +17,11 @@
 //! what reaches disk. Neither of those decides how anything looks.
 
 use std::fmt::{self, Write as _};
+use std::path::Path;
 
+use indexmap::IndexMap;
 use json_syntax::Print;
 
-use crate::reconcile::ManagedPath;
 use crate::value::{Leaf, Node};
 use crate::warning::{DiagnosticPath, Step};
 
@@ -94,6 +96,26 @@ pub(crate) fn escape_debug(text: &str) -> String {
     text.escape_debug().to_string()
 }
 
+/// `path` for a message, with each character that could write to the reader's terminal
+/// or start a line of its own escaped as [`escape_debug`] escapes it. A quote, a
+/// backslash, a space of any width, or a joiner, which emoji and Persian names hold,
+/// is part of an ordinary name and stays.
+pub(crate) fn show_path(path: &Path) -> impl fmt::Display + '_ {
+    let ends_line = |c| matches!(c, '\u{2028}' | '\u{2029}');
+    fmt::from_fn(move |f| {
+        for c in path.to_string_lossy().chars() {
+            let is_space = c.is_whitespace() && !c.is_control() && !ends_line(c);
+            let is_ordinary = matches!(c, '"' | '\'' | '\\' | '\u{200c}' | '\u{200d}');
+            if is_space || is_ordinary || !escaped_by_debug(c) {
+                f.write_char(c)?;
+            } else {
+                write!(f, "{}", c.escape_debug())?;
+            }
+        }
+        Ok(())
+    })
+}
+
 /// Whether `escape_debug` escapes `c` where it does not start the text. A combining
 /// mark is escaped only at the start, where nothing precedes it to combine with.
 fn escaped_by_debug(c: char) -> bool {
@@ -160,9 +182,14 @@ fn shows_bare(key: &str, sep: &str) -> bool {
 /// a path, or as the identity a merge key matched. `field` is the key field's path
 /// from the record. `value` is a `--diff` token, whose strings are already quoted.
 pub(crate) fn render_selector(field: &[String], value: impl fmt::Display, sep: &str) -> String {
+    format!("[{}]", render_key(field, value, sep))
+}
+
+/// What a [`render_selector`] holds, `field=value`, for a list of records.
+pub(crate) fn render_key(field: &[String], value: impl fmt::Display, sep: &str) -> String {
     let field = render_field(field, sep);
     let value = escape_debug_json(&value.to_string());
-    format!("[{field}={value}]")
+    format!("{field}={value}")
 }
 
 /// Merge-key candidates as `--merge-key` takes them, joined by `,`.
@@ -230,7 +257,11 @@ impl<L: Leaf> Node<L> {
     /// A compact, leaf-level diff of `self` (old) against `new` (`+` added, `-`
     /// removed, `~` changed), with path components joined by `sep` (`.` for byte
     /// formats, `/` for a directory tree). Arrays and scalars are atomic leaves,
-    /// matching the reconcile semantics, and so is an empty object.
+    /// matching the reconcile semantics, and so is an empty object below the root: it
+    /// holds no leaf, so a `{}` added or removed would otherwise show nothing while
+    /// `--check` reports the change. A side that holds an object with keys lists them as
+    /// leaves of their own, so an emptied object, or a value that became an object, shows
+    /// at its own path only as what the other side holds.
     ///
     /// An empty final path component is disambiguated by the *node* living there,
     /// not by which backend is running. A leaf under the reserved empty-string key
@@ -240,59 +271,63 @@ impl<L: Leaf> Node<L> {
     /// legitimate, distinct key (`{"": 1}` is valid JSON/YAML/TOML/plist), so its
     /// empty component is rendered as a quoted empty string (`""`) -- never a bare
     /// separator, which would be indistinguishable from a directory line.
-    pub(crate) fn diff(&self, new: &Node<L>, sep: &str) -> String {
-        use std::collections::HashSet;
-        // Each entry is (key path, formatted line). Ordering is by the path's *segments*,
-        // not the rendered string, in which a quoted `"a.b"` would sort before `a.z`; it
-        // also keeps a directory's own line (its final segment empty) just before its
-        // children.
-        let mut lines: Vec<(ManagedPath, String)> = Vec::new();
+    ///
+    /// Written as it is found, by a walk of both sides that holds one path, so a deep
+    /// document costs no more than its size. Ordering is by the path's *segments*, not
+    /// the rendered string, in which a quoted `"a.b"` would sort before `a.z`; it also
+    /// keeps a directory's own line (its final segment empty) just before its children.
+    pub(crate) fn diff<'a>(&'a self, new: &'a Node<L>, sep: &'a str) -> impl fmt::Display + 'a {
+        fmt::from_fn(move |f| Self::write_diff(f, [Some(self), Some(new)], sep, &mut Vec::new()))
+    }
 
-        let old_leaves: HashSet<ManagedPath> = self.diff_paths().into_iter().collect();
-        let new_leaves: HashSet<ManagedPath> = new.diff_paths().into_iter().collect();
-        for path in old_leaves.union(&new_leaves) {
-            // Decide the label from the actual node at this path, not the backend:
-            // only a directory's own-attributes leaf collapses an empty component to
-            // a bare separator; any other empty key is quoted. `diff` is generic over
-            // `L: Leaf` and can't name `FsLeaf`, so the concrete type answers through
-            // the `Leaf::is_dir_attrs` trait method.
-            let (old_node, new_node) = (self.get_path(path), new.get_path(path));
-            let is_dir_attrs = old_node
-                .or(new_node)
-                .is_some_and(|node| matches!(node, Node::Leaf(leaf) if leaf.is_dir_attrs()));
-            let disp = Self::diff_label(path, sep, is_dir_attrs);
-            let (old_node, new_node) = match (old_node, new_node) {
-                // An emptied or filled object: the empty side is the leaf here, and
-                // the other side's contents are listed as leaves of their own.
-                (Some(Node::Map(old_map)), Some(empty @ Node::Map(_))) if !old_map.is_empty() => {
-                    (None, Some(empty))
+    /// [`Node::diff`]'s listing of what `old` and `new`, both at `path`, hold.
+    fn write_diff<'a>(
+        f: &mut fmt::Formatter<'_>,
+        [old, new]: [Option<&'a Node<L>>; 2],
+        sep: &str,
+        path: &mut Vec<&'a str>,
+    ) -> fmt::Result {
+        let is_root = path.is_empty();
+        let leaf = |node: Option<&'a Node<L>>| {
+            node.filter(|node| !matches!(node, Node::Map(map) if is_root || !map.is_empty()))
+        };
+        let label = |leaf: &Node<L>| {
+            // Decided from the node at this path, not the backend: only a directory's
+            // own-attributes leaf collapses an empty component to a bare separator.
+            // `diff` can't name `FsLeaf`, so the leaf answers through `is_dir_attrs`.
+            let is_dir_attrs = matches!(leaf, Node::Leaf(leaf) if leaf.is_dir_attrs());
+            Self::diff_label(path, sep, is_dir_attrs)
+        };
+        match (leaf(old), leaf(new)) {
+            (None, Some(new)) => writeln!(f, "+ {} = {new}", label(new))?,
+            (Some(old), None) => writeln!(f, "- {} = {old}", label(old))?,
+            (Some(old), Some(new)) if old != new => {
+                let label = label(old);
+                let [old_shown, new_shown] = [old, new].map(ToString::to_string);
+                if old_shown == new_shown {
+                    writeln!(f, "~ {label}: {old:#} => {new:#}")?;
+                } else {
+                    writeln!(f, "~ {label}: {old_shown} => {new_shown}")?;
                 }
-                (Some(empty @ Node::Map(_)), Some(Node::Map(new_map))) if !new_map.is_empty() => {
-                    (Some(empty), None)
-                }
-                nodes => nodes,
-            };
-            match (old_node, new_node) {
-                (None, Some(new_node)) => {
-                    lines.push((path.clone(), format!("+ {disp} = {new_node}")))
-                }
-                (Some(old_node), None) => {
-                    lines.push((path.clone(), format!("- {disp} = {old_node}")))
-                }
-                (Some(old_node), Some(new_node)) if old_node != new_node => {
-                    lines.push((path.clone(), format!("~ {disp}: {old_node} => {new_node}")))
-                }
-                _ => {}
             }
+            _ => {}
         }
 
-        lines.sort_by(|a, b| a.0.cmp(&b.0));
-        if lines.is_empty() {
-            String::new()
-        } else {
-            let body: Vec<&str> = lines.iter().map(|(_, l)| l.as_str()).collect();
-            format!("{}\n", body.join("\n"))
+        let [old, new] = [old, new].map(|node| node.and_then(Node::as_map));
+        let mut keys: Vec<&'a String> = [old, new]
+            .into_iter()
+            .flatten()
+            .flat_map(IndexMap::keys)
+            .collect();
+        keys.sort_unstable();
+        keys.dedup();
+        for key in keys {
+            let children = [old, new].map(|map| map.and_then(|map| map.get(key)));
+            path.push(key);
+            Self::write_diff(f, children, sep, path)?;
+            path.pop();
         }
+        Ok(())
     }
 
     /// The `--diff` label for a leaf path. When the leaf at `path` is a directory's
@@ -303,11 +338,11 @@ impl<L: Leaf> Node<L> {
     /// JSON-quoted. A bare label then ends at the first space, so a key cannot pass
     /// for the ` = ` or `: ` that ends it, and an empty one cannot pass for a
     /// directory line.
-    fn diff_label(path: &ManagedPath, sep: &str, is_dir_attrs: bool) -> String {
+    fn diff_label(path: &[&str], sep: &str, is_dir_attrs: bool) -> String {
         let label = fmt::from_fn(|f| {
-            write_separated(f, path.iter(), sep, |key| {
+            write_separated(f, path, sep, |key| {
                 if shows_bare(key, sep) || (key.is_empty() && is_dir_attrs) {
-                    key.clone()
+                    (*key).to_owned()
                 } else {
                     quote_key(key)
                 }
@@ -333,7 +368,12 @@ impl<L: Leaf> Node<L> {
 /// is one in a token no JSON quoting touched, such as a directory symlink's target.
 impl<L: Leaf> fmt::Display for Node<L> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let token = fmt::from_fn(|f| self.write_token(f)).to_string();
+        let token = fmt::from_fn(|f| self.write_token(f));
+        let token = if f.alternate() {
+            format!("{token:#}")
+        } else {
+            token.to_string()
+        };
         f.write_str(&escape_debug_json(&token))
     }
 }
@@ -359,14 +399,16 @@ impl<L: Leaf> Node<L> {
                 })?;
                 f.write_str("]")
             }
-            Node::Leaf(l) => write!(f, "{l}"),
+            Node::Leaf(l) => fmt::Display::fmt(l, f),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{escape_debug, render_f64, render_fields};
+    use std::path::Path;
+
+    use super::{escape_debug, render_f64, render_fields, show_path};
     use crate::format::json::JsonLeaf;
     use crate::format::{Format, Json};
     use crate::value::Node;
@@ -514,6 +556,17 @@ mod tests {
     }
 
     #[test]
+    fn a_path_is_escaped_only_where_it_could_reach_the_terminal() {
+        let ordinary = "/Tom's \"é\"/日本 cafe\u{301}/9.41\u{202f}PM\u{a0}\u{3000}\\x\u{200c}y\u{1f468}\u{200d}\u{1f467}.png";
+        assert_eq!(show_path(Path::new(ordinary)).to_string(), ordinary);
+        let hostile = Path::new("a\nb\r\t\u{1b}[2J\u{9b}\u{202e}\u{2028}");
+        assert_eq!(
+            show_path(hostile).to_string(),
+            r"a\nb\r\t\u{1b}[2J\u{9b}\u{202e}\u{2028}"
+        );
+    }
+
+    #[test]
     fn escape_debug_escapes_as_rust_debug_formatting_does() {
         let text: String = ['a', ' ', '~', '\u{1f}', '\u{7f}', '\u{85}', '\u{202e}', 'é']
             .iter()
@@ -601,7 +654,9 @@ mod tests {
         selector.prepend(Step::Key("s".to_string()));
         assert_eq!(selector.render(":"), r#"s["n\u202e"="w\u0085\u007f"]:tags"#);
 
-        let diff = json(&format!(r#"{{"k{override_}":1}}"#)).diff(&json("{}"), ".");
+        let diff = json(&format!(r#"{{"k{override_}":1}}"#))
+            .diff(&json("{}"), ".")
+            .to_string();
         assert_eq!(diff, format!("- \"k{}u202e\" = 1\n", '\\'));
     }
 
@@ -667,10 +722,13 @@ mod tests {
             (r#"{"a=b":1}"#.to_string(), "+ \"a=b\" = 1\n".to_string()),
         ];
         for (new, expected) in cases {
-            assert_eq!(json("{}").diff(&json(&new), "."), expected, "{new}");
+            let diff = json("{}").diff(&json(&new), ".").to_string();
+            assert_eq!(diff, expected, "{new}");
         }
         assert_eq!(
-            json(r#"{"a:b":1,"c.d":2}"#).diff(&json("{}"), ":"),
+            json(r#"{"a:b":1,"c.d":2}"#)
+                .diff(&json("{}"), ":")
+                .to_string(),
             "- \"a:b\" = 1\n- c.d = 2\n"
         );
     }

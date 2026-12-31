@@ -1,5 +1,5 @@
 {
-  description = "Three-way reconcile for app-owned JSON, plist, YAML, and TOML files";
+  description = "Three-way reconcile for app-owned JSON, plist, YAML, TOML, and XML files";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 

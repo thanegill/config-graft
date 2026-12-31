@@ -5,7 +5,7 @@ use crate::format::plist::CurrentBytes;
 use crate::format::{FormatKind, ParseFailure, MAX_EXPANDED_BYTES};
 use crate::hook::{EncodeMismatch, Hook, HookFailure};
 use crate::mode::{special_bit_names, SETGID};
-use crate::render::escape_debug;
+use crate::render::{escape_debug, show_path};
 use crate::warning::DiagnosticPath;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -189,13 +189,13 @@ impl Error {
                 failure,
                 ..
             } => fmt::from_fn(|f| {
-                write!(f, "{} ", path.display())?;
+                write!(f, "{} ", show_path(path))?;
                 write_reason(f, *kind, failure, "exists but ")
             })
             .to_string(),
             Error::NotMapping { path, kind, .. } => format!(
                 "{} is valid {} but its root is not {}",
-                path.display(),
+                show_path(path),
                 kind.name(),
                 kind.mapping_name()
             ),
@@ -247,7 +247,7 @@ fn write_hook_refusal(
     failure: &HookFailure,
 ) -> fmt::Result {
     let flag = hook.flag();
-    let (program, target) = (program.display(), target.display());
+    let (program, target) = (show_path(program), show_path(target));
     let stderr = match failure {
         HookFailure::Io(e) => {
             return write!(
@@ -295,9 +295,9 @@ fn write_encode_check_refusal(
         f,
         "--encode {} made bytes for {} that --decode {} does not turn back into the \
          reconciled document: ",
-        encode.display(),
-        target.display(),
-        decode.display()
+        show_path(encode),
+        show_path(target),
+        show_path(decode)
     )?;
     let stderr: &[u8] = match mismatch {
         EncodeMismatch::Decode(HookFailure::Io(e)) => {
@@ -367,9 +367,9 @@ fn write_reason(
             f,
             "is valid {name} but config-graft cannot reconcile {what}"
         ),
-        ParseFailure::IntegerOutOfRange { literal, path } => write!(
+        ParseFailure::IntegerOutOfRange { path, .. } => write!(
             f,
-            "is valid {name} but its integer {literal} at `{}` is outside the 64-bit \
+            "is valid {name} but its integer at `{}` is outside the 64-bit \
              range config-graft holds integers in",
             path.render(kind.path_sep())
         ),
@@ -387,7 +387,7 @@ impl fmt::Display for Error {
                 f,
                 "DESIRED must be {}: {}",
                 kind.root_mapping(),
-                path.display()
+                show_path(path)
             ),
             Error::NotMapping {
                 role: Role::Target, ..
@@ -402,15 +402,15 @@ impl fmt::Display for Error {
             | Error::Unreadable {
                 role: Role::Base, ..
             } => f.write_str(&self.what_is_wrong()),
-            Error::Write { path, source } => write!(f, "writing {}: {source}", path.display()),
+            Error::Write { path, source } => write!(f, "writing {}: {source}", show_path(path)),
             Error::TargetKeptChanging { path, passes } => write!(
                 f,
                 "{} did not settle in {passes} passes: each found it changed between \
                  config-graft's read and its write, or emptied after an earlier pass read \
                  it; another process kept modifying it, so it was left untouched",
-                path.display()
+                show_path(path)
             ),
-            Error::Read { path, source } => write!(f, "reading {}: {source}", path.display()),
+            Error::Read { path, source } => write!(f, "reading {}: {source}", show_path(path)),
             Error::StdoutWrite(e) => write!(f, "writing to stdout: {e}"),
             Error::Unreadable {
                 role: Role::Desired,
@@ -418,7 +418,7 @@ impl fmt::Display for Error {
                 kind,
                 failure,
             } => {
-                write!(f, "DESIRED at {} ", path.display())?;
+                write!(f, "DESIRED at {} ", show_path(path))?;
                 write_reason(f, *kind, failure, "")?;
                 f.write_str("; nothing was written.")
             }
@@ -434,7 +434,7 @@ impl fmt::Display for Error {
                 f,
                 "DESIRED at {} does not exist or is empty, so there is no {} to \
                  reconcile toward.",
-                path.display(),
+                show_path(path),
                 kind.name()
             ),
             Error::PlistSerialize(e) => write!(f, "serializing plist: {e}"),
@@ -488,9 +488,9 @@ impl fmt::Display for Error {
                 f,
                 "TARGET at {} has the root element <{}> but DESIRED at {} has <{}>; an XML \
                  document has one root element, so there is nothing to merge DESIRED into",
-                target_path.display(),
+                show_path(target_path),
                 escape_debug(target),
-                desired_path.display(),
+                show_path(desired_path),
                 escape_debug(desired)
             ),
             Error::XmlNilBesideContent { path } => write!(
@@ -502,21 +502,21 @@ impl fmt::Display for Error {
             Error::UnsupportedFileType(p) => write!(
                 f,
                 "unsupported file type (not a regular file, directory, or symlink): {}",
-                p.display()
+                show_path(p)
             ),
             Error::NonUtf8Name(p) => {
-                write!(f, "filename is not valid UTF-8: {}", p.display())
+                write!(f, "filename is not valid UTF-8: {}", show_path(p))
             }
-            Error::NotDirectory(p) => write!(f, "not a directory: {}", p.display()),
+            Error::NotDirectory(p) => write!(f, "not a directory: {}", show_path(p)),
             Error::InvalidAttribute { path, key } => {
-                write!(f, "invalid {key} attribute value for {}", path.display())
+                write!(f, "invalid {key} attribute value for {}", show_path(path))
             }
             Error::ModeNotKept { path, wanted, kept } => {
                 let dropped = wanted & !kept;
                 write!(
                     f,
                     "{}: the system kept mode {kept:04o} instead of {wanted:04o}, dropping {}",
-                    path.display(),
+                    show_path(path),
                     special_bit_names(dropped)
                 )?;
                 if dropped & SETGID != 0 {
@@ -525,7 +525,7 @@ impl fmt::Display for Error {
                 f.write_str("; refusing, since this user cannot give it that mode")
             }
             Error::MissingDesiredDirectory(p) => {
-                write!(f, "DESIRED directory does not exist: {}", p.display())
+                write!(f, "DESIRED directory does not exist: {}", show_path(p))
             }
             Error::DirectoryTreeInvariant => {
                 f.write_str("internal error: unexpected directory-tree node")
@@ -534,25 +534,25 @@ impl fmt::Display for Error {
                 f,
                 "entries {a:?} and {b:?} in {} would be one file on this filesystem; \
                  refusing",
-                dir.display()
+                show_path(dir)
             ),
             Error::TreeTooDeep(p) => {
-                write!(f, "directory tree nested too deeply at {}", p.display())
+                write!(f, "directory tree nested too deeply at {}", show_path(p))
             }
             Error::SymlinkTarget(link) => write!(
                 f,
                 "{} is a symlink, and writing it would replace the link with a regular \
                  file; pass --follow-symlinks to write the file it points to instead",
-                link.display()
+                show_path(link)
             ),
             Error::SymlinkLoop(link) => {
-                write!(f, "{}: too many levels of symbolic links", link.display())
+                write!(f, "{}: too many levels of symbolic links", show_path(link))
             }
             Error::SymlinkDangling { link, missing } => write!(
                 f,
                 "{} points into {}, which is not an existing directory; refusing to create it",
-                link.display(),
-                missing.display()
+                show_path(link),
+                show_path(missing)
             ),
             Error::WriteThroughSymlink {
                 link,
@@ -561,8 +561,8 @@ impl fmt::Display for Error {
             } => write!(
                 f,
                 "writing {} (through symlink {}): {source}",
-                resolved.display(),
-                link.display()
+                show_path(resolved),
+                show_path(link)
             ),
             Error::Hook {
                 hook,
@@ -582,7 +582,7 @@ impl fmt::Display for Error {
                  delete content config-graft doesn't manage here (entries BASE doesn't \
                  list, or under --no-prune the directory itself); remove it by hand to \
                  proceed",
-                p.display()
+                show_path(p)
             ),
         }
     }

@@ -9,7 +9,7 @@
 //! tree has no single byte stream), so it lives here beside the formats rather
 //! than among them.
 
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 
@@ -19,8 +19,8 @@ use crate::format::{
     is_blank, parse_file, read_bytes, read_file, Format, InputPaths, Normalization,
 };
 use crate::hook::{self, EncodeMismatch, Hook, HookEnv, HookFailure};
-use crate::reconcile::collapse::{self, Normalized, NormalizedInput};
-use crate::reconcile::{KeptKeys, MergeKeys, Options};
+use crate::reconcile::collapse::{self, NormalizedInput, Rewrites};
+use crate::reconcile::{KeptKeys, MergeKeys, Options, Pairing};
 use crate::run::{deliver, run_passes, Disposition, Pass};
 use crate::value::{Leaf, Node};
 use crate::warning::{drop_superseded, emit, DiagnosticPath, Warning, WarningKind};
@@ -30,9 +30,9 @@ use crate::{symlink, ByteFlags, DirFlags, RunArgs};
 /// Print `--diff`'s listing to stdout. A failed write is the run's error, as a
 /// failed `--stdout` is: a caller reading the listing would otherwise take a
 /// truncated one for the whole change.
-fn print_diff(listing: &str) -> Result<(), Error> {
-    let mut out = std::io::stdout().lock();
-    out.write_all(listing.as_bytes())
+fn print_diff(listing: impl std::fmt::Display) -> Result<(), Error> {
+    let mut out = BufWriter::new(std::io::stdout().lock());
+    write!(out, "{listing}")
         .and_then(|()| out.flush())
         .map_err(Error::StdoutWrite)
 }
@@ -144,13 +144,14 @@ pub(crate) trait Backend {
     }
 
     /// Settle in the reconciled `result`, against `target` and `desired` as the
-    /// reconcile saw them, what only the writer can judge, before `--diff` and
-    /// [`Backend::prepare`] compare them, with a warning for what that removed.
-    /// Default: nothing.
+    /// reconcile saw them and paired their records, what only the writer can judge,
+    /// before `--diff` and [`Backend::prepare`] compare them, with a warning for what
+    /// that removed. Default: nothing.
     fn settle_result(
         _options: &Options,
         _target: &Node<Self::Leaf>,
         _desired: &Node<Self::Leaf>,
+        _pairing: &Pairing,
         _result: &mut Node<Self::Leaf>,
     ) -> Vec<Warning<Self::Leaf>> {
         Vec::new()
@@ -220,13 +221,14 @@ pub(crate) trait Backend {
         };
         let mut warnings = Self::unify(args, &mut target.node, &mut desired.node, base.as_mut())?;
         // Diagnostics only: none of these change the exit code.
-        let (mut result, reconciled) = collapse::reconcile_and_judge(
+        let (mut result, reconciled, pairing) = collapse::reconcile_and_judge(
             target.for_audit(),
             desired.for_audit(),
             base.as_ref(),
             &opts,
         );
-        let settled = Self::settle_result(&opts, &target.node, &desired.node, &mut result);
+        let settled =
+            Self::settle_result(&opts, &target.node, &desired.node, &pairing, &mut result);
         warnings.extend(reconciled);
         warnings.extend(settled);
         drop_superseded(&mut warnings);
@@ -245,7 +247,7 @@ pub(crate) trait Backend {
         // show what the run would do to a target the writer then turns out to be
         // unable to represent.
         if args.diff {
-            print_diff(&before.diff(&result, Self::PATH_SEP))?;
+            print_diff(before.diff(&result, Self::PATH_SEP))?;
         }
         let Prepared {
             output, changed, ..
@@ -265,7 +267,7 @@ pub(crate) trait Backend {
 struct ReadInput<L: Leaf> {
     node: Node<L>,
     original: Option<Node<L>>,
-    rewritten: Vec<Normalized<L>>,
+    rewritten: Rewrites,
 }
 
 impl<L: Leaf> ReadInput<L> {
@@ -280,7 +282,7 @@ impl<L: Leaf> ReadInput<L> {
             None => ReadInput {
                 node,
                 original: None,
-                rewritten: Vec::new(),
+                rewritten: Rewrites::new(),
             },
         }
     }
@@ -497,9 +499,10 @@ impl<F: Format> Backend for ByteBackend<F> {
         options: &Options,
         target: &Node<F::Leaf>,
         desired: &Node<F::Leaf>,
+        pairing: &Pairing,
         result: &mut Node<F::Leaf>,
     ) -> Vec<Warning<F::Leaf>> {
-        F::settle_result(options, target, desired, result)
+        F::settle_result(options, target, desired, pairing, result)
     }
 
     /// Read through a symlinked TARGET, so under `--follow-symlinks` this is the
@@ -592,7 +595,9 @@ impl<F: Format> Backend for ByteBackend<F> {
         // the pass prints its warnings, for a `--check` that writes nothing as for
         // a write; `apply` looks again just before it writes.
         if changed && matches!(args.disposition, Disposition::Check | Disposition::Apply) {
-            symlink::write_path(&args.target, args.flags.symlinks)?;
+            let resolved = symlink::write_path(&args.target, args.flags.symlinks)?;
+            let written = resolved.as_deref().unwrap_or(&args.target);
+            symlink::refuse_dangling(&crate::write::dest_dir(written))?;
         }
         let writes = changed && matches!(args.disposition, Disposition::Apply);
         let hooks = &args.flags.hooks;
@@ -715,6 +720,17 @@ impl Backend for Directory {
         directory::read_target_tree(&args.target, manage_root, policy, &managed)
     }
 
+    fn settle_result(
+        _options: &Options,
+        target: &Node<FsLeaf>,
+        _desired: &Node<FsLeaf>,
+        _pairing: &Pairing,
+        result: &mut Node<FsLeaf>,
+    ) -> Vec<Warning<FsLeaf>> {
+        directory::keep_attrs_of_staying_dirs(target, result);
+        Vec::new()
+    }
+
     fn prepare(
         args: &RunArgs<DirFlags>,
         _target_bytes: &(),
@@ -727,9 +743,13 @@ impl Backend for Directory {
         let base = base.filter(|_| !args.no_prune);
         directory::refuse_replacing_app_dirs(&args.target, target, result, base)?;
         // A tree has no byte form; change detection is a structural node compare.
+        let changed = target != result;
+        if changed {
+            symlink::refuse_dangling(&args.target)?;
+        }
         Ok(Prepared {
             output: (),
-            changed: target != result,
+            changed,
             warnings: Vec::new(),
         })
     }

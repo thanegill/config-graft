@@ -1,11 +1,12 @@
 //! Scoped merge keys that name a list but no element of it.
 
 use super::arrays::{key_of, merge_key_fields};
-use super::merged::first_index_by_key;
+use super::pairing::{PairedRecord, Pairing};
 use super::{ManagedPath, Options};
 use crate::value::{Leaf, Node};
 use crate::warning::{DiagnosticPath, Step, Warning, WarningKind};
 use indexmap::IndexMap;
+use std::collections::{HashMap, HashSet};
 
 /// How many arrays a scope is reported for one by one. A scope inside a keyed record
 /// names one in each, so a misspelt field would print a line per record.
@@ -32,13 +33,20 @@ struct Uncarried<'k> {
 pub(super) fn uncarried_keys<L: Leaf>(
     target: &Node<L>,
     desired: &Node<L>,
+    pairing: &Pairing,
     opts: &Options,
 ) -> Vec<Warning<L>> {
     if opts.merge_keys.scoped.is_empty() {
         return Vec::new();
     }
     let mut by_scope: IndexMap<&str, Vec<Uncarried<'_>>> = IndexMap::new();
-    for array in walk(Some(target), desired, opts, &mut ManagedPath::new()) {
+    for array in walk(
+        Some(target),
+        desired,
+        Some(pairing),
+        opts,
+        &mut ManagedPath::new(),
+    ) {
         by_scope.entry(array.scope).or_default().push(array);
     }
     let mut warnings = Vec::new();
@@ -69,6 +77,7 @@ pub(super) fn uncarried_keys<L: Leaf>(
 fn walk<'k, L: Leaf>(
     target: Option<&Node<L>>,
     desired: &Node<L>,
+    pairing: Option<&Pairing>,
     opts: &'k Options,
     scope: &mut ManagedPath,
 ) -> Vec<Uncarried<'k>> {
@@ -79,7 +88,8 @@ fn walk<'k, L: Leaf>(
             for (key, desired) in map {
                 let target = target.and_then(|target| target.as_map()?.get(key));
                 scope.push(key.clone());
-                for mut array in walk(target, desired, opts, scope) {
+                let below = pairing.and_then(|pairing| pairing.key(key));
+                for mut array in walk(target, desired, below, opts, scope) {
                     array.path.prepend(Step::Key(key.clone()));
                     found.push(array);
                 }
@@ -105,18 +115,23 @@ fn walk<'k, L: Leaf>(
             let Some(keys) = merge_key_fields(target, desired, opts, scope) else {
                 return found;
             };
-            let target_first = first_index_by_key(target, keys);
-            let desired_first = first_index_by_key(desired, keys);
+            let paired: HashMap<usize, &PairedRecord> = pairing
+                .map_or(&[][..], Pairing::records)
+                .iter()
+                .map(|record| (record.desired, record))
+                .collect();
+            let mut named = HashSet::new();
             for (index, record) in desired.iter().enumerate() {
-                let Some(identity) = key_of(record, keys) else {
-                    continue;
-                };
-                if desired_first.get(&identity) != Some(&index) {
+                let (field, value) =
+                    key_of(record, keys).expect("gated: every desired element is keyed");
+                // A record sharing a key with an earlier one is named the same.
+                if !named.insert((field, value)) {
                     continue;
                 }
-                let target = target_first.get(&identity).map(|&index| &target[index]);
-                for mut array in walk(target, record, opts, &mut ManagedPath::new()) {
-                    let (field, value) = identity;
+                let pair = paired.get(&index);
+                let target = pair.map(|pair| &target[pair.target]);
+                let below = pair.and_then(|pair| pair.below());
+                for mut array in walk(target, record, below, opts, &mut ManagedPath::new()) {
                     array.path.prepend(Step::Selector {
                         field: field.to_vec(),
                         value: value.to_string(),

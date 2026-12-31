@@ -452,3 +452,61 @@ fn the_inputs_are_judged_desired_then_base_then_target() {
     );
     assert_eq!(lines.len(), 2, "{err}");
 }
+
+/// The path of a value below 500 keys of 300 characters each is as long as the file's
+/// other half, 15,000 values, so a copy of it for each of them would take gigabytes.
+/// Linux alone, since macOS does not limit a process's memory.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_deep_document_takes_memory_by_its_size() {
+    let fx = Fixture::new("json");
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
+    let (levels, key) = (500, "k".repeat(300));
+    let values: Vec<String> = (0..15_000).map(|n| format!("\"{n}\":1")).collect();
+    let document = format!(
+        "{}{{{}}}{}",
+        format!("{{\"{key}\":").repeat(levels),
+        values.join(","),
+        "}".repeat(levels)
+    );
+    fs::write(&target, &document).unwrap();
+    fs::write(&base, &document).unwrap();
+    fs::write(&desired, document.replace("\"7\":1", "\"7\":2")).unwrap();
+    for flags in [&["--diff"][..], &["--merge-key", "x=id"]] {
+        let out = Command::new("sh")
+            .args(["-c", "ulimit -v 500000 && exec \"$0\" \"$@\"", BIN])
+            .args(["json", "--check"])
+            .args(flags)
+            .args([&target, &desired, &base])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(3), "{flags:?}: {:?}", out.stderr);
+    }
+}
+
+/// The file size limit ends the run with a signal in the middle of the write, as a
+/// `kill` or a power cut would.
+#[test]
+fn an_interrupted_write_leaves_a_temp_file_named_for_config_graft() {
+    let fx = Fixture::new("json");
+    let (target, desired) = (fx.target(), fx.desired());
+    fs::write(&target, "{\"app\": 1}\n").unwrap();
+    fs::write(&desired, format!("{{\"a\": \"{}\"}}", "x".repeat(5000))).unwrap();
+    let out = Command::new("sh")
+        .args(["-c", "ulimit -f 1 && exec \"$0\" \"$@\"", BIN, "json"])
+        .args([&target, &desired])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), None, "ended by a signal: {out:?}");
+    assert_eq!(fs::read_to_string(&target).unwrap(), "{\"app\": 1}\n");
+    let leftovers: Vec<String> = fs::read_dir(fx.dir())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with('.'))
+        .collect();
+    assert_eq!(leftovers.len(), 1, "{leftovers:?}");
+    assert!(
+        leftovers[0].starts_with(".config-graft-tmp."),
+        "{leftovers:?}"
+    );
+}

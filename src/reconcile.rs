@@ -10,12 +10,16 @@ use crate::warning::{Step, Warning, WarningKind};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
+use indexmap::IndexMap;
+
 mod arrays;
 pub(crate) mod collapse;
 pub(crate) mod merged;
+mod pairing;
 mod path_spec;
 mod uncarried;
 
+pub(crate) use pairing::Pairing;
 use path_spec::{quoting_hint, scope_end, split_path};
 
 /// What the engine can address, and so manage: a sequence of object keys. Arrays
@@ -202,28 +206,8 @@ impl MergeKeys {
             return Vec::new();
         }
         let mut anchors: Vec<&Node<L>> = Vec::new();
-        let mut pending: Vec<(&Node<L>, ManagedPath)> = Vec::new();
         for input in inputs {
-            anchors.push(input);
-            pending.push((input, ManagedPath::new()));
-        }
-        while let Some((node, path)) = pending.pop() {
-            match node {
-                Node::Map(map) => {
-                    for (key, value) in map {
-                        let mut child = path.clone();
-                        child.push(key.clone());
-                        pending.push((value, child));
-                    }
-                }
-                Node::Array(elements) if !self.candidates(&path).is_empty() => {
-                    for record in elements.iter().filter(|element| element.is_map()) {
-                        anchors.push(record);
-                        pending.push((record, ManagedPath::new()));
-                    }
-                }
-                Node::Array(_) | Node::Leaf(_) => {}
-            }
+            self.collect_anchors(input, &mut anchors);
         }
         self.scopes_as_given
             .iter()
@@ -239,6 +223,37 @@ impl MergeKeys {
                 },
             })
             .collect()
+    }
+
+    /// Add to `anchors` every place at or below `root` that a scope starts from:
+    /// `root` itself, and each record of an array with candidate fields at its path,
+    /// where paths start again. Each path is only looked up, so the walk holds one, and
+    /// not a copy of each value's.
+    fn collect_anchors<'a, L: Leaf>(&self, root: &'a Node<L>, anchors: &mut Vec<&'a Node<L>>) {
+        fn walk<'a, L: Leaf>(
+            keys: &MergeKeys,
+            node: &'a Node<L>,
+            path: &mut ManagedPath,
+            anchors: &mut Vec<&'a Node<L>>,
+        ) {
+            match node {
+                Node::Map(map) => {
+                    for (key, value) in map {
+                        path.push(key.clone());
+                        walk(keys, value, path, anchors);
+                        path.pop();
+                    }
+                }
+                Node::Array(elements) if !keys.candidates(path).is_empty() => {
+                    for record in elements.iter().filter(|element| element.is_map()) {
+                        keys.collect_anchors(record, anchors);
+                    }
+                }
+                Node::Array(_) | Node::Leaf(_) => {}
+            }
+        }
+        anchors.push(root);
+        walk(self, root, &mut ManagedPath::new(), anchors);
     }
 }
 
@@ -359,39 +374,33 @@ pub fn reconcile<L: Leaf>(
     base: Option<&Node<L>>,
     opts: &Options,
 ) -> (Node<L>, Vec<Warning<L>>) {
+    let (result, warnings, _) = reconcile_paired(target, desired, base, opts);
+    (result, warnings)
+}
+
+/// [`reconcile`], with which records of the keyed arrays it made each of the result's
+/// from, for what walks the result beside the inputs.
+fn reconcile_paired<L: Leaf>(
+    target: &Node<L>,
+    desired: &Node<L>,
+    base: Option<&Node<L>>,
+    opts: &Options,
+) -> (Node<L>, Vec<Warning<L>>, Pairing) {
     let mut result = match target {
         Node::Map(..) => copy_for_merge(target, desired),
         _ => Node::empty_map(),
     };
 
-    // 1-3: prune leaves we managed before (present in BASE) but no longer do
-    // (gone from DESIRED) -- but only where TARGET still holds the BASE value, so
-    // a value the user/app changed by hand is left alone, as is a key `--keep`
-    // names, or an array one runs into.
-    let pruned: Vec<ManagedPath> = match base {
-        Some(base) if opts.prune => {
-            let desired_leaves: HashSet<ManagedPath> = desired.leaf_paths().into_iter().collect();
-            // Decided before any deletion: no leaf path is a prefix of another, so
-            // deleting one cannot change what `get_path` finds for the next.
-            base.leaf_paths()
-                .into_iter()
-                .filter(|p| !desired_leaves.contains(p) && !opts.kept_keys.covers(p))
-                .filter(|p| match base.get_path(p) {
-                    Some(Node::Array(_)) => !opts.kept_keys.run_into(p),
-                    _ => true,
-                })
-                .filter(|p| result.get_path(p) == base.get_path(p))
-                .collect()
-        }
-        _ => Vec::new(),
-    };
-    result.del_paths(&pruned);
+    // 1-3 and 5: the prune, and the objects it empties.
+    if let (true, Node::Map(result), Some(Node::Map(base))) = (opts.prune, &mut result, base) {
+        prune(result, Some(desired), base, opts, &mut ManagedPath::new());
+    }
 
     // 4: deep-merge DESIRED (DESIRED wins leaf conflicts). BASE is threaded
     // alongside so the three-way array merge can see it. Array warnings bubble up
     // as `deep_merge`'s return, gaining a path segment at each level, so a location
     // is built only for the (rare) warnings.
-    let array_warnings = deep_merge(
+    let (array_warnings, pairing) = deep_merge(
         &mut result,
         target,
         desired,
@@ -400,35 +409,64 @@ pub fn reconcile<L: Leaf>(
         &mut ManagedPath::new(),
     );
 
-    // 5: collapse objects left empty by the prune, deepest first and a level at a
-    // time so the collapse cascades. Only an object above a leaf the prune deleted
-    // is collapsed, so an object the app had emptied is kept.
-    if !pruned.is_empty() {
-        let mut ancestors: Vec<ManagedPath> = Vec::new();
-        for p in &pruned {
-            for i in 1..p.len() {
-                ancestors.push(p.prefix(i));
-            }
-        }
-        ancestors.sort();
-        ancestors.dedup();
-        ancestors.sort_by_key(|p| std::cmp::Reverse(p.len()));
-        for level in ancestors.chunk_by(|a, b| a.len() == b.len()) {
-            let emptied: Vec<&ManagedPath> = level
-                .iter()
-                .filter(|anc| !desired.get_path(anc).is_some_and(Node::is_map))
-                .filter(|anc| matches!(result.get_path(anc), Some(Node::Map(o)) if o.is_empty()))
-                .collect();
-            result.del_paths(emptied);
-        }
-    }
-
     let mut warnings = match base {
         Some(base) if opts.prune => kept_path_warnings(&result, target, desired, base, opts),
         _ => Vec::new(),
     };
     warnings.extend(array_warnings);
-    (result, warnings)
+    (result, warnings, pairing)
+}
+
+/// Delete from `result`, which starts as a copy of TARGET, each leaf we managed before
+/// (`base` holds it) but no longer do (`desired` holds nothing there), and each object
+/// that leaves empty. A leaf goes only where TARGET still holds BASE's value, or an array
+/// as an earlier version left it ([`arrays::without_repeats`]), so one the user or app
+/// changed by hand is left alone, as is a key `opts` keeps, or an array one runs into. A
+/// leaf where DESIRED now holds an object is not gone: the merge replaces it, which keeps
+/// the key's place. An object the app had emptied is kept.
+///
+/// All four are at `path`, and a leaf is compared where it is found, so no path is held
+/// but the one being walked. Returns whether it deleted a key of `result` itself.
+fn prune<L: Leaf>(
+    result: &mut IndexMap<String, Node<L>>,
+    desired: Option<&Node<L>>,
+    base: &IndexMap<String, Node<L>>,
+    opts: &Options,
+    path: &mut ManagedPath,
+) -> bool {
+    let kept = &opts.kept_keys;
+    let mut deleted: HashSet<&str> = HashSet::new();
+    for (key, base) in base {
+        let Some(held) = result.get_mut(key) else {
+            continue;
+        };
+        let desired = desired.and_then(|desired| desired.as_map()?.get(key));
+        path.push(key.clone());
+        let goes = match (base, &mut *held) {
+            (Node::Map(base), Node::Map(held)) => {
+                prune(held, desired, base, opts, path) && held.is_empty() && desired.is_none()
+            }
+            (Node::Map(_), _) => false,
+            (Node::Array(_), _) if kept.run_into(path) => false,
+            (base, held) => {
+                desired.is_none()
+                    && !kept.covers(path)
+                    && (held == base
+                        || arrays::without_repeats(base, &opts.merge_keys, path).as_ref()
+                            == Some(held))
+            }
+        };
+        path.pop();
+        if goes {
+            deleted.insert(key);
+        }
+    }
+    // One pass: removing keys one at a time shifts every key after each, which is
+    // quadratic in a map that loses many.
+    if !deleted.is_empty() {
+        result.retain(|key, _| !deleted.contains(key.as_str()));
+    }
+    !deleted.is_empty()
 }
 
 /// A warning for each `--keep` path that ran into an array and so kept something in
@@ -470,24 +508,6 @@ fn kept_path_warnings<L: Leaf>(
 }
 
 impl<L: Leaf> Node<L> {
-    /// Managed leaf paths: descend only through objects, so arrays and scalars are
-    /// atomic leaves.
-    pub(crate) fn leaf_paths(&self) -> Vec<ManagedPath> {
-        let mut out = Vec::new();
-        collect(self, &mut ManagedPath::new(), false, &mut out);
-        out
-    }
-
-    /// The paths `--diff` compares: the managed leaf paths, and every empty object
-    /// below the root. An empty object holds no leaf, so a `{}` added or removed
-    /// would otherwise show nothing while `--check` reports the change. Prune
-    /// keeps to [`Node::leaf_paths`], where a JSON `{}` is not a leaf.
-    pub(crate) fn diff_paths(&self) -> Vec<ManagedPath> {
-        let mut out = Vec::new();
-        collect(self, &mut ManagedPath::new(), true, &mut out);
-        out
-    }
-
     /// Value at an object path, if present.
     pub(crate) fn get_path(&self, path: &[String]) -> Option<&Node<L>> {
         let mut cur = self;
@@ -495,56 +515,6 @@ impl<L: Leaf> Node<L> {
             cur = cur.as_map()?.get(key)?;
         }
         Some(cur)
-    }
-
-    /// Mutable value at an object path, if present.
-    fn get_path_mut(&mut self, path: &[String]) -> Option<&mut Node<L>> {
-        let mut cur = self;
-        for key in path {
-            cur = cur.as_map_mut()?.get_mut(key)?;
-        }
-        Some(cur)
-    }
-
-    /// Delete the values at object paths, preserving the order of the surviving
-    /// keys; a path that is empty or not present is skipped. Each map drops all of
-    /// its deleted keys in one pass: removing them one at a time shifts every key
-    /// after each one, which is quadratic in a map that loses many.
-    fn del_paths<'a>(&mut self, paths: impl IntoIterator<Item = &'a ManagedPath>) {
-        let mut deleted_by_parent: HashMap<&[String], HashSet<&str>> = HashMap::new();
-        for path in paths {
-            if let Some((key, parent)) = path.split_last() {
-                deleted_by_parent.entry(parent).or_default().insert(key);
-            }
-        }
-        for (parent, deleted) in deleted_by_parent {
-            if let Some(map) = self.get_path_mut(parent).and_then(Node::as_map_mut) {
-                map.retain(|key, _| !deleted.contains(key.as_str()));
-            }
-        }
-    }
-}
-
-/// Recurse into `v`, pushing the path of every leaf (non-map node) into `out`, and
-/// of every empty object below the root when `empty_objects_are_leaves`.
-fn collect<L: Leaf>(
-    v: &Node<L>,
-    prefix: &mut ManagedPath,
-    empty_objects_are_leaves: bool,
-    out: &mut Vec<ManagedPath>,
-) {
-    match v {
-        Node::Map(map) if empty_objects_are_leaves && map.is_empty() && !prefix.is_empty() => {
-            out.push(prefix.clone());
-        }
-        Node::Map(map) => {
-            for (k, val) in map {
-                prefix.push(k.clone());
-                collect(val, prefix, empty_objects_are_leaves, out);
-                prefix.pop();
-            }
-        }
-        _ => out.push(prefix.clone()),
     }
 }
 
@@ -558,7 +528,8 @@ fn collect<L: Leaf>(
 ///
 /// Returns any [`Warning`]s found, each with a path *relative to* `result`. Callers
 /// prepend their own key as the warnings bubble up, so a location is built only for
-/// the (rare) warnings, never for clean subtrees.
+/// the (rare) warnings, never for clean subtrees. Beside them, which records the merge
+/// paired below `result`.
 ///
 /// `path` is this node's full object-key path from the reconcile root (the Map arm
 /// pushes each key as it descends, and pops after); the array engine uses it to
@@ -570,11 +541,11 @@ fn deep_merge<L: Leaf>(
     base: Option<&Node<L>>,
     opts: &Options,
     path: &mut ManagedPath,
-) -> Vec<Warning<L>> {
+) -> (Vec<Warning<L>>, Pairing) {
     match desired {
         Node::Map(d) => {
             if let Node::Map(t) = result {
-                let mut warnings = Vec::new();
+                let (mut warnings, mut pairing) = (Vec::new(), Pairing::default());
                 for (k, dv) in d {
                     let bv = base.and_then(|b| b.as_map()).and_then(|bm| bm.get(k));
                     if let Some(rv) = t.get_mut(k) {
@@ -583,8 +554,9 @@ fn deep_merge<L: Leaf>(
                             .and_then(|tm| tm.get(k))
                             .expect("a pruned copy holds only keys TARGET holds");
                         path.push(k.clone());
-                        let sub = deep_merge(rv, tv, dv, bv, opts, path);
+                        let (sub, below) = deep_merge(rv, tv, dv, bv, opts, path);
                         path.pop();
+                        pairing.insert(k, below);
                         for mut c in sub {
                             c.path.prepend(Step::Key(k.clone()));
                             warnings.push(c);
@@ -593,19 +565,19 @@ fn deep_merge<L: Leaf>(
                         t.insert(k.clone(), dv.clone());
                     }
                 }
-                return warnings;
+                return (warnings, pairing);
             }
         }
         Node::Array(d) => {
             if let (Node::Array(_), Node::Array(t)) = (&*result, target) {
-                let (combined, warnings) =
+                let (combined, warnings, pairing) =
                     arrays::combine(t, d, base, &opts.within_array(path), path);
                 *result = Node::Array(combined);
                 // Warnings arrive with paths relative to this array (empty for the
                 // array itself, a `[field=value]` selector + subpath for one nested
                 // in a keyed record); the Map arm above prepends this array's own
                 // key as they bubble further up.
-                return warnings;
+                return (warnings, pairing);
             }
         }
         _ => {}
@@ -617,7 +589,7 @@ fn deep_merge<L: Leaf>(
     if result != desired {
         *result = desired.clone();
     }
-    Vec::new()
+    (Vec::new(), Pairing::default())
 }
 
 /// TARGET as the merge starts from it: a copy, except that a TARGET array DESIRED

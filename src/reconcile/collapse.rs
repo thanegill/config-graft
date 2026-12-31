@@ -1,34 +1,64 @@
 //! What normalization cost an array merge.
 //!
 //! Normalizing an input (an XML plist run floors dates) can make two array elements
-//! equal, and array membership is a set, so only one survives. Whether that loses
-//! anything depends on how the engine matched each array, so the judgement walks
-//! the inputs the way the engine did, through [`merge_key_fields`] and [`key_of`],
-//! which is why it lives beside the array merge rather than in the run driver.
+//! equal, and the array merge may then keep only one. Whether that loses anything
+//! depends on how the engine matched each array, so the judgement walks the inputs
+//! the way the engine did, through [`merge_key_fields`], [`key_of`] and the engine's
+//! own [`Pairing`], which is why it lives beside the array merge rather than in
+//! the run driver.
 
 use std::collections::{HashMap, HashSet};
 
 use super::arrays::{key_of, merge_key_fields};
+use super::pairing::Pairing;
 use super::uncarried::uncarried_keys;
-use super::{reconcile, ManagedPath, Options};
+use super::{reconcile_paired, ManagedPath, Options};
 use crate::value::{Leaf, Node};
 use crate::warning::{DiagnosticPath, Source, Step, Warning, WarningKind};
 
 /// One value a format's `normalize_for_run` rewrote, at the path where it sits (an
-/// array element by its position): `original` is what the file held, `value` what
-/// the run will use. Two array elements that differed only in such a value can no
-/// longer both survive, since array membership is a set -- but whether that actually
-/// loses anything depends on whether the array is managed at all, which only the run
-/// knows. So normalization reports what it rewrote and [`judge`] decides whether to
-/// warn. Defined here, beside its reader, so the engine needs nothing from `format`.
-pub(crate) struct Normalized<L: Leaf> {
+/// array element by its position). Two array elements that differed only in such a value
+/// are now one repeated, of which the merge may keep fewer -- but whether it does depends on
+/// what else holds the array, which only the run knows. So normalization reports what
+/// it rewrote and [`judge`] decides whether to warn. Defined here, beside its reader, so
+/// the engine needs nothing from `format`.
+pub(crate) struct Normalized {
     pub(crate) path: DiagnosticPath,
-    pub(crate) original: Node<L>,
-    pub(crate) value: Node<L>,
     /// Why the value could not be carried as it stood, completing the normalization
-    /// warning (`... was read as X because <because>`) and, when the conflation
+    /// warning (`... was read less exactly than it is stored, because <because>`) and, when the conflation
     /// costs something, the collapse warning.
     pub(crate) because: &'static str,
+}
+
+/// How many warnings of a kind there can be one of for each value a run prints before
+/// it counts the rest.
+const SHOWN: usize = 5;
+
+/// What normalization rewrote in one input: the values a run names, with the one after
+/// them, whose reason stands for the rest, and how many there are in all. A domain
+/// snapshotted with `defaults export` stores every date as an `f64`, so naming each
+/// would bury every other diagnostic, and keeping each one's path would take memory by
+/// the square of the file's size.
+pub(crate) struct Rewrites {
+    first: Vec<Normalized>,
+    total: usize,
+}
+
+impl Rewrites {
+    pub(crate) fn new() -> Rewrites {
+        Rewrites {
+            first: Vec::new(),
+            total: 0,
+        }
+    }
+
+    /// Note one more, built by `normalized` only if it is to be kept.
+    pub(crate) fn push(&mut self, normalized: impl FnOnce() -> Normalized) {
+        if self.first.len() <= SHOWN {
+            self.first.push(normalized());
+        }
+        self.total += 1;
+    }
 }
 
 /// One input of the reconcile: the node the engine saw, the same input as read
@@ -36,7 +66,7 @@ pub(crate) struct Normalized<L: Leaf> {
 pub(crate) struct NormalizedInput<'a, L: Leaf> {
     pub(crate) seen: &'a Node<L>,
     pub(crate) original: Option<&'a Node<L>>,
-    pub(crate) rewritten: &'a [Normalized<L>],
+    pub(crate) rewritten: &'a Rewrites,
 }
 
 impl<L: Leaf> Clone for NormalizedInput<'_, L> {
@@ -56,14 +86,64 @@ pub(crate) fn reconcile_and_judge<L: Leaf>(
     desired: NormalizedInput<'_, L>,
     base: Option<&Node<L>>,
     opts: &Options,
-) -> (Node<L>, Vec<Warning<L>>) {
-    let (result, mut warnings) = reconcile(target.seen, desired.seen, base, opts);
+) -> (Node<L>, Vec<Warning<L>>, Pairing) {
+    let (result, mut warnings, pairing) = reconcile_paired(target.seen, desired.seen, base, opts);
     let inputs = [Some(target.seen), Some(desired.seen), base];
     let mut unmatched = opts.merge_keys.unused_scopes(inputs.into_iter().flatten());
-    unmatched.extend(uncarried_keys(target.seen, desired.seen, opts));
+    unmatched.extend(uncarried_keys(target.seen, desired.seen, &pairing, opts));
     warnings.splice(0..0, unmatched);
-    judge(target, desired, &result, opts, &mut warnings);
-    (result, warnings)
+    judge([target, desired], &result, &pairing, opts, &mut warnings);
+    for source in [Source::Target, Source::Desired] {
+        count_past_shown(
+            &mut warnings,
+            |kind| matches!(kind, WarningKind::DuplicateCollapsed { source: of, .. } if *of == source),
+            |more| WarningKind::MoreDuplicatesCollapsed { source, more },
+        );
+    }
+    count_past_shown(
+        &mut warnings,
+        |kind| matches!(kind, WarningKind::UnmatchedRecords { .. }),
+        |more| WarningKind::MoreUnmatchedRecords { more },
+    );
+    count_past_shown(
+        &mut warnings,
+        |kind| matches!(kind, WarningKind::ArrayCollapsed { .. }),
+        |more| WarningKind::MoreArraysCollapsed { more },
+    );
+    (result, warnings, pairing)
+}
+
+/// Put what `rest` says of their number in place of all but the first [`SHOWN`]
+/// warnings `one_of` picks, a kind there can be one of for each value in the file.
+fn count_past_shown<L: Leaf>(
+    warnings: &mut Vec<Warning<L>>,
+    one_of: impl Fn(&WarningKind<L>) -> bool,
+    rest: impl FnOnce(usize) -> WarningKind<L>,
+) {
+    let picked = warnings.iter().filter(|w| one_of(&w.kind)).count();
+    let Some(more) = picked.checked_sub(SHOWN).filter(|more| *more > 0) else {
+        return;
+    };
+    let mut seen = 0;
+    let mut after_shown = 0;
+    let mut index = 0;
+    warnings.retain(|warning| {
+        let picked = one_of(&warning.kind);
+        seen += usize::from(picked);
+        let keep = !picked || seen <= SHOWN;
+        index += usize::from(keep);
+        if picked && keep {
+            after_shown = index;
+        }
+        keep
+    });
+    warnings.insert(
+        after_shown,
+        Warning {
+            path: DiagnosticPath::new(),
+            kind: rest(more),
+        },
+    );
 }
 
 /// Judge what normalizing `target` and `desired` cost the merge that produced
@@ -72,40 +152,47 @@ pub(crate) fn reconcile_and_judge<L: Leaf>(
 /// input's normalization warnings (DESIRED's first) and, last, each array where
 /// normalization made one of more distinct originals than the merge kept.
 fn judge<L: Leaf>(
-    target: NormalizedInput<'_, L>,
-    desired: NormalizedInput<'_, L>,
+    [target, desired]: [NormalizedInput<'_, L>; 2],
     result: &Node<L>,
+    pairing: &Pairing,
     opts: &Options,
     warnings: &mut Vec<Warning<L>>,
 ) {
-    let (target_rewritten_under, desired_rewritten_under) = (
-        RewriteReasons::new(target.rewritten),
-        RewriteReasons::new(desired.rewritten),
-    );
+    let mut collapses = Vec::new();
     // Only normalization can make two elements one that an input distinguished,
     // so a run it left alone has nothing to judge.
-    let combined = if target.original.is_some() || desired.original.is_some() {
-        combined_arrays(
-            WalkedInput {
-                seen: target.seen,
-                read: target.original.unwrap_or(target.seen),
-                rewritten_under: &target_rewritten_under,
-            },
-            WalkedInput {
-                seen: desired.seen,
-                read: desired.original.unwrap_or(desired.seen),
-                rewritten_under: &desired_rewritten_under,
-            },
+    if target.original.is_some() || desired.original.is_some() {
+        let mut repeats_at: HashMap<DiagnosticPath, Vec<usize>> = HashMap::new();
+        for (index, warning) in warnings.iter().enumerate() {
+            if matches!(warning.kind, WarningKind::DuplicateCollapsed { .. }) {
+                repeats_at
+                    .entry(warning.path.clone())
+                    .or_default()
+                    .push(index);
+            }
+        }
+        walk_combined(
+            [target, desired].map(WalkedInput::new),
             result,
+            Some(pairing),
             opts,
-        )
-    } else {
-        Vec::new()
-    };
-    discount_manufactured_repeats(warnings, &combined);
+            &mut ManagedPath::new(),
+            &mut DiagnosticPath::new(),
+            &mut |path, array| {
+                for index in repeats_at.remove(path).unwrap_or_default() {
+                    recount_repeat(&mut warnings[index], array);
+                }
+                collapses.extend(lossy_collapses(path, array));
+            },
+        );
+    }
+    drop_manufactured_repeats(warnings);
     warnings.extend(normalization_warnings(desired.rewritten, Source::Desired));
     warnings.extend(normalization_warnings(target.rewritten, Source::Target));
-    warnings.extend(lossy_collapses(&combined));
+    // A `HashMap` found them in an arbitrary order, and two can share a path, so order
+    // on the whole record.
+    collapses.sort();
+    warnings.extend(collapses.into_iter().map(Collapse::warning));
 }
 
 /// What the engine matched an array element by: `(None, element)` for its whole
@@ -113,12 +200,12 @@ fn judge<L: Leaf>(
 type Identity<'a, L> = (Option<&'a [String]>, &'a Node<L>);
 
 /// One input as the reconcile saw it, beside the same input as it was read and why
-/// normalization rewrote anything in it ([`RewriteReasons`]). Normalization rewrites
-/// values in place, so `seen` and `read` share a shape and pair off by position.
+/// normalization rewrote it, if it did. Normalization rewrites values in place, so
+/// `seen` and `read` share a shape and pair off by position.
 struct WalkedInput<'a, L: Leaf> {
     seen: &'a Node<L>,
     read: &'a Node<L>,
-    rewritten_under: &'a RewriteReasons<'a>,
+    because: Option<&'static str>,
 }
 
 impl<L: Leaf> Clone for WalkedInput<'_, L> {
@@ -130,12 +217,20 @@ impl<L: Leaf> Clone for WalkedInput<'_, L> {
 impl<L: Leaf> Copy for WalkedInput<'_, L> {}
 
 impl<'a, L: Leaf> WalkedInput<'a, L> {
+    fn new(input: NormalizedInput<'a, L>) -> WalkedInput<'a, L> {
+        WalkedInput {
+            seen: input.seen,
+            read: input.original.unwrap_or(input.seen),
+            because: input.rewritten.first.first().map(|first| first.because),
+        }
+    }
+
     /// The same input one map key down, if it holds that key.
     fn child(self, key: &str) -> Option<WalkedInput<'a, L>> {
         Some(WalkedInput {
             seen: self.seen.as_map()?.get(key)?,
             read: self.read.as_map()?.get(key)?,
-            rewritten_under: self.rewritten_under,
+            ..self
         })
     }
 
@@ -145,87 +240,30 @@ impl<'a, L: Leaf> WalkedInput<'a, L> {
             (Node::Array(seen), Node::Array(read)) => Some(WalkedInput {
                 seen: seen.get(index)?,
                 read: read.get(index)?,
-                rewritten_under: self.rewritten_under,
+                ..self
             }),
             _ => None,
         }
     }
-}
 
-/// Why normalization rewrote something under each array: for an array's path, the
-/// reason the first record whose path passes through it gives, `None` when none
-/// does. A trie over the records' paths, which one pass builds and a lookup walks.
-///
-/// A lookup only ever names an array, and a record names a rewritten leaf, so a
-/// record under an array steps into it by an index. The trie therefore keeps each
-/// path only down to the array its last index steps into, skips a path with no
-/// index, and skips a path identical to the last one it stored: a value deep in
-/// nested maps, or one of many under the same deep array, then costs one scan of
-/// its path rather than a hashed trie step per level.
-struct RewriteReasons<'a> {
-    children: HashMap<(usize, &'a Step), usize>,
-    /// The reason at each node; node 0 is the root, present once a path is stored.
-    reasons: Vec<&'static str>,
-}
-
-impl<'a> RewriteReasons<'a> {
-    fn new<L: Leaf>(rewritten: &'a [Normalized<L>]) -> RewriteReasons<'a> {
-        let mut trie = RewriteReasons {
-            children: HashMap::new(),
-            reasons: Vec::new(),
-        };
-        let mut stored: &[Step] = &[];
-        for record in rewritten {
-            let Some(deepest_array) = record
-                .path
-                .iter()
-                .rposition(|step| matches!(step, Step::Index(_)))
-                .map(|position| &record.path[..position])
-            else {
-                continue;
-            };
-            if trie.reasons.is_empty() {
-                trie.reasons.push(record.because);
-            } else if deepest_array == stored {
-                continue;
-            }
-            stored = deepest_array;
-            let mut node = 0;
-            for step in deepest_array {
-                let next = trie.reasons.len();
-                node = *trie.children.entry((node, step)).or_insert_with(|| {
-                    trie.reasons.push(record.because);
-                    next
-                });
-            }
-        }
-        trie
-    }
-
-    /// Why normalization rewrote anything in the array at this path; records are
-    /// stored only down to their deepest array, so a map has no meaningful answer.
-    fn under(&self, array: &[Step]) -> Option<&'static str> {
-        let mut node = 0;
-        for step in array {
-            node = *self.children.get(&(node, step))?;
-        }
-        self.reasons.get(node).copied()
+    /// Why normalization rewrote something here, at any depth; `None` when it did not.
+    fn rewritten(self) -> Option<&'static str> {
+        self.because
+            .filter(|_| !std::ptr::eq(self.seen, self.read) && self.seen != self.read)
     }
 }
 
-/// An array the reconcile combined out of TARGET's and DESIRED's, where membership
-/// is a set and so an element can be lost to another. Per input, each element's
-/// identity as the engine matched it, beside what that identity was as read: the
-/// whole element, or its merge-key field's value.
+/// An array the reconcile combined out of TARGET's and DESIRED's, in which
+/// normalization rewrote something and so may have made two elements one. Per input,
+/// each element's identity as the engine matched it, beside what that identity was as
+/// read: the whole element, or its merge-key field's value.
 struct CombinedArray<'a, L: Leaf> {
-    path: DiagnosticPath,
     target: Vec<(Identity<'a, L>, &'a Node<L>)>,
     desired: Vec<(Identity<'a, L>, &'a Node<L>)>,
     /// The identity of each element of the result.
     survivors: Vec<Identity<'a, L>>,
-    /// Why normalization rewrote anything in this array; `None` when it rewrote
-    /// nothing, and so cannot have made two of its elements one.
-    because: Option<&'static str>,
+    /// Why normalization rewrote what it did.
+    because: &'static str,
 }
 
 impl<'a, L: Leaf> CombinedArray<'a, L> {
@@ -237,44 +275,27 @@ impl<'a, L: Leaf> CombinedArray<'a, L> {
     }
 }
 
-/// Every array the reconcile combined out of TARGET's and DESIRED's, found by
-/// walking both inputs and the result in step the way the engine walked them:
-/// through the map keys both inputs hold and, under `--merge-key`, into each record
-/// the two inputs share, which the engine merges field by field. Nothing else
-/// descends into an element: the engine takes one whole, so an array inside it is
-/// never combined with anything, and its position in the result says nothing about
-/// which input element it came from.
-fn combined_arrays<'a, L: Leaf>(
-    target: WalkedInput<'a, L>,
-    desired: WalkedInput<'a, L>,
-    result: &'a Node<L>,
-    opts: &'a Options,
-) -> Vec<CombinedArray<'a, L>> {
-    let mut found = Vec::new();
-    collect_combined(
-        [target, desired],
-        result,
-        opts,
-        &mut ManagedPath::new(),
-        &mut DiagnosticPath::new(),
-        &mut [DiagnosticPath::new(), DiagnosticPath::new()],
-        &mut found,
-    );
-    found
-}
-
-/// [`combined_arrays`]' walk. `scope` is the path merge-key candidates are looked
-/// up by, which restarts inside a keyed record as the engine's does; `path` is
-/// where a warning about this level points; `positions` is where each input holds
-/// it, which is how normalization records name what they rewrote.
-fn collect_combined<'a, L: Leaf>(
+/// Calls `visit` on each array the reconcile combined out of TARGET's and DESIRED's in
+/// which normalization rewrote something, with where a warning about it points. Found
+/// by walking both inputs and the result in step the way the engine walked them:
+/// through the map keys both inputs hold and, under `--merge-key`, into each record the
+/// two inputs share, which the engine merges field by field. Nothing else descends into
+/// an element: the engine takes one whole, so an array inside it is never combined with
+/// anything, and its position in the result says nothing about which input element it
+/// came from.
+///
+/// `pairing` says which records the engine paired here, `scope` is the path merge-key
+/// candidates are looked up by, which restarts inside a keyed record as the engine's
+/// does, and `path` where a warning about this level points. An array is judged as it is
+/// found, so no path is kept but theirs.
+fn walk_combined<'a, L: Leaf>(
     [target, desired]: [WalkedInput<'a, L>; 2],
     result: &'a Node<L>,
+    pairing: Option<&Pairing>,
     opts: &'a Options,
     scope: &mut ManagedPath,
     path: &mut DiagnosticPath,
-    positions: &mut [DiagnosticPath; 2],
-    found: &mut Vec<CombinedArray<'a, L>>,
+    visit: &mut dyn FnMut(&DiagnosticPath, &CombinedArray<'a, L>),
 ) {
     match (target.seen, desired.seen, result) {
         (Node::Map(_), Node::Map(desired_map), Node::Map(result_map)) => {
@@ -286,214 +307,171 @@ fn collect_combined<'a, L: Leaf>(
                 };
                 scope.push(key.clone());
                 path.push(Step::Key(key.clone()));
-                for position in positions.iter_mut() {
-                    position.push(Step::Key(key.clone()));
-                }
-                collect_combined(
-                    [target, desired],
-                    result,
-                    opts,
-                    scope,
-                    path,
-                    positions,
-                    found,
-                );
+                let below = pairing.and_then(|pairing| pairing.key(key));
+                walk_combined([target, desired], result, below, opts, scope, path, visit);
                 scope.pop();
                 path.pop();
-                for position in positions.iter_mut() {
-                    position.pop();
-                }
             }
         }
         (Node::Array(target_seen), Node::Array(desired_seen), Node::Array(result_seen)) => {
             let keys = merge_key_fields(target_seen, desired_seen, opts, scope);
-            let identify = |element: &'a Node<L>| match keys {
-                None => Some((None, element)),
-                Some(keys) => key_of(element, keys).map(|(field, value)| (Some(field), value)),
-            };
-            let origins = |input: WalkedInput<'a, L>| -> Vec<(Identity<'a, L>, &'a Node<L>)> {
-                let (Node::Array(seen), Node::Array(read)) = (input.seen, input.read) else {
-                    return Vec::new();
+            if let Some(because) = target.rewritten().or_else(|| desired.rewritten()) {
+                let identify = |element: &'a Node<L>| match keys {
+                    None => Some((None, element)),
+                    Some(keys) => key_of(element, keys).map(|(field, value)| (Some(field), value)),
                 };
-                seen.iter()
-                    .zip(read)
-                    .filter_map(|(seen, read)| {
-                        let identity = identify(seen)?;
-                        let original = match identity.0 {
-                            None => read,
-                            Some(field) => read.get_path(field)?,
-                        };
-                        Some((identity, original))
-                    })
-                    .collect()
-            };
-            let because = [target, desired]
-                .iter()
-                .zip(positions.iter())
-                .find_map(|(input, position)| input.rewritten_under.under(position));
-            found.push(CombinedArray {
-                path: path.clone(),
-                target: origins(target),
-                desired: origins(desired),
-                survivors: result_seen.iter().filter_map(identify).collect(),
-                because,
-            });
+                let origins = |input: WalkedInput<'a, L>| -> Vec<(Identity<'a, L>, &'a Node<L>)> {
+                    let (Node::Array(seen), Node::Array(read)) = (input.seen, input.read) else {
+                        return Vec::new();
+                    };
+                    seen.iter()
+                        .zip(read)
+                        .filter_map(|(seen, read)| {
+                            let identity = identify(seen)?;
+                            let original = match identity.0 {
+                                None => read,
+                                Some(field) => read.get_path(field)?,
+                            };
+                            Some((identity, original))
+                        })
+                        .collect()
+                };
+                let array = CombinedArray {
+                    target: origins(target),
+                    desired: origins(desired),
+                    survivors: result_seen.iter().filter_map(identify).collect(),
+                    because,
+                };
+                visit(path, &array);
+            }
 
             let Some(keys) = keys else { return };
-            let first_index_by_key = |seen: &'a [Node<L>]| {
-                let mut first: HashMap<(&'a [String], &'a Node<L>), usize> = HashMap::new();
-                for (index, element) in seen.iter().enumerate() {
-                    if let Some(identity) = key_of(element, keys) {
-                        first.entry(identity).or_insert(index);
-                    }
-                }
-                first
-            };
-            let (target_first, desired_first) = (
-                first_index_by_key(target_seen),
-                first_index_by_key(desired_seen),
-            );
-            for survivor in result_seen {
-                let Some(identity) = key_of(survivor, keys) else {
+            for record in pairing.map_or(&[][..], Pairing::records) {
+                let survivor = &result_seen[record.result];
+                let (field, value) = key_of(survivor, keys).expect("a paired record is keyed");
+                let (Some(target), Some(desired)) = (
+                    target.element(record.target),
+                    desired.element(record.desired),
+                ) else {
                     continue;
                 };
-                let (Some(&target_index), Some(&desired_index)) =
-                    (target_first.get(&identity), desired_first.get(&identity))
-                else {
-                    continue;
-                };
-                let (Some(target), Some(desired)) =
-                    (target.element(target_index), desired.element(desired_index))
-                else {
-                    continue;
-                };
-                let (field, value) = identity;
                 path.push(Step::Selector {
                     field: field.to_vec(),
                     value: value.to_string(),
                 });
-                positions[0].push(Step::Index(target_index));
-                positions[1].push(Step::Index(desired_index));
-                collect_combined(
+                walk_combined(
                     [target, desired],
                     survivor,
+                    record.below(),
                     opts,
                     &mut ManagedPath::new(),
                     path,
-                    positions,
-                    found,
+                    visit,
                 );
                 path.pop();
-                for position in positions.iter_mut() {
-                    position.pop();
-                }
             }
         }
         _ => {}
     }
 }
 
-/// Report arrays where normalization conflated values an input distinguished and
-/// the reconcile then kept fewer of them than there were distinct originals.
-///
-/// Normalizing can make two array elements equal (an XML plist run floors dates, so
-/// two instants under a second apart become one value), and array membership is a
-/// set, so only one survives. This is diagnostic, not fatal: the run reports what it
-/// conflated and writes anyway, because the same normalization is what keeps TARGET
-/// comparable to BASE.
-///
-/// Judged per element, by the identity the engine matched it by, rather than per
-/// rewritten value: membership is a set over elements, so a date anywhere inside
-/// one counts (issue #37), while two elements that still differ elsewhere do not,
-/// however equal a value nested in them became. The originals are pooled across
-/// both inputs, since membership unions the two arrays and a collapse can fall
-/// between them rather than inside either one.
-fn lossy_collapses<L: Leaf>(arrays: &[CombinedArray<'_, L>]) -> Vec<Warning<L>> {
-    // Collected as plain fields so the sort key is total without matching on a
-    // variant the list cannot hold.
-    type Collapse = (
-        DiagnosticPath,
-        Option<(Vec<String>, String)>,
-        usize,
-        usize,
-        &'static str,
-    );
-    let mut reported: Vec<Collapse> = Vec::new();
-    for array in arrays {
-        let Some(because) = array.because else {
-            continue;
-        };
-        let mut originals: HashMap<Identity<'_, L>, HashSet<&Node<L>>> = HashMap::new();
-        for (identity, original) in array.target.iter().chain(&array.desired) {
-            originals.entry(*identity).or_default().insert(*original);
-        }
-        let mut survivors: HashMap<Identity<'_, L>, usize> = HashMap::new();
-        for identity in &array.survivors {
-            *survivors.entry(*identity).or_default() += 1;
-        }
-        for (identity, distinct) in originals {
-            let kept = survivors.get(&identity).copied().unwrap_or(0);
-            if distinct.len() < 2 || kept >= distinct.len() {
-                continue;
-            }
-            let (field, value) = identity;
-            let key = field.map(|field| (field.to_vec(), value.to_string()));
-            reported.push((array.path.clone(), key, distinct.len(), kept, because));
+/// An array where normalization made one of more distinct values than the merge kept.
+/// Plain fields, in the order the warnings are sorted by.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Collapse {
+    path: DiagnosticPath,
+    /// The merge-key field and its value, for an array matched by key.
+    key: Option<(Vec<String>, String)>,
+    distinct: usize,
+    kept: usize,
+    because: &'static str,
+}
+
+impl Collapse {
+    fn warning<L: Leaf>(self) -> Warning<L> {
+        Warning {
+            path: self.path,
+            kind: WarningKind::ArrayCollapsed {
+                key: self.key,
+                distinct: self.distinct,
+                kept: self.kept,
+                because: self.because,
+            },
         }
     }
-    // A `HashMap` iterates in an arbitrary order, and two collapses can share a
-    // path, so order on the whole record.
-    reported.sort();
-    reported
+}
+
+/// Where normalization conflated values an input distinguished in the array at `path`
+/// and the reconcile then kept fewer of them than there were distinct originals.
+///
+/// Normalizing can make two array elements equal (an XML plist run floors dates, so
+/// two instants under a second apart become one value), and where both sides changed
+/// the array the merge keeps one of them. This is diagnostic, not fatal: the run
+/// reports what it conflated and writes anyway, because the same normalization is
+/// what keeps TARGET comparable to BASE.
+///
+/// Judged per element, by the identity the engine matched it by, rather than per
+/// rewritten value: the merge keeps or drops whole elements, so a date anywhere
+/// inside one counts (issue #37), while two elements that still differ elsewhere do
+/// not, however equal a value nested in them became. The originals are pooled across
+/// both inputs, since membership unions the two arrays and a collapse can fall
+/// between them rather than inside either one.
+fn lossy_collapses<L: Leaf>(path: &DiagnosticPath, array: &CombinedArray<'_, L>) -> Vec<Collapse> {
+    let mut originals: HashMap<Identity<'_, L>, HashSet<&Node<L>>> = HashMap::new();
+    for (identity, original) in array.target.iter().chain(&array.desired) {
+        originals.entry(*identity).or_default().insert(*original);
+    }
+    let mut survivors: HashMap<Identity<'_, L>, usize> = HashMap::new();
+    for identity in &array.survivors {
+        *survivors.entry(*identity).or_default() += 1;
+    }
+    originals
         .into_iter()
-        .map(|(path, key, distinct, kept, because)| Warning {
-            path,
-            kind: WarningKind::ArrayCollapsed {
-                key,
-                distinct,
+        .filter_map(|(identity, distinct)| {
+            let kept = survivors.get(&identity).copied().unwrap_or(0);
+            if distinct.len() < 2 || kept >= distinct.len() {
+                return None;
+            }
+            let (field, value) = identity;
+            Some(Collapse {
+                path: path.clone(),
+                key: field.map(|field| (field.to_vec(), value.to_string())),
+                distinct: distinct.len(),
                 kept,
-                because,
-            },
+                because: array.because,
+            })
         })
         .collect()
 }
 
-/// Recount each duplicate warning against what its input held before normalization,
-/// and drop the ones normalization manufactured: an element repeats only because
-/// normalizing made two originals one, which [`lossy_collapses`] reports instead. A
-/// warning about an array the walk did not find keeps the engine's own count.
-fn discount_manufactured_repeats<L: Leaf>(
-    warnings: &mut Vec<Warning<L>>,
-    combined: &[CombinedArray<'_, L>],
-) {
-    let mut array_at: HashMap<&DiagnosticPath, &CombinedArray<'_, L>> = HashMap::new();
-    for array in combined {
-        array_at.entry(&array.path).or_insert(array);
-    }
-    let mut repeats_in = HashMap::new();
-    warnings.retain_mut(|w| match &mut w.kind {
-        WarningKind::DuplicateCollapsed {
-            source,
-            matched,
-            key,
-            held,
-            kept,
-            ..
-        } => {
-            if let Some(array) = array_at.get(&w.path) {
-                let repeats: &HashMap<_, _> = repeats_in
-                    .entry((&array.path, *source))
-                    .or_insert_with(|| genuine_repeats(array.origins(*source)));
-                if let Some(&times) = repeats.get(&(key.as_deref(), &*matched)) {
-                    *held = times;
-                }
-            }
-            // `value_duplicates` reports a loss, so there has to be one: the
-            // repeat the file held must still outnumber what survived.
-            *held >= 2 && *held > *kept
-        }
+/// Drop each duplicate warning that [`recount_repeat`] left with no loss to report: a
+/// repeat normalization made, which the file never held, or held no more often than the
+/// result does.
+fn drop_manufactured_repeats<L: Leaf>(warnings: &mut Vec<Warning<L>>) {
+    warnings.retain(|warning| match warning.kind {
+        WarningKind::DuplicateCollapsed { held, kept, .. } => held >= 2 && held > kept,
         _ => true,
     });
+}
+
+/// Recount a duplicate warning about `array` against what its input held before
+/// normalization: an element can repeat only because normalizing made two originals
+/// one, which [`lossy_collapses`] reports instead.
+fn recount_repeat<L: Leaf>(warning: &mut Warning<L>, array: &CombinedArray<'_, L>) {
+    let WarningKind::DuplicateCollapsed {
+        source,
+        matched,
+        key,
+        held,
+        ..
+    } = &mut warning.kind
+    else {
+        return;
+    };
+    let repeats = genuine_repeats(array.origins(*source));
+    if let Some(&times) = repeats.get(&(key.as_deref(), &*matched)) {
+        *held = times;
+    }
 }
 
 /// How many times one input's array genuinely held each identity in it: the most any
@@ -519,30 +497,26 @@ fn genuine_repeats<'a, L: Leaf>(
 /// The diagnostics for values normalization rewrote in one input. Built here rather
 /// than in the codec, which has no idea which of the three inputs it is looking at
 /// -- and so that BASE's, which nobody needs, are never built at all.
-fn normalization_warnings<L: Leaf>(rewritten: &[Normalized<L>], source: Source) -> Vec<Warning<L>> {
-    // A domain snapshotted with `defaults export` stores every date as an `f64`, so
-    // one line each runs to hundreds and buries every other diagnostic.
-    const SHOWN: usize = 5;
+fn normalization_warnings<L: Leaf>(rewritten: &Rewrites, source: Source) -> Vec<Warning<L>> {
     let mut warnings: Vec<Warning<L>> = rewritten
+        .first
         .iter()
         .take(SHOWN)
         .map(|n| Warning {
             path: n.path.clone(),
             kind: WarningKind::ValueNormalized {
                 source,
-                from: n.original.to_string(),
-                to: n.value.to_string(),
                 because: n.because,
             },
         })
         .collect();
-    if let Some(rest) = rewritten.len().checked_sub(SHOWN).filter(|n| *n > 0) {
+    if let Some(next) = rewritten.first.get(SHOWN) {
         warnings.push(Warning {
-            path: rewritten[SHOWN].path.clone(),
+            path: next.path.clone(),
             kind: WarningKind::MoreValuesNormalized {
                 source,
-                more: rest,
-                because: rewritten[SHOWN].because,
+                more: rewritten.total - SHOWN,
+                because: next.because,
             },
         });
     }

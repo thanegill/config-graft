@@ -15,9 +15,10 @@ use crate::warning::{DiagnosticPath, Step};
 
 /// A format's atomic leaf value. The engine treats leaves opaquely -- it only
 /// needs `Clone` + `Eq` + `Hash` (and `Debug` for diagnostics/tests) -- plus
-/// `Display`, the compact single-line rendering `--diff` is built from.
-/// `Eq`/`Hash` let array set-union and the GTS internals dedup via `HashSet`
-/// instead of quadratic linear scans; every impl must keep `Hash` consistent with
+/// `Display`, the compact single-line rendering `--diff` is built from. Its alternate
+/// form (`{:#}`) adds what tells apart two values that otherwise look the same.
+/// `Eq`/`Hash` let the array merge match elements through a `HashMap` instead of
+/// quadratic linear scans; every impl must keep `Hash` consistent with
 /// `Eq` (equal values hash equal).
 pub trait Leaf: Clone + Eq + Hash + std::fmt::Debug + std::fmt::Display {
     /// True for a directory's own-attributes leaf, whose empty-string key is the
@@ -31,7 +32,7 @@ pub trait Leaf: Clone + Eq + Hash + std::fmt::Debug + std::fmt::Display {
 /// and keep `Hash` consistent with it.
 ///
 /// Every `NaN` is one value, so a `NaN` leaf equals itself and hashes stably --
-/// which a sound `Eq` and `HashSet` dedup both need. Every other value compares by
+/// which a sound `Eq` and matching by hash both need. Every other value compares by
 /// its bits, so `-0.0` and `0.0` differ: the sign survives into anything that
 /// reads the file, so a DESIRED `-0.0` must be able to replace a `0.0`.
 #[derive(Clone, Copy)]
@@ -87,8 +88,8 @@ pub enum Node<L: Leaf> {
 /// `Hash` for `Node`, hand-written to stay consistent with `IndexMap`'s
 /// *order-independent* `PartialEq` (two maps with the same entries in a different
 /// order are equal). A `#[derive(Hash)]` would hash the map in iteration order
-/// -- order-dependent -- and break the `Eq`/`Hash` contract that `HashSet` dedup
-/// relies on. `IndexMap` deliberately does not implement `Hash` for this reason,
+/// -- order-dependent -- and break the `Eq`/`Hash` contract the array merge relies
+/// on. `IndexMap` deliberately does not implement `Hash` for this reason,
 /// so the `Map` arm combines each entry's `hash(k) ^ hash(v)` with a commutative
 /// wrapping sum. `Array` and `Leaf` hash in order. Each variant hashes a
 /// discriminant tag so a map, array, and leaf can't collide structurally.
@@ -141,6 +142,7 @@ impl<L: Leaf> Node<L> {
     }
 
     /// The underlying map mutably, if this node is one.
+    #[cfg(test)]
     pub fn as_map_mut(&mut self) -> Option<&mut IndexMap<String, Node<L>>> {
         match self {
             Node::Map(m) => Some(m),

@@ -2,7 +2,7 @@
 
 Objects merge key by key. A scalar in DESIRED replaces TARGET's, unless the two are already equal, in which case TARGET's spelling is kept. `null` is an ordinary value, not a delete marker: only the BASE-to-DESIRED diff removes keys. An object left empty by a prune is removed, but one DESIRED declares, or one the app had already emptied, is kept.
 
-Arrays are always merged three-way against BASE, on the `json`, `yaml`, `toml` and `plist` subcommands alike. The merge keeps what either side added, prunes what DESIRED dropped, and preserves reordering on either side.
+Arrays are always merged three-way against BASE, in every file format alike. The merge keeps what either side added, prunes what DESIRED dropped, and preserves reordering on either side.
 
 There is no way to own a list wholesale: an element the app adds is kept, and a managed element the app deletes stays deleted.
 
@@ -20,9 +20,20 @@ For each element, by value:
 
 With no BASE, every element counts as new, so the result holds every element of both sides and nothing is pruned. An element only DESIRED has goes where DESIRED puts it, not at the end, and two elements TARGET and DESIRED hold in different orders are a conflict, since without BASE nothing says which side moved them.
 
-Membership is a set, so a value held twice in one input keeps only its first copy, and config-graft warns on stderr when that drops something.
+## Lists that repeat a value
 
-If TARGET and DESIRED reorder elements in ways no single order can satisfy, that is a conflict. config-graft still produces a deterministic result, preferring TARGET's order where nothing else decides, and prints a warning naming the array and every element placed against one side's order. Reorders elsewhere in the array still land. The exit code is unchanged.
+A list may hold one value more than once, as a colour does. When only one side changed such a list since BASE, that side's list is taken exactly as it stands. With `[0, 0, 0]` in BASE:
+
+- nobody changed it: it stays `[0, 0, 0]`, on every run;
+- you change it to `[0, 0, 1]`: the file gets `[0, 0, 1]`;
+- the app changes it to `[255, 0, 0]`: that stays. Only a change that leaves the first of each value and nothing else, here `[0]`, is undone, because earlier versions of config-graft cut lists that way;
+- both change it, the app to `[0, 0, 0, 5]` and you to `[0, 0, 1]`: the two are merged, each value is kept once (`[0, 5, 1]`), and config-graft warns on stderr about the repeats it dropped.
+
+A list that isn't in the file yet, or is empty there on a run with no BASE, is written as you declared it.
+
+**A list the app already has.** On a run with no BASE, a list already in the file counts as one the app made, so yours is merged into it rather than replacing it: `[255, 0, 0]` in the file and `[0, 0, 0]` declared give `[255, 0]`, with a warning. Later runs leave that alone, since you haven't changed the list since. To get a fixed-length list as you declared it, delete its key from the file once, and the next run writes it whole. Don't leave an empty list there: with a BASE, that says the app removed every element. In XML a list with no elements and no list are the same thing, so delete its elements before the first run, or delete them and then run once without BASE.
+
+If TARGET and DESIRED reorder elements in ways no single order can satisfy, that is a conflict. config-graft still produces a deterministic result, preferring TARGET's order where nothing else decides, and prints a warning naming the array and every element placed against one side's order: a record by its key (`name="b"`), a plain value as it is, and anything else by its place (`` `l[0]` in TARGET``). Reorders elsewhere in the array still land. The exit code is unchanged.
 
 ## Keyed lists: `--merge-key`
 
@@ -85,7 +96,12 @@ Warnings and `--diff` print a key path the same way, so one without a `[...]` se
 
 A `--merge-key` that names no field (`servers=`), whose path is empty, or with an empty key without quotes in its path or a field (`.=name` and `servers=name.`, or `:=name` for plist), is a usage error (exit 2), and so is a quote that is never closed, one around something that isn't valid JSON, or text after the closing one.
 
-Keying engages only when a key resolves and every element on both sides is an object carrying it; otherwise the merge falls back to matching by value. When no element of an array your DESIRED holds carries the field you named for it with `PATH=FIELD`, which is usually a typo, config-graft warns; it says nothing when only some elements lack it, or for a `--merge-key FIELD` that applies everywhere. Two records with the same key in one input collapse to the first, with a warning.
+Keying engages only when a key resolves and every element on both sides is an object carrying it; otherwise the merge falls back to matching by value. When no element of an array your DESIRED holds carries the field you named for it with `PATH=FIELD`, which is usually a typo, config-graft warns; it says nothing when only some elements lack it, or for a `--merge-key FIELD` that applies everywhere. A key you declare once is one record: if the file holds more under it, such as the two `web` entries above from a run without the key, the first is kept and merged and the rest are dropped, with a warning.
+
+You can also declare several records under one key, such as two `ssh` forwards. Since the key doesn't say which is which, they are matched by whole value, as in a list without a key, and what the app wrote in one never ends up in another. That has two effects to know about:
+
+- If the app changes one of them, or deletes one, that stands while your declaration is unchanged. The exception is when only one record is left under the key: the others are then added again, because earlier versions of config-graft cut them.
+- If you change one after the app added a field to it, or it has such a field before the first run, the app's version stays beside yours, with a warning. Delete the one you don't want by hand. Without a BASE every run is a first run, so give such a list one, or it can grow each time.
 
 A record you drop from DESIRED is pruned as one value, and only if TARGET's copy still equals BASE's. If the app has changed or added a field in it since, the whole record is kept, your fields included.
 

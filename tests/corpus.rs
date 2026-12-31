@@ -473,15 +473,10 @@ fn check(codec: &Codec, case: &Case) -> Checked {
         }
     };
 
-    // Not a no-op for the engine: an array holding a value twice is a set, so the
-    // repeat goes, which SPEC 5 warns about. It must not happen silently.
     if read {
         let as_both = reconcile(format, Some(&case.bytes), &case.bytes);
         runs.push(("self", as_both.clone()));
-        if matches!(
-            as_both,
-            Outcome::Wrote { warned: false } | Outcome::Broken(_)
-        ) {
+        if matches!(as_both, Outcome::Wrote { .. } | Outcome::Broken(_)) {
             violations.push(format!("with itself as DESIRED: {as_both:?}"));
         }
     }
@@ -746,8 +741,7 @@ fn json_corpus() {
             ("built", "self", "unchanged", 1),
             ("built", "target", "refused: TooDeep", 2),
             ("built", "target", "unchanged", 1),
-            ("schemastore", "self", "unchanged", 1587),
-            ("schemastore", "self", "wrote, warned", 32),
+            ("schemastore", "self", "unchanged", 1619),
             ("schemastore", "target", "refused: NotMapping", 20),
             ("schemastore", "target", "unchanged", 1619),
         ],
@@ -800,9 +794,7 @@ fn yaml_corpus() {
     ));
     // Each line after the first is ten aliases to the line before, so the last
     // of `levels` such lines expands to 10^(levels + 1) values: four lines stay
-    // inside the budget, five go past it. As its own DESIRED the smaller one is
-    // rewritten with a warning, since its sequences repeat a value and an array
-    // is a set.
+    // inside the budget, five go past it.
     for (name, levels) in [("aliases-within-the-budget", 4), ("alias-bomb", 5)] {
         let mut text = String::from("l0: &l0 [x, x, x, x, x, x, x, x, x, x]\n");
         for level in 1..=levels {
@@ -821,13 +813,11 @@ fn yaml_corpus() {
             ("yaml-test-suite valid", 308),
         ],
         &[
-            ("built", "self", "unchanged", 1),
-            ("built", "self", "wrote, warned", 1),
+            ("built", "self", "unchanged", 2),
             ("built", "target", "refused: TooDeep", 3),
             ("built", "target", "refused: TooLarge", 1),
             ("built", "target", "unchanged", 2),
-            ("schemastore", "self", "unchanged", 592),
-            ("schemastore", "self", "wrote, warned", 5),
+            ("schemastore", "self", "unchanged", 597),
             ("schemastore", "target", "refused: IntegerOutOfRange", 1),
             ("schemastore", "target", "refused: NotMapping", 7),
             (
@@ -887,10 +877,6 @@ fn yaml_corpus() {
     assert_eq!(
         files(&outcomes, "built", "target", "refused: TooLarge"),
         ["alias-bomb"]
-    );
-    assert_eq!(
-        files(&outcomes, "built", "self", "wrote, warned"),
-        ["aliases-within-the-budget"]
     );
     assert_eq!(
         files(
@@ -955,13 +941,11 @@ fn toml_corpus() {
             ("built", "self", "unchanged", 1),
             ("built", "target", "refused: Syntax", 2),
             ("built", "target", "unchanged", 1),
-            ("schemastore", "self", "unchanged", 181),
-            ("schemastore", "self", "wrote, warned", 2),
+            ("schemastore", "self", "unchanged", 183),
             ("schemastore", "target", "unchanged", 183),
             ("toml-test invalid", "desired", "refused: Syntax", 474),
             ("toml-test invalid", "target", "refused: Syntax", 474),
-            ("toml-test valid", "self", "unchanged", 194),
-            ("toml-test valid", "self", "wrote, warned", 6),
+            ("toml-test valid", "self", "unchanged", 200),
             ("toml-test valid", "target", "unchanged", 201),
             ("toml-test valid", "target", "wrote", 4),
         ],
@@ -1028,8 +1012,7 @@ fn plist_corpus() {
         &cases,
         &[("built", 15), ("truncated", xml.len() + binary.len() - 2)],
         &[
-            ("built", "self", "unchanged", 6),
-            ("built", "self", "wrote, warned", 1),
+            ("built", "self", "unchanged", 7),
             ("built", "target", "refused: NotMapping", 2),
             ("built", "target", "refused: TooDeep", 4),
             ("built", "target", "refused: TooLarge", 2),
@@ -1260,10 +1243,8 @@ fn xml_corpus() {
                 "refused: unsupported text beside child elements (mixed content)",
                 4,
             ),
-            ("W3C invalid", "edit", "wrote", 91),
-            ("W3C invalid", "edit", "wrote, warned", 8),
-            ("W3C invalid", "self", "unchanged", 95),
-            ("W3C invalid", "self", "wrote, warned", 8),
+            ("W3C invalid", "edit", "wrote", 99),
+            ("W3C invalid", "self", "unchanged", 103),
             ("W3C invalid", "target", "refused: Syntax", 7),
             (
                 "W3C invalid",
@@ -1408,11 +1389,9 @@ fn xml_corpus() {
                 "refused: unsupported text beside child elements (mixed content)",
                 6,
             ),
-            ("W3C valid", "edit", "wrote", 46),
-            ("W3C valid", "edit", "wrote, warned", 1),
-            ("W3C valid", "prune", "wrote, warned", 1),
-            ("W3C valid", "self", "unchanged", 52),
-            ("W3C valid", "self", "wrote, warned", 1),
+            ("W3C valid", "edit", "wrote", 47),
+            ("W3C valid", "prune", "wrote", 1),
+            ("W3C valid", "self", "unchanged", 53),
             ("W3C valid", "target", "refused: Syntax", 23),
             (
                 "W3C valid",
@@ -1463,11 +1442,9 @@ fn xml_corpus() {
             ("maven", "prune", "wrote", 1),
             ("maven", "self", "unchanged", 2),
             ("maven", "target", "unchanged", 2),
-            ("syncthing", "edit", "wrote", 17),
-            ("syncthing", "edit", "wrote, warned", 2),
+            ("syncthing", "edit", "wrote", 19),
             ("syncthing", "prune", "wrote", 11),
-            ("syncthing", "self", "unchanged", 17),
-            ("syncthing", "self", "wrote, warned", 2),
+            ("syncthing", "self", "unchanged", 19),
             ("syncthing", "target", "unchanged", 19),
             ("tomcat", "edit", "wrote", 7),
             ("tomcat", "prune", "wrote", 3),
@@ -1505,13 +1482,6 @@ fn xml_corpus() {
             "refused: unsupported a namespace prefix the document does not declare"
         ),
         ["conf.d/48-guessfamily.conf"]
-    );
-    assert_eq!(
-        files(&outcomes, "syncthing", "self", "wrote, warned"),
-        [
-            "lib/config/testdata/dupdevices.xml",
-            "lib/config/testdata/dupfolders.xml"
-        ]
     );
     // The parser reads a reference to a surrogate as U+FFFD; the codec refuses it.
     assert!(

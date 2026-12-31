@@ -481,6 +481,70 @@ fn refuses_special_file_in_target() {
 }
 
 #[test]
+fn a_file_name_in_a_refusal_cannot_forge_a_line() {
+    let fx = Fixture::tree();
+    let (target, desired) = (fx.target(), fx.desired());
+    write(&desired.join("x.txt"), "managed");
+    let name = "caf\u{e9} 'a'\u{202f}b\nconfig-graft: \u{1b}[32mdone";
+    fs::create_dir_all(&target).unwrap();
+    let made = Command::new("mkfifo").arg(target.join(name)).status();
+    if !matches!(made, Ok(s) if s.success()) {
+        eprintln!("skipping: mkfifo unavailable");
+        return;
+    }
+
+    let out = graft(&[target.to_str().unwrap(), desired.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(err.lines().count(), 1, "{err:?}");
+    let shown = "caf\u{e9} 'a'\u{202f}b\\nconfig-graft: \\u{1b}[32mdone";
+    assert!(err.contains(shown), "{err:?}");
+}
+
+#[test]
+fn a_dangling_link_as_target_is_refused_by_check_too() {
+    let fx = Fixture::tree();
+    let (target, desired) = (fx.target(), fx.desired());
+    fs::create_dir_all(&desired).unwrap();
+    symlink("nowhere", &target).unwrap();
+    let missing = target.with_file_name("nowhere");
+    let paths = [target.to_str().unwrap(), desired.to_str().unwrap()];
+
+    let out = graft(&paths);
+    assert!(out.status.success(), "nothing to write: {out:?}");
+
+    write(&desired.join("f"), "x");
+    for flags in [&["--check"][..], &[]] {
+        let out = graft(&[flags, &paths].concat());
+        assert_eq!(out.status.code(), Some(1), "{flags:?}: {out:?}");
+        assert_eq!(
+            String::from_utf8(out.stderr).unwrap(),
+            format!(
+                "config-graft: {} points into {}, which is not an existing directory; \
+                 refusing to create it\n",
+                target.display(),
+                missing.display()
+            )
+        );
+    }
+    assert!(fs::symlink_metadata(&target).unwrap().is_symlink());
+
+    // The same for a TARGET below such a link.
+    let below = target.join("sub/dir");
+    for flags in [&["--check"][..], &[]] {
+        let out = graft(&[flags, &[below.to_str().unwrap(), paths[1]]].concat());
+        assert_eq!(out.status.code(), Some(1), "{flags:?}: {out:?}");
+        let err = String::from_utf8(out.stderr).unwrap();
+        let named = format!("config-graft: {} points into", target.display());
+        assert!(err.starts_with(&named), "{flags:?}: {err}");
+    }
+
+    fs::create_dir(&missing).unwrap();
+    assert!(graft(&paths).status.success());
+    assert_eq!(read(&missing.join("f")), "x");
+}
+
+#[test]
 fn non_directory_target_errors() {
     let fx = Fixture::tree();
     let target = fx.target(); // a plain file, not a dir
@@ -581,6 +645,35 @@ fn diff_reports_added_removed_changed_with_slash_paths() {
     assert!(
         diff.contains("+ sub/new.txt = file(1 bytes, 0644,"),
         "{diff}"
+    );
+}
+
+#[test]
+fn diff_tells_equal_lengths_apart_and_lists_a_new_directory_once() {
+    let fx = Fixture::tree();
+    let (target, desired) = (fx.target(), fx.desired());
+    write(&target.join("same-length"), "1");
+    write(&desired.join("same-length"), "2");
+    write(&target.join("a"), "1");
+    write(&desired.join("a/b"), "2");
+
+    let out = graft(&[
+        "--check",
+        "--diff",
+        "--no-owner",
+        "--xattrs",
+        "none",
+        target.to_str().unwrap(),
+        desired.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "- a = file(1 bytes, 0644, ?:?)\n\
+         + a/ = dir(0755, ?:?)\n\
+         + a/b = file(1 bytes, 0644, ?:?)\n\
+         ~ same-length: file(1 bytes, sha256:6b86b273, 0644, ?:?) => \
+         file(1 bytes, sha256:d4735e3a, 0644, ?:?)\n"
     );
 }
 
@@ -747,6 +840,38 @@ fn dropped_readonly_dir_holding_app_files_is_pruned_around_them() {
     assert!(!target.join("x/f").exists());
     assert_eq!(read(&target.join("x/app")), "app");
     assert_eq!(mode_of(&target.join("x")), 0o555);
+}
+
+#[test]
+fn a_dropped_dir_that_stays_for_the_apps_files_leaves_nothing_pending() {
+    let fx = Fixture::tree();
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
+    for tree in [&target, &base] {
+        write(&tree.join("d/sub/managed.txt"), "m");
+        write(&tree.join("keep.txt"), "k");
+    }
+    write(&target.join("d/sub/app.txt"), "app");
+    write(&desired.join("keep.txt"), "k");
+    fs::set_permissions(target.join("d"), fs::Permissions::from_mode(0o750)).unwrap();
+    fs::set_permissions(base.join("d"), fs::Permissions::from_mode(0o750)).unwrap();
+    let args = [
+        target.to_str().unwrap(),
+        desired.to_str().unwrap(),
+        base.to_str().unwrap(),
+    ];
+
+    let out = graft(&[&["--diff"][..], &args].concat());
+    assert!(out.status.success(), "{out:?}");
+    let diff = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(diff.lines().count(), 1, "{diff}");
+    assert!(diff.starts_with("- d/sub/managed.txt = "), "{diff}");
+    assert!(!target.join("d/sub/managed.txt").exists());
+    assert_eq!(read(&target.join("d/sub/app.txt")), "app");
+    assert_eq!(mode_of(&target.join("d")), 0o750);
+
+    let out = graft(&[&["--check", "--diff"][..], &args].concat());
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(out.stdout.is_empty(), "{out:?}");
 }
 
 #[test]
@@ -1185,18 +1310,28 @@ fn refuses_excessively_deep_tree() {
 }
 
 #[test]
-fn leftover_temp_name_is_ignored() {
+fn a_leftover_temp_file_is_no_entry_of_its_directory() {
     let fx = Fixture::tree();
-    let (target, desired) = (fx.target(), fx.desired());
-    write(&desired.join("a.txt"), "x");
-    // A crashed run left a temp entry in the target; it must be ignored (not pruned,
-    // not surfaced) and survive.
-    write(&target.join(".config-graft-tmp.leftover.0"), "junk");
+    let (target, desired, base) = (fx.target(), fx.desired(), fx.base());
+    write(&base.join("dropped/f"), "x");
+    write(&base.join("replaced/f"), "x");
+    write(&desired.join("replaced"), "now a file");
+    for dir in ["dropped", "replaced"] {
+        write(&target.join(dir).join("f"), "x");
+        write(&target.join(dir).join(".config-graft-tmp.a1B2c3"), "junk");
+    }
 
-    let out = graft(&[target.to_str().unwrap(), desired.to_str().unwrap()]);
+    let out = graft(&[
+        "--diff",
+        target.to_str().unwrap(),
+        desired.to_str().unwrap(),
+        base.to_str().unwrap(),
+    ]);
     assert!(out.status.success(), "{out:?}");
-    assert_eq!(read(&target.join(".config-graft-tmp.leftover.0")), "junk"); // untouched
-    assert_eq!(read(&target.join("a.txt")), "x");
+    let diff = String::from_utf8(out.stdout).unwrap();
+    assert!(!diff.contains(".config-graft-tmp."), "{diff}");
+    assert!(!target.join("dropped").exists());
+    assert_eq!(read(&target.join("replaced")), "now a file");
 }
 
 // --- Characterization tests: documented limitations, locked so they don't change

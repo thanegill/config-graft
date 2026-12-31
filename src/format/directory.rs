@@ -34,9 +34,18 @@ use crate::error::Error;
 use crate::mode::{mode_of, SPECIAL_BITS};
 use crate::render::write_separated;
 use crate::value::{Leaf, Node};
+use crate::write::TEMP_PREFIX;
 
 /// A file's content digest (SHA-256).
 type Digest = [u8; 32];
+
+/// The first digits of `digest`, which tell two values apart in `--diff`.
+fn digest_prefix(digest: &Digest) -> String {
+    digest[..4]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
 
 /// A file's or directory's tracked metadata: a filesystem-agnostic map of
 /// `attribute name -> raw value` (see [`FsLeaf`] for the well-known keys). A
@@ -94,12 +103,7 @@ impl fmt::Display for FsAttrs {
         }
         f.write_str(", xattr[")?;
         write_separated(f, xattrs, ", ", |(name, value)| {
-            fmt::from_fn(move |f| {
-                write!(f, "{name}=")?;
-                Sha256::digest(value)[..4]
-                    .iter()
-                    .try_for_each(|byte| write!(f, "{byte:02x}"))
-            })
+            format!("{name}={}", digest_prefix(&Sha256::digest(value).into()))
         })?;
         f.write_str("]")
     }
@@ -115,11 +119,6 @@ impl fmt::Display for FsAttrs {
 /// stack. It exists to turn a malicious/looping-symlink-free-but-absurd tree into
 /// a clean refusal rather than a crash.
 const MAX_TREE_DEPTH: usize = 100;
-
-/// Filename prefix for the temp files/symlinks staged during an atomic write.
-/// Skipped on read so a leftover from a crashed run is never ingested as a managed
-/// entry (a real file with this prefix is not managed, which is the intent).
-const TEMP_PREFIX: &str = ".config-graft-tmp.";
 
 /// Reserved map key under which a directory's own attributes ride, as an ordinary
 /// [`FsLeaf::DirectoryAttributes`] leaf. The empty string can never be a real directory
@@ -240,7 +239,7 @@ impl Eq for FsLeaf {}
 // `Hash` mirrors the hand-written `PartialEq` above: a `File`'s identity is
 // `(len, digest, attrs)` and deliberately excludes `source` (path-independence
 // is what keeps re-apply a no-op), so the hash must skip `source` too or equal
-// files could hash differently and break `HashSet` dedup.
+// files could hash differently and not be matched.
 impl Hash for FsLeaf {
     fn hash<H: Hasher>(&self, state: &mut H) {
         std::mem::discriminant(self).hash(state);
@@ -268,14 +267,20 @@ fn dir_attrs(node: &Node<FsLeaf>) -> Option<&FsAttrs> {
 }
 
 /// Compact `--diff` rendering. Never dumps contents (files may be huge or
-/// binary): a file shows its length, mode, owner, and extended attributes
-/// (each as `name=<value-digest>`); a symlink its target; a directory's own
-/// attributes their `dir(...)` summary.
+/// binary): a file shows its length, mode, owner, and extended attributes (each as
+/// `name=<value-digest>`), and in the alternate form the start of its digest; a
+/// symlink its target; a directory's own attributes their `dir(...)` summary.
 impl fmt::Display for FsLeaf {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            FsLeaf::File { len, attrs, .. } => {
-                write!(f, "file({len} bytes, {attrs})")
+            FsLeaf::File {
+                len, digest, attrs, ..
+            } => {
+                write!(f, "file({len} bytes, ")?;
+                if let Some(digest) = digest.as_ref().filter(|_| f.alternate()) {
+                    write!(f, "sha256:{}, ", digest_prefix(digest))?;
+                }
+                write!(f, "{attrs})")
             }
             FsLeaf::Symlink { target } => write!(f, "-> {}", target.display()),
             FsLeaf::DirectoryAttributes(attrs) => write!(f, "dir({attrs})"),
@@ -398,6 +403,26 @@ fn read_root(
         Ok(_) => Err(Error::NotDirectory(path.to_path_buf())),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(Error::read(path, e)),
+    }
+}
+
+/// Give each directory of `result` that TARGET holds too but `result` has no
+/// attributes for the ones TARGET has. The prune takes them from a directory DESIRED
+/// dropped, and one that stays, for the app's entries in it, keeps what it has: there
+/// is nothing to write, so nothing for `--check` and `--diff` to report either.
+pub fn keep_attrs_of_staying_dirs(on_disk: &Node<FsLeaf>, result: &mut Node<FsLeaf>) {
+    let (Node::Map(wanted), Node::Map(existing)) = (result, on_disk) else {
+        return;
+    };
+    for (name, child) in wanted.iter_mut() {
+        if let Some(child_on_disk) = existing.get(name) {
+            keep_attrs_of_staying_dirs(child_on_disk, child);
+        }
+    }
+    if let Some(attrs) = existing.get(DIR_ATTRS_KEY) {
+        if !wanted.contains_key(DIR_ATTRS_KEY) {
+            wanted.shift_insert(0, DIR_ATTRS_KEY.to_string(), attrs.clone());
+        }
     }
 }
 
@@ -876,11 +901,9 @@ fn apply_dir(
         _ => None,
     };
 
-    // A nested directory whose attributes DESIRED dropped, but which stays for the
-    // app's entries, still had them managed: `cur` carries them.
-    let mut access = match (want_attrs, cur_dir.and_then(|(a, _)| a)) {
-        (None, None) => EntryAccess::unmanaged(dir),
-        _ => EntryAccess::managed(dir),
+    let mut access = match want_attrs {
+        None => EntryAccess::unmanaged(dir),
+        Some(_) => EntryAccess::managed(dir),
     };
     let mut changed = false;
     // Create/update this directory's entries, then remove the ones DESIRED dropped.
@@ -906,8 +929,7 @@ fn apply_dir(
     // Apply the directory's *own* attributes last, once its contents are in place:
     // a desired mode can drop owner-write (e.g. `0o555`, typical of a Nix store
     // `source`), which would make writing entries *into* the directory fail with
-    // EACCES if applied first. Absent attrs (the unmanaged root, or a directory
-    // whose attributes DESIRED dropped) are not applied.
+    // EACCES if applied first. Absent attrs (the unmanaged root) are not applied.
     match want_attrs {
         Some(want_attrs) if cur_dir.and_then(|(a, _)| a) != Some(want_attrs) => {
             access.lift()?;
@@ -1350,6 +1372,10 @@ mod tests {
         assert_eq!(
             leaf("/x", "hello world", owner()).to_string(),
             "file(11 bytes, 0755, 501:20)"
+        );
+        assert_eq!(
+            format!("{:#}", leaf("/x", "hello world", owner())),
+            "file(11 bytes, sha256:b94d27b9, 0755, 501:20)"
         );
         assert_eq!(
             FsLeaf::Symlink {
@@ -2209,8 +2235,8 @@ mod tests {
         fs::write(root.join("x/app"), "app").unwrap();
         fs::set_permissions(root.join("x"), fs::Permissions::from_mode(0o555)).unwrap();
         let cur = read_tree(&root, false, POLICY).unwrap().unwrap();
-        // What the engine makes of DESIRED dropping `x` while the app's file keeps
-        // it: `x`'s attributes and `x/f` pruned, `x/app` passed through.
+        // What a run makes of DESIRED dropping `x` while the app's file keeps it: the
+        // engine prunes `x`'s attributes and `x/f`, and `x` then keeps its attributes.
         let mut want = cur.clone();
         if let Node::Map(entries) = &mut want {
             if let Some(Node::Map(x)) = entries.get_mut("x") {
@@ -2218,6 +2244,7 @@ mod tests {
                 x.shift_remove("f");
             }
         }
+        keep_attrs_of_staying_dirs(&cur, &mut want);
 
         assert!(apply_tree(&root, Some(&cur), &want, POLICY).unwrap());
 
