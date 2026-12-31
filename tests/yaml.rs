@@ -1743,6 +1743,14 @@ fn an_element_that_moves_past_a_reused_anchor_name_leaves_the_aliases_right() {
     );
 }
 
+/// saphyr reads `{p: {x: 1}, y: null}` here, so a write would change the app's
+/// value.
+#[test]
+fn a_change_to_a_file_the_parser_misreads_is_refused() {
+    let err = yaml_refuses("a: [p: {x: 1, y}]\nb: 1\n", "b: 2\n");
+    assert!(err.contains("the parser and the text disagree"), "{err}");
+}
+
 #[test]
 fn an_explicit_key_with_no_colon_is_set_before_another() {
     yaml_golden_settles("? k0\n? k1\n", "k0: 1\n", None, "? k0\n: 1\n? k1\n");
@@ -2979,8 +2987,8 @@ fn refuses_when_an_edit_would_desync_an_alias() {
     }
 }
 
-const DANGLING_ALIAS: &str = "cannot safely edit this YAML: the edited text does not parse, \
-    as when an edit removes or re-renders an anchored node an alias still refers to;";
+const DANGLING_ALIAS: &str = "cannot safely edit this YAML: an alias would be left without its \
+    anchor, as when an edit removes or re-renders an anchored node the alias still refers to;";
 
 #[test]
 fn refuses_to_prune_an_anchored_node_an_alias_still_uses() {

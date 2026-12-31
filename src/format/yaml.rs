@@ -396,29 +396,50 @@ impl EditsInPlace for Yaml {
     /// A canonical first apply is read back too: a value that came back as another
     /// type would land with exit 0 and then fail every later run.
     fn reads_back(text: &str, result: &Node<YamlLeaf>, how: Written) -> Result<(), Refusal> {
-        const CANONICAL: &str = "what a first apply would write does not read back as the result";
-        const IN_PLACE: &str = "the edited text does not read back as the result, as when an \
-            edit changes a node an alias still refers to";
-        let why = match how {
-            Written::Canonically => CANONICAL,
-            Written::InPlace => IN_PLACE,
-        };
-        match (how, Yaml::parse(text.as_bytes())) {
-            (_, Ok(got)) => match result.first_difference(&got) {
-                None => Ok(()),
-                Some(path) => Err(Refusal::because(why).at(path)),
+        let read = Yaml::parse(text.as_bytes());
+        let difference = match &read {
+            Ok(got) => match result.first_difference(got) {
+                None => return Ok(()),
+                difference => difference,
             },
-            (Written::Canonically, Err(_)) => Err(Refusal::because(why)),
-            (Written::InPlace, Err(ParseFailure::TooLarge)) => Err(Refusal::because(
+            Err(_) => None,
+        };
+        let why = match (how, read) {
+            (Written::Canonically, _) => {
+                "what a first apply would write does not read back as the result"
+            }
+            (Written::InPlace, Ok(_)) if holds_an_alias(text) => {
+                "the edited text does not read back as the result, as when an edit changes a \
+                 node an alias still refers to"
+            }
+            (Written::InPlace, Ok(_)) => "the edited text does not read back as the result",
+            (Written::InPlace, Err(ParseFailure::TooLarge)) => {
                 "the edited text would expand past the alias budget, as when an edit grows a \
-                 node an alias still refers to",
-            )),
-            (Written::InPlace, Err(_)) => Err(Refusal::because(
-                "the edited text does not parse, as when an edit removes or re-renders an \
-                 anchored node an alias still refers to",
-            )),
-        }
+                 node an alias still refers to"
+            }
+            (Written::InPlace, Err(ParseFailure::Syntax(message)))
+                if message.contains(UNKNOWN_ANCHOR) =>
+            {
+                "an alias would be left without its anchor, as when an edit removes or \
+                 re-renders an anchored node the alias still refers to"
+            }
+            (Written::InPlace, Err(_)) => "the edited text does not parse",
+        };
+        let refusal = Refusal::because(why);
+        Err(match difference {
+            Some(path) => refusal.at(path),
+            None => refusal,
+        })
     }
+}
+
+/// What saphyr says of an alias with no anchor before it.
+const UNKNOWN_ANCHOR: &str = "found unknown anchor";
+
+fn holds_an_alias(text: &str) -> bool {
+    events(text)
+        .map_while(Result::ok)
+        .any(|(event, _)| matches!(event, Event::Alias(_)))
 }
 
 /// `value`, with a scalar resolved to its type by YAML 1.2's core schema:
@@ -1017,21 +1038,45 @@ mod tests {
     }
 
     #[test]
-    fn a_canonical_text_that_does_not_parse_is_refused_as_a_first_apply() {
+    fn a_refused_write_blames_an_alias_only_where_there_is_one() {
         let node = string_map(&[("k", "v")]);
-        for how in [Written::Canonically, Written::InPlace] {
-            let refusal = Yaml::reads_back("k: [\n", &node, how).unwrap_err();
-            let expected = match how {
-                Written::Canonically => {
-                    "what a first apply would write does not read back as the result"
-                }
-                Written::InPlace => {
-                    "the edited text does not parse, as when an edit removes or \
-                     re-renders an anchored node an alias still refers to"
-                }
-            };
-            assert_eq!(refusal.why, expected, "{how:?}");
-            assert!(refusal.at.is_none(), "{how:?}");
+        for (text, how, why, at) in [
+            (
+                "k: [\n",
+                Written::Canonically,
+                "what a first apply would write does not read back as the result",
+                false,
+            ),
+            (
+                "k: [\n",
+                Written::InPlace,
+                "the edited text does not parse",
+                false,
+            ),
+            (
+                "k: w\n",
+                Written::InPlace,
+                "the edited text does not read back as the result",
+                true,
+            ),
+            (
+                "k: &a w\nl: *a\n",
+                Written::InPlace,
+                "the edited text does not read back as the result, as when an edit changes a \
+                 node an alias still refers to",
+                true,
+            ),
+            (
+                "k: *a\n",
+                Written::InPlace,
+                "an alias would be left without its anchor, as when an edit removes or \
+                 re-renders an anchored node the alias still refers to",
+                false,
+            ),
+        ] {
+            let refusal = Yaml::reads_back(text, &node, how).unwrap_err();
+            assert_eq!(refusal.why, why, "{text:?} {how:?}");
+            assert_eq!(refusal.at.is_some(), at, "{text:?} {how:?}");
         }
     }
 

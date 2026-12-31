@@ -50,8 +50,9 @@ pub(super) fn edit(
         .as_map()
         .ok_or_else(|| refuse("the target is not a mapping"))?;
 
-    let tree =
-        Tree::read(text).ok_or_else(|| refuse("where the target's values are is not clear"))?;
+    let tree = Tree::read(text).ok_or_else(|| {
+        refuse("the parser and the text disagree on where the target's values are")
+    })?;
     let edited = |edits| edited(text, edits, target_map, result_map);
     match tree.root() {
         Some(root) if !tree.node(root).is_empty_scalar() && target_map.is_empty() => {
