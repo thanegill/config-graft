@@ -13,40 +13,10 @@
         "x86_64-linux"
       ];
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
-      cargoPackage = (nixpkgs.lib.importTOML ./Cargo.toml).package;
     in
     {
       packages = forAllSystems (pkgs: {
-        default = pkgs.rustPlatform.buildRustPackage {
-          pname = cargoPackage.name;
-          inherit (cargoPackage) version;
-          src = pkgs.lib.fileset.toSource {
-            root = ./.;
-            fileset = pkgs.lib.fileset.unions [
-              ./Cargo.toml
-              ./Cargo.lock
-              ./src
-              ./tests
-              ./xtask
-              ./docs
-            ];
-          };
-          cargoLock.lockFile = ./Cargo.lock;
-          nativeBuildInputs = [
-            pkgs.installShellFiles
-            pkgs.pandoc
-          ];
-          # postBuild, not postInstall: cargoInstallHook deletes target/release (the
-          # host artifacts) first, so the xtask would rebuild every dependency.
-          postBuild = ''
-            cargo run --frozen --profile release --target ${pkgs.stdenv.buildPlatform.rust.rustcTargetSpec} --package xtask -- man man
-            rm target/${pkgs.stdenv.buildPlatform.rust.rustcTargetSpec}/release/xtask
-          '';
-          postInstall = ''
-            installManPage man/*.1 man/*.7
-          '';
-          meta.mainProgram = "config-graft";
-        };
+        default = pkgs.callPackage ./package.nix { };
       });
 
       # Optional: adds `config-graft` to a consumer's package set, e.g. to get the
